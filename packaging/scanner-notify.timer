@@ -1,0 +1,13 @@
+# Looks at the nightly summary shortly after you log in (for a result that came while you were
+# away) and every hour (also to notice that no nightly check finishes any more). The same result
+# is only told once.
+
+[Unit]
+Description=Scanner – look at the nightly result
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

@@ -100,9 +100,11 @@ Every folder walk asks before it opens a folder. A mount made in the moment betw
 hold the scan, which the nightly time limit then ends.
 
 **Tools.** Programs the scanner runs have a time limit; when it is reached, everything they
-started is stopped with them (their process group). At most 64 MB of their output is kept, and
-a tool that was cut short is not taken as an answer. What leaves that group and keeps running is
-left behind, with a note. (Stopping the scanner with Ctrl+C leaves a running tool to finish.)
+started is stopped with them, also what left their process group (`setsid`, coreutils'
+`timeout`) or lost its parent: the scanner takes in such orphans (`PR_SET_CHILD_SUBREAPER`)
+and each run is marked in the environment. At most 64 MB of their output is kept, and a tool
+that was cut short is not taken as an answer. (Stopping the scanner with Ctrl+C leaves a
+running tool to finish.)
 
 This is not proof of identity: code written straight into a program's memory with `ptrace`
 leaves no mapping to see (see `KERN-PTRACE-SCOPE`), and code can still pose as Qt's compiler

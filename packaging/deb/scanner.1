@@ -106,6 +106,23 @@ Do not ask for the sudo password.
 Create the whitelist, or add this version's new default entries to it (default
 /etc/scanner/whitelist.toml). Own entries and comments are kept; removed entries stay removed.
 .TP
+.BI \-\-summary\-file " FILE"
+Also write a summary that everyone may read: the time, the verdict and the number of findings
+per severity, nothing else. The nightly service uses it.
+.TP
+.BI \-\-keep\-reports " N"
+After writing \-\-output, keep only the newest N reports named report\-DATE\-TIME.json beside it.
+.TP
+.BI \-\-nightly\-mark " FILE"
+Keep a mark in FILE until the report is written, and say when an earlier run did not finish.
+.TP
+.BR \-\-notify\-nightly " [" \fIFILE\fR ]
+Show a desktop notification when the nightly summary has High or Critical findings, a run did
+not finish or none has finished for three days. Needs no root.
+.TP
+.B \-\-show\-nightly
+Open the window with the last nightly report (needs root to read it).
+.TP
 .B \-\-self\-test
 Run the safe self-test in a temporary sandbox.
 .TP
@@ -125,7 +142,11 @@ System whitelist. Else ~/.config/scanner/whitelist.toml.
 Automatic baseline (root only).
 .TP
 /var/log/scanner/
-Reports from the nightly scanner\-diff.timer.
+Reports from the nightly scanner\-diff.timer, the newest 90 (root only).
+.TP
+/var/cache/scanner/last\-summary
+What the last nightly scan found, in numbers; everyone may read it. The window shows it, and the
+user units scanner\-notify.{path,timer} tell you about it.
 .SH SEE ALSO
 .BR debsums (1),
 .BR lynis (8),

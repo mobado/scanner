@@ -9,12 +9,12 @@ use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, shq};
 use crate::modules::Collector;
+use crate::offspring;
 use serde::{Deserialize, Serialize};
-use rustix::process::{kill_process_group, Pid, Signal};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -192,13 +192,6 @@ impl Pipe {
     }
 }
 
-/// Stop the program and everything it has started: they share its process group.
-fn kill_group(child: &Child) {
-    if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
-        let _ = kill_process_group(group, Signal::KILL);
-    }
-}
-
 /// Run a program, read stdout/stderr and stop it, with everything it started, after
 /// `timeout_secs`. `status` is only set when the program ended in time and all its output was
 /// read.
@@ -209,7 +202,8 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
 /// [`run_capture`] with an output limit of its own.
 pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
     let tool = program.display().to_string();
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(args)
         // tools such as lynis start other programs by name
         .env("PATH", system_path())
@@ -219,9 +213,8 @@ pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usiz
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         // a group of its own, so that what it starts can be stopped with it
-        .process_group(0)
-        .spawn()
-        .map_err(|e| ScanError::Tool { tool: tool.clone(), msg: e.to_string() })?;
+        .process_group(0);
+    let (mut child, run) = offspring::start(&mut command).map_err(|e| ScanError::Tool { tool: tool.clone(), msg: e.to_string() })?;
 
     let out = gather(child.stdout.take(), limit);
     let err = gather(child.stderr.take(), limit);
@@ -233,7 +226,7 @@ pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usiz
             Ok(Some(st)) => break st.code(),
             Ok(None) => {
                 if start.elapsed() > Duration::from_secs(timeout_secs) {
-                    kill_group(&child);
+                    run.stop();
                     // a process stuck in the kernel cannot be waited for
                     let until = Instant::now() + GRACE;
                     while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
@@ -245,7 +238,7 @@ pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usiz
                 std::thread::sleep(Duration::from_millis(50));
             }
             Err(e) => {
-                kill_group(&child);
+                run.stop();
                 return Err(ScanError::Tool { tool, msg: e.to_string() });
             }
         }
@@ -257,7 +250,7 @@ pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usiz
     if !finished {
         // something it started still runs, or writes
         left_behind = true;
-        kill_group(&child);
+        run.stop();
         finished = closed(Instant::now() + GRACE);
     }
     let ((stdout, cut_out), (stderr, cut_err)) = (out.take(), err.take());
@@ -270,7 +263,8 @@ pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usiz
         let how = if finished { "it was stopped" } else { "it could not be stopped, and was left behind" };
         crate::modules::common::note_later(format!("Incomplete: {name}, or something it started, did not finish; {how}"));
     }
-    Ok(CmdOutput { status: status.filter(|_| !cut && !left_behind), stdout, stderr, timed_out, cut, unfinished: left_behind })
+    // collects what ended meanwhile
+    drop(run);    Ok(CmdOutput { status: status.filter(|_| !cut && !left_behind), stdout, stderr, timed_out, cut, unfinished: left_behind })
 }
 
 /// Run a tool if it exists and put the findings in `col`.

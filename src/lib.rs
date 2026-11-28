@@ -24,6 +24,7 @@ pub mod html;
 pub mod modules;
 pub mod mounts;
 pub mod nightly;
+mod offspring;
 pub mod pkgverify;
 pub mod procinfo;
 mod reading;

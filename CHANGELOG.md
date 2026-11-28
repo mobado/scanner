@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.20.0
+* The nightly scan's result now reaches you. Each run writes a summary that everyone may read
+  (`/var/cache/scanner/last-summary`: time, verdict and counts only). The window shows it with
+  *Show report* (`--show-nightly`, asks for your password), and a desktop notification
+  (`--notify-nightly`, user units `scanner-notify.*`) tells you about High and Critical
+  findings, a run that did not finish, and a nightly scan that has stopped.
+* The newest 90 nightly reports are kept (`--keep-reports`).
+* At a tool's time limit everything it started is stopped, also processes that left its process
+  group or lost their parent.
+* `fuseblk` mounts made by users are left alone like other FUSE mounts.
+
 ## 0.19.7
 * Fixed: a tool that reached its time limit was stopped without what it had started, which could
   keep its output open and hold the scan for ever. The whole process group is stopped, the

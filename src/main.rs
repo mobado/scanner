@@ -120,6 +120,24 @@ struct Cli {
     #[arg(long, value_name = "FILE")]
     nightly_mark: Option<PathBuf>,
 
+    /// Also write a summary that everyone may read (time, verdict and number of findings per
+    /// severity, nothing else) to FILE
+    #[arg(long, value_name = "FILE")]
+    summary_file: Option<PathBuf>,
+
+    /// After writing --output, keep only the newest N reports named report-*.json beside it
+    #[arg(long, value_name = "N", requires = "output")]
+    keep_reports: Option<usize>,
+
+    /// Show a desktop notification if the nightly summary (FILE) has High or Critical findings,
+    /// and exit. Needs no root
+    #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = scanner::nightly::SUMMARY_PATH)]
+    notify_nightly: Option<PathBuf>,
+
+    /// Open the window with the last nightly report (needs root to read it)
+    #[arg(long)]
+    show_nightly: bool,
+
     /// Force terminal mode
     #[arg(long, conflicts_with = "gui")]
     cli: bool,
@@ -185,6 +203,7 @@ fn wants_cli(cli: &Cli) -> bool {
         || cli.watch_wallet.is_some()
         || cli.full
         || cli.nightly_mark.is_some()
+        || cli.summary_file.is_some()
         || cli.summary
         || cli.html
         || cli.root.as_os_str() != "/"
@@ -260,8 +279,11 @@ fn real_main(cli: Cli) -> Result<u8> {
     if cli.self_test {
         return self_test(&cli);
     }
+    if let Some(summary) = &cli.notify_nightly {
+        return notify_nightly(summary);
+    }
 
-    let use_gui = cli.gui || cli.screenshot.is_some() || (!wants_cli(&cli) && has_display());
+    let use_gui = cli.gui || cli.screenshot.is_some() || cli.show_nightly || (!wants_cli(&cli) && has_display());
 
     // Ask for the sudo password and restart as root. Skipped for screenshot checks,
     // roots other than "/" and when --no-sudo or SCANNER_NO_SUDO=1 is given.
@@ -290,7 +312,7 @@ fn real_main(cli: Cli) -> Result<u8> {
         {
             let (cfg, cfg_path, warning) = load_config(&cli.config)?;
             // both stay in view at the top of the window
-            gui::run(cfg, cfg_path, cli.screenshot.clone(), sudo_note.or(warning))?;
+            gui::run(cfg, cfg_path, cli.screenshot.clone(), sudo_note.or(warning), cli.show_nightly)?;
             return Ok(0);
         }
         #[cfg(not(feature = "gui"))]
@@ -398,10 +420,34 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         }
         None => println!("{text}"),
     }
+    // the report is saved: what fails from here on is said, and does not undo the run
+    if let Some(path) = &cli.summary_file {
+        if let Err(e) = scanner::nightly::write_summary(path, &report) {
+            eprintln!("scanner: the summary could not be written to {}: {}", name(path), shown(&e.to_string()));
+        }
+    }
+    if let (Some(keep), Some(output)) = (cli.keep_reports, &cli.output) {
+        if let Err(e) = scanner::nightly::remove_old_reports(output, keep) {
+            eprintln!("scanner: old reports could not be removed: {}", shown(&e.to_string()));
+        }
+    }
     if let Some(mark) = &cli.nightly_mark {
         scanner::nightly::finish(mark).with_context(|| format!("could not remove the mark {}", mark.display()))?;
     }
     Ok(report.exit_code())
+}
+
+/// `--notify-nightly`: for the desktop of the person who runs it. A computer without a desktop
+/// to show it on is no failure.
+fn notify_nightly(summary: &std::path::Path) -> Result<u8> {
+    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")));
+    let told = state.context("neither XDG_STATE_HOME nor HOME is set")?.join("scanner/nightly-told");
+    match scanner::nightly::notify(summary, &told) {
+        Ok(Some(notice)) => println!("{}: {}", shown(&notice.title), shown(&notice.body)),
+        Ok(None) => {}
+        Err(why) => eprintln!("scanner: {}", shown(&why)),
+    }
+    Ok(0)
 }
 
 fn self_test(cli: &Cli) -> Result<u8> {

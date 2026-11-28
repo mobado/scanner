@@ -13,6 +13,7 @@
 #   /usr/share/icons/hicolor/scalable/apps/scanner.svg icon
 #   /etc/scanner/whitelist.toml                        whitelist (made/updated at install)
 #   /usr/lib/systemd/system/scanner-diff.{service,timer} nightly check (enabled on install; saves the baseline itself)
+#   /usr/lib/systemd/user/scanner-notify.{service,path,timer} notification about its result (enabled for all users)
 #   /usr/share/man/man1/scanner.1.gz                   manual page (man scanner)
 #   /usr/share/doc/scanner/                            README, copyright, changelog, VM test script
 set -eu
@@ -41,6 +42,11 @@ install -d -m 0755 "$PKG/usr/lib/systemd/system"
 sed 's|/usr/local/sbin/scanner|/usr/bin/scanner|' packaging/scanner-diff.service > "$PKG/usr/lib/systemd/system/scanner-diff.service"
 chmod 0644 "$PKG/usr/lib/systemd/system/scanner-diff.service"
 install -m 0644 packaging/scanner-diff.timer                  "$PKG/usr/lib/systemd/system/scanner-diff.timer"
+install -d -m 0755 "$PKG/usr/lib/systemd/user"
+for unit in scanner-notify.service scanner-notify.path scanner-notify.timer; do
+    sed 's|/usr/local/sbin/scanner|/usr/bin/scanner|' "packaging/$unit" > "$PKG/usr/lib/systemd/user/$unit"
+    chmod 0644 "$PKG/usr/lib/systemd/user/$unit"
+done
 install -d -m 0755 "$PKG/usr/share/man/man1"
 gzip -9n -c packaging/deb/scanner.1 > "$PKG/usr/share/man/man1/scanner.1.gz"
 chmod 0644 "$PKG/usr/share/man/man1/scanner.1.gz"
@@ -76,7 +82,7 @@ Architecture: $ARCH
 Maintainer: mobado <mobado@users.noreply.github.com>
 Installed-Size: $SIZE
 Depends: $DEPENDS
-Recommends: sudo, debsums, libgl1, libegl1, libxkbcommon0, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2
+Recommends: sudo, debsums, libnotify-bin, libgl1, libegl1, libxkbcommon0, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2
 Suggests: lynis
 Section: admin
 Priority: optional

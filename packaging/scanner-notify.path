@@ -1,0 +1,10 @@
+# Runs scanner-notify.service as soon as the nightly check has written a new summary.
+
+[Unit]
+Description=Scanner – watch for a new nightly result
+
+[Path]
+PathChanged=/var/cache/scanner/last-summary
+
+[Install]
+WantedBy=default.target

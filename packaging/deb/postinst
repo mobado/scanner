@@ -19,6 +19,14 @@ case "$1" in
                 systemctl start --no-block scanner-diff.service >/dev/null 2>&1 || true
             fi
         fi
+        # The desktop notification about the nightly result, for every user: new installations,
+        # and upgrades from before there was one. It starts at each user's next login. A user
+        # switches it off with: systemctl --user mask scanner-notify.path scanner-notify.timer
+        if command -v systemctl >/dev/null 2>&1; then
+            if [ -z "${2:-}" ] || dpkg --compare-versions "$2" lt 0.20.0; then
+                systemctl --global enable scanner-notify.path scanner-notify.timer >/dev/null 2>&1 || true
+            fi
+        fi
         ;;
 esac
 

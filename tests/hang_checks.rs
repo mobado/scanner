@@ -47,12 +47,32 @@ fn what_a_finished_tool_leaves_behind_is_stopped() {
 }
 
 #[test]
-fn a_child_that_leaves_the_group_cannot_hold_the_scan() {
-    let (out, took) = sh("setsid sleep 40 & echo $!", 60);
+fn a_child_that_leaves_the_group_is_stopped_too() {
+    let (out, took) = sh("setsid sleep 60 & echo $!", 60);
     assert!(out.unfinished && out.status.is_none(), "{out:?}");
     assert!(took < Duration::from_secs(25), "{took:?}");
-    // it is out of reach; end it ourselves
-    let _ = Command::new("kill").arg(out.stdout.trim()).status();
+    assert!(!running(out.stdout.trim()), "setsid");
+}
+
+#[test]
+fn nothing_a_tool_started_outlives_its_time_limit() {
+    // a process of our own, which is none of the tool's business
+    let mut ours = Command::new("sleep").arg("60").spawn().expect("sleep");
+    // timeout makes a group of its own; the others lose their parent, one its environment too
+    let script = "timeout 60 sleep 60 & echo $!; \
+        sh -c 'setsid sleep 60 >/dev/null 2>&1 & echo $!'; \
+        env -i /bin/sh -c '/usr/bin/setsid /bin/sleep 60 >/dev/null 2>&1 & echo $!'; \
+        sleep 60";
+    let (out, took) = sh(script, 1);
+    assert!(out.timed_out && took < Duration::from_secs(20), "{out:?} {took:?}");
+    let started: Vec<&str> = out.stdout.split_whitespace().collect();
+    assert_eq!(started.len(), 3, "{out:?}");
+    for pid in started {
+        assert!(!running(pid), "{pid}: {}", fs::read_to_string(format!("/proc/{pid}/cmdline")).unwrap_or_default());
+    }
+    assert!(ours.try_wait().expect("wait").is_none(), "our own process was left alone");
+    ours.kill().expect("kill");
+    ours.wait().expect("wait");
 }
 
 #[test]
@@ -120,11 +140,12 @@ fn the_report_says_that_the_previous_nightly_scan_did_not_finish() {
 fn only_fuse_mounts_of_users_are_left_alone() {
     let table = "36 35 98:0 / / rw - ext4 /dev/sda1 rw\n\
         90 36 0:72 / /home/anna/my\\040files rw,nosuid shared:1 - fuse.sshfs anna@host: rw,user_id=1000,group_id=1000,allow_other\n\
+        95 36 0:77 / /media/bo/disk rw - fuseblk /dev/sdc1 rw,user_id=1001,group_id=1001\n\
         91 36 0:73 / /home/bo/x rw - fuse bo rw,user_id=1001,group_id=1001\n\
         92 36 0:74 / /mnt/disk rw - fuseblk /dev/sdb1 rw,user_id=0,group_id=0\n\
         93 36 0:75 / /srv/share rw - fuse.sshfs root@host: rw,user_id=0,group_id=0\n\
         94 36 0:76 / /sys/fs/fuse/connections rw - fusectl fusectl rw\n";
-    assert_eq!(user_fuse_mounts(table), [("/home/anna/my files".to_string(), 1000), ("/home/bo/x".to_string(), 1001)]);
+    assert_eq!(user_fuse_mounts(table), [("/home/anna/my files".to_string(), 1000), ("/media/bo/disk".to_string(), 1001), ("/home/bo/x".to_string(), 1001)]);
 }
 
 #[test]

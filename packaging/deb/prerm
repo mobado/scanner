@@ -1,9 +1,12 @@
 #!/bin/sh
 set -e
 
-# Stop and disable the nightly timer before the files go away.
-if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now scanner-diff.timer >/dev/null 2>&1 || true
+# Stop and disable the nightly timer and the notification before the files go away.
+if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now scanner-diff.timer >/dev/null 2>&1 || true
+    fi
+    systemctl --global disable scanner-notify.path scanner-notify.timer >/dev/null 2>&1 || true
 fi
 
 exit 0

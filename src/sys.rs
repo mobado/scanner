@@ -533,7 +533,8 @@ pub fn user_fuse_mounts(table: &str) -> Vec<(String, u32)> {
             let point = left.split_whitespace().nth(4)?;
             let mut right = right.split_whitespace();
             let (kind, _, options) = (right.next()?, right.next()?, right.next()?);
-            if kind != "fuse" && !kind.starts_with("fuse.") {
+            // "fuseblk" is a FUSE file system on a disk (ntfs-3g), usually mounted by root
+            if kind != "fuse" && kind != "fuseblk" && !kind.starts_with("fuse.") {
                 return None;
             }
             let user: u32 = options.split(',').find_map(|o| o.strip_prefix("user_id="))?.parse().ok()?;

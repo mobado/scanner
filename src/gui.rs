@@ -5,10 +5,11 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use scanner::baseline::Baseline;
 use scanner::external_tools::{self, Tool};
+use scanner::nightly;
 use scanner::report::{Report, VerdictLevel};
 use scanner::sandbox::SelfTestResult;
 use scanner::{Config, Finding, ModuleId, ScanOptions, Severity, SysRoot};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
@@ -93,10 +94,12 @@ pub struct ScannerApp {
     scan_warning: Option<String>,
     /// Index of the finding shown in the detail panel.
     selected: Option<usize>,
+    /// What the nightly scan found, as everyone may know it.
+    nightly: Option<nightly::Summary>,
 }
 
 impl ScannerApp {
-    fn new(egui_ctx: &egui::Context, cfg: Config, cfg_path: Option<PathBuf>, shot: Option<PathBuf>, sudo_note: Option<String>) -> Self {
+    fn new(egui_ctx: &egui::Context, cfg: Config, cfg_path: Option<PathBuf>, shot: Option<PathBuf>, sudo_note: Option<String>, show_nightly: bool) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = PANEL;
         visuals.window_fill = PANEL;
@@ -141,13 +144,82 @@ impl ScannerApp {
             sudo_note,
             scan_warning: None,
             selected: None,
+            nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),
         };
-        app.start_scan(egui_ctx);
+        // asked for the nightly report: it takes the place of the first scan, if it can be read
+        if !(show_nightly && app.load_nightly()) {
+            let why = app.status.clone();
+            app.start_scan(egui_ctx);
+            if show_nightly {
+                app.sudo_note = Some(format!("The nightly report is not shown: {why}. A new scan was started instead."));
+            }
+        }
         app
     }
 
     fn busy(&self) -> bool {
         self.rx.is_some()
+    }
+
+    /// Show the last nightly report. If it cannot be read, the status line says why.
+    fn load_nightly(&mut self) -> bool {
+        match nightly::latest_report(Path::new(nightly::REPORT_DIR)) {
+            Ok((path, report)) => {
+                self.status = format!("Showing the nightly report of {} ({}).", report.generated_at, scanner::display::line(&path.display().to_string()));
+                self.report = Some(report);
+                self.selected = None;
+                self.tab = Tab::Findings;
+                true
+            }
+            Err(why) => {
+                self.status = scanner::display::line(&why);
+                false
+            }
+        }
+    }
+
+    /// One line about the nightly scan, with the way to its report.
+    fn nightly_line(&mut self, ui: &mut egui::Ui) {
+        let Some(summary) = &self.nightly else { return };
+        let now = chrono::Local::now();
+        let colour = if summary.critical > 0 {
+            sev_color(Severity::Critical)
+        } else if summary.high > 0 || summary.previous_unfinished || summary.is_stale(now) {
+            sev_color(Severity::High)
+        } else {
+            MUTED
+        };
+        let headline = summary.headline(now);
+        let enabled = !self.busy() && self.sudo_result.is_none();
+        let mut clicked = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(headline).strong().color(colour));
+            let (label, hover) = if self.is_root {
+                ("Show report", "Opens the full report of the last nightly scan.")
+            } else {
+                ("🔑  Show report", "The full report can only be read as root: asks for your password and opens it in a new window.")
+            };
+            clicked = ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(hover).clicked();
+        });
+        if clicked && self.is_root {
+            self.load_nightly();
+        } else if clicked {
+            let ctx = ui.ctx().clone();
+            self.restart_with_sudo(&ctx, Some("--show-nightly"));
+        }
+    }
+
+    /// Ask for the password and open a root window, with one more flag if given.
+    fn restart_with_sudo(&mut self, ctx: &egui::Context, flag: Option<&'static str>) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).filter(|a| a != "--no-sudo" && a != "--show-nightly").collect();
+            args.extend(flag.map(Into::into));
+            let _ = tx.send(crate::elevate::spawn_with_sudo(&args));
+            ctx.request_repaint();
+        });
+        self.sudo_result = Some(rx);
     }
 
     fn set_progress(&self, s: &str) {
@@ -317,14 +389,8 @@ impl ScannerApp {
                         .on_hover_text("Asks for your sudo password and restarts the scanner with root privileges.")
                         .clicked()
                     {
-                        let (tx, rx) = channel();
                         let ctx = ui.ctx().clone();
-                        std::thread::spawn(move || {
-                            let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).filter(|a| a != "--no-sudo").collect();
-                            let _ = tx.send(crate::elevate::spawn_with_sudo(&args));
-                            ctx.request_repaint();
-                        });
-                        self.sudo_result = Some(rx);
+                        self.restart_with_sudo(&ctx, None);
                     }
                 }
                 pill(ui, txt, col);
@@ -336,6 +402,7 @@ impl ScannerApp {
         for note in self.sudo_note.iter().chain(&self.scan_warning) {
             ui.label(RichText::new(scanner::display::text(note)).color(WARN));
         }
+        self.nightly_line(ui);
         ui.add_space(6.0);
     }
 
@@ -1170,7 +1237,7 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
     crate::offscreen::save_rgba(path, &bytes, w as u32, h as u32)
 }
 
-pub fn run(cfg: Config, cfg_path: Option<PathBuf>, screenshot: Option<PathBuf>, sudo_note: Option<String>) -> anyhow::Result<()> {
+pub fn run(cfg: Config, cfg_path: Option<PathBuf>, screenshot: Option<PathBuf>, sudo_note: Option<String>, show_nightly: bool) -> anyhow::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Scanner – intrusion and backdoor scanner for Debian 13")
         .with_inner_size([1360.0, 860.0])
@@ -1189,7 +1256,7 @@ pub fn run(cfg: Config, cfg_path: Option<PathBuf>, screenshot: Option<PathBuf>, 
         "scanner",
         options,
         Box::new(move |cc| {
-            let mut app = ScannerApp::new(&cc.egui_ctx, cfg, cfg_path, screenshot, sudo_note);
+            let mut app = ScannerApp::new(&cc.egui_ctx, cfg, cfg_path, screenshot, sudo_note, show_nightly);
             if let Some(shot) = &mut app.shot {
                 shot.done = pictured;
             }
@@ -1214,7 +1281,7 @@ fn picture_without_screen_after(wait: std::time::Duration, pictured: Arc<AtomicB
         let ctx = egui::Context::default();
         // arrows and icons come from the system's fonts, which the window adds the same way
         ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
-        let mut app = ScannerApp::new(&ctx, cfg, cfg_path, None, None);
+        let mut app = ScannerApp::new(&ctx, cfg, cfg_path, None, None, false);
         // a failure in here must end the program too, not leave it hanging behind the window
         let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::offscreen::save_picture(&ctx, [1360, 860], BG, &path, |ui| {

@@ -52,7 +52,8 @@ src/
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)
 ├── reading.rs          what was read in part, or not read for a person, said in the report
 ├── walk.rs             folder walks that ask before they open
-├── nightly.rs          the nightly run's mark: says when the one before did not finish
+├── nightly.rs          the nightly run's mark, summary and notification; old reports
+├── offspring.rs        finds and stops everything a tool started
 ├── modules/
 │   ├── net_proc.rs     /proc/net/{tcp,tcp6,udp,udp6} ↔ socket inodes ↔ PID/UID/command line,
 │   │                   reverse/bind shells, ss comparison, hidden PIDs, disguised names
@@ -125,7 +126,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.19.7-1_amd64.deb
+sudo apt install ./scanner_0.20.0-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
@@ -134,7 +135,9 @@ The package creates the whitelist `/etc/scanner/whitelist.toml` (and adds new de
 to it on upgrades, keeping your changes) and
 the nightly timer. On first installation the timer is switched on and runs once right
 away: that first scan saves the **baseline of the machine by itself** (`/var/lib/scanner/baseline.json`),
-and every later scan compares against it. You do not have to do anything.
+and every later scan compares against it. You do not have to do anything. You are told about
+serious findings: see [What the nightly scan found](#what-the-nightly-scan-found) (the
+notification starts at your next login).
 
 Remove with `sudo apt remove scanner` (`sudo apt purge scanner` also removes baselines and reports).
 
@@ -379,7 +382,7 @@ the first run saves the baseline. The unit needs no baseline file to exist – t
 and uses it itself (`StateDirectory=scanner`, `LogsDirectory=scanner`), and runs with the deep PID scan.
 
 The service runs with `ProtectSystem=strict` (the whole file system read-only except
-`/var/lib/scanner` and `/var/log/scanner`), `ProtectHome=read-only`, `NoNewPrivileges=yes` and only these
+`/var/lib/scanner`, `/var/log/scanner` and `/var/cache/scanner`), `ProtectHome=read-only`, `NoNewPrivileges=yes` and only these
 capabilities: `CAP_DAC_READ_SEARCH`, `CAP_DAC_OVERRIDE` and `CAP_SYS_PTRACE` to read, `CAP_NET_ADMIN` to list
 the firewall rules, and `CAP_SETUID`/`CAP_SETGID` to ask a person's session bus and sound server as that
 person. Listing every eBPF program would also need `CAP_SYS_ADMIN`, nearly all of root, which is left out:
@@ -393,6 +396,40 @@ A run may take at most two hours (`TimeoutStartSec=2h`; `RuntimeMaxSec=` has no 
 one-shot service). A run that is stopped marks the service as failed, so the timer can start the
 next one, whose report says at the top that the previous nightly scan did not finish
 (`--nightly-mark`). If you installed the unit files by hand, install them again to get both.
+
+## What the nightly scan found
+
+The full reports in `/var/log/scanner/` can only be read as root; the newest 90 are kept
+(`--keep-reports 90`). So that a finding at three in the night reaches you, each run also writes
+a summary that everyone may read, `/var/cache/scanner/last-summary`:
+
+```json
+{"time":"2026-11-29T03:12:00+01:00","verdict":"attention","critical":0,"high":2,"medium":1,"low":5,"info":3,"previous_unfinished":false}
+```
+
+It holds no names, paths or details. It is used in two places:
+
+* **The window** shows it at the top ("Nightly scan 29 Nov 03:12: 2 High") with *Show report*,
+  which opens the full report. Without root it asks for your password first and opens a new
+  window (`scanner --show-nightly`).
+* **A notification** on your desktop when a run found High or Critical things, when a run did
+  not finish, or when none has finished for three days. The user units
+  `scanner-notify.path` (at once) and `scanner-notify.timer` (shortly after login, then
+  hourly) run `scanner --notify-nightly` as you, which needs no root and needs `notify-send`
+  (package `libnotify-bin`). Each result is told once. The `.deb` switches them on for every
+  user, from their next login; start them right away or switch them off for yourself with:
+
+  ```sh
+  systemctl --user daemon-reload
+  systemctl --user start scanner-notify.path scanner-notify.timer
+  systemctl --user mask scanner-notify.path scanner-notify.timer      # off
+  ```
+
+  With a hand installation, put `packaging/scanner-notify.*` in `/etc/systemd/user/` and run
+  `sudo systemctl --global enable scanner-notify.path scanner-notify.timer`.
+
+The same file can feed anything else, for example a script of your own that posts it to a
+chat's webhook; the scanner itself sends nothing anywhere.
 
 ## Testing
 
