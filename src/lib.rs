@@ -25,6 +25,7 @@ pub mod modules;
 pub mod mounts;
 pub mod pkgverify;
 pub mod procinfo;
+mod reading;
 pub mod report;
 pub mod sandbox;
 pub mod saving;

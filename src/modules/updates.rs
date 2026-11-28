@@ -4,6 +4,7 @@
 //! reads the answer. It only knows what the package lists say, so it also reports
 //! how old the lists are.
 
+use crate::sys::LARGE_READ;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use std::time::{Duration, SystemTime};
@@ -108,7 +109,7 @@ fn installed(status: &str, package: &str) -> bool {
 
 /// Processor microcode and firmware updates on real (not virtual) machines.
 fn check_firmware(ctx: &ScanCtx, col: &mut Collector) {
-    let (Ok(cpu), Ok(status)) = (ctx.sys.read_string("/proc/cpuinfo"), ctx.sys.read_string("/var/lib/dpkg/status")) else { return };
+    let (Ok(cpu), Ok(status)) = (ctx.sys.read_string("/proc/cpuinfo"), ctx.sys.read_string_max("/var/lib/dpkg/status", LARGE_READ)) else { return };
     if cpu.lines().any(|l| l.starts_with("flags") && l.split_whitespace().any(|f| f == "hypervisor")) {
         return;
     }

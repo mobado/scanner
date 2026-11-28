@@ -4,6 +4,7 @@
 //! Reads /proc/net/{tcp,tcp6,udp,udp6} directly, converts hex to IP/port and
 //! maps socket inodes to /proc/<pid>/fd/* for the exact PID, UID and command line.
 
+use crate::sys::LARGE_READ;
 use super::common::{clip, is_steam_port, shq};
 use super::sandboxes::is_steam_client;
 use super::{Collector, ScanCtx};
@@ -258,7 +259,7 @@ pub struct Connection {
 pub fn read_sockets(ctx: &ScanCtx, col: &mut Collector) -> Vec<SocketEntry> {
     let mut all = Vec::new();
     for proto in Proto::ALL {
-        match ctx.sys.read_string(proto.proc_file()) {
+        match ctx.sys.read_string_max(proto.proc_file(), LARGE_READ) {
             Ok(text) => {
                 let (entries, bad) = parse_proc_net(&text, proto);
                 if bad > 0 {
@@ -669,7 +670,7 @@ pub fn stays_hidden(
 fn sockets_now(ctx: &ScanCtx) -> Result<Vec<SocketEntry>> {
     let mut all = Vec::new();
     for proto in Proto::ALL {
-        match ctx.sys.read_string(proto.proc_file()) {
+        match ctx.sys.read_string_max(proto.proc_file(), LARGE_READ) {
             Ok(text) => all.extend(parse_proc_net(&text, proto).0),
             Err(e) if e.is_not_found() => {}
             Err(e) => return Err(e),

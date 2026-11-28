@@ -272,7 +272,11 @@ fn check_native_messaging(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
         let odd = ctx.cfg.is_temp_path(&program) || risky_home_place(&program, ctx.cfg).is_some();
         let in_home = program.starts_with("/home/") || program.starts_with("/root/");
         // a helper that is a script can be read: does it hold a break-in command?
-        let script = ctx.sys.read_bytes(&program).ok().filter(|b| b.starts_with(b"#!") && b.len() < 256 * 1024);
+        let script = ctx.sys.open(&program).ok().and_then(|file| {
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(file, 256 * 1024), &mut data).ok()?;
+            (data.starts_with(b"#!") && data.len() < 256 * 1024).then_some(data)
+        });
         let suspicious = script.and_then(|b| {
             String::from_utf8_lossy(&b).lines().filter(|l| !l.starts_with('#') && !l.contains("grep")).find_map(|l| match judge_command(ctx, l) {
                 Some((Severity::High | Severity::Critical, why)) => Some(why),

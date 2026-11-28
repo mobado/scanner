@@ -7,7 +7,6 @@ use super::fs_perms::MODULE;
 use super::persistence::history::judge_command;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::sys::open_plain_file;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Read;
@@ -48,11 +47,13 @@ pub fn download_folders(ctx: &ScanCtx, home: &str) -> BTreeSet<String> {
             }
         }
     }
-    names.into_iter().filter(|d| fs::symlink_metadata(ctx.sys.path(d)).map(|m| m.is_dir()).unwrap_or(false)).collect()
+    names.into_iter().filter(|d| fs::symlink_metadata(ctx.sys.path(d)).map(|m| m.is_dir()).unwrap_or(false) && ctx.sys.may_read(d)).collect()
 }
 
 fn files(ctx: &ScanCtx, folder: &str, depth: usize) -> impl Iterator<Item = DirEntry> {
-    let walk = WalkDir::new(ctx.sys.path(folder))
+    // a folder that is a link to one the person cannot read is not walked for them
+    let start = if ctx.sys.may_read(folder) { ctx.sys.path(folder) } else { Default::default() };
+    let walk = WalkDir::new(start)
         .follow_links(false)
         .max_depth(depth)
         .into_iter()
@@ -68,7 +69,7 @@ fn suspicious_line(ctx: &ScanCtx, entry: &DirEntry) -> Option<String> {
         return None;
     }
     let mut bytes = Vec::new();
-    open_plain_file(entry.path()).ok()?.take(SCRIPT_LIMIT).read_to_end(&mut bytes).ok()?;
+    ctx.sys.open_real(entry.path()).ok()?.take(SCRIPT_LIMIT).read_to_end(&mut bytes).ok()?;
     if bytes.contains(&0) {
         return None;
     }
@@ -118,7 +119,7 @@ fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
             }
         }
         let executable = meta.mode() & 0o111 != 0;
-        let kind = if executable { program_kind(entry.path()) } else { None };
+        let kind = if executable { program_kind(ctx.sys, entry.path()) } else { None };
         if looks_like_script(&name, kind) {
             if let Some(line) = suspicious_line(ctx, &entry) {
                 odd += 1;
@@ -171,7 +172,7 @@ fn check_hidden(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            if meta.mode() & 0o111 != 0 && program_kind(entry.path()) == Some("ELF program") {
+            if meta.mode() & 0o111 != 0 && program_kind(ctx.sys, entry.path()) == Some("ELF program") {
                 found.insert((ctx.sys.display(entry.path()), meta.size()));
             }
         }
@@ -185,7 +186,7 @@ fn check_hidden(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     }
     for entry in [".local/bin", "bin"].iter().flat_map(|d| files(ctx, &format!("{home}/{d}"), 1)) {
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if looks_like_script(&name, program_kind(entry.path())) {
+        if looks_like_script(&name, program_kind(ctx.sys, entry.path())) {
             if let Some(line) = suspicious_line(ctx, &entry) {
                 col.push(suspicious_script(&ctx.sys.display(entry.path()), &line));
             }

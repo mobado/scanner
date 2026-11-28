@@ -15,6 +15,9 @@ use walkdir::WalkDir;
 type Homes = [(String, u32, String)];
 
 fn files_below(ctx: &ScanCtx, dir: &str, depth: usize) -> Vec<String> {
+    if !ctx.sys.may_read(dir) {
+        return Vec::new();
+    }
     let walk = WalkDir::new(ctx.sys.path(dir))
         .max_depth(depth)
         .follow_links(false)

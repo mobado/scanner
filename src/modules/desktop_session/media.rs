@@ -91,7 +91,7 @@ fn settings_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
         dirs.extend([".config/pipewire", ".config/wireplumber", ".local/share/wireplumber"].iter().map(|d| format!("{home}/{d}")));
     }
     let mut files = Vec::new();
-    for dir in dirs {
+    for dir in dirs.into_iter().filter(|d| ctx.sys.may_read(d)) {
         let walk = WalkDir::new(ctx.sys.path(&dir)).max_depth(4).follow_links(false).into_iter().filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
         files.extend(capped(walk, 300, dir.as_str()).map(|e| ctx.sys.display(e.path())));
     }

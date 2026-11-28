@@ -7,7 +7,7 @@ use super::common::{mode_string, shq};
 use super::{browsers, filemarks, homefiles};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::sys::sha256_file;
+use crate::sys::SysRoot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
@@ -146,7 +146,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             }
 
             if ft.is_file() && mode & (S_ISUID | S_ISGID) != 0 {
-                let e = suid_entry(&shown, entry.path(), &meta);
+                let e = suid_entry(ctx.sys, &shown, entry.path(), &meta);
                 judge_suid(ctx, &e, mode, cfg.is_suid_allowed(&shown), col);
                 entries.push(e);
             }
@@ -181,7 +181,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     // Temporary folders are often memory file systems that the walk above skips.
     for t in filemarks::check_temp_programs(ctx, col) {
         if !entries.iter().any(|e| e.path == t.path) {
-            let e = suid_entry(&t.path, &t.real, &t.meta);
+            let e = suid_entry(ctx.sys, &t.path, &t.real, &t.meta);
             judge_suid(ctx, &e, t.meta.mode(), cfg.is_suid_allowed(&t.path), col);
             entries.push(e);
         }
@@ -199,7 +199,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     col.inventory.fs_files_scanned = scanned;
 }
 
-fn suid_entry(shown: &str, real: &std::path::Path, meta: &std::fs::Metadata) -> SuidEntry {
+fn suid_entry(sys: &SysRoot, shown: &str, real: &std::path::Path, meta: &std::fs::Metadata) -> SuidEntry {
     let mode = meta.mode();
     SuidEntry {
         path: shown.to_string(),
@@ -210,7 +210,7 @@ fn suid_entry(shown: &str, real: &std::path::Path, meta: &std::fs::Metadata) -> 
         mtime: meta.mtime(),
         suid: mode & S_ISUID != 0,
         sgid: mode & S_ISGID != 0,
-        sha256: sha256_file(real, 256 * 1024 * 1024),
+        sha256: sys.sha256_real(real, 256 * 1024 * 1024),
     }
 }
 

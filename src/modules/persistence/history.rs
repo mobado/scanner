@@ -3,12 +3,12 @@
 
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, clip, cut_short, shq, MINER_REASON};
+use crate::modules::common::{analyze_command, clip, shq, MINER_REASON};
 use crate::modules::{Collector, ScanCtx};
 
 const FILES: [&str; 4] = [".bash_history", ".zsh_history", ".sh_history", ".local/share/fish/fish_history"];
 /// Only the end of a very large history is read.
-const READ_LIMIT: usize = 4 * 1024 * 1024;
+const HISTORY_READ: u64 = 4 * 1024 * 1024;
 const SHOWN: usize = 15;
 
 /// The command part of a history line (zsh writes ": time:0;command", fish "- cmd: command").
@@ -90,11 +90,9 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
     for (user, _, home) in homes {
         for name in FILES {
             let path = format!("{home}/{name}");
-            let Ok(bytes) = ctx.sys.read_bytes(&path) else { continue };
-            if bytes.len() > READ_LIMIT {
-                cut_short(&format!("the older part of {path} (bytes)"), READ_LIMIT);
-            }
-            let text = String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(READ_LIMIT)..]);
+            // the newest commands are at the end
+            let Ok(bytes) = ctx.sys.read_tail(&path, HISTORY_READ) else { continue };
+            let text = String::from_utf8_lossy(&bytes);
             let mut hits: Vec<(Severity, String)> = Vec::new();
             for line in text.lines() {
                 let Some(command) = command_of(line) else { continue };

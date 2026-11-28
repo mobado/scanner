@@ -6,6 +6,7 @@ use super::fs_perms::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::pkgverify::{self, Verdict};
+use crate::sys::SysRoot;
 use md5::{Digest, Md5};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -172,9 +173,9 @@ fn foreign_mounts(ctx: &ScanCtx) -> HashSet<String> {
 }
 
 /// "ELF program", "script" or `None` for ordinary data.
-pub(crate) fn program_kind(real: &Path) -> Option<&'static str> {
+pub(crate) fn program_kind(sys: &SysRoot, real: &Path) -> Option<&'static str> {
     let mut head = [0u8; 4];
-    let n = crate::sys::open_plain_file(real).ok()?.read(&mut head).ok()?;
+    let n = sys.open_real(real).ok()?.read(&mut head).ok()?;
     if n == 4 && head == *b"\x7fELF" {
         Some("ELF program")
     } else if n >= 2 && head.starts_with(b"#!") {
@@ -222,7 +223,7 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
             }
             if executable {
                 // /run/user holds each desktop session's own files; scripts there are ordinary
-                if let Some(kind) = program_kind(entry.path()).filter(|k| !(root == "/run/user" && *k == "script")) {
+                if let Some(kind) = program_kind(ctx.sys, entry.path()).filter(|k| !(root == "/run/user" && *k == "script")) {
                     let below = path.strip_prefix(&format!("{root}/")).unwrap_or(&path);
                     let hidden = below.split('/').any(|part| part.starts_with('.'));
                     let severity = if root.ends_with("/shm") || (hidden && kind == "ELF program") {

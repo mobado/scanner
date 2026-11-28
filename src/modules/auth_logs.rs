@@ -5,6 +5,7 @@
 //! lines from the programs that write them (see [`super::journal`]); a mounted disk or test root
 //! is read from the files.
 
+use crate::sys::LARGE_READ;
 use super::{journal, Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, recent_lines, shq};
@@ -269,7 +270,8 @@ fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
     let mut lines = Vec::new();
     let mut used = Vec::new();
     for path in ["/var/log/auth.log.1", "/var/log/auth.log"] {
-        match ctx.sys.read_string(path) {
+        // the newest lines are at the end
+        match ctx.sys.read_tail(path, LARGE_READ).map(|b| String::from_utf8_lossy(&b).into_owned()) {
             Ok(text) => {
                 lines.extend(text.lines().map(|l| l.to_string()));
                 used.push(path);

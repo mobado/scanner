@@ -50,6 +50,7 @@ src/
 ├── sys.rs              all file access goes through a selectable root (/ or a test directory)
 ├── procinfo.rs         reads /proc/<pid>/{stat,status,cmdline,exe,fd,environ}
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)
+├── reading.rs          what was read in part, or not read for a person, said in the report
 ├── modules/
 │   ├── net_proc.rs     /proc/net/{tcp,tcp6,udp,udp6} ↔ socket inodes ↔ PID/UID/command line,
 │   │                   reverse/bind shells, ss comparison, hidden PIDs, disguised names
@@ -122,7 +123,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.19.5-1_amd64.deb
+sudo apt install ./scanner_0.19.6-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and

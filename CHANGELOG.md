@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.19.6
+* Fixed: a huge file that takes no room on the disk (`truncate -s 64G ~/.bashrc`), or a link to
+  `/proc/kcore`, could use up all memory and stop a scan. At most 16 MB of a file is read (more
+  for the few large system files), with a note; a person's settings file or script that large is
+  also reported (`FS-READ-CUT`). Shell histories and login logs are read from their end.
+* Fixed: root read, and could quote in the report, files that the person who had linked to them
+  could not read (`ln -s /root/.bash_history ~/.bash_history`). Where a person chooses what is at
+  a path, they must be able to read it themselves; otherwise it is skipped, noted, and a link is
+  reported (`FS-LINK-UNREADABLE`).
+
 ## 0.19.5
 * Fixed: a pipe or a link put where the scanner reads could make a scan (also the nightly one)
   wait for ever or open a device. Every file is now found first, checked to be a plain file

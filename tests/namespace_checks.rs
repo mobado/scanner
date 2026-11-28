@@ -321,7 +321,7 @@ fn a_pipe_in_place_of_a_file_does_not_stop_a_scan() {
     link(&root, "/home/anna/.profile", root.join("home/anna/pipe").to_str().expect("path"));
     link(&root, "/home/anna/.bash_history", "/dev/null");
     let sys = SysRoot::new(&root);
-    assert!(sys.read_string("/home/anna/pipe").is_err() && scanner::sys::sha256_file(&root.join("home/anna/pipe"), 100).is_none());
+    assert!(sys.read_string("/home/anna/pipe").is_err() && sys.sha256_real(&root.join("home/anna/pipe"), 100).is_none());
     // the null device reads as empty, as people expect of a linked history
     assert_eq!(SysRoot::live().read_string("/dev/null").expect("null"), "");
     assert!(SysRoot::live().read_string("/dev/zero").is_err());

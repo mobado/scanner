@@ -75,6 +75,21 @@ through that handle, and only then opened (`/dev/null` reads as empty). In a pro
 absolute link there would lead into the scanner's own files, and a file is only read when its
 device and inode are those of the mapping.
 
+**Size.** A file can be made any size without taking room on the disk, and some of the kernel's
+files claim none. At most 16 MB of a file is read into memory (256 MB for apt's and dpkg's
+records, login logs, network tables and boot programs; the last 4 MB of a shell history), and a
+note says which files were read only in part. A settings file or script of a person's that is
+too large to read whole is also a finding (`FS-READ-CUT`), since commands can hide behind
+padding. Memory maps too long to read whole count as not seen.
+
+**Reading for others.** Running as root, the scanner does not read on a person's behalf what
+they cannot read themselves: wherever a person owns a folder on the way (their home, `/tmp`
+folders, `/run/user`), they must be able to reach and read the file, going by owner, group and
+rights; where such a path leads on through a link, so must the service accounts on the way.
+Otherwise it is skipped with a note, and a link to such a file is a finding
+(`FS-LINK-UNREADABLE`). Links to files everyone may read work as before. Access granted only by
+ACLs or by groups that are not in `/etc/group` is not seen, so such a file is skipped too.
+
 This is not proof of identity: code written straight into a program's memory with `ptrace`
 leaves no mapping to see (see `KERN-PTRACE-SCOPE`), and code can still pose as Qt's compiler
 inside one of the QML programs or as a browser's video module. The journal records a sender's
@@ -241,6 +256,8 @@ every network, to one address, or only to this computer.
 | `FS-TMP-EXEC` | High–Low | Executable programs or scripts in `temp_dirs`, grouped per folder (High in `/dev/shm` or hidden); also when `/tmp` is held in memory |
 | `FS-CAPABILITY` | Critical–Low | A file with capabilities that is not in `allowed_capability_files`; Critical for root-level rights on a shell/interpreter or in a temporary or home folder |
 | `FS-IMMUTABLE` | High/Low | A locked (`chattr +i`) file in `/etc`, system program folders, `/root`, cron or `.ssh` (Low for `resolv.conf`) |
+| `FS-LINK-UNREADABLE` | Medium | A link where a person chooses leads to a file they cannot read; it was not read (see *Files that could trap the scanner*) |
+| `FS-READ-CUT` | Medium | A settings file or script of a person's too large to be read whole (more than 16 MB) |
 | `FS-SYSTEM-CHANGED` | Critical | `su`, `sudo`, `sshd`, systemd, `pkexec`, `ps`, `ls`, a PAM module, libpam, libc … differs from the checksum its package ships (dpkg records MD5) |
 | `FS-PACKAGE-CHANGED` | Critical | Any program in `/usr/bin` or `/usr/sbin` rewritten after its package was installed and no longer matching it |
 | `FS-TIMESTAMP` | Medium/Low | Times that do not fit (timestomping): a modification time later than the change time, or a file from no package in `/usr/bin`, `/usr/sbin` or startup folders in `/etc` dated long before it last changed. A settings file that still is what its package put there (the checksum `ucf` recorded, or `sshd_config` equal to its template) keeps that date and is not listed |

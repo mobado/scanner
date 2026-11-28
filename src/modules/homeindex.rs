@@ -100,6 +100,9 @@ fn search(ctx: &ScanCtx, root: &Path, part: Option<&str>, limit: usize, index: &
         let Ok(below) = e.path().strip_prefix(root) else { return false };
         CACHES.iter().any(|c| below == Path::new(c)) || part.is_none() && NEEDED.iter().any(|n| below == Path::new(n))
     };
+    if !ctx.sys.may_read(ctx.sys.display(&start)) {
+        return;
+    }
     let mut walk = WalkDir::new(&start)
         .max_depth(depth_left)
         .follow_links(false)

@@ -53,6 +53,9 @@ fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
         // ".local/share/nvim/lazy" is where the lazy.nvim plugin manager puts plugins
         for (folder, depth) in [(".vim/plugin", 2), (".vim/after", 3), (".vim/autoload", 2), (".vim/ftplugin", 2), (".vim/pack", 6), (".config/nvim", 5), (".local/share/nvim/site", 6), (".local/share/nvim/lazy", 7)] {
             let folder = format!("{home}/{folder}");
+            if !ctx.sys.may_read(&folder) {
+                continue;
+            }
             let walk = WalkDir::new(ctx.sys.path(&folder))
                 .max_depth(depth)
                 .follow_links(false)

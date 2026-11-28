@@ -5,14 +5,66 @@
 
 use crate::error::{Result, ScanError};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// The most of a file that is read into memory, unless its reader asks for more. A person can
+/// make a file of any size that takes no room on the disk.
+pub const READ_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// The limit for the few files that really are large: apt's and dpkg's records, logs, network
+/// tables and boot programs.
+pub const LARGE_READ: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct SysRoot {
     root: PathBuf,
+    shared: Arc<Shared>,
+}
+
+/// What every copy of a [`SysRoot`] shares.
+#[derive(Debug, Default)]
+struct Shared {
+    /// User id → (name, group ids), from the root's passwd and group files.
+    people: OnceLock<BTreeMap<u32, (String, BTreeSet<u32>)>>,
+    /// The root's own folder and those above it, as (device, inode).
+    own_folders: OnceLock<Vec<(u64, u64)>>,
+    log: Mutex<ReadLog>,
+    /// Is the scanner root?
+    root_runs: OnceLock<bool>,
+}
+
+/// What reading left out, for the report (by the path the system knows).
+#[derive(Debug, Default)]
+pub struct ReadLog {
+    /// Files larger than their reader takes in.
+    pub cut: BTreeMap<String, Cut>,
+    /// Files not read on a person's behalf.
+    pub refused: BTreeMap<String, Refusal>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Cut {
+    /// How much was read.
+    pub limit: u64,
+    /// The end of the file was read (a log or a history), not its start.
+    pub end: bool,
+    /// Somebody other than root chose what lies there.
+    pub by_person: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Refusal {
+    /// Who may not read the file, though they chose where the path leads.
+    pub user: String,
+    pub through_link: bool,
 }
 
 impl Default for SysRoot {
@@ -24,14 +76,12 @@ impl Default for SysRoot {
 impl SysRoot {
     /// The real system.
     pub fn live() -> Self {
-        SysRoot {
-            root: PathBuf::from("/"),
-        }
+        SysRoot::new("/")
     }
 
     /// Another root (e.g. a mounted disk or a test directory).
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        SysRoot { root: root.into() }
+        SysRoot { root: root.into(), shared: Arc::default() }
     }
 
     pub fn root(&self) -> &Path {
@@ -66,25 +116,155 @@ impl SysRoot {
         }
     }
 
+    /// The text of a plain file, at most [`READ_LIMIT`] bytes of it (see [`Self::read_bytes`]).
     pub fn read_string(&self, abs: impl AsRef<Path>) -> Result<String> {
-        let bytes = self.read_bytes(abs)?;
+        self.read_string_max(abs, READ_LIMIT)
+    }
+
+    /// [`Self::read_string`] for the few files that really are large.
+    pub fn read_string_max(&self, abs: impl AsRef<Path>, limit: u64) -> Result<String> {
+        let bytes = self.read_bytes_max(abs, limit)?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// The contents of a plain file (see [`open_plain_file`]); `/dev/null`, which people link
-    /// files to, reads as empty.
+    /// The contents of a plain file, at most [`READ_LIMIT`] bytes: a larger one is cut there and
+    /// noted. `/dev/null`, which people link files to, reads as empty. See [`Self::open`] for
+    /// what is not read at all.
     pub fn read_bytes(&self, abs: impl AsRef<Path>) -> Result<Vec<u8>> {
+        self.read_bytes_max(abs, READ_LIMIT)
+    }
+
+    /// [`Self::read_bytes`] with a limit of its own.
+    pub fn read_bytes_max(&self, abs: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>> {
+        self.read_part(abs.as_ref(), limit, false).map(|(data, _)| data)
+    }
+
+    /// The last `limit` bytes of a file, for logs and histories, where the newest lines count.
+    pub fn read_tail(&self, abs: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>> {
+        self.read_part(abs.as_ref(), limit, true).map(|(data, _)| data)
+    }
+
+    /// The whole of a file, or an error: for what means nothing in part.
+    pub fn read_whole(&self, abs: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>> {
+        let (data, cut) = self.read_part(abs.as_ref(), limit, false)?;
+        if cut {
+            let too_large = io::Error::new(io::ErrorKind::InvalidData, "larger than the scanner reads");
+            return Err(ScanError::io(&self.path(abs), too_large));
+        }
+        Ok(data)
+    }
+
+    /// (contents, whether the file was larger than `limit`)
+    fn read_part(&self, abs: &Path, limit: u64, end: bool) -> Result<(Vec<u8>, bool)> {
         let p = self.path(abs);
-        let read = || -> io::Result<Vec<u8>> {
-            let found = find_file(&p)?;
+        let read = || -> io::Result<(Vec<u8>, bool)> {
+            let (found, by_person) = self.find_for_reading(&p)?;
             if is_dev_null(&found.metadata()?) {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), false));
             }
-            let mut data = Vec::new();
-            read_found(&found)?.read_to_end(&mut data)?;
-            Ok(data)
+            let mut file = read_found(&found)?;
+            // what the file says its size is; files of the kernel's say 0 or nonsense, so the
+            // limit also holds while reading
+            let size = file.metadata()?.len();
+            if end && size > limit {
+                file.seek(SeekFrom::Start(size - limit))?;
+            }
+            let mut data = Vec::with_capacity(size.min(limit) as usize);
+            file.take(limit.saturating_add(1)).read_to_end(&mut data)?;
+            let cut = size > limit || data.len() as u64 > limit;
+            data.truncate(limit as usize);
+            if cut {
+                self.log().cut.insert(self.display(&p), Cut { limit, end, by_person });
+            }
+            Ok((data, cut))
         };
         read().map_err(|e| ScanError::io(&p, e))
+    }
+
+    /// Open a plain file to read it. Nothing is opened that is not a plain file, and nothing on
+    /// behalf of a person who could not read it themselves (see [`Self::find_for_reading`]).
+    /// Whoever reads from it sets a limit.
+    pub fn open(&self, abs: impl AsRef<Path>) -> io::Result<fs::File> {
+        self.open_real(&self.path(abs))
+    }
+
+    /// [`Self::open`] for a path as it lies under the root (from a walk through its folders).
+    pub fn open_real(&self, real: &Path) -> io::Result<fs::File> {
+        read_found(&self.find_for_reading(real)?.0)
+    }
+
+    /// SHA-256 of a plain file (up to `max_bytes`), as hex. `None` if it cannot be read.
+    pub fn sha256_real(&self, real: &Path, max_bytes: u64) -> Option<String> {
+        sha256_reader(self.open_real(real).ok()?, max_bytes)
+    }
+
+    /// Is there something here that may be read: a file, or a folder to walk through? Not on
+    /// behalf of somebody who could not read it. Ask before walking a folder whose own path may
+    /// be a link.
+    pub fn may_read(&self, abs: impl AsRef<Path>) -> bool {
+        self.find_for_reading(&self.path(abs)).is_ok()
+    }
+
+    /// What reading left out since the last call.
+    pub fn take_read_log(&self) -> ReadLog {
+        std::mem::take(&mut *self.log())
+    }
+
+    fn log(&self) -> std::sync::MutexGuard<'_, ReadLog> {
+        self.shared.log.lock().unwrap_or_else(|broken| broken.into_inner())
+    }
+
+    /// Find what lies at `real` for reading, and whether somebody other than root chose it.
+    ///
+    /// Root reads much that others may not, and findings show lines of what was read. A person
+    /// who links `~/.bashrc` to `/root/.bash_history` must not get root to read it for them. So
+    /// whoever could have chosen what is there has to be able to read it themselves (pass every
+    /// folder on the way and read the file, going by owner, group and rights), or it is left
+    /// unread and noted. Those are the people who own a folder on the way (a home folder's
+    /// owner), and, where such a path leads on through a link, also the service accounts among
+    /// them. A service account's folder without a link is the system's own arrangement (`at`
+    /// keeps everybody's jobs in a folder of `daemon`).
+    fn find_for_reading(&self, real: &Path) -> io::Result<(fs::File, bool)> {
+        let way = follow(real, self.own_folders())?;
+        // without root the scanner reads nothing the person running it could not
+        // people's user ids start at 1000; 65534 is "nobody"
+        let choosers: Vec<u32> = way.choosers.iter().copied().filter(|&user| way.through_link || (user >= 1000 && user != 65534)).collect();
+        if !choosers.is_empty() && (!self.is_live() || *self.shared.root_runs.get_or_init(is_root)) {
+            let target = way.found.metadata()?;
+            // a folder has to be listed and passed through
+            let rights = if target.is_dir() { 0o5 } else { 0o4 };
+            for &user in &choosers {
+                let (name, groups) = self.person(user);
+                let may = way.folders.iter().all(|f| permits(f, user, &groups, 0o1)) && (is_dev_null(&target) || permits(&target, user, &groups, rights));
+                if !may {
+                    self.log().refused.insert(self.display(real), Refusal { user: name, through_link: way.through_link });
+                    return Err(io::Error::other("whoever chose this path may not read what it leads to"));
+                }
+            }
+        }
+        Ok((way.found, !choosers.is_empty()))
+    }
+
+    fn own_folders(&self) -> &[(u64, u64)] {
+        self.shared.own_folders.get_or_init(|| {
+            let root = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+            root.ancestors().filter_map(|a| fs::metadata(a).ok()).map(|m| (m.dev(), m.ino())).collect()
+        })
+    }
+
+    /// A user's name and groups.
+    fn person(&self, uid: u32) -> (String, BTreeSet<u32>) {
+        let people = self.shared.people.get_or_init(|| {
+            let text = |path: &str| {
+                let mut text = String::new();
+                if let Ok(file) = find_file(&self.path(path)).and_then(|f| read_found(&f)) {
+                    let _ = file.take(READ_LIMIT).read_to_string(&mut text);
+                }
+                text
+            };
+            people_of(&text("/etc/passwd"), &text("/etc/group"))
+        });
+        people.get(&uid).cloned().unwrap_or_else(|| (uid.to_string(), BTreeSet::new()))
     }
 
     /// Read a symbolic link target as text (e.g. `/proc/<pid>/exe`).
@@ -98,9 +278,13 @@ impl SysRoot {
         fs::symlink_metadata(self.path(abs)).is_ok()
     }
 
-    /// Names in a directory, sorted. Errors (missing/denied) give an empty list.
+    /// Names in a directory, sorted. Errors (missing/denied) give an empty list, and so does a
+    /// folder that whoever chose the path may not list.
     pub fn dir_names(&self, abs: impl AsRef<Path>) -> Vec<String> {
-        let mut names: Vec<String> = match fs::read_dir(self.path(abs)) {
+        // the folder is found and checked first, then that very folder is listed
+        let Ok((found, _)) = self.find_for_reading(&self.path(abs)) else { return Vec::new() };
+        let same = format!("/proc/self/fd/{}", found.as_raw_fd());
+        let mut names: Vec<String> = match fs::read_dir(same) {
             Ok(rd) => rd
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().into_owned())
@@ -140,7 +324,6 @@ pub fn find_file(path: &Path) -> io::Result<fs::File> {
 /// file.
 pub fn read_found(found: &fs::File) -> io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags};
-    use std::os::fd::AsRawFd;
     if !found.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file"));
     }
@@ -149,19 +332,106 @@ pub fn read_found(found: &fs::File) -> io::Result<fs::File> {
     Ok(fs::File::from(rustix::fs::open(same, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?))
 }
 
-/// Open a file to read it, if it is a plain file.
-pub fn open_plain_file(path: &Path) -> io::Result<fs::File> {
-    read_found(&find_file(path)?)
+/// What [`follow`] saw on the way to a file.
+struct Way {
+    /// A handle on what the path leads to (`O_PATH`).
+    found: fs::File,
+    /// The folders passed through.
+    folders: Vec<fs::Metadata>,
+    /// The users other than root who own a folder or link on the way, and so could change it.
+    choosers: BTreeSet<u32>,
+    /// A link on the way is one of theirs, or lies in a folder of theirs.
+    through_link: bool,
+}
+
+/// Walk to `path` as the kernel would, one name at a time, noting whose folders and links lead
+/// there. Folders in `system` (the root's own and those above it) are nobody's choice, and
+/// neither is anything the kernel itself shows in `/proc` and `/sys`.
+fn follow(path: &Path, system: &[(u64, u64)]) -> io::Result<Way> {
+    use rustix::fs::{openat, readlinkat, Mode, OFlags, CWD};
+    let step = OFlags::PATH | OFlags::CLOEXEC;
+    let start = |absolute: bool| -> io::Result<fs::File> { Ok(fs::File::from(openat(CWD, if absolute { "/" } else { "." }, step | OFlags::DIRECTORY, Mode::empty())?)) };
+    let names_of = |path: &Path| path.components().filter(|c| !matches!(c, Component::RootDir | Component::CurDir)).map(|c| c.as_os_str().to_os_string()).collect::<Vec<OsString>>();
+    // the kernel's own folders: PROC_SUPER_MAGIC and SYSFS_MAGIC
+    let kernels = |file: &fs::File| rustix::fs::fstatfs(file).is_ok_and(|s| [0x9fa0, 0x6265_6572].contains(&(s.f_type as u32)));
+    let mut names: VecDeque<OsString> = names_of(path).into();
+    let mut at = start(path.is_absolute())?;
+    let (mut folders, mut choosers, mut links, mut through_link) = (Vec::new(), BTreeSet::new(), 0, false);
+    while let Some(name) = names.pop_front() {
+        let mut next = fs::File::from(openat(&at, &name, step | OFlags::NOFOLLOW, Mode::empty())?);
+        let mut meta = next.metadata()?;
+        if meta.file_type().is_symlink() {
+            links += 1;
+            if links > 40 {
+                return Err(rustix::io::Errno::LOOP.into());
+            }
+            if kernels(&next) {
+                // "/proc/self", or a process's open files: only the kernel can follow these
+                next = fs::File::from(openat(&at, &name, step, Mode::empty())?);
+                meta = next.metadata()?;
+            } else {
+                if meta.uid() != 0 {
+                    choosers.insert(meta.uid());
+                }
+                through_link |= !choosers.is_empty();
+                let target = readlinkat(&next, "", Vec::new())?;
+                let target = Path::new(OsStr::from_bytes(target.as_bytes()));
+                if target.is_absolute() {
+                    at = start(true)?;
+                }
+                for name in names_of(target).into_iter().rev() {
+                    names.push_front(name);
+                }
+                continue;
+            }
+        }
+        if names.is_empty() {
+            return Ok(Way { found: next, folders, choosers, through_link });
+        }
+        if meta.uid() != 0 && !system.contains(&(meta.dev(), meta.ino())) && !kernels(&next) {
+            choosers.insert(meta.uid());
+        }
+        folders.push(meta);
+        at = next;
+    }
+    // the path, or a link on it, ends at the folder reached
+    Ok(Way { found: at, folders, choosers, through_link })
+}
+
+/// Do owner, group and rights let this user do `rights` (4 read, 1 pass) with the file?
+fn permits(file: &fs::Metadata, user: u32, groups: &BTreeSet<u32>, rights: u32) -> bool {
+    let shift = if file.uid() == user {
+        6
+    } else if groups.contains(&file.gid()) {
+        3
+    } else {
+        0
+    };
+    (file.mode() >> shift) & rights == rights
+}
+
+/// User id → (name, group ids) from the text of passwd and group.
+fn people_of(passwd: &str, group: &str) -> BTreeMap<u32, (String, BTreeSet<u32>)> {
+    let mut people: BTreeMap<u32, (String, BTreeSet<u32>)> = BTreeMap::new();
+    for fields in passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).filter(|f| f.len() >= 4) {
+        if let (Ok(uid), Ok(gid)) = (fields[2].parse(), fields[3].parse()) {
+            people.entry(uid).or_insert_with(|| (fields[0].to_string(), BTreeSet::new())).1.insert(gid);
+        }
+    }
+    for fields in group.lines().map(|l| l.split(':').collect::<Vec<_>>()).filter(|f| f.len() >= 4) {
+        let Ok(gid) = fields[2].parse::<u32>() else { continue };
+        for member in fields[3].split(',').map(str::trim) {
+            for (_, groups) in people.values_mut().filter(|(name, _)| name == member) {
+                groups.insert(gid);
+            }
+        }
+    }
+    people
 }
 
 /// Is this the null device (character device 1:3)?
 fn is_dev_null(meta: &fs::Metadata) -> bool {
     meta.file_type().is_char_device() && meta.rdev() == rustix::fs::makedev(1, 3)
-}
-
-/// SHA-256 of a plain file (up to `max_bytes`), as hex. `None` if it cannot be read.
-pub fn sha256_file(path: &Path, max_bytes: u64) -> Option<String> {
-    sha256_reader(open_plain_file(path).ok()?, max_bytes)
 }
 
 /// SHA-256 of what an open file holds (up to `max_bytes`), as hex.

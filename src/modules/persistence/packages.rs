@@ -1,6 +1,7 @@
 //! Installed packages that no software source offers: a `.deb` installed from a file, or a
 //! version newer than anything the sources have. Compared with apt's package lists.
 
+use crate::sys::LARGE_READ;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, shq};
@@ -171,7 +172,7 @@ fn offered(ctx: &ScanCtx, col: &mut Collector, wanted: &HashMap<&str, &str>) -> 
             continue;
         }
         if !compressed(&name) {
-            let Ok(file) = crate::sys::open_plain_file(&path) else { continue };
+            let Ok(file) = ctx.sys.open_real(&path) else { continue };
             read_list(&mut BufReader::new(file), wanted, &mut out);
         } else if let Err(why) = unpack(&path, |reader| read_list(reader, wanted, &mut out)) {
             col.note(format!("The compressed package list {name} could not be read: {why}"));
@@ -308,7 +309,7 @@ pub fn aptitude_runs(text: &str) -> Vec<Run> {
 /// The text of a log file that may be packed.
 fn read_log(sys: &SysRoot, notes: &mut Vec<String>, path: &str) -> Option<String> {
     if !compressed_file(path) {
-        return match sys.read_string(path) {
+        return match sys.read_string_max(path, LARGE_READ) {
             Ok(text) => Some(text),
             Err(e) if e.is_permission_denied() => {
                 notes.push(format!("{path} can only be read as root, so some old packages may be listed as local"));
@@ -508,7 +509,7 @@ pub fn local_packages(installed: &[Installed], offered: &HashMap<String, Vec<Str
 }
 
 pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
-    let Ok(status) = ctx.sys.read_string("/var/lib/dpkg/status") else { return };
+    let Ok(status) = ctx.sys.read_string_max("/var/lib/dpkg/status", LARGE_READ) else { return };
     let installed = installed_packages(&status);
     if installed.is_empty() {
         return;

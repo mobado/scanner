@@ -194,6 +194,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     crate::modules::common::take_cut_short();
     crate::modules::homeindex::forget();
     let mut modules_run = Vec::new();
+    let mut reads = crate::reading::Reported::default();
     for m in ModuleId::ALL {
         if !opts.modules.contains(&m) {
             continue;
@@ -222,6 +223,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         for note in crate::modules::common::take_cut_short() {
             col.note(format!("{}: {note}", m.id()));
         }
+        reads.report(m.id(), sys.take_read_log(), &mut col);
         modules_run.push(m.id().to_string());
     }
 
@@ -301,6 +303,9 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
 
     // Whitelist, minimum severity and duplicates
+    // what the checks after the modules (the baseline's package checks) left unread
+    reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col);
+
     let mut seen = HashSet::new();
     let suppressed_before = col.findings.len();
     let findings: Vec<Finding> = std::mem::take(&mut col.findings)

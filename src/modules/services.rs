@@ -1,5 +1,6 @@
 //! services: web shells in web folders, and risky container setups.
 
+use crate::sys::LARGE_READ;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, mode_string, shq};
@@ -37,7 +38,7 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = 0usize;
     for root in &ctx.cfg.web_roots {
         let real = ctx.sys.path(root);
-        if !real.is_dir() {
+        if !real.is_dir() || !ctx.sys.may_read(root) {
             continue;
         }
         for entry in WalkDir::new(&real).max_depth(10).follow_links(false).into_iter().filter_map(|e| e.ok()) {
@@ -55,7 +56,7 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
                 continue;
             }
             let mut buf = Vec::new();
-            let Ok(file) = crate::sys::open_plain_file(entry.path()) else { continue };
+            let Ok(file) = ctx.sys.open_real(entry.path()) else { continue };
             if file.take(MAX_BYTES).read_to_end(&mut buf).is_err() {
                 continue;
             }
@@ -110,7 +111,7 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     for proto in [Proto::Tcp, Proto::Tcp6] {
-        let Ok(text) = ctx.sys.read_string(proto.proc_file()) else { continue };
+        let Ok(text) = ctx.sys.read_string_max(proto.proc_file(), LARGE_READ) else { continue };
         for s in parse_proc_net(&text, proto).0 {
             if s.is_listening() && s.local.port() == 2375 && !s.local.ip().is_loopback() {
                 col.push(

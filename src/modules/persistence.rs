@@ -26,7 +26,6 @@ use super::common::{analyze_command, analyze_user_command, clip,max_severity, mo
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::Account;
-use crate::sys::sha256_file;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
@@ -132,7 +131,7 @@ pub(crate) fn record(ctx: &ScanCtx, col: &mut Collector, abs: &str) {
     let real = ctx.sys.path(abs);
     if let Ok(m) = std::fs::metadata(&real) {
         if m.is_file() {
-            if let Some(h) = sha256_file(&real, 64 * 1024 * 1024) {
+            if let Some(h) = ctx.sys.sha256_real(&real, 64 * 1024 * 1024) {
                 col.inventory.persistence_files.insert(abs.to_string(), h);
             }
         }
@@ -271,7 +270,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
     for (dir, scope, local) in &dirs {
         let real = ctx.sys.path(dir);
         let canon = std::fs::canonicalize(&real).unwrap_or_else(|_| real.clone());
-        if !seen_real.insert(canon) {
+        if !seen_real.insert(canon) || !ctx.sys.may_read(dir) {
             continue;
         }
         for e in WalkDir::new(&real).max_depth(2).follow_links(false).into_iter().filter_map(|e| e.ok()) {

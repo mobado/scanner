@@ -135,7 +135,9 @@ impl ProcInfo {
 
     fn code_from_writable_places(&self, sys: &SysRoot) -> Option<(Vec<String>, String)> {
         // every running program has memory mappings: nothing to read means nothing was seen
-        let maps = sys.read_string(format!("/proc/{}/maps", self.pid)).ok().filter(|m| !m.trim().is_empty())?;
+        // a list too long to read whole could hide a mapping in the part left out
+        let maps = sys.read_whole(format!("/proc/{}/maps", self.pid), 64 * 1024 * 1024).ok()?;
+        let maps = Some(String::from_utf8_lossy(&maps).into_owned()).filter(|m| !m.trim().is_empty())?;
         let exe = self.exe_path();
         let own_mount = exe.and_then(|e| e.strip_prefix("/tmp/.mount_")?.split_once('/')).map(|(name, _)| format!("/tmp/.mount_{name}/"));
         let mut code = crate::modules::persistence::keys::odd_libraries(&maps);

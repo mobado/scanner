@@ -11,6 +11,7 @@
 //! Only a file that passes all three is accepted as "changed by an upgrade". Everything else is
 //! still reported, with the reason.
 
+use crate::sys::LARGE_READ;
 use crate::baseline::{FROM_A_SOURCE, PACKAGE_CHANGED};
 use crate::finding::{Finding, Severity};
 use crate::modules::persistence::packages::explained_by_apt;
@@ -51,8 +52,22 @@ fn dpkg_names(path: &str) -> Vec<String> {
     v
 }
 
-fn md5_hex(data: &[u8]) -> String {
-    Md5::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+/// The MD5 of what an open file holds, as dpkg records it. `None` if it cannot be read, or is
+/// larger than any packaged file (4 GB).
+fn md5_of_file(file: std::fs::File) -> Option<String> {
+    const MOST: u64 = 4 << 30;
+    let mut reader = std::io::Read::take(file, MOST + 1);
+    let mut hasher = Md5::new();
+    let (mut buf, mut total) = (vec![0u8; 64 * 1024], 0u64);
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut buf).ok()?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        hasher.update(&buf[..n]);
+    }
+    (total <= MOST).then(|| hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// For each wanted path: the (package, md5) records dpkg has for it.
@@ -75,7 +90,7 @@ fn package_records(sys: &SysRoot, paths: &[String]) -> HashMap<String, Vec<(Stri
         }
     }
     // Configuration files (conffiles) have their checksum in the status file.
-    if let Ok(status) = sys.read_string("/var/lib/dpkg/status") {
+    if let Ok(status) = sys.read_string_max("/var/lib/dpkg/status", LARGE_READ) {
         let mut pkg = String::new();
         let mut in_conf = false;
         for line in status.lines() {
@@ -107,7 +122,7 @@ fn bare(pkg: &str) -> &str {
 fn log_operations(sys: &SysRoot, since: SystemTime) -> BTreeMap<String, String> {
     let mut ops = BTreeMap::new();
     for log in ["/var/log/dpkg.log.1", "/var/log/dpkg.log"] {
-        let Ok(text) = sys.read_string(log) else { continue };
+        let Ok(text) = sys.read_string_max(log, LARGE_READ) else { continue };
         for line in text.lines() {
             let f: Vec<&str> = line.split_whitespace().collect();
             if f.len() < 6 || !matches!(f[2], "install" | "upgrade") {
@@ -176,7 +191,8 @@ fn verify_files(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) -> H
             let verdict = match records.get(path) {
                 None => Verdict::NotPackaged,
                 Some(list) => {
-                    let actual = sys.read_bytes(path).ok().map(|b| md5_hex(&b));
+                    // program files can be large: summed piece by piece, never held in memory
+                    let actual = sys.open(path).ok().and_then(md5_of_file);
                     match list.iter().find(|(_, sum)| Some(sum) == actual.as_ref()) {
                         None => Verdict::Differs { package: list[0].0.clone() },
                         Some((pkg, _)) => {

@@ -13,6 +13,9 @@ const MACHINE_DIRS: [&str; 3] = ["/etc/NetworkManager/dispatcher.d", "/etc/syste
 
 /// The files at or below a path.
 pub(crate) fn files_at(ctx: &ScanCtx, path: &str) -> Vec<String> {
+    if !ctx.sys.may_read(path) {
+        return Vec::new();
+    }
     let walk = WalkDir::new(ctx.sys.path(path))
         .max_depth(3)
         .follow_links(false)

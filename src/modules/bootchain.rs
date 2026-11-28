@@ -2,6 +2,7 @@
 //! configured kernel, GRUB scripts, the kernel file against its package, and disk errors that
 //! look like damaged files.
 
+use crate::sys::LARGE_READ;
 use super::common::{analyze_command, clip, max_severity, reasons, shq};
 use super::integrity::MODULE;
 use super::{Collector, ScanCtx};
@@ -130,7 +131,7 @@ fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return;
     }
-    let kernels: Vec<String> = ctx.sys.dir_names("/boot").into_iter().filter(|n| n.starts_with("vmlinuz-") || n.starts_with("System.map-")).map(|n| format!("/boot/{n}")).filter(|p| ctx.sys.read_bytes(p).is_ok()).collect();
+    let kernels: Vec<String> = ctx.sys.dir_names("/boot").into_iter().filter(|n| n.starts_with("vmlinuz-") || n.starts_with("System.map-")).map(|n| format!("/boot/{n}")).filter(|p| ctx.sys.open(p).is_ok()).collect();
     let mut verdicts: Vec<(String, Verdict)> = verify_paths(ctx.sys, &kernels, SystemTime::UNIX_EPOCH).into_iter().collect();
     verdicts.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, verdict) in verdicts {
@@ -237,7 +238,7 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
     }
     let (mut changed, mut older, mut fallback, mut unknown) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (removable, name, path) in files {
-        let Ok(data) = ctx.sys.read_bytes(&path) else { continue };
+        let Ok(data) = ctx.sys.read_whole(&path, LARGE_READ) else { continue };
         let originals: Vec<String> = efi_originals(&name).into_iter().filter(|o| ctx.sys.exists(o)).collect();
         // Windows keeps its own loader under the standard name too
         if originals.is_empty() {
@@ -252,7 +253,7 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
             }
             continue;
         }
-        if originals.iter().any(|o| ctx.sys.read_bytes(o).map(|d| d == data).unwrap_or(false)) {
+        if originals.iter().any(|o| ctx.sys.read_whole(o, LARGE_READ).map(|d| d == data).unwrap_or(false)) {
             continue;
         }
         let written = |p: &str| std::fs::metadata(ctx.sys.path(p)).ok().and_then(|m| m.modified().ok());
