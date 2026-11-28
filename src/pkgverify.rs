@@ -197,7 +197,7 @@ fn verify_files(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) -> H
                         None => Verdict::Differs { package: list[0].0.clone() },
                         Some((pkg, _)) => {
                             let list_file = sys.path(format!("/var/lib/dpkg/info/{pkg}.list"));
-                            let rewritten = std::fs::metadata(list_file)
+                            let rewritten = sys.metadata_real(&list_file)
                                 .and_then(|m| m.modified())
                                 .map(|m| m > baseline_time)
                                 .unwrap_or(false);
@@ -381,7 +381,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     let mut watched = Vec::new();
     let since = created.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     // the change time can't be set back without changing the clock
-    let unchanged = |path: &str| std::fs::symlink_metadata(sys.path(path)).map(|m| m.ctime() <= since).unwrap_or(false);
+    let unchanged = |path: &str| sys.symlink_metadata(path).map(|m| m.ctime() <= since).unwrap_or(false);
     for mut f in findings.drain(..) {
         let Some(path) = path_of(&f).filter(|_| CHECKED.contains(&f.rule.as_str())) else {
             kept.push(f);

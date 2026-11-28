@@ -8,7 +8,6 @@ use crate::modules::net_proc::{parse_proc_net, Proto};
 use crate::procinfo::status_field;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use walkdir::WalkDir;
 
 pub const MODULE: &str = "services";
 
@@ -38,10 +37,11 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = 0usize;
     for root in &ctx.cfg.web_roots {
         let real = ctx.sys.path(root);
-        if !real.is_dir() || !ctx.sys.may_read(root) {
+        // asked first: it keeps out of file systems that must not be looked at
+        if !ctx.sys.may_read(root) || !ctx.sys.metadata_real(&real).is_ok_and(|m| m.is_dir()) {
             continue;
         }
-        for entry in WalkDir::new(&real).max_depth(10).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+        for entry in ctx.sys.walk(&real).max_depth(10).filter_map(|e| e.ok()) {
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -88,7 +88,7 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
         sockets.extend([format!("/run/user/{user}/podman/podman.sock"), format!("/run/user/{user}/docker.sock")]);
     }
     for sock in sockets {
-        if let Ok(m) = std::fs::symlink_metadata(ctx.sys.path(&sock)) {
+        if let Ok(m) = ctx.sys.symlink_metadata(&sock) {
             if m.mode() & 0o002 != 0 {
                 col.push(
                     Finding::new(Severity::Critical, MODULE, "SVC-CONTAINER-SOCKET", format!("Everyone can control the container engine: {sock}"))

@@ -90,6 +90,20 @@ Otherwise it is skipped with a note, and a link to such a file is a finding
 (`FS-LINK-UNREADABLE`). Links to files everyone may read work as before. Access granted only by
 ACLs or by groups that are not in `/etc/group` is not seen, so such a file is skipped too.
 
+**FUSE file systems.** A FUSE file system is a program, which decides what every question about
+it answers, and when. Root is turned away at once from one a person mounted, unless
+`/etc/fuse.conf` has `user_allow_other` (`KERN-FUSE-ALLOW-OTHER`): then a program that never
+answers would stop the scan, and nothing makes the kernel give up. So nothing in a FUSE file
+system that somebody other than root mounted is looked at; a note says which. The mounts come
+from `/proc/self/mountinfo`, read again every second, because even `fstatfs` asks the program.
+Every folder walk asks before it opens a folder. A mount made in the moment between could still
+hold the scan, which the nightly time limit then ends.
+
+**Tools.** Programs the scanner runs have a time limit; when it is reached, everything they
+started is stopped with them (their process group). At most 64 MB of their output is kept, and
+a tool that was cut short is not taken as an answer. What leaves that group and keeps running is
+left behind, with a note. (Stopping the scanner with Ctrl+C leaves a running tool to finish.)
+
 This is not proof of identity: code written straight into a program's memory with `ptrace`
 leaves no mapping to see (see `KERN-PTRACE-SCOPE`), and code can still pose as Qt's compiler
 inside one of the QML programs or as a browser's video module. The journal records a sender's
@@ -171,6 +185,7 @@ every network, to one address, or only to this computer.
 | `KERN-ROOTKIT-NAME` | Critical | A known rootkit module name |
 | `KERN-MODULE-UNTRUSTED` | Medium | Out-of-tree, unsigned or forced modules not in `allowed_out_of_tree_modules` |
 | `KERN-SYSCTL` | Critical–Low | Dangerous settings: `kernel.modprobe`, `core_pattern`, `hotplug`, ASLR off, link protection off … |
+| `KERN-FUSE-ALLOW-OTHER` | Low | `/etc/fuse.conf` has `user_allow_other`: users may open their own FUSE file systems to others, root included |
 | `KERN-PTRACE-SCOPE` | Low | `kernel.yama.ptrace_scope = 0` (Debian's default): any program of a user can attach to the user's other programs and write code into their memory. Set it to 1 in `/etc/sysctl.d/`; `PROC-TRACED` reports a tracer that is attached at the time of the scan |
 | `KERN-MODPROBE-CMD` | Critical/High | A suspicious `install`/`remove` command in `modprobe.d` |
 | `KERN-EBPF` / `-PINNED` | Medium/Low | Loaded eBPF programs that can watch system calls or traffic (Medium when the holder is unfamiliar or none; systemd's own file system filter is not listed); pinned objects in `/sys/fs/bpf`. Complete with root and the `bpftool` package, otherwise only programs held by processes |
@@ -209,6 +224,7 @@ every network, to one address, or only to this computer.
 | `INT-DISK-ERRORS` | Low | ext4 error counters and disk I/O errors in the kernel log, which can look like tampering |
 | `INT-JOURNAL-CORRUPT` / `-VOLATILE` | Medium/Low | Journal fails verification (root, full scan only, at most `journal_verify_secs` = 90 s; Low when only the `.journal~` files journald set aside after an unclean shutdown are damaged) / not kept across reboots |
 | `INT-CLOCK` | Medium/Low | Automatic time setting off or clock not synchronised |
+| `INT-SCAN-UNFINISHED` | Medium | The nightly scan before this one left no report: stopped by its two hour time limit, a crash or a shutdown. The report also says so at the top |
 
 ## Processes and run paths (`proc_audit`)
 

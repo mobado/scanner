@@ -11,7 +11,6 @@ use crate::sys::SysRoot;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
-use walkdir::WalkDir;
 
 pub const MODULE: &str = "fs_perms";
 
@@ -68,7 +67,7 @@ fn local_devices(ctx: &ScanCtx) -> Option<HashSet<u64>> {
             continue;
         }
         let mp = unescape_mount(f[1]);
-        if let Ok(m) = std::fs::metadata(ctx.sys.path(&mp)) {
+        if let Ok(m) = ctx.sys.metadata(&mp) {
             devs.insert(m.dev());
         }
     }
@@ -98,9 +97,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if !seen_roots.insert(real_root.clone()) {
             continue;
         }
-        let walker = WalkDir::new(&real_root)
-            .follow_links(false)
-            .into_iter()
+        let walker = ctx
+            .sys
+            .walk(&real_root)
             .filter_entry(|e| {
                 let shown = ctx.sys.display(e.path());
                 if cfg.is_fs_excluded(&shown) {
@@ -294,7 +293,7 @@ fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
         ("/etc/sudoers", 0o022, Severity::Critical, "is writable by others than root"),
     ];
     for (path, mask, sev, what) in checks {
-        if let Ok(m) = std::fs::symlink_metadata(ctx.sys.path(path)) {
+        if let Ok(m) = ctx.sys.symlink_metadata(path) {
             let bad_owner = m.uid() != 0;
             if m.mode() & mask != 0 || bad_owner {
                 col.push(
@@ -309,7 +308,7 @@ fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
     }
     for name in ctx.sys.dir_names("/etc/sudoers.d") {
         let p = format!("/etc/sudoers.d/{name}");
-        if let Ok(m) = std::fs::symlink_metadata(ctx.sys.path(&p)) {
+        if let Ok(m) = ctx.sys.symlink_metadata(&p) {
             if m.mode() & 0o022 != 0 || m.uid() != 0 {
                 col.push(
                     Finding::new(Severity::Critical, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {p}"))

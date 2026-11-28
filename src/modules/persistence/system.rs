@@ -124,7 +124,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
     // The module files themselves are hashed into the baseline so replaced modules are detected
     let mut seen = HashSet::new();
     for dir in PAM_DIRS {
-        let Ok(canon) = std::fs::canonicalize(ctx.sys.path(dir)) else { continue };
+        let Ok(canon) = ctx.sys.canonicalize_real(&ctx.sys.path(dir)) else { continue };
         if !seen.insert(canon) {
             continue;
         }
@@ -134,7 +134,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
             }
             let p = format!("{dir}/{name}");
             record(ctx, col, &p);
-            if let Ok(m) = std::fs::metadata(ctx.sys.path(&p)) {
+            if let Ok(m) = ctx.sys.metadata(&p) {
                 if writable_by_others(&m) || (ctx.sys.is_live() && m.uid() != 0) {
                     col.push(
                         Finding::new(Severity::Critical, MODULE, "PERS-PAM-PERMS", format!("PAM module can be changed by others than root: {p}"))

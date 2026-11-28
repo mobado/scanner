@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use walkdir::{DirEntry, WalkDir};
+use crate::walk::Entry as DirEntry;
 
 /// The files and folders of one home that the checks look at.
 #[derive(Debug, Default)]
@@ -72,7 +72,7 @@ pub fn build(ctx: &ScanCtx, home: &str, limit: usize) -> HomeIndex {
     let root = ctx.sys.path(home);
     let mut index = HomeIndex::default();
     for part in NEEDED {
-        if root.join(part).is_dir() {
+        if ctx.sys.metadata_real(&root.join(part)).is_ok_and(|m| m.is_dir()) {
             search(ctx, &root, Some(part), limit, &mut index);
         }
     }
@@ -103,15 +103,15 @@ fn search(ctx: &ScanCtx, root: &Path, part: Option<&str>, limit: usize, index: &
     if !ctx.sys.may_read(ctx.sys.display(&start)) {
         return;
     }
-    let mut walk = WalkDir::new(&start)
+    let mut walk = ctx
+        .sys
+        .walk(&start)
         .max_depth(depth_left)
-        .follow_links(false)
         // ordinary folders first: projects are searched before settings and tool folders
         .sort_by(|a, b| {
             let key = |e: &DirEntry| e.file_name().as_encoded_bytes().starts_with(b".");
             key(a).cmp(&key(b)).then_with(|| a.file_name().cmp(b.file_name()))
         })
-        .into_iter()
         .filter_entry(|e| !skip(e));
     let mut seen = 0;
     while let Some(entry) = walk.next() {

@@ -26,6 +26,22 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_modprobe_config(ctx, col);
     super::kernelstate::run(ctx, col);
     super::hardware::run(ctx, col);
+    check_fuse_conf(ctx, col);
+}
+
+/// `user_allow_other` lets any user open their own FUSE file systems to everybody, root
+/// included, and a program behind one may answer what it likes, or never.
+fn check_fuse_conf(ctx: &ScanCtx, col: &mut Collector) {
+    let Ok(text) = ctx.sys.read_string("/etc/fuse.conf") else { return };
+    if !text.lines().any(|line| line.split('#').next().unwrap_or("").trim() == "user_allow_other") {
+        return;
+    }
+    col.push(
+        Finding::new(Severity::Low, MODULE, "KERN-FUSE-ALLOW-OTHER", "Users may open their own FUSE file systems to everybody (user_allow_other)")
+            .evidence("/etc/fuse.conf: user_allow_other")
+            .description("With this line any user can mount a FUSE file system that other users and root may use. Its program decides what every file there contains and whether an answer ever comes, which can mislead or stop programs run by root, such as backups and scanners. Remove the line unless something you use needs it (some sharing and encryption tools do).")
+            .verify("grep -n allow_other /etc/fuse.conf /proc/self/mountinfo"),
+    );
 }
 
 fn check_modules(ctx: &ScanCtx, col: &mut Collector) {

@@ -14,7 +14,6 @@ use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::SystemTime;
-use walkdir::WalkDir;
 
 // ---------------------------------------------------------------- capabilities
 
@@ -197,15 +196,11 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
     let mut groups: BTreeMap<String, (Severity, Vec<String>)> = BTreeMap::new();
     for root in &ctx.cfg.temp_dirs {
         let real_root = ctx.sys.path(root);
-        let Ok(canonical) = fs::canonicalize(&real_root) else { continue };
+        let Ok(canonical) = ctx.sys.canonicalize_real(&real_root) else { continue };
         if !seen_roots.insert(canonical) {
             continue;
         }
-        let walker = WalkDir::new(&real_root)
-            .follow_links(false)
-            .max_depth(TEMP_DEPTH)
-            .into_iter()
-            .filter_entry(|e| !skip.contains(&ctx.sys.display(e.path())));
+        let walker = ctx.sys.walk(&real_root).max_depth(TEMP_DEPTH).filter_entry(|e| !skip.contains(&ctx.sys.display(e.path())));
         for entry in walker.filter_map(|e| e.ok()) {
             if !entry.file_type().is_file() {
                 continue;
@@ -282,7 +277,7 @@ fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String, i64
             continue;
         }
         let list = format!("/var/lib/dpkg/info/{file}");
-        let Ok(written) = fs::metadata(ctx.sys.path(&list)).map(|m| m.ctime()) else { continue };
+        let Ok(written) = ctx.sys.metadata(&list).map(|m| m.ctime()) else { continue };
         for line in ctx.sys.read_string(&list).unwrap_or_default().lines() {
             // before the "merged /usr" move packages listed /bin and /sbin
             let moved = ["/bin/", "/sbin/"].iter().any(|d| line.starts_with(d)).then(|| format!("/usr{line}"));
@@ -323,7 +318,7 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
     let mut files: Vec<(String, fs::Metadata)> = Vec::new();
     for dir in ["/usr/bin", "/usr/sbin", "/etc"] {
         let depth = if dir == "/etc" { 4 } else { 1 };
-        for e in WalkDir::new(ctx.sys.path(dir)).follow_links(false).max_depth(depth).into_iter().filter_map(|e| e.ok()) {
+        for e in ctx.sys.walk(&ctx.sys.path(dir)).max_depth(depth).filter_map(|e| e.ok()) {
             if e.file_type().is_file() {
                 if let Ok(m) = e.metadata() {
                     files.push((ctx.sys.display(e.path()), m));
@@ -410,7 +405,7 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return HashSet::new();
     }
-    let is_file = |p: &str| fs::symlink_metadata(ctx.sys.path(p)).map(|m| m.is_file()).unwrap_or(false);
+    let is_file = |p: &str| ctx.sys.symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false);
     let mut paths: Vec<String> = SYSTEM_PROGRAMS.iter().map(|p| p.to_string()).filter(|p| is_file(p)).collect();
     let pam_dir = "/usr/lib/x86_64-linux-gnu/security";
     paths.extend(ctx.sys.dir_names(pam_dir).into_iter().map(|n| format!("{pam_dir}/{n}")).filter(|p| p.ends_with(".so") && is_file(p)));

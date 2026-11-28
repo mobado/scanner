@@ -278,7 +278,7 @@ fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
     let all: Vec<String> = everywhere.iter().chain(scoped.iter()).cloned().collect();
     let owned = owned_paths(ctx.sys, &all);
     let unknown = |paths: Vec<String>| -> Vec<String> {
-        paths.into_iter().filter(|p| !owned.contains(p) && std::fs::metadata(ctx.sys.path(p)).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)).collect()
+        paths.into_iter().filter(|p| !owned.contains(p) && ctx.sys.metadata(p).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)).collect()
     };
     for (severity, files, title, text) in [
         (Severity::Medium, unknown(everywhere), "Keys that apt trusts for every source, from no package", "A key here can sign packages that replace any program, whichever source they come from. Move third-party keys to /etc/apt/keyrings and name them with Signed-By in their source."),

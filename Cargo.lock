@@ -2960,7 +2960,7 @@ dependencies = [
 
 [[package]]
 name = "scanner"
-version = "0.19.6"
+version = "0.19.7"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2977,7 +2977,6 @@ dependencies = [
  "thiserror 2.0.21",
  "toml",
  "toml_edit",
- "walkdir",
 ]
 
 [[package]]

@@ -302,10 +302,13 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     col.findings.iter_mut().for_each(Finding::make_visible);
     col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
 
-    // Whitelist, minimum severity and duplicates
-    // what the checks after the modules (the baseline's package checks) left unread
+    // what the tools and the checks after the modules (the baseline's package checks) left out
+    for note in crate::modules::common::take_cut_short() {
+        col.note(note);
+    }
     reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col);
 
+    // Whitelist, minimum severity and duplicates
     let mut seen = HashSet::new();
     let suppressed_before = col.findings.len();
     let findings: Vec<Finding> = std::mem::take(&mut col.findings)
@@ -329,6 +332,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         scanner: "scanner".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         generated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string(),
+        warnings: Vec::new(),
         hostname,
         kernel,
         os,

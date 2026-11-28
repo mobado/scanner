@@ -10,7 +10,6 @@ use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use std::collections::{BTreeSet, HashSet};
 use std::os::unix::fs::MetadataExt;
-use walkdir::WalkDir;
 
 type Homes = [(String, u32, String)];
 
@@ -18,10 +17,10 @@ fn files_below(ctx: &ScanCtx, dir: &str, depth: usize) -> Vec<String> {
     if !ctx.sys.may_read(dir) {
         return Vec::new();
     }
-    let walk = WalkDir::new(ctx.sys.path(dir))
+    let walk = ctx
+        .sys
+        .walk(&ctx.sys.path(dir))
         .max_depth(depth)
-        .follow_links(false)
-        .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| !e.file_type().is_dir());
     let mut out: Vec<String> = capped(walk, 2000, dir).map(|e| ctx.sys.display(e.path())).collect();
@@ -314,7 +313,7 @@ fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     let owned = owned_paths(ctx.sys, &files);
     for path in files {
         record(ctx, col, &path);
-        let runs = std::fs::metadata(ctx.sys.path(&path)).map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
+        let runs = ctx.sys.metadata(&path).map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
         if !runs || owned.contains(&path) {
             continue;
         }
@@ -498,7 +497,7 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             if path.ends_with(".sample") {
                 continue;
             }
-            let Ok(meta) = std::fs::metadata(ctx.sys.path(&path)) else { continue };
+            let Ok(meta) = ctx.sys.metadata(&path) else { continue };
             if meta.mode() & 0o111 == 0 {
                 continue;
             }
@@ -725,7 +724,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
         .filter(|n| n.starts_with("initrd.img-"))
         .filter_map(|n| {
             let path = format!("/boot/{n}");
-            Some((std::fs::metadata(ctx.sys.path(&path)).ok()?.modified().ok()?, path))
+            Some((ctx.sys.metadata(&path).ok()?.modified().ok()?, path))
         })
         .collect();
     images.sort_by(|a, b| b.0.cmp(&a.0));

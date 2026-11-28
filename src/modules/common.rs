@@ -19,6 +19,11 @@ pub fn cut_short(what: &str, limit: usize) {
     CUT_SHORT.with(|s| s.borrow_mut().insert(format!("Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at")));
 }
 
+/// A note for the report from where there is no collector to give it to.
+pub fn note_later(note: String) {
+    CUT_SHORT.with(|s| s.borrow_mut().insert(note));
+}
+
 /// The notes about searches that stopped early since the last call.
 pub fn take_cut_short() -> Vec<String> {
     CUT_SHORT.with(|s| std::mem::take(&mut *s.borrow_mut())).into_iter().collect()

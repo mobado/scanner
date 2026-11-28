@@ -101,6 +101,10 @@ pub struct Mounts {
     pub claimed: Option<String>,
     /// This system has a file of its own at that path, which the process's file poses as.
     pub installed_here: bool,
+    /// Where the process sees FUSE file systems that somebody other than root mounted: nothing
+    /// there is looked at (see [`SysRoot::walk`]).
+    #[serde(default)]
+    pub fuse: Vec<String>,
 }
 
 /// One executable mapping of a `/proc/<pid>/maps` listing.
@@ -142,7 +146,9 @@ pub fn examine(sys: &SysRoot, pid: u32, exe: &str) -> Option<Mounts> {
     }
     // a namespace that cannot be read counts as the person's
     let user_made = link(&pid.to_string(), "user") != link("1", "user").or_else(|| link("self", "user"));
-    let mut mounts = Mounts { namespace, user_made, ..Default::default() };
+    let table = sys.read_string_max(format!("/proc/{pid}/mountinfo"), crate::sys::LARGE_READ).unwrap_or_default();
+    let fuse = crate::sys::user_fuse_mounts(&table).into_iter().map(|(point, _)| point).collect();
+    let mut mounts = Mounts { namespace, user_made, fuse, ..Default::default() };
     judge_program(sys, pid, exe, &mut mounts);
     Some(mounts)
 }
@@ -153,8 +159,9 @@ pub fn judge_program(sys: &SysRoot, pid: u32, exe: &str, mounts: &mut Mounts) {
         Some(path) => (path, true),
         None => (exe, false),
     };
-    let real = FileId::of(&sys.path(format!("/proc/{pid}/exe")));
-    let here = FileId::of(&sys.path(path));
+    // a file in a person's FUSE file system is not asked about, so nothing is known of it
+    let real = (!mounts.in_fuse(path)).then(|| FileId::of(&sys.path(format!("/proc/{pid}/exe")))).flatten();
+    let here = here_at(sys, path);
     mounts.installed_here = here.is_some();
     if real.zip(here).is_some_and(|(a, b)| a.same(b)) {
         return;
@@ -193,18 +200,31 @@ fn flatpak_file(sys: &SysRoot, pid: u32, path: &str, real: FileId) -> Option<Str
     places.into_iter().find_map(|place| {
         // the real place, so that links or ".." cannot make a folder of one's own look like the
         // system's
-        let place = std::fs::canonicalize(sys.path(place)).ok()?;
-        FileId::of(&place).filter(|found| found.same(real)).map(|_| sys.display(&place))
+        let place = sys.canonicalize_real(&sys.path(place)).ok()?;
+        sys.metadata_real(&place).ok().map(FileId::from).filter(|found| found.same(real)).map(|_| sys.display(&place))
     })
 }
 
+/// The file this system has at a path.
+fn here_at(sys: &SysRoot, path: &str) -> Option<FileId> {
+    sys.metadata(path).ok().map(FileId::from)
+}
+
 impl Mounts {
+    /// Does the process see this path in a FUSE file system somebody mounted?
+    pub fn in_fuse(&self, path: &str) -> bool {
+        self.fuse.iter().any(|point| Path::new(path).starts_with(point))
+    }
+
     /// Is the mapped file `m` of process `pid` the one its path names?
     pub fn maps_true(&self, sys: &SysRoot, pid: u32, m: &Mapping) -> bool {
         let (path, deleted) = match m.path.strip_suffix(" (deleted)") {
             Some(path) => (path, true),
             None => (m.path, false),
         };
+        if self.in_fuse(path) {
+            return false;
+        }
         // root may ask for the mapped file itself
         if let Some(mapped) = FileId::of(&sys.path(format!("/proc/{pid}/map_files/{}", m.range))) {
             return self.rightly_at(sys, path, mapped, deleted);
@@ -212,7 +232,7 @@ impl Mounts {
         if deleted {
             return false;
         }
-        let here = FileId::of(&sys.path(path));
+        let here = here_at(sys, path);
         if here.is_some_and(|f| f.ino == m.inode && f.on_device(m.device)) {
             return true;
         }
@@ -223,8 +243,8 @@ impl Mounts {
 
     /// May this file be the one at `path` for this process?
     fn rightly_at(&self, sys: &SysRoot, path: &str, file: FileId, deleted: bool) -> bool {
-        let on_disk_of = |folder: &str| FileId::of(&sys.path(folder)).is_some_and(|f| f.dev == file.dev);
-        FileId::of(&sys.path(path)).is_some_and(|here| here.same(file))
+        let on_disk_of = |folder: &str| here_at(sys, folder).is_some_and(|f| f.dev == file.dev);
+        here_at(sys, path).is_some_and(|here| here.same(file))
             // a Flatpak's own files, which only root can change
             || self.system_flatpak && file.only_roots() && on_disk_of(SYSTEM_FLATPAK)
             // replaced by an upgrade while the program ran

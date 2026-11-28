@@ -29,7 +29,6 @@ use crate::procinfo::Account;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
-use walkdir::WalkDir;
 
 pub use ssh::{parse_authorized_key, AuthKey};
 pub use system::parse_pam_line;
@@ -129,7 +128,7 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
 /// Put the file's SHA-256 into the inventory (for the baseline).
 pub(crate) fn record(ctx: &ScanCtx, col: &mut Collector, abs: &str) {
     let real = ctx.sys.path(abs);
-    if let Ok(m) = std::fs::metadata(&real) {
+    if let Ok(m) = ctx.sys.metadata_real(&real) {
         if m.is_file() {
             if let Some(h) = ctx.sys.sha256_real(&real, 64 * 1024 * 1024) {
                 col.inventory.persistence_files.insert(abs.to_string(), h);
@@ -139,7 +138,7 @@ pub(crate) fn record(ctx: &ScanCtx, col: &mut Collector, abs: &str) {
 }
 
 pub(crate) fn check_perms(ctx: &ScanCtx, col: &mut Collector, abs: &str, rule: &str, what: &str) {
-    if let Ok(m) = std::fs::symlink_metadata(ctx.sys.path(abs)) {
+    if let Ok(m) = ctx.sys.symlink_metadata(abs) {
         if m.file_type().is_symlink() {
             return;
         }
@@ -269,11 +268,11 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
     let mut units: Vec<UnitRef> = Vec::new();
     for (dir, scope, local) in &dirs {
         let real = ctx.sys.path(dir);
-        let canon = std::fs::canonicalize(&real).unwrap_or_else(|_| real.clone());
+        let canon = ctx.sys.canonicalize_real(&real).unwrap_or_else(|_| real.clone());
         if !seen_real.insert(canon) || !ctx.sys.may_read(dir) {
             continue;
         }
-        for e in WalkDir::new(&real).max_depth(2).follow_links(false).into_iter().filter_map(|e| e.ok()) {
+        for e in ctx.sys.walk(&real).max_depth(2).filter_map(|e| e.ok()) {
             let name = e.file_name().to_string_lossy().into_owned();
             if !is_unit_name(&name) {
                 continue;
@@ -317,7 +316,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
     // Step 2: read and assess every unit file
     let mut summaries = Vec::new();
     for u in units {
-        let is_link = std::fs::symlink_metadata(ctx.sys.path(&u.abs)).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        let is_link = ctx.sys.symlink_metadata(&u.abs).map(|m| m.file_type().is_symlink()).unwrap_or(false);
         let mut read_from = u.abs.clone();
         if is_link {
             if let Some(t) = ctx.sys.read_link(&u.abs) {
@@ -609,7 +608,7 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
     for l in &active {
         merge_issues(&mut issues, analyze_command(l, ctx.cfg));
     }
-    let executable = std::fs::metadata(ctx.sys.path(path)).map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
+    let executable = ctx.sys.metadata(path).map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
     let sev = max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium);
     col.push(
         Finding::new(sev, MODULE, "PERS-RC-LOCAL", "/etc/rc.local contains commands")

@@ -168,7 +168,7 @@ fn offered(ctx: &ScanCtx, col: &mut Collector, wanted: &HashMap<&str, &str>) -> 
     let mut out: HashMap<String, Vec<String>> = HashMap::new();
     for name in lists {
         let path = ctx.sys.path(format!("/var/lib/apt/lists/{name}"));
-        if !std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+        if !ctx.sys.metadata_real(&path).is_ok_and(|m| m.is_file()) {
             continue;
         }
         if !compressed(&name) {
@@ -362,7 +362,7 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
         if !SCRIPTS.iter().chain(&SETTINGS).any(|k| *k == kind) {
             continue;
         }
-        let Ok(meta) = std::fs::symlink_metadata(sys.path(format!("/var/lib/dpkg/info/{file}"))) else { continue };
+        let Ok(meta) = sys.symlink_metadata(format!("/var/lib/dpkg/info/{file}")) else { continue };
         let changed = SystemTime::UNIX_EPOCH + Duration::new(meta.ctime().max(0) as u64, meta.ctime_nsec() as u32);
         let latest = written.entry(name).or_insert(changed);
         *latest = (*latest).max(changed);

@@ -38,6 +38,9 @@ pre{background:#12161c;padding:8px;border-radius:4px;overflow:auto;font-size:13p
             esc(&self.generated_at),
             if self.running_as_root { "yes" } else { "no" }
         ));
+        for warning in &self.warnings {
+            o.push_str(&format!("<p><b>Warning: {}</b></p>", esc(warning)));
+        }
         o.push_str(&format!(
             "<div class=\"verdict\" style=\"border-color:{col};background:{col}22\"><b>{}</b><br>{}</div>",
             esc(&v.headline),

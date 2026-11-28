@@ -100,7 +100,7 @@ fn check_grub_scripts(ctx: &ScanCtx, col: &mut Collector) {
         .dir_names("/etc/grub.d")
         .into_iter()
         .map(|n| format!("/etc/grub.d/{n}"))
-        .filter(|p| std::fs::metadata(ctx.sys.path(p)).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false))
+        .filter(|p| ctx.sys.metadata(p).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false))
         .collect();
     files.push("/boot/grub/custom.cfg".into());
     let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();
@@ -256,7 +256,7 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
         if originals.iter().any(|o| ctx.sys.read_whole(o, LARGE_READ).map(|d| d == data).unwrap_or(false)) {
             continue;
         }
-        let written = |p: &str| std::fs::metadata(ctx.sys.path(p)).ok().and_then(|m| m.modified().ok());
+        let written = |p: &str| ctx.sys.metadata(p).ok().and_then(|m| m.modified().ok());
         // a file from before the package's newest copy was simply not written again
         let newest = originals.iter().filter_map(|o| written(o)).max();
         let line = format!("{path} differs from {}", originals[0]);

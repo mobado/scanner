@@ -201,7 +201,7 @@ fn check_appimages(ctx: &ScanCtx, col: &mut Collector, user: &str, home: &str) {
     for folder in folders {
         for name in capped(ctx.sys.dir_names(&folder).into_iter(), 2000, format!("{folder} for AppImages")) {
             let path = format!("{folder}/{name}");
-            let Ok(meta) = std::fs::symlink_metadata(ctx.sys.path(&path)) else { continue };
+            let Ok(meta) = ctx.sys.symlink_metadata(&path) else { continue };
             if meta.is_file() && meta.mode() & 0o111 != 0 && is_appimage(ctx, &path) {
                 found.push(format!("{path} ({} bytes)", meta.size()));
             }

@@ -93,7 +93,7 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
             }
             lines.push(line);
         } else if let Some(path) = file_in(&f.evidence) {
-            if let Ok(meta) = std::fs::symlink_metadata(sys.path(&path)) {
+            if let Ok(meta) = sys.symlink_metadata(&path) {
                 // only where packages put files: "package: none" says nothing about a log or
                 // a file in a home folder
                 let packaged_place = ["/usr/", "/etc/", "/bin/", "/sbin/", "/lib/", "/boot/", "/opt/"].iter().any(|d| path.starts_with(d));

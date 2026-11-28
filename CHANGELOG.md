@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.19.7
+* Fixed: a tool that reached its time limit was stopped without what it had started, which could
+  keep its output open and hold the scan for ever. The whole process group is stopped, the
+  readers have a limit of their own, and at most 64 MB of output is kept.
+* Fixed: a nightly scan that hung stayed "running", so no later one ever started. The service
+  has a two hour limit (`TimeoutStartSec=`), and the next report says at the top that the
+  previous nightly scan did not finish (`INT-SCAN-UNFINISHED`).
+* Fixed: with `user_allow_other`, a user's FUSE file system that never answers could stop a root
+  scan. Nothing in FUSE file systems that users mounted is looked at, also not by folder walks
+  (a new walker asks before it opens a folder). New `KERN-FUSE-ALLOW-OTHER` (Low).
+
 ## 0.19.6
 * Fixed: a huge file that takes no room on the disk (`truncate -s 64G ~/.bashrc`), or a link to
   `/proc/kcore`, could use up all memory and stop a scan. At most 16 MB of a file is read (more

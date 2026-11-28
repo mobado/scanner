@@ -48,6 +48,9 @@ pub struct Report {
     pub scanner: String,
     pub version: String,
     pub generated_at: String,
+    /// What to know before reading the rest: shown at the top.
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub hostname: String,
     pub kernel: String,
     pub os: String,
@@ -91,6 +94,18 @@ impl Report {
         self.summary = s;
     }
 
+    /// The nightly run before this one, which started at `started`, ended without a report.
+    pub fn previous_scan_unfinished(&mut self, started: &str) {
+        self.warnings.push(format!("the previous nightly scan did not finish (it started {started})"));
+        self.findings.push(
+            Finding::new(Severity::Medium, crate::modules::integrity::MODULE, "INT-SCAN-UNFINISHED", "The previous nightly scan did not finish")
+                .evidence(format!("the run that started {started} left no report"))
+                .description("It was stopped by its time limit, a crash, a shutdown or something that held it up on purpose, so that night was not checked. The log of the nightly service says more; a scan that hangs again deserves a close look.")
+                .verify("journalctl -u scanner-diff.service"),
+        );
+        self.finalize();
+    }
+
     /// Keep only what differs from the baseline (`--baseline-diff`).
     pub fn keep_only_changes(&mut self) {
         let before = self.findings.len();
@@ -110,6 +125,7 @@ impl Report {
         let mut r = self.clone();
         r.findings.iter_mut().for_each(Finding::make_visible);
         r.notes = r.notes.iter().map(|n| crate::display::text(n)).collect();
+        r.warnings = r.warnings.iter().map(|w| crate::display::line(w)).collect();
         for fact in [&mut r.hostname, &mut r.kernel, &mut r.os, &mut r.generated_at, &mut r.scan_root] {
             *fact = crate::display::line(fact);
         }
@@ -142,7 +158,8 @@ impl Report {
             VerdictLevel::Alarm => "ALARM",
         };
         let s = &self.summary;
-        format!("{tag} {}: {} ({} critical, {} high, {} medium, {} low, {} info)", crate::display::line(&self.hostname), v.headline, s.critical, s.high, s.medium, s.low, s.info)
+        let warnings: String = self.warnings.iter().map(|w| format!(" – {}", crate::display::line(w))).collect();
+        format!("{tag} {}: {} ({} critical, {} high, {} medium, {} low, {} info){warnings}", crate::display::line(&self.hostname), v.headline, s.critical, s.high, s.medium, s.low, s.info)
     }
 
     /// A plain-language conclusion for people who do not read every finding.
@@ -210,6 +227,9 @@ impl Report {
         let _ = writeln!(o, "{line}");
         let _ = writeln!(o, "{bold} SCANNER – intrusion and backdoor report (read-only){reset}");
         let _ = writeln!(o, "{line}");
+        for warning in &self.warnings {
+            let _ = writeln!(o, "{bold} WARNING:   {warning}{reset}");
+        }
         let _ = writeln!(o, " Host:      {}   Kernel: {}", self.hostname, self.kernel);
         let _ = writeln!(o, " System:    {}", self.os);
         let _ = writeln!(o, " Time:      {}   Duration: {:.1} s", self.generated_at, self.duration_ms as f64 / 1000.0);

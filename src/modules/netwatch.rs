@@ -338,7 +338,7 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
             );
         }
     }
-    if let Ok(m) = std::fs::metadata(ctx.sys.path(path)) {
+    if let Ok(m) = ctx.sys.metadata(path) {
         if m.mode() & 0o002 != 0 {
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-RESOLVER", "/etc/resolv.conf can be changed by everyone")

@@ -10,9 +10,12 @@ use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, shq};
 use crate::modules::Collector;
 use serde::{Deserialize, Serialize};
+use rustix::process::{kill_process_group, Pid, Signal};
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
@@ -98,6 +101,10 @@ pub struct CmdOutput {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
+    /// It wrote more than was kept.
+    pub cut: bool,
+    /// It, or something it started, was still running after it ended or was stopped.
+    pub unfinished: bool,
 }
 
 impl CmdOutput {
@@ -105,6 +112,12 @@ impl CmdOutput {
     pub fn reason(&self) -> String {
         if self.timed_out {
             return "it did not answer in time".into();
+        }
+        if self.cut {
+            return "it wrote more than the scanner reads".into();
+        }
+        if self.unfinished {
+            return "it did not finish".into();
         }
         let said = self.stderr.lines().chain(self.stdout.lines()).map(str::trim).find(|l| !l.is_empty());
         match (said, self.status) {
@@ -124,8 +137,77 @@ pub fn run_checked(program: &Path, args: &[&str], timeout_secs: u64) -> Result<S
     }
 }
 
-/// Run a program, read stdout/stderr and stop after `timeout_secs`.
+/// The most of a program's output (each of stdout and stderr) that is kept.
+pub const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
+
+/// How long after a program has ended, or been stopped, its output may take to close.
+const GRACE: Duration = Duration::from_secs(5);
+
+/// One of a program's pipes, read by a thread of its own: what has come so far, whether more
+/// came than is kept, and a signal when the pipe has closed.
+struct Pipe {
+    data: Arc<Mutex<(Vec<u8>, bool)>>,
+    closed: mpsc::Receiver<()>,
+}
+
+fn gather(pipe: Option<impl Read + Send + 'static>, limit: usize) -> Pipe {
+    let data = Arc::new(Mutex::new((Vec::new(), false)));
+    let (send, closed) = mpsc::channel();
+    let shared = data.clone();
+    std::thread::spawn(move || {
+        if let Some(mut pipe) = pipe {
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = match pipe.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                };
+                let mut kept = shared.lock().unwrap_or_else(|broken| broken.into_inner());
+                let room = limit.saturating_sub(kept.0.len());
+                kept.0.extend_from_slice(&buf[..n.min(room)]);
+                // read on and throw away, so the program is not left waiting to write
+                kept.1 |= n > room;
+            }
+        }
+        let _ = send.send(());
+    });
+    Pipe { data, closed }
+}
+
+impl Pipe {
+    fn wait(&self, until: Instant) -> bool {
+        match self.closed.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            // disconnected: it said so earlier
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => true,
+            Err(mpsc::RecvTimeoutError::Timeout) => false,
+        }
+    }
+
+    fn take(&self) -> (String, bool) {
+        let mut kept = self.data.lock().unwrap_or_else(|broken| broken.into_inner());
+        let data = std::mem::take(&mut kept.0);
+        (String::from_utf8_lossy(&data).into_owned(), kept.1)
+    }
+}
+
+/// Stop the program and everything it has started: they share its process group.
+fn kill_group(child: &Child) {
+    if let Some(group) = i32::try_from(child.id()).ok().and_then(Pid::from_raw) {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+}
+
+/// Run a program, read stdout/stderr and stop it, with everything it started, after
+/// `timeout_secs`. `status` is only set when the program ended in time and all its output was
+/// read.
 pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<CmdOutput, ScanError> {
+    run_limited(program, args, timeout_secs, OUTPUT_LIMIT)
+}
+
+/// [`run_capture`] with an output limit of its own.
+pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
     let tool = program.display().to_string();
     let mut child = Command::new(program)
         .args(args)
@@ -136,25 +218,13 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        // a group of its own, so that what it starts can be stopped with it
+        .process_group(0)
         .spawn()
         .map_err(|e| ScanError::Tool { tool: tool.clone(), msg: e.to_string() })?;
 
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let out_t = std::thread::spawn(move || {
-        let mut s = Vec::new();
-        if let Some(p) = out_pipe.as_mut() {
-            let _ = p.read_to_end(&mut s);
-        }
-        String::from_utf8_lossy(&s).into_owned()
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut s = Vec::new();
-        if let Some(p) = err_pipe.as_mut() {
-            let _ = p.read_to_end(&mut s);
-        }
-        String::from_utf8_lossy(&s).into_owned()
-    });
+    let out = gather(child.stdout.take(), limit);
+    let err = gather(child.stderr.take(), limit);
 
     let start = Instant::now();
     let mut timed_out = false;
@@ -163,22 +233,44 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
             Ok(Some(st)) => break st.code(),
             Ok(None) => {
                 if start.elapsed() > Duration::from_secs(timeout_secs) {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_group(&child);
+                    // a process stuck in the kernel cannot be waited for
+                    let until = Instant::now() + GRACE;
+                    while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
                     timed_out = true;
                     break None;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(e) => return Err(ScanError::Tool { tool, msg: e.to_string() }),
+            Err(e) => {
+                kill_group(&child);
+                return Err(ScanError::Tool { tool, msg: e.to_string() });
+            }
         }
     };
-    Ok(CmdOutput {
-        status,
-        stdout: out_t.join().unwrap_or_default(),
-        stderr: err_t.join().unwrap_or_default(),
-        timed_out,
-    })
+    // the pipes close when everything that holds them has ended
+    let closed = |until: Instant| out.wait(until) & err.wait(until);
+    let mut finished = closed(Instant::now() + GRACE);
+    let mut left_behind = false;
+    if !finished {
+        // something it started still runs, or writes
+        left_behind = true;
+        kill_group(&child);
+        finished = closed(Instant::now() + GRACE);
+    }
+    let ((stdout, cut_out), (stderr, cut_err)) = (out.take(), err.take());
+    let cut = cut_out || cut_err;
+    let name = crate::procinfo::basename(&tool);
+    if cut {
+        crate::modules::common::note_later(format!("Incomplete: {name} wrote more than {} MB; the rest was left out", limit >> 20));
+    }
+    if left_behind {
+        let how = if finished { "it was stopped" } else { "it could not be stopped, and was left behind" };
+        crate::modules::common::note_later(format!("Incomplete: {name}, or something it started, did not finish; {how}"));
+    }
+    Ok(CmdOutput { status: status.filter(|_| !cut && !left_behind), stdout, stderr, timed_out, cut, unfinished: left_behind })
 }
 
 /// Run a tool if it exists and put the findings in `col`.

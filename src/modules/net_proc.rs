@@ -696,6 +696,10 @@ fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
         let look = || -> Result<BTreeSet<(String, u16)>> {
             let mut sockets = sockets_now(ctx)?;
             let out = crate::external_tools::run_capture(&ss, &["-H", "-l", "-n", "-t", "-u"], 20)?;
+            // half a list would not show what is hidden
+            if out.status != Some(0) {
+                return Err(ScanError::Tool { tool: "ss".into(), msg: out.reason() });
+            }
             sockets.extend(sockets_now(ctx)?);
             Ok(missing_from_proc(&parse_ss_listeners(&out.stdout), &sockets))
         };
@@ -897,7 +901,7 @@ fn resolve_argv0(ctx: &ScanCtx, argv0: &str) -> Option<String> {
             .collect()
     };
     for c in candidates {
-        if let Ok(real) = std::fs::canonicalize(ctx.sys.path(&c)) {
+        if let Ok(real) = ctx.sys.canonicalize_real(&ctx.sys.path(&c)) {
             return Some(ctx.sys.display(&real));
         }
     }

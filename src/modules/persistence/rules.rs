@@ -6,7 +6,6 @@ use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, shq, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
-use walkdir::WalkDir;
 
 /// Folders with scripts that the system runs at network changes and at sleep.
 const MACHINE_DIRS: [&str; 3] = ["/etc/NetworkManager/dispatcher.d", "/etc/systemd/system-sleep", "/usr/lib/systemd/system-sleep"];
@@ -16,10 +15,10 @@ pub(crate) fn files_at(ctx: &ScanCtx, path: &str) -> Vec<String> {
     if !ctx.sys.may_read(path) {
         return Vec::new();
     }
-    let walk = WalkDir::new(ctx.sys.path(path))
+    let walk = ctx
+        .sys
+        .walk(&ctx.sys.path(path))
         .max_depth(3)
-        .follow_links(false)
-        .into_iter()
         .filter_map(|e| e.ok())
         .filter(|e| !e.file_type().is_dir());
     let mut out: Vec<String> = capped(walk, 500, path).map(|e| ctx.sys.display(e.path())).collect();

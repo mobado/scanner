@@ -55,7 +55,7 @@ fn fmt_pending(p: &Pending) -> String {
 }
 
 fn age_days(ctx: &ScanCtx, abs: &str) -> Option<u64> {
-    let m = std::fs::metadata(ctx.sys.path(abs)).ok()?.modified().ok()?;
+    let m = ctx.sys.metadata(abs).ok()?.modified().ok()?;
     SystemTime::now().duration_since(m).ok().map(|d| d.as_secs() / 86_400)
 }
 

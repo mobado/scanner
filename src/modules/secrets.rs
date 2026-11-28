@@ -67,7 +67,12 @@ pub(crate) fn without_exception(code: &Option<Vec<String>>, seen: Severity, unse
 /// The SHA-256 of the file a process has loaded, which in a mount namespace of its own need not
 /// be the file at the same path here. The process decides what lies there now, so only the file
 /// the mapping names is read, and only if it is a plain one.
-fn loaded_hash(ctx: &ScanCtx, pid: u32, m: &Mapping) -> Option<String> {
+fn loaded_hash(ctx: &ScanCtx, p: &ProcInfo, m: &Mapping) -> Option<String> {
+    let pid = p.pid;
+    // a file in a person's FUSE file system might never answer
+    if p.mounts.as_ref().is_some_and(|mounts| mounts.in_fuse(m.path)) || ctx.sys.in_user_fuse(m.path) {
+        return None;
+    }
     // root may ask for the mapped file itself
     let mapped = find_file(&ctx.sys.path(format!("/proc/{pid}/map_files/{}", m.range))).ok();
     let found = mapped.filter(|f| f.metadata().is_ok_and(|f| f.ino() == m.inode)).or_else(|| find_in_process_root(ctx.sys, pid, m.path).filter(|f| is_the_mapped_file(f, m)))?;
@@ -90,7 +95,7 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
             // many processes map the same file: read it once
             let hash = hashes
                 .entry((m.path.to_string(), m.inode, m.device))
-                .or_insert_with(|| loaded_hash(ctx, p.pid, &m).map(|h| format!("sha256 {h}")).unwrap_or_else(|| "the loaded file can no longer be read".into()));
+                .or_insert_with(|| loaded_hash(ctx, p, &m).map(|h| format!("sha256 {h}")).unwrap_or_else(|| "the loaded file can no longer be read".into()));
             found.entry((m.path.to_string(), hash.clone())).or_default().insert(format!("{} (PID {})", p.display_name(), p.pid));
         }
     }
@@ -383,7 +388,7 @@ fn others_can_read(ctx: &ScanCtx, home: &str, path: &str, meta: &std::fs::Metada
     }
     let mut folder = std::path::Path::new(path).parent();
     while let Some(f) = folder.filter(|f| f.starts_with(home)) {
-        let Ok(m) = std::fs::metadata(ctx.sys.path(f)) else { return false };
+        let Ok(m) = ctx.sys.metadata(f) else { return false };
         let passes = (world && m.mode() & 0o001 != 0) || (group && m.mode() & 0o010 != 0);
         if !passes {
             return false;
@@ -415,7 +420,7 @@ pub(crate) fn check_files(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
         candidates.extend(CREDENTIALS.iter().map(|c| (format!("{home}/{c}"), 1)));
         candidates.extend(super::homeindex::of(ctx, home).env_files.iter().map(|p| (p.clone(), 2)));
         for (path, kind) in candidates {
-            let Ok(meta) = std::fs::symlink_metadata(ctx.sys.path(&path)) else { continue };
+            let Ok(meta) = ctx.sys.symlink_metadata(&path) else { continue };
             // an .npmrc without a token only holds settings
             let open = meta.mode() & 0o004 != 0 || (meta.gid() != meta.uid() && meta.mode() & 0o040 != 0);
             if !meta.is_file() || !open || (path.ends_with("/.npmrc") && !ctx.sys.read_string(&path).map(|t| t.contains("_auth")).unwrap_or(false)) {

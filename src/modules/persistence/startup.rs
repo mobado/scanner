@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
-use walkdir::WalkDir;
 
 type Homes = [(String, u32, String)];
 
@@ -39,7 +38,7 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     for path in files {
         record(ctx, col, &path);
         let Some(package) = changed_or_foreign(verdicts.get(&path)) else { continue };
-        if !std::fs::metadata(ctx.sys.path(&path)).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false) {
+        if !ctx.sys.metadata(&path).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false) {
             continue;
         }
         let (issues, lines) = serious_lines(ctx, &ctx.sys.read_string(&path).unwrap_or_default());
@@ -163,10 +162,8 @@ fn check_proxy_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 /// Proxy auto-config files, which decide for browsers which server their traffic takes.
 fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
-    let walk = WalkDir::new(ctx.sys.path("/etc"))
+    let walk = ctx.sys.walk(&ctx.sys.path("/etc"))
         .max_depth(3)
-        .follow_links(false)
-        .into_iter()
         .filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok());
     let mut candidates: Vec<String> = capped(walk, 30_000, "/etc for proxy auto-config files (files and folders)")
@@ -258,9 +255,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     }
     // Python packages and kernel modules have their own checks
     const SKIPPED: [&str; 5] = ["__pycache__", "dist-packages", "site-packages", "node_modules", "modules"];
-    let walk = WalkDir::new(ctx.sys.path("/usr/lib"))
-        .follow_links(false)
-        .into_iter()
+    let walk = ctx.sys.walk(&ctx.sys.path("/usr/lib"))
         .filter_entry(|e| !(e.file_type().is_dir() && SKIPPED.iter().any(|s| e.file_name() == *s) && (e.file_name() != "modules" || e.depth() == 1)))
         .filter_map(|e| e.ok());
     let walk = capped(walk, 600_000, "/usr/lib for programs of no package (files and folders)");
@@ -306,7 +301,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     // other files an administrator, or someone else, added to systemd's folders
     let mut added = Vec::new();
     for dir in ["/etc/systemd/system", "/etc/systemd/user"] {
-        let walk = WalkDir::new(ctx.sys.path(dir)).max_depth(3).follow_links(false).into_iter().filter_map(|e| e.ok());
+        let walk = ctx.sys.walk(&ctx.sys.path(dir)).max_depth(3).filter_map(|e| e.ok());
         for entry in capped(walk, 2000, dir).filter(|e| e.file_type().is_file()) {
             let path = ctx.sys.display(entry.path());
             // units, drop-ins and generators have their own checks

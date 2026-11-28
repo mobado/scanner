@@ -193,7 +193,7 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
             rules.extend(open_input_rules(&text).into_iter().map(|l| format!("{path}: {l}")));
         }
     }
-    if let Ok(meta) = std::fs::metadata(ctx.sys.path("/dev/uinput")) {
+    if let Ok(meta) = ctx.sys.metadata("/dev/uinput") {
         if meta.mode() & 0o002 != 0 {
             rules.push(format!("/dev/uinput is writable by everyone (mode {:04o})", meta.mode() & 0o7777));
         }

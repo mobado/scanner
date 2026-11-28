@@ -8,7 +8,6 @@ use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, capped, clip, shq};
 use crate::modules::{homeindex, Collector, ScanCtx};
 use serde_json::Value;
-use walkdir::WalkDir;
 
 type Homes = [(String, u32, String)];
 
@@ -56,10 +55,10 @@ fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
             if !ctx.sys.may_read(&folder) {
                 continue;
             }
-            let walk = WalkDir::new(ctx.sys.path(&folder))
+            let walk = ctx
+                .sys
+                .walk(&ctx.sys.path(&folder))
                 .max_depth(depth)
-                .follow_links(false)
-                .into_iter()
                 .filter_entry(|e| e.file_name() != ".git")
                 .filter_map(|e| e.ok())
                 .filter(|e| e.file_type().is_file() && e.file_name().to_str().is_some_and(|n| n.ends_with(".vim") || n.ends_with(".lua")));

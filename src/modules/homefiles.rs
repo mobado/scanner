@@ -8,10 +8,9 @@ use super::persistence::history::judge_command;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use std::collections::BTreeSet;
-use std::fs;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use walkdir::{DirEntry, WalkDir};
+use crate::walk::Entry as DirEntry;
 
 /// Most files looked at per folder tree.
 const LIMIT: usize = 300_000;
@@ -47,16 +46,16 @@ pub fn download_folders(ctx: &ScanCtx, home: &str) -> BTreeSet<String> {
             }
         }
     }
-    names.into_iter().filter(|d| fs::symlink_metadata(ctx.sys.path(d)).map(|m| m.is_dir()).unwrap_or(false) && ctx.sys.may_read(d)).collect()
+    names.into_iter().filter(|d| ctx.sys.symlink_metadata(d).map(|m| m.is_dir()).unwrap_or(false) && ctx.sys.may_read(d)).collect()
 }
 
-fn files(ctx: &ScanCtx, folder: &str, depth: usize) -> impl Iterator<Item = DirEntry> {
+fn files<'a>(ctx: &'a ScanCtx, folder: &str, depth: usize) -> impl Iterator<Item = DirEntry> + 'a {
     // a folder that is a link to one the person cannot read is not walked for them
-    let start = if ctx.sys.may_read(folder) { ctx.sys.path(folder) } else { Default::default() };
-    let walk = WalkDir::new(start)
-        .follow_links(false)
+    let top = if ctx.sys.may_read(folder) { ctx.sys.path(folder) } else { Default::default() };
+    let walk = ctx
+        .sys
+        .walk(&top)
         .max_depth(depth)
-        .into_iter()
         .filter_entry(|e| e.depth() == 0 || !SKIPPED.iter().any(|s| e.file_name() == *s))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file());

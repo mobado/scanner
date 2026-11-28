@@ -51,6 +51,8 @@ src/
 ├── procinfo.rs         reads /proc/<pid>/{stat,status,cmdline,exe,fd,environ}
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)
 ├── reading.rs          what was read in part, or not read for a person, said in the report
+├── walk.rs             folder walks that ask before they open
+├── nightly.rs          the nightly run's mark: says when the one before did not finish
 ├── modules/
 │   ├── net_proc.rs     /proc/net/{tcp,tcp6,udp,udp6} ↔ socket inodes ↔ PID/UID/command line,
 │   │                   reverse/bind shells, ss comparison, hidden PIDs, disguised names
@@ -123,7 +125,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.19.6-1_amd64.deb
+sudo apt install ./scanner_0.19.7-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
@@ -222,7 +224,9 @@ is set to those folders when the program starts.
 
 `sh scripts/root-write-test.sh target/release/scanner` tries these attacks in a private
 user namespace, without real root. `sh scripts/namespace-test.sh target/release/scanner` tries
-to pass other programs off as installed ones with bubblewrap.
+to pass other programs off as installed ones with bubblewrap, and
+`sh scripts/fuse-test.sh target/release/scanner` scans past a FUSE file system that never
+answers.
 
 **Exit codes:** `0` no high/critical findings · `1` at least one high · `2` at least one critical · `3` error.
 
@@ -384,6 +388,11 @@ add it to `CapabilityBoundingSet` if you want it. A check that could not ask is 
 `PrivateTmp=no` is deliberate: otherwise the service would not see the real `/tmp`.
 Critical findings give exit code 2 and the service is marked as failed – add
 `OnFailure=` for e-mail or alerts.
+
+A run may take at most two hours (`TimeoutStartSec=2h`; `RuntimeMaxSec=` has no effect on a
+one-shot service). A run that is stopped marks the service as failed, so the timer can start the
+next one, whose report says at the top that the previous nightly scan did not finish
+(`--nightly-mark`). If you installed the unit files by hand, install them again to get both.
 
 ## Testing
 

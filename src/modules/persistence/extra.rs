@@ -144,7 +144,7 @@ pub fn check_at_jobs(ctx: &ScanCtx, col: &mut Collector) {
 pub fn check_keys_and_certificates(ctx: &ScanCtx, col: &mut Collector) {
     for name in ctx.sys.dir_names("/usr/local/share/ca-certificates") {
         let path = format!("/usr/local/share/ca-certificates/{name}");
-        if std::fs::metadata(ctx.sys.path(&path)).map(|m| m.is_file()).unwrap_or(false) {
+        if ctx.sys.metadata(&path).map(|m| m.is_file()).unwrap_or(false) {
             record(ctx, col, &path);
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-CA-ADDED", format!("Added certificate authority: {name}"))
@@ -172,7 +172,7 @@ pub fn check_keys_and_certificates(ctx: &ScanCtx, col: &mut Collector) {
         keys.push((path, 0o007));
     }
     for (path, mask) in keys {
-        let Ok(m) = std::fs::metadata(ctx.sys.path(&path)) else { continue };
+        let Ok(m) = ctx.sys.metadata(&path) else { continue };
         if m.is_file() && m.mode() & mask != 0 {
             col.push(
                 Finding::new(Severity::High, MODULE, "PERS-KEY-PERMS", format!("Private key readable by others: {path}"))

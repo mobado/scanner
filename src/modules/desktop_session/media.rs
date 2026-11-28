@@ -11,7 +11,6 @@ use crate::pkgverify::owned_paths;
 use crate::procinfo::read_proc;
 use serde_json::Value;
 use std::collections::BTreeSet;
-use walkdir::WalkDir;
 
 type Homes = [(String, u32, String)];
 
@@ -92,7 +91,7 @@ fn settings_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
     }
     let mut files = Vec::new();
     for dir in dirs.into_iter().filter(|d| ctx.sys.may_read(d)) {
-        let walk = WalkDir::new(ctx.sys.path(&dir)).max_depth(4).follow_links(false).into_iter().filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
+        let walk = ctx.sys.walk(&ctx.sys.path(&dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
         files.extend(capped(walk, 300, dir.as_str()).map(|e| ctx.sys.display(e.path())));
     }
     files.sort();

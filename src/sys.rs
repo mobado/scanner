@@ -4,6 +4,7 @@
 //! a temporary directory with made-up `/proc`, `/etc` and systemd files.
 
 use crate::error::{Result, ScanError};
+use crate::walk::Walk;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -14,6 +15,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// The most of a file that is read into memory, unless its reader asks for more. A person can
 /// make a file of any size that takes no room on the disk.
@@ -39,7 +41,12 @@ struct Shared {
     log: Mutex<ReadLog>,
     /// Is the scanner root?
     root_runs: OnceLock<bool>,
+    /// The FUSE file systems people have mounted, as last read.
+    fuse: Mutex<Option<(Instant, Arc<UserMounts>)>>,
 }
+
+/// Where somebody other than root has mounted a FUSE file system, and who.
+type UserMounts = Vec<(PathBuf, u32)>;
 
 /// What reading left out, for the report (by the path the system knows).
 #[derive(Debug, Default)]
@@ -48,6 +55,8 @@ pub struct ReadLog {
     pub cut: BTreeMap<String, Cut>,
     /// Files not read on a person's behalf.
     pub refused: BTreeMap<String, Refusal>,
+    /// People's FUSE file systems left alone: where, and whose.
+    pub fuse: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -225,7 +234,7 @@ impl SysRoot {
     /// them. A service account's folder without a link is the system's own arrangement (`at`
     /// keeps everybody's jobs in a folder of `daemon`).
     fn find_for_reading(&self, real: &Path) -> io::Result<(fs::File, bool)> {
-        let way = follow(real, self.own_folders())?;
+        let way = self.walk_to(real, true)?;
         // without root the scanner reads nothing the person running it could not
         // people's user ids start at 1000; 65534 is "nobody"
         let choosers: Vec<u32> = way.choosers.iter().copied().filter(|&user| way.through_link || (user >= 1000 && user != 65534)).collect();
@@ -267,15 +276,110 @@ impl SysRoot {
         people.get(&uid).cloned().unwrap_or_else(|| (uid.to_string(), BTreeSet::new()))
     }
 
+    /// [`follow`], keeping out of the FUSE file systems people mounted.
+    fn walk_to(&self, real: &Path, follow_last: bool) -> io::Result<Way> {
+        let fuse = self.user_fuse();
+        follow(real, self.own_folders(), follow_last, &|path| self.leave_alone(&fuse, path))
+    }
+
+    // A FUSE file system is a program: it decides what each question about it answers, and when.
+    // Root is turned away at once from one a person mounted, unless /etc/fuse.conf says
+    // `user_allow_other`; then the person can let root in and never answer, and nothing makes the
+    // kernel give up. So the scanner does not ask. Which mounts those are comes from the kernel's
+    // own table: even `fstatfs` would be a question to the program.
+
+    fn user_fuse(&self) -> Arc<UserMounts> {
+        let mut cache = self.shared.fuse.lock().unwrap_or_else(|broken| broken.into_inner());
+        match &*cache {
+            // read again now and then: one may be mounted while the scan runs
+            Some((when, mounts)) if when.elapsed() < Duration::from_secs(1) => mounts.clone(),
+            _ => {
+                let mut table = String::new();
+                if let Ok(file) = find_file(&self.path("/proc/self/mountinfo")).and_then(|f| read_found(&f)) {
+                    let _ = file.take(LARGE_READ).read_to_string(&mut table);
+                }
+                let mounts: Arc<UserMounts> = Arc::new(user_fuse_mounts(&table).into_iter().map(|(point, user)| (self.path(point), user)).collect());
+                *cache = Some((Instant::now(), mounts.clone()));
+                mounts
+            }
+        }
+    }
+
+    /// Is `real` in one of these mounts? Then it is noted, and nothing there is looked at.
+    fn leave_alone(&self, fuse: &UserMounts, real: &Path) -> bool {
+        let Some((point, user)) = fuse.iter().find(|(point, _)| real.starts_with(point)) else { return false };
+        let name = self.person(*user).0;
+        self.log().fuse.insert(self.display(point), name);
+        true
+    }
+
+    /// A walk through what is below `top`. It never opens or asks about anything in a FUSE file
+    /// system somebody mounted; if `top` lies in one, there is nothing to walk.
+    pub fn walk<'a>(&'a self, top: &Path) -> Walk<'a> {
+        let fuse = self.user_fuse();
+        let start = top.to_path_buf();
+        // where the folder really is, so that links on the way to it hide nothing
+        let real_start = (!fuse.is_empty()).then(|| self.canonicalize_real(&start).ok());
+        Walk::new(top, move |path: &Path| match &real_start {
+            None => false,
+            Some(None) => true,
+            Some(Some(real)) => self.leave_alone(&fuse, &path.strip_prefix(&start).map(|below| real.join(below)).unwrap_or_else(|_| path.to_path_buf())),
+        })
+    }
+
+    /// `fs::metadata` of a system path, without asking a person's file system.
+    pub fn metadata(&self, abs: impl AsRef<Path>) -> io::Result<fs::Metadata> {
+        self.metadata_real(&self.path(abs))
+    }
+
+    /// [`Self::metadata`] for a path as it lies under the root.
+    pub fn metadata_real(&self, real: &Path) -> io::Result<fs::Metadata> {
+        if self.user_fuse().is_empty() {
+            return fs::metadata(real);
+        }
+        self.walk_to(real, true)?.found.metadata()
+    }
+
+    /// `fs::symlink_metadata` of a system path, without asking a person's file system.
+    pub fn symlink_metadata(&self, abs: impl AsRef<Path>) -> io::Result<fs::Metadata> {
+        let real = self.path(abs);
+        if self.user_fuse().is_empty() {
+            return fs::symlink_metadata(real);
+        }
+        self.walk_to(&real, false)?.found.metadata()
+    }
+
+    /// `fs::canonicalize` of a path as it lies under the root, without asking a person's file
+    /// system.
+    pub fn canonicalize_real(&self, real: &Path) -> io::Result<PathBuf> {
+        if self.user_fuse().is_empty() {
+            return fs::canonicalize(real);
+        }
+        let found = self.walk_to(real, true)?.found;
+        fs::read_link(format!("/proc/self/fd/{}", found.as_raw_fd()))
+    }
+
     /// Read a symbolic link target as text (e.g. `/proc/<pid>/exe`).
     pub fn read_link(&self, abs: impl AsRef<Path>) -> Option<String> {
-        fs::read_link(self.path(abs))
-            .ok()
-            .map(|t| t.to_string_lossy().into_owned())
+        let real = self.path(abs);
+        let target = if self.user_fuse().is_empty() {
+            fs::read_link(real).ok()?
+        } else {
+            let found = self.walk_to(&real, false).ok()?.found;
+            let target = rustix::fs::readlinkat(&found, "", Vec::new()).ok()?;
+            PathBuf::from(OsStr::from_bytes(target.as_bytes()))
+        };
+        Some(target.to_string_lossy().into_owned())
     }
 
     pub fn exists(&self, abs: impl AsRef<Path>) -> bool {
-        fs::symlink_metadata(self.path(abs)).is_ok()
+        self.symlink_metadata(abs).is_ok()
+    }
+
+    /// Is a system path in a FUSE file system somebody mounted?
+    pub fn in_user_fuse(&self, abs: impl AsRef<Path>) -> bool {
+        let fuse = self.user_fuse();
+        !fuse.is_empty() && self.leave_alone(&fuse, &self.path(abs))
     }
 
     /// Names in a directory, sorted. Errors (missing/denied) give an empty list, and so does a
@@ -346,8 +450,9 @@ struct Way {
 
 /// Walk to `path` as the kernel would, one name at a time, noting whose folders and links lead
 /// there. Folders in `system` (the root's own and those above it) are nobody's choice, and
-/// neither is anything the kernel itself shows in `/proc` and `/sys`.
-fn follow(path: &Path, system: &[(u64, u64)]) -> io::Result<Way> {
+/// neither is anything the kernel itself shows in `/proc` and `/sys`. A last link is only
+/// followed with `follow_last`. Nothing `keep_out` names is opened or asked about.
+fn follow(path: &Path, system: &[(u64, u64)], follow_last: bool, keep_out: &dyn Fn(&Path) -> bool) -> io::Result<Way> {
     use rustix::fs::{openat, readlinkat, Mode, OFlags, CWD};
     let step = OFlags::PATH | OFlags::CLOEXEC;
     let start = |absolute: bool| -> io::Result<fs::File> { Ok(fs::File::from(openat(CWD, if absolute { "/" } else { "." }, step | OFlags::DIRECTORY, Mode::empty())?)) };
@@ -356,11 +461,23 @@ fn follow(path: &Path, system: &[(u64, u64)]) -> io::Result<Way> {
     let kernels = |file: &fs::File| rustix::fs::fstatfs(file).is_ok_and(|s| [0x9fa0, 0x6265_6572].contains(&(s.f_type as u32)));
     let mut names: VecDeque<OsString> = names_of(path).into();
     let mut at = start(path.is_absolute())?;
+    // where `at` is, by name
+    let mut here = PathBuf::from(if path.is_absolute() { "/" } else { "" });
+    let kept_out = || io::Error::other("in a FUSE file system that somebody mounted");
     let (mut folders, mut choosers, mut links, mut through_link) = (Vec::new(), BTreeSet::new(), 0, false);
     while let Some(name) = names.pop_front() {
+        let mut there = here.clone();
+        if name == ".." {
+            there.pop();
+        } else {
+            there.push(&name);
+        }
+        if keep_out(&there) {
+            return Err(kept_out());
+        }
         let mut next = fs::File::from(openat(&at, &name, step | OFlags::NOFOLLOW, Mode::empty())?);
         let mut meta = next.metadata()?;
-        if meta.file_type().is_symlink() {
+        if meta.file_type().is_symlink() && (follow_last || !names.is_empty()) {
             links += 1;
             if links > 40 {
                 return Err(rustix::io::Errno::LOOP.into());
@@ -368,6 +485,11 @@ fn follow(path: &Path, system: &[(u64, u64)]) -> io::Result<Way> {
             if kernels(&next) {
                 // "/proc/self", or a process's open files: only the kernel can follow these
                 next = fs::File::from(openat(&at, &name, step, Mode::empty())?);
+                // where it led, learnt without asking the file system there
+                there = fs::read_link(format!("/proc/self/fd/{}", next.as_raw_fd()))?;
+                if keep_out(&there) {
+                    return Err(kept_out());
+                }
                 meta = next.metadata()?;
             } else {
                 if meta.uid() != 0 {
@@ -378,6 +500,7 @@ fn follow(path: &Path, system: &[(u64, u64)]) -> io::Result<Way> {
                 let target = Path::new(OsStr::from_bytes(target.as_bytes()));
                 if target.is_absolute() {
                     at = start(true)?;
+                    here = PathBuf::from("/");
                 }
                 for name in names_of(target).into_iter().rev() {
                     names.push_front(name);
@@ -393,9 +516,35 @@ fn follow(path: &Path, system: &[(u64, u64)]) -> io::Result<Way> {
         }
         folders.push(meta);
         at = next;
+        here = there;
     }
     // the path, or a link on it, ends at the folder reached
     Ok(Way { found: at, folders, choosers, through_link })
+}
+
+/// The FUSE mounts of a `/proc/self/mountinfo` table that somebody other than root made:
+/// (mount point, user id).
+pub fn user_fuse_mounts(table: &str) -> Vec<(String, u32)> {
+    table
+        .lines()
+        .filter_map(|line| {
+            // id parent device root point options … - type source super-options
+            let (left, right) = line.split_once(" - ")?;
+            let point = left.split_whitespace().nth(4)?;
+            let mut right = right.split_whitespace();
+            let (kind, _, options) = (right.next()?, right.next()?, right.next()?);
+            if kind != "fuse" && !kind.starts_with("fuse.") {
+                return None;
+            }
+            let user: u32 = options.split(',').find_map(|o| o.strip_prefix("user_id="))?.parse().ok()?;
+            (user != 0).then(|| (unescape_mount(point), user))
+        })
+        .collect()
+}
+
+/// A mount point as the kernel writes it: space, tab, line break and backslash as `\040` etc.
+fn unescape_mount(point: &str) -> String {
+    point.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
 }
 
 /// Do owner, group and rights let this user do `rights` (4 read, 1 pass) with the file?

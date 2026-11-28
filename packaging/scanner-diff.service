@@ -14,7 +14,12 @@ After=local-fs.target network-online.target
 Type=oneshot
 # The first run saves the baseline by itself (/var/lib/scanner/baseline.json) when the scan is
 # clean; every later run compares against it. No manual baseline step is needed.
-ExecStart=/bin/sh -c 'exec /usr/local/sbin/scanner --cli --no-sudo --deep-pid-scan --config /etc/scanner/whitelist.toml --json --output /var/log/scanner/report-$(date +%%Y%%m%%d-%%H%%M).json'
+ExecStart=/bin/sh -c 'exec /usr/local/sbin/scanner --cli --no-sudo --deep-pid-scan --config /etc/scanner/whitelist.toml --nightly-mark /var/lib/scanner/scan-running --json --output /var/log/scanner/report-$(date +%%Y%%m%%d-%%H%%M).json'
+# A scan that hangs would otherwise stay "running" for ever, and the timer starts nothing while it
+# does. A full scan takes minutes. (For a one-shot service this is the limit that applies:
+# RuntimeMaxSec= has no effect on it.) A stopped run is marked failed, and the next report says
+# that the previous nightly scan did not finish.
+TimeoutStartSec=2h
 # systemd creates these folders (root only) and keeps them writable below.
 StateDirectory=scanner
 StateDirectoryMode=0700

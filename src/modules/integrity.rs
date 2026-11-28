@@ -51,7 +51,7 @@ fn check_silenced_logs(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 fn age(ctx: &ScanCtx, path: &str) -> Option<(u64, Duration)> {
-    let m = std::fs::metadata(ctx.sys.path(path)).ok()?;
+    let m = ctx.sys.metadata(path).ok()?;
     let age = SystemTime::now().duration_since(m.modified().ok()?).unwrap_or_default();
     Some((m.len(), age))
 }

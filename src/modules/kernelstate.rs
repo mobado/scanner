@@ -182,7 +182,7 @@ fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
     judge_bpf(&programs, &network, col);
     // objects "pinned" here stay loaded without any process
     let mut pinned = Vec::new();
-    let walk = walkdir::WalkDir::new(ctx.sys.path("/sys/fs/bpf")).max_depth(4).into_iter().filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
+    let walk = ctx.sys.walk(&ctx.sys.path("/sys/fs/bpf")).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
     for entry in capped(walk, 100, "/sys/fs/bpf") {
         pinned.push(ctx.sys.display(entry.path()));
     }

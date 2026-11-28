@@ -15,6 +15,7 @@ const NOTES: usize = 20;
 pub struct Reported {
     cut: BTreeSet<String>,
     refused: BTreeSet<String>,
+    fuse: BTreeSet<String>,
 }
 
 fn size(bytes: u64) -> String {
@@ -35,6 +36,8 @@ impl Reported {
             }
         }
         add_notes(module, notes, col);
+        let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
+        add_notes(module, mounts.map(|(point, user)| format!("{point} is a FUSE file system that user {user} mounted: nothing in it was looked at, since its program decides whether a question is ever answered")).collect(), col);
         let mut notes = Vec::new();
         for (path, refusal) in log.refused {
             if !self.refused.insert(path.clone()) {

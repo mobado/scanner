@@ -115,6 +115,11 @@ struct Cli {
     #[arg(long)]
     list_tools: bool,
 
+    /// For the nightly run: keep a mark in FILE until the report is written, and say in the
+    /// report when the mark of an earlier run is still there (it did not finish)
+    #[arg(long, value_name = "FILE")]
+    nightly_mark: Option<PathBuf>,
+
     /// Force terminal mode
     #[arg(long, conflicts_with = "gui")]
     cli: bool,
@@ -179,6 +184,7 @@ fn wants_cli(cli: &Cli) -> bool {
         || cli.deep_pid_scan
         || cli.watch_wallet.is_some()
         || cli.full
+        || cli.nightly_mark.is_some()
         || cli.summary
         || cli.html
         || cli.root.as_os_str() != "/"
@@ -330,6 +336,15 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
 }
 
 fn cli_scan(cli: &Cli) -> Result<u8> {
+    // marked first: a run that fails anywhere before its report leaves the mark behind
+    let mut mark_error = None;
+    let unfinished = match &cli.nightly_mark {
+        Some(mark) => scanner::nightly::begin(mark).unwrap_or_else(|e| {
+            mark_error = Some(format!("The mark of this run could not be kept in {}: {e}", name(mark)));
+            None
+        }),
+        None => None,
+    };
     let (cfg, _, warning) = load_config(&cli.config)?;
     let opts = parse_opts(cli)?;
     if !cli.root.is_dir() {
@@ -345,6 +360,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         }
     });
     report.notes.extend(warning);
+    report.notes.extend(mark_error);
     if cli.baseline_diff.is_some() {
         if report.baseline_compared.is_none() {
             bail!("the baseline could not be compared");
@@ -358,6 +374,11 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         if scanner::baseline::distrust(path).is_some() {
             eprintln!("Note: others can change that file, so a scan as root will not compare against it. Save it in /var/lib/scanner/ for that.");
         }
+    }
+
+    if let Some(started) = &unfinished {
+        eprintln!("scanner: the previous nightly scan did not finish (it started {})", shown(started));
+        report.previous_scan_unfinished(started);
     }
 
     let color = !cli.no_color && cli.output.is_none() && std::io::stdout().is_terminal();
@@ -376,6 +397,9 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             );
         }
         None => println!("{text}"),
+    }
+    if let Some(mark) = &cli.nightly_mark {
+        scanner::nightly::finish(mark).with_context(|| format!("could not remove the mark {}", mark.display()))?;
     }
     Ok(report.exit_code())
 }

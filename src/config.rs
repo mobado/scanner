@@ -511,5 +511,6 @@ pub fn default_whitelist_path() -> Option<std::path::PathBuf> {
     if sys.exists() {
         return Some(sys);
     }
-    user_whitelist_path().filter(|p| p.exists())
+    // asked without touching a file system the person mounted over their folder
+    user_whitelist_path().filter(|p| crate::sys::SysRoot::live().exists(p))
 }

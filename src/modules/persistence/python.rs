@@ -266,7 +266,7 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
     }
     let mut found = Vec::new();
     for prefix in &prefixes {
-        match std::fs::symlink_metadata(ctx.sys.path(prefix)) {
+        match ctx.sys.symlink_metadata(prefix) {
             Ok(meta) if meta.is_dir() || meta.is_file() && prefix == path => found.push((prefix, meta)),
             _ => break,
         }
@@ -317,7 +317,7 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
 /// In a copy of a system (not the running one), whoever owns its top folder stands for root: a
 /// copy unpacked by an ordinary user belongs to that user throughout.
 fn copy_owner(ctx: &ScanCtx) -> Option<u32> {
-    (!ctx.sys.is_live()).then(|| std::fs::metadata(ctx.sys.path("/")).ok().map(|m| m.uid())).flatten()
+    (!ctx.sys.is_live()).then(|| ctx.sys.metadata("/").ok().map(|m| m.uid())).flatten()
 }
 
 /// Python's own folders and startup files that others can change: whoever writes there decides
@@ -370,7 +370,7 @@ fn odd_folder(ctx: &ScanCtx, homes: &Homes, accounts: &Accounts, pth: &str, fold
     };
     // whoever owns the path file, or the home it lies in, can already change what runs
     let mut trusted: BTreeSet<u32> = home_of(homes, pth).map(|h| h.1).into_iter().collect();
-    trusted.extend(std::fs::symlink_metadata(ctx.sys.path(pth)).map(|m| m.uid()));
+    trusted.extend(ctx.sys.symlink_metadata(pth).map(|m| m.uid()));
     trusted.extend(copy_owner(ctx));
     why(folder)
         .or_else(|| why(&target))

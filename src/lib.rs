@@ -23,6 +23,7 @@ pub mod finding;
 pub mod html;
 pub mod modules;
 pub mod mounts;
+pub mod nightly;
 pub mod pkgverify;
 pub mod procinfo;
 mod reading;
@@ -33,6 +34,7 @@ pub mod scan;
 pub mod second_look;
 pub mod sys;
 pub mod trust;
+pub mod walk;
 
 pub use config::Config;
 pub use error::ScanError;

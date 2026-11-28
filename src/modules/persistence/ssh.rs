@@ -392,7 +392,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
 }
 
 fn check_key_file_perms(ctx: &ScanCtx, col: &mut Collector, path: &str, uid: u32) {
-    if let Ok(m) = std::fs::metadata(ctx.sys.path(path)) {
+    if let Ok(m) = ctx.sys.metadata(path) {
         let wrong_owner = uid != u32::MAX && m.uid() != uid && m.uid() != 0;
         if writable_by_others(&m) || wrong_owner {
             col.push(

@@ -16,7 +16,7 @@ fn check_usr_merge(ctx: &ScanCtx, col: &mut Collector) {
     }
     let mut wrong = Vec::new();
     for (path, target) in MERGED {
-        if std::fs::symlink_metadata(ctx.sys.path(path)).is_err() {
+        if ctx.sys.symlink_metadata(path).is_err() {
             continue;
         }
         match ctx.sys.read_link(path) {
