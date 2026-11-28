@@ -126,7 +126,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.20.0-1_amd64.deb
+sudo apt install ./scanner_0.20.1-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
@@ -389,8 +389,8 @@ person. Listing every eBPF program would also need `CAP_SYS_ADMIN`, nearly all o
 add it to `CapabilityBoundingSet` if you want it. A check that could not ask is listed in the notes as
 **NOT CHECKED**, so that an empty check does not look like a clean one.
 `PrivateTmp=no` is deliberate: otherwise the service would not see the real `/tmp`.
-Critical findings give exit code 2 and the service is marked as failed – add
-`OnFailure=` for e-mail or alerts.
+Critical findings give exit code 2 and the service is marked as failed. For e-mail or other
+alerts, also about High findings, make `/etc/scanner/alert` (see below).
 
 A run may take at most two hours (`TimeoutStartSec=2h`; `RuntimeMaxSec=` has no effect on a
 one-shot service). A run that is stopped marks the service as failed, so the timer can start the
@@ -407,7 +407,27 @@ a summary that everyone may read, `/var/cache/scanner/last-summary`:
 {"time":"2026-11-29T03:12:00+01:00","verdict":"attention","critical":0,"high":2,"medium":1,"low":5,"info":3,"previous_unfinished":false}
 ```
 
-It holds no names, paths or details. It is used in two places:
+It holds no names, paths or details. Everyone may read it, also a program that wants to know
+whether it was found; that is the price of showing it without a password.
+
+**The alarm to rely on is root's.** The desktop notification below is a convenience: it runs as
+you, so a program running as you (which is what an intrusion may look like) can switch it off,
+mark a result as already told or take over the desktop's notification service. Put your own
+program at `/etc/scanner/alert`, which only root can change, and the nightly service runs it
+after a run with High or Critical findings, and after one that left no result (failed, stopped
+at the time limit):
+
+```sh
+sudo install -m 0700 -o root -g root /usr/share/doc/scanner/examples/alert /etc/scanner/alert
+sudo nano /etc/scanner/alert     # e-mail, webhook, wall, the system log
+```
+
+It gets the arguments `VERDICT CRITICAL HIGH MEDIUM LOW INFO` (`alarm`, `attention` or
+`failed`) and has 60 seconds. It is run without the service's sandbox. If it fails, the
+service is marked as failed; adding or changing it shows up in the next comparison with the
+baseline. A nightly scan that never starts raises no alarm.
+
+The summary is also used in two places:
 
 * **The window** shows it at the top ("Nightly scan 29 Nov 03:12: 2 High") with *Show report*,
   which opens the full report. Without root it asks for your password first and opens a new
@@ -417,7 +437,8 @@ It holds no names, paths or details. It is used in two places:
   `scanner-notify.path` (at once) and `scanner-notify.timer` (shortly after login, then
   hourly) run `scanner --notify-nightly` as you, which needs no root and needs `notify-send`
   (package `libnotify-bin`). Each result is told once. The `.deb` switches them on for every
-  user, from their next login; start them right away or switch them off for yourself with:
+  person, from their next login (not for system accounts such as the login screen's:
+  `ConditionUser=!@system`); start them right away or switch them off for yourself with:
 
   ```sh
   systemctl --user daemon-reload
@@ -428,8 +449,8 @@ It holds no names, paths or details. It is used in two places:
   With a hand installation, put `packaging/scanner-notify.*` in `/etc/systemd/user/` and run
   `sudo systemctl --global enable scanner-notify.path scanner-notify.timer`.
 
-The same file can feed anything else, for example a script of your own that posts it to a
-chat's webhook; the scanner itself sends nothing anywhere.
+The scanner itself sends nothing anywhere; what leaves the computer is what your alert program
+sends.
 
 ## Testing
 

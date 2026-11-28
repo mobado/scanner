@@ -6,7 +6,9 @@
 //! * The full report is root's alone. A **summary** that everyone may read holds the time, the
 //!   verdict and how many findings there are of each severity: no names, paths or details.
 //! * The window shows the summary, and [`notice`] says when a person should be told: High or
-//!   Critical findings, a run that did not finish, or no finished run for days.
+//!   Critical findings, a run that did not finish, or no finished run for days. That
+//!   notification is a convenience: it runs as the person, so their programs can stop it.
+//! * Root's own alarm ([`run_alert`]) is out of their reach.
 //! * Old reports are removed, the newest kept.
 
 use crate::report::{Report, VerdictLevel};
@@ -205,6 +207,70 @@ pub fn latest_report(folder: &Path) -> Result<(PathBuf, Report), String> {
     let text = SysRoot::live().read_string_max(&path, LARGE_READ).map_err(|e| e.to_string())?;
     let report: Report = serde_json::from_str(&text).map_err(|e| format!("{} is not a report: {e}", path.display()))?;
     Ok((path, report.shown()))
+}
+
+/// Root's own alarm: a program an administrator puts here is run after a nightly run that found
+/// High or Critical findings, or that left no result. Unlike the desktop notification, nothing a
+/// user's programs can do stops it.
+pub const ALERT_PROGRAM: &str = "/etc/scanner/alert";
+
+/// How long the alert program may take (systemd gives the step after a run 90 seconds).
+const ALERT_SECONDS: u64 = 60;
+
+/// A summary older than this is not of the run that just ended (a run may take two hours).
+const FRESH_HOURS: i64 = 3;
+
+/// What to hand the alert program after a run: `VERDICT CRITICAL HIGH MEDIUM LOW INFO`, with the
+/// verdict "alarm", "attention" or "failed" (the run left no result). `None` when there is
+/// nothing to raise the alarm about. `unfinished` says that the run's mark is still there.
+pub fn alert_arguments(summary: Option<&Summary>, unfinished: bool, now: DateTime<Local>) -> Option<[String; 6]> {
+    let fresh = |s: &&Summary| s.finished().is_some_and(|t| now.signed_duration_since(t).num_hours() < FRESH_HOURS);
+    match summary.filter(fresh) {
+        Some(s) if !unfinished => (s.critical + s.high > 0).then(|| [s.verdict.clone(), s.critical.to_string(), s.high.to_string(), s.medium.to_string(), s.low.to_string(), s.info.to_string()]),
+        _ => Some(["failed", "0", "0", "0", "0", "0"].map(String::from)),
+    }
+}
+
+/// What became of a call to the alert program.
+#[derive(Debug)]
+pub enum Alert {
+    /// There is no alert program.
+    NotSetUp,
+    /// There was nothing to raise the alarm about.
+    Quiet,
+    /// It ran and succeeded: what it wrote.
+    Raised(String),
+}
+
+/// Run the alert program, if there is one and the run that just ended calls for it. As root it
+/// has to be a program that only root can change. `summary` and `mark` are the files of the run.
+pub fn run_alert(program: &Path, summary: &Path, mark: &Path) -> Result<Alert, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let program = std::path::absolute(program).map_err(|e| e.to_string())?;
+    let meta = match std::fs::metadata(&program) {
+        Ok(meta) => meta,
+        // a link that leads nowhere is a broken alarm, not a missing one
+        Err(e) if e.kind() == io::ErrorKind::NotFound && std::fs::symlink_metadata(&program).is_err() => return Ok(Alert::NotSetUp),
+        Err(e) => return Err(format!("{} cannot be run: {e}", program.display())),
+    };
+    let unfinished = std::fs::symlink_metadata(mark).is_ok();
+    let Some(args) = alert_arguments(read_summary(summary).as_ref(), unfinished, Local::now()) else { return Ok(Alert::Quiet) };
+    if crate::sys::is_root() {
+        if let Some(why) = crate::trust::changeable_by_others(&program) {
+            return Err(format!("{} was not run as root: {why}", program.display()));
+        }
+    }
+    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+        return Err(format!("{} is not an executable file (chmod 0700)", program.display()));
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = crate::external_tools::run_capture(&program, &args, ALERT_SECONDS).map_err(|e| e.to_string())?;
+    let said = format!("{}{}", out.stdout, out.stderr);
+    if out.status == Some(0) {
+        Ok(Alert::Raised(said))
+    } else {
+        Err(format!("{} failed: {}", program.display(), out.reason()))
+    }
 }
 
 /// Something to tell the person.

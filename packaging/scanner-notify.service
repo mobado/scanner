@@ -1,11 +1,14 @@
 # A user unit: it runs as you, reads only the nightly summary that everyone may read, and shows
 # a desktop notification when there are High or Critical findings, when a nightly scan did not
-# finish, or when none has finished for three days. It needs no root.
+# finish, or when none has finished for three days. It needs no root. It is a convenience: your
+# own programs could stop it. The alarm to rely on is root's /etc/scanner/alert.
 # Switch it off for yourself with:
 #   systemctl --user mask scanner-notify.path scanner-notify.timer
 
 [Unit]
 Description=Scanner – tell me when the nightly check found something
+# only for people: not for the login screen's own account or other system accounts
+ConditionUser=!@system
 
 [Service]
 Type=oneshot

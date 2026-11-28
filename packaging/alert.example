@@ -1,0 +1,27 @@
+#!/bin/sh
+# Root's own alarm for the nightly scan. Copy it into place and change it to your liking:
+#
+#   sudo install -m 0700 -o root -g root alert.example /etc/scanner/alert
+#
+# The nightly service runs it after a run with High or Critical findings, and after one that left
+# no result (it failed, hung until it was stopped, or the computer went down during it).
+# Arguments:  VERDICT CRITICAL HIGH MEDIUM LOW INFO
+#   VERDICT is "alarm" (Critical findings), "attention" (High) or "failed" (no result).
+# $SERVICE_RESULT, from systemd, says how a failed run ended (for example "timeout").
+# It has 60 seconds, and what it starts is stopped when it ends: wait for what you send.
+# The full report is in /var/log/scanner/ (root only).
+set -u
+verdict=$1 critical=$2 high=$3
+message="scanner on $(hostname): $verdict, $critical critical and $high high findings"
+
+# the system log
+logger -p auth.crit -t scanner-alert -- "$message"
+
+# every open terminal
+printf '%s\n' "$message" | wall 2>/dev/null || true
+
+# e-mail (needs a program that provides sendmail, such as msmtp-mta, set up to reach you):
+# printf 'Subject: %s\n\nSee /var/log/scanner/ on that computer.\n' "$message" | /usr/sbin/sendmail root
+
+# a chat's webhook (Discord takes "content"):
+# curl --fail --silent --show-error --max-time 30 --form-string "content=$message" "https://example.org/your-webhook"

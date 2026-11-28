@@ -118,7 +118,12 @@ Keep a mark in FILE until the report is written, and say when an earlier run did
 .TP
 .BR \-\-notify\-nightly " [" \fIFILE\fR ]
 Show a desktop notification when the nightly summary has High or Critical findings, a run did
-not finish or none has finished for three days. Needs no root.
+not finish or none has finished for three days. Needs no root. See ALERTS.
+.TP
+.BI \-\-nightly\-alert " PROGRAM"
+Run PROGRAM if the run just ended has High or Critical findings or left no result (with
+\-\-summary\-file and \-\-nightly\-mark of that run). As root only a program nobody else can
+change. See ALERTS.
 .TP
 .B \-\-show\-nightly
 Open the window with the last nightly report (needs root to read it).
@@ -131,6 +136,21 @@ Print the default whitelist as TOML.
 .TP
 .B \-\-list\-tools
 Show which external tools are installed.
+.SH ALERTS
+The desktop notification is a convenience, not a guarantee. It runs as you, so a program running
+as you, which is what an intrusion may look like, can switch it off
+(systemctl \-\-user mask), mark a result as already told, or take over the desktop's
+notification service.
+.PP
+The alert to rely on is root's:
+.IR /etc/scanner/alert .
+Make it as an executable that only root can change (an example is in
+/usr/share/doc/scanner/examples/alert) and let it send e\-mail, post to a webhook or run wall.
+After each nightly run, also a failed or stopped one, it is run when there are High or Critical
+findings or no result, with the arguments VERDICT CRITICAL HIGH MEDIUM LOW INFO, where VERDICT
+is alarm, attention or failed. It has 60 seconds. Nothing but root can change it or stop it from
+being run. If it fails, scanner\-diff.service is marked as failed. A nightly scan that never
+starts (the timer switched off by root) raises no alert.
 .SH EXIT STATUS
 0 no high or critical findings, 1 at least one high, 2 at least one critical, 3 error.
 .SH FILES
@@ -140,6 +160,9 @@ System whitelist. Else ~/.config/scanner/whitelist.toml.
 .TP
 /var/lib/scanner/baseline.json
 Automatic baseline (root only).
+.TP
+/etc/scanner/alert
+Your own program for the nightly alarm, see ALERTS. Not there until you make it.
 .TP
 /var/log/scanner/
 Reports from the nightly scanner\-diff.timer, the newest 90 (root only).

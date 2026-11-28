@@ -112,7 +112,8 @@ pub(crate) fn home_dirs(ctx: &ScanCtx, accounts: &[Account]) -> Vec<(String, u32
 /// baseline compares files whenever persistence ran, so they are recorded here: a module that
 /// was left out of one scan must not make them look new or gone in the next.
 fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
-    for path in ["/var/lib/dpkg/diversions", "/etc/modules"] {
+    // the last one is run as root by the nightly service, if it is there
+    for path in ["/var/lib/dpkg/diversions", "/etc/modules", crate::nightly::ALERT_PROGRAM] {
         record(ctx, col, path);
     }
     for dir in ["/etc/modprobe.d", "/run/modprobe.d", "/etc/modules-load.d", "/etc/firewalld", "/etc/firewalld/zones", "/etc/firewalld/direct"] {

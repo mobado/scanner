@@ -4,6 +4,7 @@
 
 [Unit]
 Description=Scanner – look at the nightly result
+ConditionUser=!@system
 
 [Timer]
 OnStartupSec=2min

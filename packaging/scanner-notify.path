@@ -2,6 +2,7 @@
 
 [Unit]
 Description=Scanner – watch for a new nightly result
+ConditionUser=!@system
 
 [Path]
 PathChanged=/var/cache/scanner/last-summary

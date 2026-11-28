@@ -55,6 +55,7 @@ install -D -m 0644 docs/CHECKS.md                             "$PKG/usr/share/do
 install -D -m 0644 CHANGELOG.md                               "$PKG/usr/share/doc/scanner/CHANGELOG.md"
 install -D -m 0644 packaging/deb/copyright                   "$PKG/usr/share/doc/scanner/copyright"
 install -D -m 0755 scripts/sandbox-vm-test.sh                 "$PKG/usr/share/doc/scanner/examples/sandbox-vm-test.sh"
+install -D -m 0644 packaging/alert.example                    "$PKG/usr/share/doc/scanner/examples/alert"
 {
     echo "scanner ($DEB_VERSION) unstable; urgency=medium"
     echo

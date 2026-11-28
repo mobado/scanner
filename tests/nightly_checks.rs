@@ -2,7 +2,7 @@
 //! on the desktop, the full report for root, and old reports that go away.
 
 use chrono::{Duration, Local};
-use scanner::nightly::{latest_report, notice, read_summary, remove_old_reports, write_summary, Summary};
+use scanner::nightly::{alert_arguments, latest_report, notice, read_summary, remove_old_reports, write_summary, Summary};
 use scanner::report::Report;
 use scanner::{Finding, Severity};
 use std::fs;
@@ -179,4 +179,80 @@ fn a_scan_writes_the_summary_and_tidies_the_reports() {
     left.sort();
     assert_eq!(left, ["report-20250104-0330.json", "report-20260101-0330.json"]);
     assert!(!dir.path().join("mark").exists());
+}
+
+#[test]
+fn the_alarm_is_for_what_is_serious_and_for_runs_without_a_result() {
+    let now = Local::now();
+    let called = |s: Option<&Summary>, unfinished| alert_arguments(s, unfinished, now).map(|a| a.join(" "));
+    let high = Summary { verdict: "attention".into(), ..summary(0, 2, 3) };
+    assert_eq!(called(Some(&high), false).as_deref(), Some("attention 0 2 3 0 0"));
+    assert_eq!(called(Some(&summary(0, 0, 5)), false), None);
+    let failed = Some("failed 0 0 0 0 0");
+    // the mark is still there, there is no summary, or only an earlier night's
+    assert_eq!(called(Some(&summary(0, 0, 0)), true).as_deref(), failed);
+    assert_eq!(called(None, false).as_deref(), failed);
+    let old = Summary { time: (now - Duration::hours(20)).to_rfc3339(), ..summary(1, 1, 0) };
+    assert_eq!(called(Some(&old), false).as_deref(), failed);
+}
+
+#[test]
+fn the_alarm_program_is_run_after_a_run_that_calls_for_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (program, said, file, mark) = (dir.path().join("alert"), dir.path().join("said"), dir.path().join("last-summary"), dir.path().join("scan-running"));
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_scanner"))
+            .arg("--nightly-alert")
+            .arg(&program)
+            .arg("--summary-file")
+            .arg(&file)
+            .arg("--nightly-mark")
+            .arg(&mark)
+            .env("SERVICE_RESULT", "timeout")
+            .output()
+            .expect("run")
+    };
+    write_summary(&file, &report_with(&[Severity::Critical, Severity::High, Severity::Low])).expect("summary");
+    // no alarm set up: nothing happens, and nothing is wrong
+    let out = run();
+    assert!(out.status.success() && out.stdout.is_empty() && !said.exists(), "{out:?}");
+    fs::write(&program, format!("#!/bin/sh\necho \"$* $SERVICE_RESULT\" >>'{}'\necho sent\n", said.display())).expect("script");
+    // there, but not executable: a broken alarm is an error
+    let out = run();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("mode");
+    let out = run();
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("sent"), "{out:?}");
+    // nothing serious: quiet
+    write_summary(&file, &report_with(&[Severity::Medium])).expect("summary");
+    assert!(run().status.success());
+    // a run that was stopped: its mark is still there
+    fs::write(&mark, "x").expect("mark");
+    assert!(run().status.success());
+    assert_eq!(fs::read_to_string(&said).expect("said"), "alarm 1 1 0 1 0 timeout\nfailed 0 0 0 0 0 timeout\n");
+    fs::write(&program, "#!/bin/sh\nexit 7\n").expect("script");
+    let out = run();
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("failed"));
+}
+
+#[test]
+fn the_packaged_units_raise_the_alarm_and_leave_system_accounts_alone() {
+    let packaging = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging");
+    let read = |name: &str| fs::read_to_string(packaging.join(name)).expect(name);
+    for unit in ["scanner-notify.service", "scanner-notify.path", "scanner-notify.timer"] {
+        let text = read(unit);
+        // in [Unit], where systemd reads it
+        let unit_section = text.split("[Unit]").nth(1).expect("[Unit]").split("\n[").next().expect("section");
+        assert!(unit_section.contains("\nConditionUser=!@system\n"), "{unit}");
+    }
+    let service = read("scanner-diff.service");
+    let after = service.lines().find(|l| l.starts_with("ExecStopPost=")).expect("ExecStopPost");
+    assert!(after.starts_with("ExecStopPost=+/usr/local/sbin/scanner --nightly-alert /etc/scanner/alert "), "{after}");
+    // the same files as the run's
+    for flag in ["--summary-file /var/cache/scanner/last-summary", "--nightly-mark /var/lib/scanner/scan-running"] {
+        assert!(after.contains(flag) && service.lines().any(|l| l.starts_with("ExecStart=") && l.contains(flag)), "{flag}");
+    }
+    let example = packaging.join("alert.example");
+    assert!(Command::new("sh").arg("-n").arg(example).status().expect("sh").success());
 }

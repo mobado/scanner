@@ -1,9 +1,12 @@
 //! Everything a tool started, wherever it went. A process can leave its tool's process group
 //! (`setsid`, `setpgid`; coreutils' `timeout` does) and lose its parent. The scanner therefore
 //! takes in such orphans (`PR_SET_CHILD_SUBREAPER`: they become its children instead of init's),
-//! so that at a tool's time limit it can find and stop every one of them.
+//! so that at a tool's time limit it can find and stop every one of them. They are signalled
+//! through a pidfd, which stays with one process: a process number can be given to another as
+//! soon as its owner has ended, and the scanner runs as root.
 
-use rustix::process::{getpgrp, getpid, kill_process, set_child_subreaper, waitpid, Pid, Signal, WaitOptions};
+use rustix::process::{getpgrp, getpid, pidfd_open, pidfd_send_signal, set_child_subreaper, waitpid, Pid, PidfdFlags, Signal, WaitOptions};
+use std::os::fd::OwnedFd;
 use std::collections::BTreeSet;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -44,25 +47,46 @@ pub fn start(command: &mut Command) -> std::io::Result<(Child, Run)> {
     Ok((child, Run { pid, mark }))
 }
 
+#[derive(Clone, Copy)]
 struct Process {
     pid: u32,
     parent: u32,
     group: u32,
     zombie: bool,
+    /// When it started, in clock ticks since the computer did: with the number, who it is.
+    start: u64,
+}
+
+fn process(pid: u32) -> Option<Process> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // "pid (name) state parent group … start …", where the name may hold anything
+    let mut rest = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
+    let state = rest.next()?;
+    let (parent, group) = (rest.next()?.parse().ok()?, rest.next()?.parse().ok()?);
+    // the 22nd field; the group was the 5th
+    let start = rest.nth(16)?.parse().ok()?;
+    Some(Process { pid, parent, group, zombie: state == "Z", start })
 }
 
 fn processes() -> Vec<Process> {
     let Ok(listing) = std::fs::read_dir("/proc") else { return Vec::new() };
-    listing
-        .filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok())
-        .filter_map(|pid| {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            // "pid (name) state parent group …", where the name may hold anything
-            let mut rest = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
-            let state = rest.next()?;
-            Some(Process { pid, parent: rest.next()?.parse().ok()?, group: rest.next()?.parse().ok()?, zombie: state == "Z" })
-        })
-        .collect()
+    listing.filter_map(|e| process(e.ok()?.file_name().to_str()?.parse().ok()?)).collect()
+}
+
+/// Is this process one the scanner started, or one of theirs, as things stand now?
+fn descends(mut pid: u32) -> bool {
+    let me = std::process::id();
+    for _ in 0..64 {
+        let Some(parent) = process(pid).map(|p| p.parent) else { return false };
+        if parent == me {
+            return true;
+        }
+        if parent <= 1 {
+            return false;
+        }
+        pid = parent;
+    }
+    false
 }
 
 fn mark_of(pid: u32) -> Option<String> {
@@ -81,7 +105,7 @@ fn adopted(p: &Process, tools: &BTreeSet<u32>) -> bool {
 impl Run {
     /// The processes of this run that are alive: the tool and what descends from it, its process
     /// group, whatever carries its mark, and orphans without another run's mark.
-    fn alive(&self) -> BTreeSet<u32> {
+    fn alive(&self) -> Vec<Process> {
         let tools = running();
         let all = processes();
         let me = std::process::id();
@@ -106,24 +130,36 @@ impl Run {
             }
             found.extend(more);
         }
-        found.retain(|pid| all.iter().any(|p| p.pid == *pid && !p.zombie));
-        found
+        all.into_iter().filter(|p| !p.zombie && found.contains(&p.pid)).collect()
+    }
+
+    /// A handle that stays with the process `seen`, if it still is that process and still has
+    /// to do with this run: the number may have passed to another meanwhile.
+    fn hold(&self, seen: &Process) -> Option<OwnedFd> {
+        let handle = pidfd_open(Pid::from_raw(i32::try_from(seen.pid).ok()?)?, PidfdFlags::empty()).ok()?;
+        // read after the handle was made: the same start means the handle is on the one seen
+        let now = process(seen.pid)?;
+        if now.start != seen.start || now.zombie {
+            return None;
+        }
+        // ours by its mark, or by being below the scanner (a reused group number is neither)
+        (mark_of(seen.pid).is_some_and(|mark| mark == self.mark) || descends(seen.pid)).then_some(handle)
     }
 
     /// Stop every process of this run.
     pub fn stop(&self) {
         // again, for what was started while the others were stopped
         for _ in 0..5 {
-            let alive: Vec<Pid> = self.alive().into_iter().filter_map(|pid| Pid::from_raw(i32::try_from(pid).ok()?)).collect();
+            let alive: Vec<OwnedFd> = self.alive().iter().filter_map(|p| self.hold(p)).collect();
             if alive.is_empty() {
                 return;
             }
             // first all held still, so none starts another meanwhile
-            for pid in &alive {
-                let _ = kill_process(*pid, Signal::STOP);
+            for process in &alive {
+                let _ = pidfd_send_signal(process, Signal::STOP);
             }
-            for pid in &alive {
-                let _ = kill_process(*pid, Signal::KILL);
+            for process in &alive {
+                let _ = pidfd_send_signal(process, Signal::KILL);
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
@@ -140,5 +176,28 @@ impl Drop for Run {
                 let _ = waitpid(Some(pid), WaitOptions::NOHANG);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_very_process_that_was_seen_is_held() {
+        let mut command = Command::new("sleep");
+        command.arg("60");
+        let (mut child, run) = start(&mut command).expect("start");
+        let seen = process(child.id()).expect("stat");
+        assert!(seen.start > 0 && seen.parent == std::process::id());
+        assert!(run.hold(&seen).is_some());
+        // the same number, but not the process that was seen: a later one that got it
+        assert!(run.hold(&Process { start: seen.start - 1, ..seen }).is_none());
+        // a process that has nothing to do with the run, whatever a list said of it
+        let first = process(1).expect("init");
+        assert!(run.hold(&first).is_none());
+        run.stop();
+        assert!(!child.wait().expect("wait").success(), "stopped");
+        assert!(run.hold(&seen).is_none(), "gone");
     }
 }

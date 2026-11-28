@@ -134,6 +134,12 @@ struct Cli {
     #[arg(long, value_name = "FILE", num_args = 0..=1, default_missing_value = scanner::nightly::SUMMARY_PATH)]
     notify_nightly: Option<PathBuf>,
 
+    /// For the nightly service, after a run: execute PROGRAM (as root it must be one only root
+    /// can change) if the run found High or Critical findings or left no result. Needs
+    /// --summary-file and --nightly-mark of that run
+    #[arg(long, value_name = "PROGRAM", requires_all = ["summary_file", "nightly_mark"])]
+    nightly_alert: Option<PathBuf>,
+
     /// Open the window with the last nightly report (needs root to read it)
     #[arg(long)]
     show_nightly: bool,
@@ -281,6 +287,19 @@ fn real_main(cli: Cli) -> Result<u8> {
     }
     if let Some(summary) = &cli.notify_nightly {
         return notify_nightly(summary);
+    }
+    if let (Some(program), Some(summary), Some(mark)) = (&cli.nightly_alert, &cli.summary_file, &cli.nightly_mark) {
+        use scanner::nightly::Alert;
+        match scanner::nightly::run_alert(program, summary, mark) {
+            Ok(Alert::Raised(said)) => {
+                print!("{}", shown(&said));
+                println!("scanner: the alert program {} was run", name(program));
+            }
+            Ok(Alert::NotSetUp | Alert::Quiet) => {}
+            // the service is then marked as failed: a broken alarm must be seen
+            Err(why) => bail!("{why}"),
+        }
+        return Ok(0);
     }
 
     let use_gui = cli.gui || cli.screenshot.is_some() || cli.show_nightly || (!wants_cli(&cli) && has_display());

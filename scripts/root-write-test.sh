@@ -61,6 +61,14 @@ for option in --baseline-compare --baseline-diff; do
     check "... with the reason" grep -q "The baseline $d/home/base.json was not used" "$d/out"
 done
 check "the self-test works as root" run --self-test
+# the nightly alarm: as root only a program that nobody else can change
+printf '#!/bin/sh\ntouch %s\n' "$d/alarm-ran" >"$d/home/alert"
+chmod 755 "$d/home/alert"
+chown 1000:1000 "$d/home/alert"
+code=0
+run --nightly-alert "$d/home/alert" --summary-file "$d/no-summary" --nightly-mark "$d/no-mark" || code=$?
+check "an alarm program the person can change is not run as root" [ "$code" = 3 -a ! -e "$d/alarm-ran" ]
+check "... with the reason" grep -q "$d/home/alert was not run as root" "$d/out"
 
 # reading: root is not led to read for the person what they cannot read, and a file of any size
 # does not stop the scan. A made-up system with one person's home.

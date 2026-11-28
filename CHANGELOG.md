@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.20.1
+* Root's own alarm, which your programs cannot silence: if `/etc/scanner/alert` exists (only
+  root can change it), the nightly service runs it after a run with High or Critical findings
+  and after one that left no result (`--nightly-alert`, example in the documentation). The
+  desktop notification is described as what it is: a convenience.
+* The notification units no longer run for system accounts, such as the login screen's
+  (`ConditionUser=!@system`).
+* Fixed: stopping a tool's processes signalled process numbers, which could have passed to an
+  unrelated process in between. They are now signalled through a pidfd after checking that it
+  is the same process.
+
 ## 0.20.0
 * The nightly scan's result now reaches you. Each run writes a summary that everyone may read
   (`/var/cache/scanner/last-summary`: time, verdict and counts only). The window shows it with
