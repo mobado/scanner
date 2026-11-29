@@ -738,7 +738,9 @@ impl ScannerApp {
         let what = match &action {
             HideAction::One(finding) => {
                 self.cfg.approve(finding);
-                if finding.subjects.is_empty() {
+                if finding.severity >= Severity::High && finding.rests_on_claim() {
+                    "The finding is approved. It stays listed as Low, because it rests on what the process says about itself"
+                } else if finding.subjects.is_empty() {
                     "The finding is hidden unless it grows more serious"
                 } else {
                     "The finding is hidden until something new is added to it or it grows more serious"
@@ -763,14 +765,11 @@ impl ScannerApp {
             // its finding has to stay
             let connections = &r.inventory.connections;
             let installed_only = |name: &str| connections.iter().filter(|c| c.listening && c.process.as_deref() == Some(name)).all(|c| cfg.is_listen_process_allowed(name, c.exe.as_deref()));
-            r.findings.retain(|f| {
+            r.findings.retain_mut(|f| {
                 let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
-                !cfg.suppresses(f) && !trusted_process
+                // hidden, or marked at once with what the approvals now leave of it
+                cfg.judge(f) && !trusted_process
             });
-            // what another approval covers in part is marked at once
-            for f in &mut r.findings {
-                cfg.mark_approval(f);
-            }
             r.finalize();
         }
         self.selected = None;
@@ -1173,9 +1172,14 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
     ui.separator();
     ui.label(RichText::new("Checked it and it is fine on this machine?").strong().color(MUTED));
     ui.horizontal_wrapped(|ui| {
-        if ui
+        // approved already, and listed all the same: there is nothing more to approve
+        if f.lowered_from.is_some() {
+            ui.label("Approved. It stays listed because it rests on what the process says about itself.");
+        } else if ui
             .button("Hide this finding")
-            .on_hover_text(if f.subjects.is_empty() {
+            .on_hover_text(if f.severity >= Severity::High && f.rests_on_claim() {
+                "Saved in the whitelist. It stays listed, as Low: another program can claim the same command line."
+            } else if f.subjects.is_empty() {
                 "Saved in the whitelist. It shows again if it grows more serious."
             } else {
                 "Saved in the whitelist with what it is about now. It shows again if something new is added to it or it grows more serious."

@@ -1,11 +1,12 @@
 //! What a finding is about: a new thing in a finding of the same name is told as new, and shows
 //! an approved finding again. Made-up files in a temporary directory; nothing on the real system
-//! is read or changed.
+//! is read or changed, except about processes one test starts itself.
 
 use scanner::config::{approval_mark, Config};
 use scanner::nightly::{read_summary, run_alert, write_summary};
 use scanner::report::Report;
 use scanner::{run_scan, Finding, ModuleId, ScanOptions, Severity, SysRoot};
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::Path;
@@ -188,17 +189,21 @@ fn every_connection_of_a_process_is_a_subject_and_its_number_is_not() {
     };
     let before = process(100, &[900]);
     let shell = one(&before, "NET-REVSHELL").expect("reverse shell").clone();
-    assert_eq!(shell.subjects, ["uid 1000: /usr/bin/bash connects to 203.0.113.7:4444"]);
+    let bash = "uid 1000: /usr/bin/bash [command line names no script: its input could not be seen]";
+    assert_eq!(shell.subjects, [format!("{bash} connects to 203.0.113.7:4444")]);
     let mut cfg = Config::default();
     cfg.approve(&shell);
     // the same again under another number
     let again = process(4321, &[900]);
     assert_eq!(one(&again, "NET-REVSHELL").expect("shell").subjects, shell.subjects);
-    assert!(cfg.suppresses(one(&again, "NET-REVSHELL").expect("shell")));
+    // approved, but it rests on the command line: listed, as Low
+    let mut approved = one(&again, "NET-REVSHELL").expect("shell").clone();
+    assert!(cfg.unapproved(&approved).expect("related").nothing() && cfg.judge(&mut approved));
+    assert!(approved.severity == Severity::Low && approved.lowered_from == Some(shell.severity));
     // a second connection of the same process
     let both = process(4321, &[900, 901]);
     let finding = one(&both, "NET-REVSHELL").expect("shell");
-    assert_eq!(cfg.unapproved(finding).expect("related").new, ["uid 1000: /usr/bin/bash connects to 203.0.113.7:5555"]);
+    assert_eq!(cfg.unapproved(finding).expect("related").new, [format!("{bash} connects to 203.0.113.7:5555")]);
 }
 
 fn about(severity: Severity, title: &str, subjects: &[&str]) -> Finding {
@@ -319,6 +324,10 @@ fn an_approved_finding_that_grows_more_serious_shows_again() {
 struct Made {
     root: tempfile::TempDir,
     uid: u32,
+    /// How long the made-up computer has been up; the process started 1000 s after it did.
+    uptime: Cell<Option<u32>>,
+    /// The process's descriptors besides its socket.
+    descriptors: RefCell<Vec<(u32, String)>>,
 }
 
 impl Made {
@@ -329,20 +338,35 @@ impl Made {
         write(root.path(), "/home/anna/dev/server.py", "print(1)\n");
         write(root.path(), "/etc/shadow", "root:secret-hash\n");
         fs::set_permissions(root.path().join("etc/shadow"), fs::Permissions::from_mode(0o000)).expect("mode");
-        Made { root, uid }
+        Made { root, uid, uptime: Cell::new(None), descriptors: RefCell::new(Vec::new()) }
     }
 
     /// The subjects of a script server that listens on `address` (hex, as /proc/net/tcp has it).
     fn listener(&self, run_as: u32, command: &[&str], address: &str) -> Finding {
         let root = self.root.path();
         let _ = fs::remove_dir_all(root.join("proc"));
-        write(root, "/proc/200/stat", "200 (python3) S 1 0 0 0 -1 4194560 0 0\n");
+        write(root, "/proc/200/stat", "200 (python3) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100000 0 0\n");
+        if let Some(up) = self.uptime.get() {
+            write(root, "/proc/uptime", &format!("{up}.00 1.00\n"));
+        }
         write(root, "/proc/200/status", &format!("Name:\tpython3\nTgid:\t200\nPPid:\t1\nUid:\t{run_as}\t{run_as}\t{run_as}\t{run_as}\n"));
         write(root, "/proc/200/cmdline", &command.iter().map(|word| format!("{word}\0")).collect::<String>());
         symlink("/usr/bin/python3.13", root.join("proc/200/exe")).expect("exe");
         symlink("/home/anna/dev", root.join("proc/200/cwd")).expect("cwd");
         fs::create_dir_all(root.join("proc/200/fd")).expect("fd");
         symlink("socket:[700]", root.join("proc/200/fd/3")).expect("sock");
+        for (fd, target) in self.descriptors.borrow().iter() {
+            symlink(target, root.join(format!("proc/200/fd/{fd}"))).expect("fd");
+        }
+        // curl writes into pipe 900; another process only reads from it
+        for (pid, program, flags) in [(300, "curl", "0100001"), (301, "tee", "0100000")] {
+            write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({program}) S 1 0 0 0 -1 4194560 0 0\n"));
+            write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{program}\nTgid:\t{pid}\nPPid:\t1\nUid:\t{run_as}\t{run_as}\t{run_as}\t{run_as}\n"));
+            symlink(format!("/usr/bin/{program}"), root.join(format!("proc/{pid}/exe"))).expect("exe");
+            fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
+            symlink("pipe:[900]", root.join(format!("proc/{pid}/fd/1"))).expect("pipe");
+            write(root, &format!("/proc/{pid}/fdinfo/1"), &format!("pos:\t0\nflags:\t{flags}\n"));
+        }
         let header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
         write(root, "/proc/net/tcp", &format!("{header}   0: {address}:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000 {run_as} 0 700 1 0 100 0 0 10 0\n"));
         let cfg = Config { report_loopback_listeners: true, ..Config::default() };
@@ -363,7 +387,7 @@ fn a_changed_script_another_user_and_a_wider_reach_are_new() {
     let first = made.listener(uid, &run, EVERYWHERE);
     let subject = first.subjects[0].clone();
     let print = scanner::sys::sha256_bytes(b"print(1)\n");
-    assert_eq!(subject, format!("uid {uid}: /usr/bin/python3.13 /home/anna/dev/server.py (sha256 {print}) listens on tcp port 8000, reachable from every network this computer is on"));
+    assert_eq!(subject, format!("uid {uid}: /usr/bin/python3.13 [command line: /home/anna/dev/server.py (sha256 {print})] listens on tcp port 8000, reachable from every network this computer is on"));
     let mut cfg = Config::default();
     cfg.approve(&first);
     assert!(cfg.suppresses(&made.listener(uid, &run, EVERYWHERE)));
@@ -399,7 +423,7 @@ fn only_what_the_process_user_may_read_is_fingerprinted() {
         assert!(got.contains(said) && !got.contains("sha256"), "{got}");
     }
     // code on the command line is the code; options and their values are passed over
-    assert!(subject(&["python3", "-c", "import os"]).contains("python3.13 -c import os listens"));
+    assert!(subject(&["python3", "-c", "import os"]).contains("python3.13 [command line: -c import os] listens"));
     assert!(subject(&["python3", "-W", "ignore", "./server.py"]).contains("/home/anna/dev/server.py (sha256 "));
     write(made.root.path(), "/home/anna/dev/tool/__main__.py", "x\n");
     assert!(subject(&["python3", "-m", "tool"]).contains("-m tool /home/anna/dev/tool/__main__.py (sha256 "));
@@ -409,4 +433,146 @@ fn only_what_the_process_user_may_read_is_fingerprinted() {
     symlink("/etc/shadow", made.root.path().join("home/anna/dev/link.py")).expect("link");
     let got = subject(&["python3", "link.py"]);
     assert!(got.contains("(content not checked)") || got.contains("(file not found)"), "{got}");
+}
+
+#[test]
+fn a_script_changed_after_the_start_is_not_what_was_read() {
+    let made = Made::new();
+    let run = ["python3", "server.py"];
+    let subject = || made.listener(made.uid, &run, EVERYWHERE).subjects.remove(0);
+    // started after the file was last changed
+    made.uptime.set(Some(500));
+    let before = subject();
+    assert!(before.contains("(sha256 ") && !before.contains("changed after"), "{before}");
+    let mut cfg = Config::default();
+    cfg.approve(&made.listener(made.uid, &run, EVERYWHERE));
+    // started an hour ago: written over since, and put back
+    made.uptime.set(Some(4600));
+    write(made.root.path(), "/home/anna/dev/server.py", "print(1)\n");
+    let after = subject();
+    assert!(after.contains("(changed after the process started)"), "{after}");
+    assert!(!cfg.suppresses(&made.listener(made.uid, &run, EVERYWHERE)));
+    // a link that was turned since the start counts as well
+    symlink("server.py", made.root.path().join("home/anna/dev/link.py")).expect("link");
+    assert!(made.listener(made.uid, &["python3", "link.py"], EVERYWHERE).subjects[0].contains("(changed after"));
+    // only the first 16 MiB of a file are hashed, and its size says if it grew
+    made.uptime.set(Some(500));
+    fs::File::create(made.root.path().join("home/anna/dev/server.py")).expect("file").set_len(20 << 20).expect("size");
+    assert!(subject().contains(&format!("of its first 16 MiB, {} bytes in all)", 20 << 20)), "{}", subject());
+}
+
+#[test]
+fn an_interpreter_without_a_script_says_where_its_program_comes_from() {
+    let made = Made::new();
+    let uid = made.uid;
+    write(made.root.path(), "/home/anna/dev/fed.py", "x\n");
+    let print = scanner::sys::sha256_bytes(b"x\n");
+    let from = |command: &[&str], descriptors: &[(u32, &str)]| {
+        *made.descriptors.borrow_mut() = descriptors.iter().map(|(fd, target)| (*fd, target.to_string())).collect();
+        made.listener(uid, command, EVERYWHERE).subjects.remove(0)
+    };
+    let said = |command: &[&str], input: &str| from(command, &[(0, input)]);
+    assert!(said(&["python3"], "/dev/pts/3").contains("[command line names no script: interactive]"));
+    let piped = format!("[command line names no script: reads its program from a pipe, written by uid {uid}: /usr/bin/curl]");
+    for command in [&["python3"][..], &["python3", "-"], &["python3", "-", "server.py"], &["python3", "-u"]] {
+        let got = said(command, "pipe:[900]");
+        assert!(got.contains(&piped), "{command:?}: {got}");
+    }
+    assert!(said(&["python3"], "pipe:[901]").contains("written by a program that was not found"));
+    assert!(said(&["python3"], "socket:[5]").contains("reads its program from a socket"));
+    assert!(said(&["python3"], "/dev/null").contains("its input is empty"));
+    assert!(said(&["python3", "-"], "/home/anna/dev/fed.py").contains(&format!("reads its program from /home/anna/dev/fed.py (sha256 {print})]")));
+    assert!(said(&["python3"], "/etc/shadow").contains("reads its program from /etc/shadow (content not checked)"));
+    assert!(from(&["python3"], &[]).contains("its input could not be seen"));
+    // the output of another program, as bash writes "<(curl …)"
+    let got = from(&["python3", "/dev/fd/63"], &[(0, "/dev/pts/3"), (63, "pipe:[900]")]);
+    assert!(got.contains(&format!("[command line: reads its program from a pipe, written by uid {uid}: /usr/bin/curl]")), "{got}");
+    // a REPL approved does not cover what is piped in
+    *made.descriptors.borrow_mut() = vec![(0, "/dev/pts/3".into())];
+    let mut cfg = Config::default();
+    cfg.approve(&made.listener(uid, &["python3"], EVERYWHERE));
+    *made.descriptors.borrow_mut() = vec![(0, "pipe:[900]".into())];
+    assert!(!cfg.suppresses(&made.listener(uid, &["python3"], EVERYWHERE)));
+}
+
+#[test]
+fn an_approval_of_a_claim_never_hides_what_is_serious() {
+    use Severity::{Critical, High, Low, Medium};
+    let claim = "uid 1000: /usr/bin/python3 [command line: /home/anna/s.py (sha256 00)] listens";
+    let kernel = "uid 1000: /home/anna/bin/server listens";
+    for serious in [High, Critical] {
+        let mut cfg = Config::default();
+        cfg.approve(&about(serious, "t", &[claim]));
+        assert!(!cfg.suppresses(&about(serious, "t", &[claim])));
+        let mut f = about(serious, "t", &[claim]);
+        assert!(cfg.judge(&mut f), "listed");
+        assert_eq!((f.severity, f.lowered_from), (Low, Some(serious)));
+        let mark = f.approval_mark().expect("mark");
+        assert!(mark.starts_with("approved; rests on what the process says about itself"), "{mark}");
+        // judging it again, as the window does, changes nothing
+        assert!(cfg.judge(&mut f) && f.severity == Low && f.lowered_from == Some(serious));
+        let mut report = Report { findings: vec![f.clone()], ..Report::default() };
+        report.finalize();
+        assert!(report.summary.low == 1 && report.summary.high == 0 && report.to_text(false).contains(&mark) && report.to_html().contains("rests on what the process says"));
+        // what is not approved keeps its level, and an approval taken back gives it back
+        let mut more = about(serious, "t", &[claim, "uid 1000: other"]);
+        assert!(cfg.judge(&mut more) && more.severity == serious && more.new_since_approval == ["uid 1000: other"]);
+        assert!(Config::default().judge(&mut f) && f.severity == serious && f.approval_mark().is_none());
+        // user and program file alone, the kernel's word, hide as before
+        cfg.approve(&about(serious, "t", &[kernel]));
+        assert!(!cfg.judge(&mut about(serious, "t", &[kernel])));
+    }
+    // below High an approved claim is hidden
+    let mut cfg = Config::default();
+    cfg.approve(&about(Medium, "t", &[claim]));
+    assert!(!cfg.judge(&mut about(Medium, "t", &[claim])));
+    let mut raised = about(High, "t", &[claim]);
+    assert!(cfg.judge(&mut raised) && raised.severity == High && raised.approved_as == Some(Medium));
+    // a subject too long to keep whole still says what it rests on
+    let mut long = Finding::new(High, "persistence", "PERS-X", "t").about([format!("uid 1000: /{} [command line: x]", "d/".repeat(400))]);
+    long.make_visible();
+    assert!(long.subjects[0].chars().count() <= 400 && long.rests_on_claim(), "{}", long.subjects[0]);
+}
+
+/// The same on the running system, about processes the test starts itself and nothing else.
+#[test]
+fn start_times_pipes_and_input_files_hold_on_the_running_system() {
+    use scanner::modules::ScanCtx;
+    use scanner::procinfo::read_proc;
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (script, fed) = (dir.path().join("wait.sh"), dir.path().join("fed.sh"));
+    fs::write(&script, "sleep 20\n").expect("script");
+    fs::write(&fed, "sleep 20\n").expect("script");
+    let pause = || std::thread::sleep(Duration::from_millis(300));
+    pause();
+    let run = |command: &mut Command| command.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().expect("start");
+    let named = run(Command::new("/bin/sh").arg(&script).stdin(Stdio::null()));
+    let from_file = run(Command::new("/bin/sh").stdin(fs::File::open(&fed).expect("open")));
+    let mut writer = run(Command::new("/bin/sleep").arg("20").stdin(Stdio::null()));
+    let piped = run(Command::new("/bin/sh").stdin(Stdio::from(writer.stdout.take().expect("pipe"))));
+    pause();
+    let sys = SysRoot::live();
+    let cfg = Config::default();
+    let mut children: Vec<Child> = vec![named, from_file, writer, piped];
+    let processes: Vec<_> = children.iter().map(|c| read_proc(&sys, c.id()).expect("process")).collect();
+    let ctx = ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: false, processes: &processes, accounts: Vec::new() };
+    let subjects = || processes.iter().map(|p| p.subject(&ctx)).collect::<Vec<_>>();
+    let first = subjects();
+    // written before the start
+    assert!(first[0].contains("wait.sh (sha256 ") && !first[0].contains("changed after"), "{}", first[0]);
+    assert!(first[1].contains("names no script: reads its program from ") && first[1].contains("fed.sh (sha256 ") && !first[1].contains("changed after"), "{}", first[1]);
+    assert!(first[3].contains("reads its program from a pipe, written by uid ") && first[3].contains("sleep"), "{}", first[3]);
+    // written again after it, with the same content
+    fs::write(&script, "sleep 20\n").expect("script");
+    fs::write(&fed, "sleep 20\n").expect("script");
+    let later = subjects();
+    for n in [0, 1] {
+        assert!(later[n].ends_with("(changed after the process started)]"), "{}", later[n]);
+    }
+    for child in &mut children {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }

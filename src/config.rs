@@ -479,7 +479,30 @@ impl Config {
         })
     }
 
-    /// Should the finding be hidden according to the whitelist?
+    /// What the whitelist makes of a finding: `false` when it is hidden. One that is shown is
+    /// marked with what has changed since you approved it. One you approved that is High or
+    /// Critical and rests on what a process says about itself is not hidden: it is listed as
+    /// Low, since another program can say the same.
+    pub fn judge(&self, f: &mut crate::finding::Finding) -> bool {
+        // judged as it is, also when this has been done before
+        if let Some(was) = f.lowered_from.take() {
+            f.severity = was;
+        }
+        if self.suppresses(f) {
+            return false;
+        }
+        if self.unapproved(f).is_some_and(|left| left.nothing()) {
+            f.new_since_approval.clear();
+            f.approved_as = None;
+            f.lowered_from = Some(f.severity);
+            f.severity = Severity::Low;
+        } else {
+            self.mark_approval(f);
+        }
+        true
+    }
+
+    /// Is the finding hidden by the whitelist?
     pub fn suppresses(&self, f: &crate::finding::Finding) -> bool {
         self.ignore_rules.iter().any(|r| r == &f.rule)
             || self.ignores_by_name(f)
@@ -487,7 +510,7 @@ impl Config {
                 .ignore_evidence_containing
                 .iter()
                 .any(|needle| !needle.is_empty() && f.evidence.contains(needle.as_str()))
-            || self.unapproved(f).is_some_and(|left| left.nothing())
+            || self.unapproved(f).is_some_and(|left| left.nothing()) && !(f.severity >= Severity::High && f.rests_on_claim())
     }
 
     /// Is it hidden by its name alone, with `ignore_findings`?

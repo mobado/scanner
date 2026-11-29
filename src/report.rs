@@ -279,7 +279,8 @@ impl Report {
                 let _ = writeln!(o, "{bold}{}. {}{reset}", i + 1, f.title);
                 let _ = writeln!(o, "   {dim}module {} · rule {}{}{reset}", f.module, f.rule, if f.user_level { " · user level (your own files): review" } else { "" });
                 if let Some(mark) = f.approval_mark() {
-                    let _ = writeln!(o, "   {bold}{mark}:{reset}");
+                    let colon = if f.new_since_approval.is_empty() { "" } else { ":" };
+                    let _ = writeln!(o, "   {bold}{mark}{colon}{reset}");
                     for subject in &f.new_since_approval {
                         let _ = writeln!(o, "     + {subject}");
                     }

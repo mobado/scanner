@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.21.2
+* A script changed after its process started (written over, run and put back) is no longer
+  taken for what was read: the subject says *(changed after the process started)*.
+* An interpreter that names no script says where its program comes from: a pipe and who writes
+  into it, a socket, a file with its fingerprint, or a terminal. `curl … | python3` is no longer
+  the same thing as your Python prompt.
+* Approving a High or Critical finding that rests on a command line no longer hides it: it is
+  listed as Low, "approved; rests on what the process says about itself".
+* At most 16 MiB of each script are hashed (was 256 MiB), so that many large files cannot hold
+  up the nightly scan.
+* Subjects of such processes have changed: approvals of them made earlier show once more, and the
+  first night may count such High and Critical findings as new once.
+
 ## 0.21.1
 * An approval no longer covers a finding that has grown more serious. It records the severity,
   and the finding shows again as "now High, approved as Medium". Findings without subjects are

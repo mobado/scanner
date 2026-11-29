@@ -7,8 +7,20 @@ use crate::mounts::{self, executable_mappings, Mounts};
 use crate::sys::SysRoot;
 use serde::{Deserialize, Serialize};
 
-/// The most of a script file that is hashed.
-const SCRIPT_BYTES: u64 = 256 * 1024 * 1024;
+/// The most of a script file that is hashed. Scripts are rarely more than a few MiB, and a
+/// hundred processes with a hundred large files must not hold up the scan.
+const SCRIPT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// What a subject holds when it rests on what the process says about itself (see
+/// [`ProcInfo::subject`]).
+pub const CLAIM: &str = "[command line";
+
+/// Linux reports a process's start in ticks of a hundredth of a second.
+const TICKS: u64 = 100;
+
+/// How much later than a process's start a file's change may seem only because of how exactly
+/// the two times are known.
+const START_SLACK_NS: i128 = 20_000_000;
 
 /// Flag in /proc/<pid>/stat that marks kernel threads.
 pub const PF_KTHREAD: u64 = 0x0020_0000;
@@ -22,6 +34,10 @@ pub struct ProcInfo {
     /// The user it acts as (it differs from `uid` in a SUID program, or one that has switched).
     #[serde(default)]
     pub euid: Option<u32>,
+    /// When it started, in the kernel's ticks since the computer did (field 22 of
+    /// /proc/<pid>/stat).
+    #[serde(default)]
+    pub start_ticks: Option<u64>,
     pub state: char,
     pub comm: String,
     pub cmdline: Vec<String>,
@@ -91,16 +107,17 @@ impl ProcInfo {
     }
 
     /// What a finding about this process is about: who runs it and the program file it runs,
-    /// not its number; for a shell or an interpreter also what it was told to run, with the
-    /// fingerprint of a script file. The same script run by root is another thing, and so is a
-    /// script whose content has changed.
+    /// not its number. For a shell, an interpreter or a network tool also what it was told to
+    /// run, with the fingerprint of a script file, or where it reads its program from when it
+    /// names none. The same script run by root is another thing, and so are a script whose
+    /// content differs and one that was changed after the process started.
     ///
     /// The user and the program file are the kernel's word (`/proc/<pid>/status` and `exe`).
     /// **The command line is only what the process says**: it can be rewritten after the start
-    /// (`setproctitle` does), so a process can name a script it does not run, and the file may
-    /// have been changed back since the process read it, or the script may load other files
-    /// that are not looked at here. An approval that rests on the command line is therefore
-    /// weaker than one that rests on the program file alone.
+    /// (`setproctitle` does), so a process can name a script it does not run, and the script
+    /// may load other files that are not looked at here. A subject that rests on it holds
+    /// [`CLAIM`], and approving it never hides a High or Critical finding
+    /// ([`crate::config::Config::judge`]).
     pub fn subject(&self, ctx: &ScanCtx) -> String {
         let program = self.exe_path().map(str::to_string).unwrap_or_else(|| format!("{} (program file unknown)", self.display_name()));
         let acting = self.euid.filter(|euid| *euid != self.uid).map(|euid| format!(" (acting as uid {euid})")).unwrap_or_default();
@@ -111,7 +128,8 @@ impl ProcInfo {
         }
     }
 
-    /// For a shell, an interpreter or a network tool: what its command line says it is to run.
+    /// For a shell, an interpreter or a network tool: "[command line: …]" with what it says it
+    /// is to run, or "[command line names no script: …]" with where it reads that from.
     fn task(&self, ctx: &ScanCtx) -> Option<String> {
         use crate::modules::common::clip_id;
         let names = self.candidate_names();
@@ -119,11 +137,16 @@ impl ProcInfo {
         if !listed && !self.exe_basename().is_some_and(runs_any_code) {
             return None;
         }
+        let said = |what: String| Some(format!("{CLAIM}: {what}]"));
+        let unsaid = |parts: &[String]| {
+            let loads = if parts.is_empty() { String::new() } else { format!("; {}", parts.join(" ")) };
+            Some(format!("{CLAIM} names no script: {}{loads}]", self.input(ctx, 0)))
+        };
         let named = |list: &[&str]| names.iter().any(|n| list.iter().any(|w| n == w || n.strip_prefix(w).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))));
         // for these every argument says what is done: where to connect, what to hand over
         if named(&["nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat", "telnet", "openssl"]) {
             let all = self.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
-            return (!all.is_empty()).then(|| clip_id(&all, 200));
+            return if all.is_empty() { unsaid(&[]) } else { said(clip_id(&all, 200)) };
         }
         let shell = named(&["sh", "bash", "dash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "busybox", "rbash"]);
         let awk = named(&["awk", "gawk", "mawk"]);
@@ -131,27 +154,33 @@ impl ProcInfo {
         const LOADS: [&str; 6] = ["-r", "--require", "--import", "--loader", "--rcfile", "--init-file"];
         // options whose value is no script
         const TAKES_VALUE: [&str; 6] = ["-W", "-X", "-o", "-I", "-cp", "-classpath"];
+        // what is loaded besides the script, and subcommands before it
         let mut parts: Vec<String> = Vec::new();
         let mut words = self.cmdline.iter().skip(1).map(String::as_str);
+        let mut subcommand = false;
         while let Some(word) = words.next() {
+            // "-" and "sh -s": the program comes from the input; what follows is for it
+            if word == "-" || shell && word.starts_with('-') && !word.starts_with("--") && word.contains('s') && !word.contains('c') {
+                break;
+            }
             // "sh -c", "bash -lc"; "-e" is code for perl, node, ruby and lua, not for a shell
             let code = if shell { word.starts_with('-') && !word.starts_with("--") && word.ends_with('c') } else { ["-c", "-e", "--eval"].contains(&word) };
             if code {
                 parts.push(format!("{word} {}", clip_id(words.next().unwrap_or(""), 200)));
-                break;
+                return said(parts.join(" "));
             }
             if word == "-m" && !shell {
                 let module = words.next().unwrap_or("");
                 parts.push(format!("-m {}", clip_id(module, 100)));
                 // Python looks in the working folder first
                 let inside = module.replace('.', "/");
-                parts.extend([format!("{inside}.py"), format!("{inside}/__main__.py")].iter().filter_map(|file| self.script(ctx, file, false)).filter(|found| !found.ends_with("(file not found)")));
-                break;
+                parts.extend([format!("{inside}.py"), format!("{inside}/__main__.py")].iter().filter_map(|file| self.script(ctx, file, false)).filter(|found| !found.contains("(file not found)")));
+                return said(parts.join(" "));
             }
             if word == "-jar" || awk && word == "-f" {
                 let file = words.next().unwrap_or("");
                 parts.push(format!("{word} {}", self.script(ctx, file, true).unwrap_or_default()));
-                break;
+                return said(parts.join(" "));
             }
             let loads = if LOADS.contains(&word) { words.next().map(|value| (word, value)) } else { word.split_once('=').filter(|(option, _)| LOADS.contains(option)) };
             if let Some((option, value)) = loads {
@@ -162,19 +191,89 @@ impl ProcInfo {
                 words.next();
                 continue;
             }
+            // "/dev/stdin", or "/dev/fd/63" for the output of another program
+            if let Some(fd) = descriptor(word) {
+                parts.push(self.input(ctx, fd));
+                return said(parts.join(" "));
+            }
             if word.starts_with('-') || word.starts_with('+') {
                 continue;
             }
             // the script, or a word such as a subcommand
             let file = self.script(ctx, word, false);
             // "deno run x.ts", "busybox sh x": the script comes after the first word
-            let more = file.is_none() && parts.is_empty() && named(&["deno", "bun", "busybox", "toybox"]);
-            parts.push(file.unwrap_or_else(|| clip_id(word, 200)));
-            if !more {
-                break;
+            if file.is_none() && !subcommand && parts.is_empty() && named(&["deno", "bun", "busybox", "toybox"]) {
+                subcommand = true;
+                parts.push(clip_id(word, 200));
+                continue;
             }
+            parts.push(file.unwrap_or_else(|| clip_id(word, 200)));
+            return said(parts.join(" "));
         }
-        (!parts.is_empty()).then(|| parts.join(" "))
+        unsaid(&parts)
+    }
+
+    /// What an open descriptor of the process (0 is its input) gives it to run.
+    fn input(&self, ctx: &ScanCtx, fd: u32) -> String {
+        let Some(link) = ctx.sys.read_link(format!("/proc/{}/fd/{fd}", self.pid)) else { return "its input could not be seen".into() };
+        let piped = || {
+            let writers = self.writers(ctx, &link);
+            let by = if writers.is_empty() { "a program that was not found".to_string() } else { writers.join(", ") };
+            format!("reads its program from a pipe, written by {by}")
+        };
+        if link.starts_with("pipe:[") {
+            return piped();
+        }
+        if link.starts_with("socket:[") {
+            return "reads its program from a socket".into();
+        }
+        if ["/dev/pts/", "/dev/tty", "/dev/console"].iter().any(|t| link.starts_with(t)) {
+            return "interactive".into();
+        }
+        if link == "/dev/null" {
+            return "its input is empty (/dev/null)".into();
+        }
+        let path = link.strip_suffix(" (deleted)").unwrap_or(&link);
+        if !path.starts_with('/') || ["/dev/null", "/proc/", "/sys/"].iter().any(|d| path.starts_with(d)) || path.starts_with("/dev/") && !path.starts_with("/dev/shm/") {
+            return format!("reads from {}", crate::modules::common::clip_id(&link, 200));
+        }
+        let shown = format!("reads its program from {}", crate::modules::common::clip_id(&link, 200));
+        // a file in a person's FUSE file system might never answer
+        if ctx.sys.in_user_fuse(path) || self.mounts.as_ref().is_some_and(|m| m.in_fuse(path)) {
+            return format!("{shown} (content not checked)");
+        }
+        // on the running system the very file the process holds open, also one since removed
+        let opened = if ctx.sys.is_live() { ctx.sys.open_descriptor(self.pid, fd) } else { self.open_script(ctx.sys, path) };
+        match opened {
+            Ok(file) => match file.metadata() {
+                Ok(m) if m.is_file() => format!("{shown} {}", self.fingerprint(ctx, file, &[])),
+                _ => format!("{shown} (content not checked)"),
+            },
+            // a named pipe is no plain file
+            Err(_) if ctx.sys.metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())) => piped(),
+            Err(_) => format!("{shown} (content not checked)"),
+        }
+    }
+
+    /// The programs that hold the other end of a pipe open for writing: "uid N: /usr/bin/curl".
+    /// Their arguments are left out, as they may hold passwords.
+    fn writers(&self, ctx: &ScanCtx, pipe: &str) -> Vec<String> {
+        let writes = |pid: u32, fd: &str| {
+            let info = ctx.sys.read_string(format!("/proc/{pid}/fdinfo/{fd}")).unwrap_or_default();
+            // the open flags, in octal: 1 and 2 allow writing
+            info.lines().find_map(|l| l.strip_prefix("flags:")).and_then(|v| u32::from_str_radix(v.trim(), 8).ok()).is_some_and(|flags| flags & 3 != 0)
+        };
+        let mut found: Vec<String> = ctx
+            .processes
+            .iter()
+            .filter(|p| p.pid != self.pid)
+            .filter(|p| ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some(pipe) && writes(p.pid, fd)))
+            .map(|p| format!("uid {}: {}", p.uid, p.exe_path().unwrap_or("a program file that is unknown")))
+            .collect();
+        found.sort();
+        found.dedup();
+        found.truncate(5);
+        found
     }
 
     /// "path (sha256 …)" for a word of the command line that names a file, as the process sees
@@ -193,15 +292,46 @@ impl ProcInfo {
         };
         let shown = crate::modules::common::clip_id(&path, 200);
         match self.open_script(ctx.sys, &path) {
-            Ok(file) => Some(match ctx.sys.sha256_once(file, SCRIPT_BYTES) {
-                Some((hash, true)) => format!("{shown} (sha256 {hash})"),
-                Some((hash, false)) => format!("{shown} (sha256 {hash} of its first {} MiB)", SCRIPT_BYTES >> 20),
-                None => format!("{shown} (content not checked)"),
-            }),
+            Ok(file) => {
+                // the links on the way: one that was turned elsewhere and back is new as well
+                let links: Vec<String> = match self.mounts {
+                    Some(_) => Vec::new(),
+                    None => path.match_indices('/').map(|(at, _)| path[..at].to_string()).chain([path.clone()]).filter(|p| !p.is_empty()).collect(),
+                };
+                Some(format!("{shown} {}", self.fingerprint(ctx, file, &links)))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => looks.then(|| format!("{shown} (file not found)")),
             // a folder, or something this user may not read
             Err(_) => looks.then(|| format!("{shown} (content not checked)")),
         }
+    }
+
+    /// "(sha256 …)" of an opened file, and whether it, or one of the links in `way`, was
+    /// changed after the process started: then the hash does not show what the process read.
+    /// (A change sets a file's change time, which only setting the clock back could forge.)
+    fn fingerprint(&self, ctx: &ScanCtx, file: std::fs::File, way: &[String]) -> String {
+        use std::os::unix::fs::MetadataExt;
+        let nanos = |m: &std::fs::Metadata| i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec());
+        let Ok(m) = file.metadata() else { return "(content not checked)".into() };
+        let changed = self.started_ns(ctx.sys).is_some_and(|start| {
+            let later = |m: &std::fs::Metadata| nanos(m) > start + START_SLACK_NS;
+            later(&m) || way.iter().any(|p| ctx.sys.symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink() && later(&m)))
+        });
+        let changed = if changed { " (changed after the process started)" } else { "" };
+        match ctx.sys.sha256_once(file, SCRIPT_BYTES) {
+            Some((hash, true)) => format!("(sha256 {hash}){changed}"),
+            Some((hash, false)) => format!("(sha256 {hash} of its first {} MiB, {} bytes in all){changed}", SCRIPT_BYTES >> 20, m.len()),
+            None => format!("(content not checked){changed}"),
+        }
+    }
+
+    /// When the process started, in nanoseconds since 1970: the time now, less how long the
+    /// computer has been up, plus the process's start after that.
+    fn started_ns(&self, sys: &SysRoot) -> Option<i128> {
+        let ticks = self.start_ticks?;
+        let uptime: f64 = sys.read_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i128;
+        Some(now - (uptime * 1e9) as i128 + i128::from(ticks) * i128::from(1_000_000_000 / TICKS))
     }
 
     /// Open the file at `path` as this process sees it, if its user may read it.
@@ -411,6 +541,14 @@ pub fn list_pids(sys: &SysRoot) -> Vec<u32> {
     pids
 }
 
+/// The descriptor a path stands for in the process that names it.
+fn descriptor(path: &str) -> Option<u32> {
+    if path == "/dev/stdin" {
+        return Some(0);
+    }
+    ["/dev/fd/", "/proc/self/fd/"].iter().find_map(|start| path.strip_prefix(start)?.parse().ok())
+}
+
 /// Parse /proc/<pid>/stat. The command name can contain spaces and
 /// parentheses, so we look for the last ')'.
 pub fn parse_stat(content: &str) -> Option<(String, char, u32, u64)> {
@@ -451,6 +589,8 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
         ..Default::default()
     };
 
+    // field 22; the name in parentheses may contain spaces
+    info.start_ticks = stat.as_deref().and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok());
     if let Some((comm, state, ppid, flags)) = stat.as_deref().and_then(parse_stat) {
         info.comm = comm;
         info.state = state;

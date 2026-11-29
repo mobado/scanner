@@ -124,6 +124,10 @@ pub struct Finding {
     /// The lower severity you approved it as, when it has grown more serious since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approved_as: Option<Severity>,
+    /// You approved it, but it rests on what a process says about itself, so it is listed as
+    /// Low instead of hidden: how serious it is without the approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowered_from: Option<Severity>,
 }
 
 /// A subject longer than this is cut, and told apart by a fingerprint of all of it.
@@ -166,6 +170,7 @@ impl Finding {
             subjects: Vec::new(),
             new_since_approval: Vec::new(),
             approved_as: None,
+            lowered_from: None,
         }
     }
 
@@ -194,8 +199,11 @@ impl Finding {
         for subject in &mut self.subjects {
             if subject.chars().count() > SUBJECT_CHARS {
                 let print = fingerprint(subject);
-                let start: String = subject.chars().take(SUBJECT_CHARS - 60).collect();
-                *subject = format!("{start}… ({print})");
+                let start: String = subject.chars().take(SUBJECT_CHARS - 80).collect();
+                // that it rests on the process's own word must survive the cut
+                let claim = crate::procinfo::CLAIM;
+                let mark = if subject.contains(claim) && !start.contains(claim) { format!(" {claim}: cut]") } else { String::new() };
+                *subject = format!("{start}…{mark} ({print})");
             }
         }
         self.subjects.sort();
@@ -206,9 +214,19 @@ impl Finding {
         }
     }
 
+    /// Does it rest on what a process says about itself, such as its command line? Anyone who
+    /// runs a program can say anything there.
+    pub fn rests_on_claim(&self) -> bool {
+        self.subjects.iter().any(|subject| subject.contains(crate::procinfo::CLAIM))
+    }
+
     /// "now High, approved as Medium" and "1 new since you approved it", for an approved
-    /// finding that has grown more serious or gained something.
+    /// finding that has grown more serious or gained something; or why an approved one is
+    /// still listed.
     pub fn approval_mark(&self) -> Option<String> {
+        if let Some(was) = self.lowered_from {
+            return Some(format!("approved; rests on what the process says about itself (otherwise {})", was.label()));
+        }
         let raised = self.approved_as.map(|was| format!("now {}, approved as {}", self.severity.label(), was.label()));
         let new = (!self.new_since_approval.is_empty()).then(|| format!("{} new since you approved it", self.new_since_approval.len()));
         let marks: Vec<String> = raised.into_iter().chain(new).collect();

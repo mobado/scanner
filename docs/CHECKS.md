@@ -19,9 +19,13 @@ An approval also records the severity, and the finding shows again when it has g
 serious. A finding about a running program names it with `ProcInfo::subject`: user, program
 file (both the kernel's word) and, for shells and interpreters, the task from the command line,
 with the fingerprint of a script file (read with `SysRoot::open_named_by`: only what that user
-may read). **The command line is only what the process says** and can be rewritten
-(`setproctitle`), so such an approval is weaker than one resting on the program file. Listening
-ports add who can reach them (`exposure`).
+may read, at most 16 MiB), marked when the file or a link to it changed after the process
+started; without a script, what its input is (pipe and writer, socket, file, terminal).
+**The command line is only what the process says** and can be rewritten (`setproctitle`). Such
+subjects hold `procinfo::CLAIM`, and an approval lists a High or Critical finding with one as
+Low instead of hiding it (`Config::judge`). A new check that puts anything a process says about
+itself into a subject must mark it with `CLAIM`. Listening ports add who can reach them
+(`exposure`).
 
 ## Which program is it?
 

@@ -126,7 +126,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.21.1-1_amd64.deb
+sudo apt install ./scanner_0.21.2-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
@@ -305,19 +305,33 @@ A finding without subjects is about what its title says.
 **Subjects of running programs** say who runs which program file, `uid 1000: /usr/bin/python3`,
 and so the same thing run by root is another thing. For a shell, an interpreter or `java` they
 add what it was told to run: the code after `-c`, or the script file with the fingerprint of
-its content, `uid 1000: /usr/bin/python3.13 /home/anna/dev/server.py (sha256 …) listens on tcp
-port 8000, reachable from every network this computer is on`. A script that has been written
-over is a new thing, and so is a listener that becomes reachable from further away. The file is
-read as the process's user could read it, never more.
+its content, `uid 1000: /usr/bin/python3.13 [command line: /home/anna/dev/server.py (sha256 …)]
+listens on tcp port 8000, reachable from every network this computer is on`. A script that has
+been written over is a new thing, and so is a listener that becomes reachable from further away.
+The file is read as the process's user could read it, never more, and at most its first 16 MiB
+(the subject then also gives its size).
 
-**Know what such an approval rests on.** The user and the program file are the kernel's word.
-**The command line is only what the process says**: it can be rewritten after the start
-(`setproctitle` does that), so a program can claim to run your approved script and run
-something else. The fingerprint is of the file as it is when the scan looks, not of what was
-read when the program started (it may have been changed back since), and other files the script
-loads (modules, libraries, a Java class path) are not looked at. An approval of a script is
-therefore **weaker** than one of a compiled program: it keeps your own development server
-quiet, and it is no proof against somebody who already runs programs as you.
+* **Changed after the start.** A script (or a link on the way to it) whose change time is later
+  than the process's start does not show what the process read, for example because it was
+  written over, run and put back. The subject then ends in *(changed after the process
+  started)* and no earlier approval covers it. Only turning the clock back could forge a change
+  time. Swapping a whole folder out and back is not seen. A script you edit while it runs shows
+  up this way too.
+* **No script named** (`python3`, `python3 -`, `curl … | python3`, `bash < x`): the subject says
+  where the program comes from: *reads its program from a pipe, written by uid 1000:
+  /usr/bin/curl* (the writer's arguments are left out, they may hold passwords), *from a socket*,
+  a file with its fingerprint, or *interactive* for a terminal. Your approved Python prompt does
+  not cover a program piped into Python.
+
+**An approval cannot hide what rests on the process's own word.** The user and the program file
+are the kernel's word. **The command line is only what the process says**: it can be rewritten
+after the start (`setproctitle` does that), so a program can claim to run your approved script
+and run something else, and nothing can detect that. Other files a script loads (modules,
+libraries, a Java class path) are not looked at either. So when you approve a **High or
+Critical** finding whose subject holds `[command line …]`, it is not hidden: it is listed as
+**Low**, marked *approved; rests on what the process says about itself*. It no longer raises the
+alarm, and you still see it. Below High such an approval hides the finding as usual, and
+approvals that rest only on the program file and the user hide it as before.
 
 *Hide this finding* writes an entry like this at the end of the whitelist:
 
@@ -329,8 +343,8 @@ severity = "High"             # how serious it was when you approved it
 subjects = ["sha256:5b0c…"]   # one for each thing it was about
 ```
 
-The finding stays hidden while everything it is about is approved (by an entry of the same
-rule) at its severity or a higher one. When something is added, it is shown again with *1 new
+The finding stays hidden (or, for the claims above, listed as Low) while everything it is about
+is approved (by an entry of the same rule) at its severity or a higher one. When something is added, it is shown again with *1 new
 since you approved it* and what is new; when it grows more serious, with *now High, approved as
 Medium*. Hide it again to approve it as it is then. The fingerprints keep root's own file
 contents out of a whitelist that everyone may read; by hand you may also write the subjects as

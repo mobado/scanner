@@ -55,7 +55,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "PROC-MALWARE-NAME", format!("Process with a known malware name: {bad}"))
                     .evidence(evidence(p))
-                    .about([format!("{} goes by {bad}", p.subject(ctx))])
+                    .about([format!("{} {}: goes by {bad}]", p.subject(ctx), crate::procinfo::CLAIM)])
                     .description("The name matches known malware (e.g. crypto miners such as xmrig or kinsing).")
                     .verify_all(verify(p)),
             );

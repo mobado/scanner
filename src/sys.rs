@@ -230,6 +230,12 @@ impl SysRoot {
         read_found(&way.found)
     }
 
+    /// Open the plain file a process holds as one of its descriptors, on the running system:
+    /// the kernel's way to exactly that file, also one that has been removed.
+    pub fn open_descriptor(&self, pid: u32, fd: u32) -> io::Result<fs::File> {
+        read_found(&find_file(&self.path(format!("/proc/{pid}/fd/{fd}")))?)
+    }
+
     /// The SHA-256 of an opened file, hashed once however often it is asked about while it stays
     /// the same: its first `max_bytes`, and whether that is all of it.
     pub fn sha256_once(&self, file: fs::File, max_bytes: u64) -> Option<(String, bool)> {

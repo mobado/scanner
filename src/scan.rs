@@ -333,15 +333,19 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             // hidden in a way that says nothing of what the finding may come to hold, or how
             // serious it may grow
             let by_name = cfg.ignores_by_name(f) && (f.subjects.len() > 1 || f.severity >= Severity::High);
-            let any_severity = f.severity >= Severity::High && cfg.approved_without_severity(f);
+            let any_severity = f.severity >= Severity::High && cfg.approved_without_severity(f) && cfg.suppresses(f);
             if by_name || any_severity {
                 hidden_for_good.push(Config::finding_key(f));
             }
-            !cfg.suppresses(f)
+            true
         })
+        .filter_map(|mut f| {
+            // hidden, or marked with what has changed since it was approved
+            cfg.judge(&mut f).then_some(f)
+        })
+        // an approved one that is listed as Low is subject to the lowest severity asked for
+        .filter(|f| f.severity >= opts.min_severity)
         .map(|mut f| {
-            // approved before, and now about something more, or more serious
-            cfg.mark_approval(&mut f);
             f.verify = f.verify.iter().map(|c| crate::finding::sudoize(c)).collect();
             f
         })

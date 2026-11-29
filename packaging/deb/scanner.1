@@ -198,11 +198,20 @@ none) however serious; the scan notes which of these hide High or Critical findi
 about several things. ignore_rules and ignore_evidence_containing also hide what comes later.
 .SS Running programs
 A subject names the user, the program file and, for a shell or an interpreter, what it was told
-to run, with the fingerprint of a script file read as that user could read it. A listening port
-also says who can reach it. The user and the program file are the kernel's word. The command
-line is only what the process says: a program can rewrite it and claim to run a script that it
-does not run. The fingerprint is of the file as it is at the scan, and other files a script loads
-are not looked at. An approval of a script is therefore weaker than one of a compiled program.
+to run, with the fingerprint of a script file read as that user could read it (at most its first
+16 MiB, then also its size). A script, or a link to it, changed after the process started is
+marked
+.IR "(changed after the process started)" :
+the fingerprint does not show what was read. Swapping a whole folder out and back is not seen.
+An interpreter that names no script says where it reads its program from: a pipe (and which
+program writes into it), a socket, a file, or interactive. A listening port also says who can
+reach it.
+.PP
+The user and the program file are the kernel's word. The command line is only what the process
+says: a program can rewrite it and claim to run a script that it does not run, and other files a
+script loads are not looked at. So an approval never hides a High or Critical finding whose
+subject holds [command line ...]: it is listed as Low, marked
+.IR "approved; rests on what the process says about itself" .
 .SH EXIT STATUS
 0 no high or critical findings, 1 at least one high, 2 at least one critical, 3 error.
 .SH FILES

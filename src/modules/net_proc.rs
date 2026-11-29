@@ -960,7 +960,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "NET-KTHREAD-FAKE", format!("User process disguised as a kernel thread: {}", if looks_bracketed { argv0.to_string() } else { p.comm.clone() }))
                     .evidence(format!("PID {} UID {} exe={} cmdline=\"{}\" comm={}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 200), p.comm))
-                    .about([format!("{} calls itself {}", p.subject(ctx), if looks_bracketed { argv0 } else { p.comm.as_str() })])
+                    .about([format!("{} {}: calls itself {}]", p.subject(ctx), crate::procinfo::CLAIM, if looks_bracketed { argv0 } else { p.comm.as_str() })])
                     .description("Real kernel threads have no executable and no command line. A normal process calling itself [kworker/…] or similar is trying to hide in the ps list.")
                     .verify_all(proc_verify_basic(p.pid)),
             );
@@ -982,7 +982,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(masquerade_level(p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{}\" actually runs {exe_b}", p.comm))
                         .evidence(format!("PID {} UID {} argv[0]=\"{}\" comm={} exe={}", p.pid, p.uid, clip(argv0, 120), p.comm, p.exe.as_deref().unwrap_or("?")))
-                        .about([format!("{} calls itself {}", p.subject(ctx), p.comm)])
+                        .about([format!("{} {}: calls itself {}]", p.subject(ctx), crate::procinfo::CLAIM, p.comm)])
                         .description("The program calls itself \"/proc/self/exe\", as Chromium helpers do, but shows another name in process lists although it is not an installed program. Malware does this to look like something else.")
                         .verify_all(proc_verify_basic(p.pid)),
                 );
@@ -1012,7 +1012,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(masquerade_level(p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{a0_name}\" actually runs {exe_b}"))
                 .evidence(format!("PID {} UID {} argv[0]=\"{}\" exe={}", p.pid, p.uid, clip(argv0, 120), p.exe.as_deref().unwrap_or("?")))
-                .about([format!("{} calls itself {a0_name}", p.subject(ctx))])
+                .about([format!("{} {}: calls itself {a0_name}]", p.subject(ctx), crate::procinfo::CLAIM)])
                 .description("The name in the command line does not match the binary in /proc/<pid>/exe. Many services change their title on purpose (add them to allowed_argv0_mismatch), but malware does it to look like system processes.")
                 .verify_all(proc_verify_basic(p.pid)),
         );

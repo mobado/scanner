@@ -81,7 +81,7 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
             .take(6)
             .map(|p| format!("PID {} UID {} exe={} cmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 160)))
             .collect();
-        let about: Vec<String> = processes.iter().map(|p| format!("claims to be {claimed}: {}", p.cmdline.first().map_or_else(|| p.subject(ctx), |word| format!("{} as {}", p.subject(ctx), clip_id(word, 200))))).collect();
+        let about: Vec<String> = processes.iter().map(|p| format!("claims to be {claimed}: {}", p.cmdline.first().map_or_else(|| p.subject(ctx), |word| format!("{} {}: as {}]", p.subject(ctx), crate::procinfo::CLAIM, clip_id(word, 200))))).collect();
         col.push(
             Finding::new(severity, MODULE, "PROC-FAKE-PROGRAM", title)
                 .about(about)
