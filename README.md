@@ -126,7 +126,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.21.0-1_amd64.deb
+sudo apt install ./scanner_0.21.1-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
@@ -250,8 +250,9 @@ commands for manual verification*, e.g. `ls -l /proc/1234/exe`, `dpkg -S`,
   The choice is saved in the whitelist – `/etc/scanner/whitelist.toml` when running as
   root (also used by the nightly timer), otherwise `~/.config/scanner/whitelist.toml` –
   and *Show hidden findings again* undoes it. *Hide this finding* approves what the finding is
-  about **now**: when something is added to it, it comes back, marked *1 new since you approved
-  it* (see below).
+  about **now**, as serious as it is now: when something is added to it or it grows more
+  serious, it comes back, marked *1 new since you approved it* or *now High, approved as
+  Medium* (see below).
 * **Full scan + save report** runs everything (all modules, the deep PID scan and every
   installed tool) and saves the report as JSON and text.
 * **Export** as text, JSON or a self-contained **HTML** page.
@@ -301,26 +302,46 @@ a SUID program, a system program that differs from its package, a preload librar
 fingerprint of its content is among them, so a replaced file counts as something new.
 A finding without subjects is about what its title says.
 
+**Subjects of running programs** say who runs which program file, `uid 1000: /usr/bin/python3`,
+and so the same thing run by root is another thing. For a shell, an interpreter or `java` they
+add what it was told to run: the code after `-c`, or the script file with the fingerprint of
+its content, `uid 1000: /usr/bin/python3.13 /home/anna/dev/server.py (sha256 …) listens on tcp
+port 8000, reachable from every network this computer is on`. A script that has been written
+over is a new thing, and so is a listener that becomes reachable from further away. The file is
+read as the process's user could read it, never more.
+
+**Know what such an approval rests on.** The user and the program file are the kernel's word.
+**The command line is only what the process says**: it can be rewritten after the start
+(`setproctitle` does that), so a program can claim to run your approved script and run
+something else. The fingerprint is of the file as it is when the scan looks, not of what was
+read when the program started (it may have been changed back since), and other files the script
+loads (modules, libraries, a Java class path) are not looked at. An approval of a script is
+therefore **weaker** than one of a compiled program: it keeps your own development server
+quiet, and it is no proof against somebody who already runs programs as you.
+
 *Hide this finding* writes an entry like this at the end of the whitelist:
 
 ```toml
 [[approved_findings]]
 rule = "NET-HOSTS-OVERRIDE"
 title = "/etc/hosts redirects update or security sites"
+severity = "High"             # how serious it was when you approved it
 subjects = ["sha256:5b0c…"]   # one for each thing it was about
 ```
 
 The finding stays hidden while everything it is about is approved (by an entry of the same
-rule). When something is added, it is shown again with *1 new since you approved it* and what
-is new; hide it again to approve that too. The fingerprints keep root's own file contents out
-of a whitelist that everyone may read; by hand you may also write the subjects as the JSON
-report shows them. Keep your other settings above the `[[approved_findings]]` entries.
+rule) at its severity or a higher one. When something is added, it is shown again with *1 new
+since you approved it* and what is new; when it grows more serious, with *now High, approved as
+Medium*. Hide it again to approve it as it is then. The fingerprints keep root's own file
+contents out of a whitelist that everyone may read; by hand you may also write the subjects as
+the JSON report shows them. Keep your other settings above the `[[approved_findings]]` entries.
 
 Lines in `ignore_findings` (`"RULE|title"`, which earlier versions wrote) work as before:
-they hide the finding **whatever it comes to hold**. When such a line hides a finding about
-several things, the scan says so under *Notes*; to be told of new things, remove the line,
-scan again and hide the finding. `ignore_rules` and `ignore_evidence_containing` also hide
-whatever comes later.
+they hide the finding **whatever it comes to hold and however serious it grows**, and so does
+an approval without a `severity` (version 0.21.0 wrote none) when the finding grows more
+serious. When such an entry hides a High or Critical finding, or one about several things, the
+scan says so under *Notes*; to be told, remove the entry, scan again and hide the finding.
+`ignore_rules` and `ignore_evidence_containing` also hide whatever comes later.
 
 On GitHub, every push runs the tests, builds the static binary and runs the self-test;
 the static binary can be downloaded from the run's *Artifacts*.

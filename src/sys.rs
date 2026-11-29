@@ -43,7 +43,12 @@ struct Shared {
     root_runs: OnceLock<bool>,
     /// The FUSE file systems people have mounted, as last read.
     fuse: Mutex<Option<(Instant, Arc<UserMounts>)>>,
+    /// Hashes made by [`SysRoot::sha256_once`], by what tells one state of a file from another.
+    hashes: Mutex<BTreeMap<FileState, String>>,
 }
+
+/// (device, inode, size, change time in seconds and nanoseconds)
+type FileState = (u64, u64, u64, i64, i64);
 
 /// Where somebody other than root has mounted a FUSE file system, and who.
 type UserMounts = Vec<(PathBuf, u32)>;
@@ -200,6 +205,43 @@ impl SysRoot {
     /// [`Self::open`] for a path as it lies under the root (from a walk through its folders).
     pub fn open_real(&self, real: &Path) -> io::Result<fs::File> {
         read_found(&self.find_for_reading(real)?.0)
+    }
+
+    /// Open a plain file whose path a process named in its command line. On top of the rules of
+    /// [`Self::open`], only what that process's user (`user`) could read is opened, and none of
+    /// the kernel's own files, some of which never end. Nothing is noted: what a process says
+    /// is no reason to report on a file.
+    pub fn open_named_by(&self, abs: impl AsRef<Path>, user: u32) -> io::Result<fs::File> {
+        let way = self.walk_to(&self.path(abs), true)?;
+        let target = way.found.metadata()?;
+        let restricted = !self.is_live() || *self.shared.root_runs.get_or_init(is_root);
+        // whoever chose what lies there, as find_for_reading counts them, and the process
+        let choosers = way.choosers.iter().copied().filter(|&u| way.through_link || (u >= 1000 && u != 65534));
+        for person in choosers.chain([user]).filter(|&u| u != 0 && restricted) {
+            let (_, groups) = self.person(person);
+            if !(way.folders.iter().all(|f| permits(f, person, &groups, 0o1)) && permits(&target, person, &groups, 0o4)) {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the process's user may not read this"));
+            }
+        }
+        let place = self.display(&fs::read_link(format!("/proc/self/fd/{}", way.found.as_raw_fd()))?);
+        if ["/proc/", "/sys/", "/dev/"].iter().any(|d| place.starts_with(d)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "one of the kernel's files"));
+        }
+        read_found(&way.found)
+    }
+
+    /// The SHA-256 of an opened file, hashed once however often it is asked about while it stays
+    /// the same: its first `max_bytes`, and whether that is all of it.
+    pub fn sha256_once(&self, file: fs::File, max_bytes: u64) -> Option<(String, bool)> {
+        let m = file.metadata().ok()?;
+        let key = (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+        let whole = m.len() <= max_bytes;
+        if let Some(known) = self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).get(&key) {
+            return Some((known.clone(), whole));
+        }
+        let hash = sha256_reader(file, max_bytes)?;
+        self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).insert(key, hash.clone());
+        Some((hash, whole))
     }
 
     /// SHA-256 of a plain file (up to `max_bytes`), as hex. `None` if it cannot be read.

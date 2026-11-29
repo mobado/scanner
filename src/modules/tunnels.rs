@@ -136,7 +136,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "NET-TUNNEL-PROGRAM", format!("Tunnelling program is running: {name}"))
                     .evidence(describe(p))
-                    .about([format!("{} {}", p.subject(), crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
+                    .about([format!("{} {}", p.subject(ctx), crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
                     .description("This program makes the machine, or a service on it, reachable from outside through another server, without opening a port here. Developers use such tools on purpose; if you did not start it, stop and investigate.")
                     .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid))
                     .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),
@@ -147,7 +147,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if p.uid == 0 { Severity::High } else { Severity::Medium }, MODULE, "NET-SSH-REVERSE", "Reverse SSH tunnel is open")
                     .evidence(describe(p))
-                    .about([format!("{} {}", p.subject(), crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
+                    .about([format!("{} {}", p.subject(ctx), crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
                     .description("ssh -R lets the other computer connect back into this one (or your network) through the encrypted connection, past any firewall. Check that you set it up.")
                     .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid))
                     .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),

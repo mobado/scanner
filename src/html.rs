@@ -64,7 +64,10 @@ pre{background:#12161c;padding:8px;border-radius:4px;overflow:auto;font-size:13p
                 esc(&f.title)
             ));
             if let Some(mark) = f.approval_mark() {
-                o.push_str(&format!("<p><b>{}</b></p><pre>{}</pre>", esc(&mark), esc(&f.new_since_approval.join("\n"))));
+                o.push_str(&format!("<p><b>{}</b></p>", esc(&mark)));
+                if !f.new_since_approval.is_empty() {
+                    o.push_str(&format!("<pre>{}</pre>", esc(&f.new_since_approval.join("\n"))));
+                }
             }
             if !f.description.is_empty() {
                 o.push_str(&format!("<p>{}</p>", esc(&f.description)));

@@ -7,7 +7,7 @@ use scanner::nightly::{read_summary, run_alert, write_summary};
 use scanner::report::Report;
 use scanner::{run_scan, Finding, ModuleId, ScanOptions, Severity, SysRoot};
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::Path;
 
 fn write(root: &Path, abs: &str, content: &str) {
@@ -110,7 +110,8 @@ fn old_whitelist_entries_work_as_before_and_say_what_they_hide() {
     assert!(cfg.approved_findings.is_empty());
     let one_thing = scan(root, ModuleId::NetProc, &cfg);
     assert!(one(&one_thing, "NET-HOSTS-OVERRIDE").is_none());
-    assert!(!one_thing.notes.iter().any(|n| n.contains("hidden by name")), "{:?}", one_thing.notes);
+    // one name today, but it is High: said, since the line cannot tell when it holds more
+    assert!(one_thing.notes.iter().any(|n| n.contains("hidden by name")), "{:?}", one_thing.notes);
 
     write(root, "/etc/hosts", &format!("{HOSTS}203.0.113.9 security.debian.org\n"));
     let two = scan(root, ModuleId::NetProc, &cfg);
@@ -187,7 +188,7 @@ fn every_connection_of_a_process_is_a_subject_and_its_number_is_not() {
     };
     let before = process(100, &[900]);
     let shell = one(&before, "NET-REVSHELL").expect("reverse shell").clone();
-    assert_eq!(shell.subjects, ["/usr/bin/bash connects to 203.0.113.7:4444"]);
+    assert_eq!(shell.subjects, ["uid 1000: /usr/bin/bash connects to 203.0.113.7:4444"]);
     let mut cfg = Config::default();
     cfg.approve(&shell);
     // the same again under another number
@@ -197,7 +198,7 @@ fn every_connection_of_a_process_is_a_subject_and_its_number_is_not() {
     // a second connection of the same process
     let both = process(4321, &[900, 901]);
     let finding = one(&both, "NET-REVSHELL").expect("shell");
-    assert_eq!(cfg.unapproved(finding).expect("related"), ["/usr/bin/bash connects to 203.0.113.7:5555"]);
+    assert_eq!(cfg.unapproved(finding).expect("related").new, ["uid 1000: /usr/bin/bash connects to 203.0.113.7:5555"]);
 }
 
 fn about(severity: Severity, title: &str, subjects: &[&str]) -> Finding {
@@ -268,9 +269,144 @@ fn subjects_stay_in_order_and_within_bounds() {
     let by_hand: Config = toml::from_str("[[approved_findings]]\nrule = \"PERS-X\"\ntitle = \"t\"\nsubjects = [\"a\", \"b\"]\n").expect("toml");
     assert!(by_hand.suppresses(&tidy(vec!["a".into(), "b".into()])) && !by_hand.suppresses(&tidy(vec!["a".into(), "c".into()])));
     assert!(approval_mark("a").starts_with("sha256:"));
-    // a finding without subjects is hidden by its name, as before
+    // a finding without subjects is approved by its title
     let plain = tidy(Vec::new());
     let mut cfg = Config::default();
     cfg.approve(&plain);
-    assert!(cfg.ignore_findings == ["PERS-X|t"] && cfg.approved_findings.is_empty() && cfg.suppresses(&plain));
+    assert!(cfg.ignore_findings.is_empty() && cfg.approved_findings.len() == 1 && cfg.suppresses(&plain));
+}
+
+#[test]
+fn an_approved_finding_that_grows_more_serious_shows_again() {
+    use Severity::{Critical, High, Low, Medium};
+    for subjects in [vec!["a"], Vec::new()] {
+        let at = |severity| about(severity, "t", &subjects);
+        let mut cfg = Config::default();
+        cfg.approve(&at(Medium));
+        assert!(cfg.suppresses(&at(Medium)) && cfg.suppresses(&at(Low)), "less serious stays approved");
+        let mut high = at(High);
+        assert!(!cfg.suppresses(&high));
+        cfg.mark_approval(&mut high);
+        assert_eq!(high.approval_mark().as_deref(), Some("now High, approved as Medium"));
+        assert!(high.new_since_approval.is_empty());
+        let report = Report { findings: vec![high.clone()], ..Report::default() };
+        for shown in [report.to_text(false), report.to_html()] {
+            assert!(shown.contains("now High, approved as Medium"), "{shown}");
+        }
+        // approving it as it is now covers it, and what is less serious, with one entry
+        cfg.approve(&high);
+        assert!(cfg.suppresses(&at(High)) && cfg.suppresses(&at(Medium)) && !cfg.suppresses(&at(Critical)));
+        assert_eq!(cfg.approved_findings.len(), 1, "{:?}", cfg.approved_findings);
+        let saved: Config = toml::from_str(&cfg.to_toml().expect("toml")).expect("read back");
+        assert_eq!(saved.approved_findings[0].severity, Some(High));
+        assert!(saved.suppresses(&at(High)) && !saved.suppresses(&at(Critical)));
+    }
+    // grown and gained at once; what was approved higher keeps its level
+    let mut cfg = Config::default();
+    cfg.approve(&about(High, "t", &["a"]));
+    cfg.approve(&about(Medium, "t", &["b"]));
+    assert!(cfg.suppresses(&about(High, "t", &["a"])) && cfg.suppresses(&about(Medium, "t", &["a", "b"])));
+    let mut both = about(High, "t", &["a", "b", "c"]);
+    cfg.mark_approval(&mut both);
+    assert_eq!(both.approval_mark().as_deref(), Some("now High, approved as Medium · 1 new since you approved it"));
+    assert_eq!(both.new_since_approval, ["c"]);
+    // an entry that says nothing of severity covers every level, and a scan says so
+    let old: Config = toml::from_str("[[approved_findings]]\nrule = \"PERS-X\"\ntitle = \"t\"\nsubjects = [\"a\"]\n").expect("toml");
+    assert!(old.suppresses(&about(Critical, "t", &["a"])) && old.approved_without_severity(&about(Critical, "t", &["a"])));
+}
+
+/// A made-up process of the person who runs the test, so that its files are theirs to read.
+struct Made {
+    root: tempfile::TempDir,
+    uid: u32,
+}
+
+impl Made {
+    fn new() -> Made {
+        let root = tempfile::tempdir().expect("tempdir");
+        let uid = fs::metadata(root.path()).expect("tempdir").uid();
+        write(root.path(), "/etc/passwd", &format!("anna:x:{uid}:{uid}::/home/anna:/bin/bash\n"));
+        write(root.path(), "/home/anna/dev/server.py", "print(1)\n");
+        write(root.path(), "/etc/shadow", "root:secret-hash\n");
+        fs::set_permissions(root.path().join("etc/shadow"), fs::Permissions::from_mode(0o000)).expect("mode");
+        Made { root, uid }
+    }
+
+    /// The subjects of a script server that listens on `address` (hex, as /proc/net/tcp has it).
+    fn listener(&self, run_as: u32, command: &[&str], address: &str) -> Finding {
+        let root = self.root.path();
+        let _ = fs::remove_dir_all(root.join("proc"));
+        write(root, "/proc/200/stat", "200 (python3) S 1 0 0 0 -1 4194560 0 0\n");
+        write(root, "/proc/200/status", &format!("Name:\tpython3\nTgid:\t200\nPPid:\t1\nUid:\t{run_as}\t{run_as}\t{run_as}\t{run_as}\n"));
+        write(root, "/proc/200/cmdline", &command.iter().map(|word| format!("{word}\0")).collect::<String>());
+        symlink("/usr/bin/python3.13", root.join("proc/200/exe")).expect("exe");
+        symlink("/home/anna/dev", root.join("proc/200/cwd")).expect("cwd");
+        fs::create_dir_all(root.join("proc/200/fd")).expect("fd");
+        symlink("socket:[700]", root.join("proc/200/fd/3")).expect("sock");
+        let header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+        write(root, "/proc/net/tcp", &format!("{header}   0: {address}:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000 {run_as} 0 700 1 0 100 0 0 10 0\n"));
+        let cfg = Config { report_loopback_listeners: true, ..Config::default() };
+        let report = scan(root, ModuleId::NetProc, &cfg);
+        let found = report.findings.iter().find(|f| f.rule.starts_with("NET-") && f.subjects.iter().any(|s| s.contains("port 8000")));
+        found.unwrap_or_else(|| panic!("no listener: {:?}", report.findings)).clone()
+    }
+}
+
+const EVERYWHERE: &str = "00000000";
+const LOOPBACK: &str = "0100007F";
+
+#[test]
+fn a_changed_script_another_user_and_a_wider_reach_are_new() {
+    let made = Made::new();
+    let uid = made.uid;
+    let run = ["python3", "-u", "server.py", "8000"];
+    let first = made.listener(uid, &run, EVERYWHERE);
+    let subject = first.subjects[0].clone();
+    let print = scanner::sys::sha256_bytes(b"print(1)\n");
+    assert_eq!(subject, format!("uid {uid}: /usr/bin/python3.13 /home/anna/dev/server.py (sha256 {print}) listens on tcp port 8000, reachable from every network this computer is on"));
+    let mut cfg = Config::default();
+    cfg.approve(&first);
+    assert!(cfg.suppresses(&made.listener(uid, &run, EVERYWHERE)));
+    // the script is written over
+    write(made.root.path(), "/home/anna/dev/server.py", "import backdoor\n");
+    let changed = made.listener(uid, &run, EVERYWHERE);
+    assert!(!cfg.suppresses(&changed) && changed.subjects[0] != subject, "{:?}", changed.subjects);
+    write(made.root.path(), "/home/anna/dev/server.py", "print(1)\n");
+    assert!(cfg.suppresses(&made.listener(uid, &run, EVERYWHERE)));
+    // the same script as root
+    let as_root = made.listener(0, &run, EVERYWHERE);
+    assert!(as_root.subjects[0].starts_with("uid 0: ") && !cfg.suppresses(&as_root), "{:?}", as_root.subjects);
+    // approved on loopback, later open to everyone
+    let local = made.listener(uid, &run, LOOPBACK);
+    assert!(local.subjects[0].ends_with("reachable from only this computer"), "{:?}", local.subjects);
+    let mut cfg = Config::default();
+    cfg.approve(&local);
+    let open = made.listener(uid, &run, EVERYWHERE);
+    assert!(!cfg.unapproved(&open).map_or(false, |left| left.nothing()), "{:?}", open.subjects);
+}
+
+#[test]
+fn only_what_the_process_user_may_read_is_fingerprinted() {
+    let made = Made::new();
+    let subject = |command: &[&str]| made.listener(made.uid, command, EVERYWHERE).subjects.remove(0);
+    // a command line that claims a file this user cannot read, a missing one, a folder
+    for (command, said) in [
+        (vec!["python3", "/etc/shadow"], "/etc/shadow (content not checked)"),
+        (vec!["python3", "gone.py"], "/home/anna/dev/gone.py (file not found)"),
+        (vec!["python3", "/home/anna/dev"], "/home/anna/dev (content not checked)"),
+    ] {
+        let got = subject(&command);
+        assert!(got.contains(said) && !got.contains("sha256"), "{got}");
+    }
+    // code on the command line is the code; options and their values are passed over
+    assert!(subject(&["python3", "-c", "import os"]).contains("python3.13 -c import os listens"));
+    assert!(subject(&["python3", "-W", "ignore", "./server.py"]).contains("/home/anna/dev/server.py (sha256 "));
+    write(made.root.path(), "/home/anna/dev/tool/__main__.py", "x\n");
+    assert!(subject(&["python3", "-m", "tool"]).contains("-m tool /home/anna/dev/tool/__main__.py (sha256 "));
+    write(made.root.path(), "/home/anna/dev/app.ts", "x\n");
+    assert!(subject(&["python3", "-X", "dev", "app.ts"]).contains("/home/anna/dev/app.ts (sha256 "));
+    // a link in the person's folder to a file they cannot read is not followed to its content
+    symlink("/etc/shadow", made.root.path().join("home/anna/dev/link.py")).expect("link");
+    let got = subject(&["python3", "link.py"]);
+    assert!(got.contains("(content not checked)") || got.contains("(file not found)"), "{got}");
 }

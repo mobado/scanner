@@ -55,7 +55,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "PROC-MALWARE-NAME", format!("Process with a known malware name: {bad}"))
                     .evidence(evidence(p))
-                    .about([format!("{} goes by {bad}", p.subject_with_task(cfg))])
+                    .about([format!("{} goes by {bad}", p.subject(ctx))])
                     .description("The name matches known malware (e.g. crypto miners such as xmrig or kinsing).")
                     .verify_all(verify(p)),
             );
@@ -82,7 +82,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(if system { Severity::Low } else { Severity::Medium }, MODULE, "PROC-HIGH-CPU", format!("Process using a lot of CPU: {}", p.display_name()))
                         .evidence(format!("{}\naverage CPU since it started: {percent:.0} % (100 % = one core)", evidence(p)))
-                        .about([p.subject_with_task(cfg)])
+                        .about([p.subject(ctx)])
                         .description("The process has kept the processor busy for a long time. Games, video encoding and compilers do that; so do crypto miners, which is why unknown programs outside the system folders are worth a look.")
                         .verify_all(verify(p))
                         .verify(format!("ps -o pid,user,%cpu,etime,cmd -p {}", p.pid)),
@@ -94,7 +94,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "PROC-MEMFD", format!("Fileless process running from memory: {}", p.display_name()))
                     .evidence(evidence(p))
-                    .about([p.subject_with_task(cfg)])
+                    .about([p.subject(ctx)])
                     .description("The binary was loaded from a memfd (an anonymous memory area) and does not exist on disk. Fileless malware uses this to avoid file scanning.")
                     .verify_all(verify(p))
                     .verify(format!("cp /proc/{}/exe /root/pid{}-memfd.bin   # keep a copy for analysis", p.pid, p.pid)),
@@ -118,7 +118,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PROC-APPIMAGE", format!("Program running from an AppImage: {}", p.display_name()))
                     .evidence(evidence(p))
-                    .about([p.subject()])
+                    .about([p.subject(ctx)])
                     .description("AppImages mount themselves under /tmp while they run. That is how they work; check that you started this one.")
                     .verify_all(verify(p))
                     .verify("grep mount_ /proc/mounts"),
@@ -168,7 +168,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(sev, MODULE, "PROC-LD-PRELOAD", format!("Process runs with LD_PRELOAD: {}", p.display_name()))
                     .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), pre))
-                    .about(libs.iter().map(|lib| format!("{} loads {lib}", p.subject())))
+                    .about(libs.iter().map(|lib| format!("{} loads {lib}", p.subject(ctx))))
                     .description("LD_PRELOAD loads a library before all others and is used by user-mode rootkits to hide files and processes.")
                     .verify(format!("tr '\\0' '\\n' < /proc/{}/environ | grep LD_PRELOAD", p.pid))
                     .verify(format!("ls -l {}", shq(pre))),
@@ -180,7 +180,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(Severity::Medium, MODULE, "PROC-SHM-CWD", format!("Process working in /dev/shm: {}", p.display_name()))
                         .evidence(evidence(p))
-                        .about([p.subject_with_task(cfg)])
+                        .about([p.subject(ctx)])
                         .description("The working directory is in shared memory, which is unusual for normal programs.")
                         .verify_all(verify(p)),
                 );
@@ -215,7 +215,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(if temp { Severity::High } else { Severity::Low }, MODULE, "PROC-LD-LIBRARY-PATH", format!("LD_LIBRARY_PATH points to {}: {dir}", if temp { "a temporary folder" } else { "a relative folder" }))
                 .evidence(format!("LD_LIBRARY_PATH contains {dir}\n{} process(es): {}", users.len(), list.join(", ")))
-                .about(users.iter().map(|p| format!("{} loads libraries from {dir}", p.subject())))
+                .about(users.iter().map(|p| format!("{} loads libraries from {dir}", p.subject(ctx))))
                 .description("LD_LIBRARY_PATH makes programs load libraries from this folder first. In a folder where others can write, a malicious library is loaded instead of the real one.")
                 .verify(format!("tr '\\0' '\\n' < /proc/{}/environ | grep LD_LIBRARY_PATH", users.first().map(|p| p.pid).unwrap_or(1)))
                 .verify(format!("ls -la {}", shq(&dir))),

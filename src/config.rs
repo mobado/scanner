@@ -4,6 +4,7 @@
 //! starting point; then load it with `--config /etc/scanner/whitelist.toml`.
 
 use crate::error::ScanError;
+use crate::finding::Severity;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -106,10 +107,30 @@ pub struct Config {
 pub struct Approval {
     pub rule: String,
     pub title: String,
+    /// How serious it was when you approved it: the same things in a more serious finding show
+    /// again. Without it (0.21.0 wrote none) they are approved however serious they become.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub severity: Option<Severity>,
     /// What it was about then: fingerprints ("sha256:…", as the window writes them, so that the
     /// whitelist, which everyone may read, does not repeat what only root may), or the subjects
     /// written out as a JSON report shows them.
     pub subjects: Vec<String>,
+}
+
+/// What your approvals leave of a finding that they are about.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Unapproved {
+    /// Subjects never approved.
+    pub new: Vec<String>,
+    /// Approved before, but only as this, which is less serious than it is now.
+    pub approved_as: Option<Severity>,
+}
+
+impl Unapproved {
+    /// Nothing is left: the finding is approved as it is.
+    pub fn nothing(&self) -> bool {
+        self.new.is_empty() && self.approved_as.is_none()
+    }
 }
 
 /// How the whitelist notes a subject.
@@ -466,7 +487,7 @@ impl Config {
                 .ignore_evidence_containing
                 .iter()
                 .any(|needle| !needle.is_empty() && f.evidence.contains(needle.as_str()))
-            || self.unapproved(f).is_some_and(|new| new.is_empty())
+            || self.unapproved(f).is_some_and(|left| left.nothing())
     }
 
     /// Is it hidden by its name alone, with `ignore_findings`?
@@ -474,39 +495,74 @@ impl Config {
         self.ignore_findings.iter().any(|k| *k == Config::finding_key(f) || Config::unlabelled_key(f).as_ref() == Some(k))
     }
 
-    /// For a finding you have approved, or approved a part of: the subjects you have not. `None`
-    /// when no approval is about it. Approvals are those of the same rule; one with the same
-    /// title belongs to the finding even when nothing in it is the same any more.
-    pub fn unapproved(&self, f: &crate::finding::Finding) -> Option<Vec<String>> {
-        if f.subjects.is_empty() {
-            return None;
-        }
+    /// For a finding you have approved, or approved a part of: what is left of it. `None` when
+    /// no approval is about it. Approvals are those of the same rule; one with the same title
+    /// belongs to the finding even when nothing in it is the same any more. A finding without
+    /// subjects is approved by its title.
+    pub fn unapproved(&self, f: &crate::finding::Finding) -> Option<Unapproved> {
         let same_rule: Vec<&Approval> = self.approved_findings.iter().filter(|a| a.rule == f.rule).collect();
-        let approved: std::collections::HashSet<&str> = same_rule.iter().flat_map(|a| a.subjects.iter().map(String::as_str)).collect();
-        let new: Vec<String> = f.subjects.iter().filter(|s| !approved.contains(s.as_str()) && !approved.contains(approval_mark(s).as_str())).cloned().collect();
-        (new.len() < f.subjects.len() || same_rule.iter().any(|a| a.title == f.title)).then_some(new)
+        let covers = |a: &Approval| a.severity.is_none_or(|approved| approved >= f.severity);
+        if f.subjects.is_empty() {
+            let named: Vec<&&Approval> = same_rule.iter().filter(|a| a.title == f.title && a.subjects.is_empty()).collect();
+            if named.is_empty() {
+                return None;
+            }
+            let approved_as = if named.iter().any(|a| covers(a)) { None } else { named.iter().filter_map(|a| a.severity).max() };
+            return Some(Unapproved { new: Vec::new(), approved_as });
+        }
+        let mut left = Unapproved::default();
+        for subject in &f.subjects {
+            let mark = approval_mark(subject);
+            let held: Vec<&&Approval> = same_rule.iter().filter(|a| a.subjects.iter().any(|s| s == subject || *s == mark)).collect();
+            if held.is_empty() {
+                left.new.push(subject.clone());
+            } else if !held.iter().any(|a| covers(a)) {
+                left.approved_as = left.approved_as.max(held.iter().filter_map(|a| a.severity).max());
+            }
+        }
+        (left.new.len() < f.subjects.len() || same_rule.iter().any(|a| a.title == f.title)).then_some(left)
     }
 
-    /// Hide a finding as it is now. One with subjects is approved with them, so that it shows
-    /// again when it gains one; one without is hidden by its name.
+    /// Is it hidden by approvals of which one says nothing of severity?
+    pub fn approved_without_severity(&self, f: &crate::finding::Finding) -> bool {
+        let unsaid = || self.approved_findings.iter().filter(|a| a.rule == f.rule && a.severity.is_none());
+        self.unapproved(f).is_some_and(|left| left.nothing())
+            && if f.subjects.is_empty() { unsaid().any(|a| a.title == f.title) } else { f.subjects.iter().any(|s| unsaid().any(|a| a.subjects.iter().any(|held| held == s || *held == approval_mark(s)))) }
+    }
+
+    /// Note on a finding that is shown what has changed since you approved it.
+    pub fn mark_approval(&self, f: &mut crate::finding::Finding) {
+        let left = self.unapproved(f).unwrap_or_default();
+        (f.new_since_approval, f.approved_as) = (left.new, left.approved_as);
+    }
+
+    /// Approve a finding as it is now: what it is about, and how serious it is. It shows again
+    /// when it gains a subject or grows more serious.
     pub fn approve(&mut self, f: &crate::finding::Finding) {
-        let key = Config::finding_key(f);
-        if f.subjects.is_empty() {
-            if !self.ignore_findings.contains(&key) {
-                self.ignore_findings.push(key);
-            }
-            return;
-        }
         // an entry by name would go on hiding whatever comes
-        let unlabelled = Config::unlabelled_key(f);
+        let (key, unlabelled) = (Config::finding_key(f), Config::unlabelled_key(f));
         self.ignore_findings.retain(|k| *k != key && Some(k) != unlabelled.as_ref());
-        let at = self.approved_findings.iter().position(|a| a.rule == f.rule && a.title == f.title).unwrap_or_else(|| {
-            self.approved_findings.push(Approval { rule: f.rule.clone(), title: f.title.clone(), subjects: Vec::new() });
+        let marks: Vec<String> = f.subjects.iter().map(|s| approval_mark(s)).collect();
+        // what this approval takes over: the same things, approved as no more than this
+        self.approved_findings.retain_mut(|a| {
+            let replaced = a.rule == f.rule && a.severity.is_none_or(|s| s < f.severity);
+            if !replaced {
+                return true;
+            }
+            if f.subjects.is_empty() {
+                return !(a.title == f.title && a.subjects.is_empty());
+            }
+            let had = !a.subjects.is_empty();
+            a.subjects.retain(|s| !marks.contains(s) && !f.subjects.contains(s));
+            !had || !a.subjects.is_empty()
+        });
+        let at = self.approved_findings.iter().position(|a| a.rule == f.rule && a.title == f.title && a.severity == Some(f.severity) && a.subjects.is_empty() == f.subjects.is_empty()).unwrap_or_else(|| {
+            self.approved_findings.push(Approval { rule: f.rule.clone(), title: f.title.clone(), severity: Some(f.severity), subjects: Vec::new() });
             self.approved_findings.len() - 1
         });
         let entry = &mut self.approved_findings[at];
         // what was approved before stays approved, should it come back
-        entry.subjects.extend(f.subjects.iter().map(|s| approval_mark(s)));
+        entry.subjects.extend(marks);
         entry.subjects.sort();
         entry.subjects.dedup();
     }

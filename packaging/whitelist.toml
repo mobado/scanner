@@ -751,7 +751,8 @@ ignore_rules = []
 ignore_evidence_containing = []
 ignore_findings = []
 # "Hide this finding" in the window adds [[approved_findings]] entries below. A finding hidden that
-# way shows again when something is added to it. Keep your other settings above those entries.
+# way shows again when something is added to it or it grows more serious. Keep your other settings
+# above those entries.
 common_remote_ports = [
     22,
     25,

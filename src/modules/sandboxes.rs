@@ -81,7 +81,7 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
             .take(6)
             .map(|p| format!("PID {} UID {} exe={} cmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 160)))
             .collect();
-        let about: Vec<String> = processes.iter().map(|p| format!("claims to be {claimed}: {}", p.cmdline.first().map_or_else(|| p.subject(), |word| format!("{} as {}", p.subject(), clip_id(word, 200))))).collect();
+        let about: Vec<String> = processes.iter().map(|p| format!("claims to be {claimed}: {}", p.cmdline.first().map_or_else(|| p.subject(ctx), |word| format!("{} as {}", p.subject(ctx), clip_id(word, 200))))).collect();
         col.push(
             Finding::new(severity, MODULE, "PROC-FAKE-PROGRAM", title)
                 .about(about)
@@ -195,7 +195,7 @@ pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "PROC-IO-URING", format!("A program outside the system folders uses io_uring: {}", p.display_name()))
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nholds anon_inode:[io_uring]", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
-                .about([p.subject_with_task(ctx.cfg)])
+                .about([p.subject(ctx)])
                 .description("io_uring does file and network work without the usual system calls, so monitoring tools may not see it. Databases and modern runtimes use it; some new rootkits do too. Check that you know this program.")
                 .verify(format!("ls -l /proc/{}/fd | grep io_uring", p.pid))
                 .verify(format!("sha256sum /proc/{}/exe", p.pid))
@@ -295,7 +295,7 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "PROC-NAMESPACE", format!("{title}: {}", first.display_name()))
                 .evidence(format!("{spaces}\n{}{}", lines.join("\n"), if processes.len() > 6 { format!("\n… and {} more", processes.len() - 6) } else { String::new() }))
-                .about(processes.iter().map(|p| p.subject_with_task(ctx.cfg)))
+                .about(processes.iter().map(|p| p.subject(ctx)))
                 .description(if of_steam {
                     "These were started by your Steam client, which runs itself and its games in containers. Steam's folder can be written by any program of yours, so they are listed: check that the paths are Steam's."
                 } else {

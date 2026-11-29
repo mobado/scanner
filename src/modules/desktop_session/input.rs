@@ -52,7 +52,7 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
                     clip(&p.cmdline_str(), 300),
                     clip(&devices.join(", "), 300)
                 ))
-                .about(std::iter::once(p.subject_with_task(ctx.cfg)).chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject()))))
+                .about(std::iter::once(p.subject(ctx)).chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject(ctx)))))
                 .description("A program that reads the input devices sees everything typed, passwords included, under both Wayland and X11. Key remappers and game or mouse tools do this on purpose; check that you installed this one. A program written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.")
                 .verify(format!("ls -l /proc/{}/fd | grep input", p.pid))
                 .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid)),

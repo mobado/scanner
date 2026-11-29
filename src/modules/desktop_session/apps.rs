@@ -27,7 +27,7 @@ pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "DESK-REMOTE-SCREEN", format!("A remote desktop program is running: {name}"))
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
-                .about([p.subject_with_task(ctx.cfg)])
+                .about([p.subject(ctx)])
                 .description("It lets another computer see, and usually control, this one – under Wayland too. Support tools like AnyDesk are also what scammers ask people to install. Remove it or switch it off if you do not use it.")
                 .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid))
                 .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),

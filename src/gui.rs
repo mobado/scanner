@@ -739,9 +739,9 @@ impl ScannerApp {
             HideAction::One(finding) => {
                 self.cfg.approve(finding);
                 if finding.subjects.is_empty() {
-                    "The finding is hidden"
+                    "The finding is hidden unless it grows more serious"
                 } else {
-                    "The finding is hidden until something new is added to it"
+                    "The finding is hidden until something new is added to it or it grows more serious"
                 }
             }
             HideAction::Rule(rule) => {
@@ -769,7 +769,7 @@ impl ScannerApp {
             });
             // what another approval covers in part is marked at once
             for f in &mut r.findings {
-                f.new_since_approval = cfg.unapproved(f).unwrap_or_default();
+                cfg.mark_approval(f);
             }
             r.finalize();
         }
@@ -1099,7 +1099,7 @@ fn list_row(ui: &mut egui::Ui, f: &Finding, selected: bool) -> egui::Response {
             None => format!("{} · {}", f.module, f.rule),
         },
         egui::FontId::proportional(11.0),
-        if f.new_since_approval.is_empty() { MUTED } else { ACCENT },
+        if f.approval_mark().is_none() { MUTED } else { ACCENT },
     );
     p.text(
         egui::pos2(card.left() + 12.0, card.bottom() - 13.0),
@@ -1127,10 +1127,12 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
     ui.add_space(6.0);
     if let Some(mark) = f.approval_mark() {
         ui.label(RichText::new(mark).strong().color(ACCENT));
-        egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(f.new_since_approval.join("\n")).monospace().size(12.0));
-        });
+        if !f.new_since_approval.is_empty() {
+            egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(f.new_since_approval.join("\n")).monospace().size(12.0));
+            });
+        }
         ui.add_space(8.0);
     }
     if !f.description.is_empty() {
@@ -1174,9 +1176,9 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
         if ui
             .button("Hide this finding")
             .on_hover_text(if f.subjects.is_empty() {
-                "Saved in the whitelist, so it does not come back in later scans."
+                "Saved in the whitelist. It shows again if it grows more serious."
             } else {
-                "Saved in the whitelist with what it is about now. It shows again if something new is added to it."
+                "Saved in the whitelist with what it is about now. It shows again if something new is added to it or it grows more serious."
             })
             .clicked()
         {

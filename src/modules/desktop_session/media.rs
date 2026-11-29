@@ -203,7 +203,7 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
                 normal.insert(format!("{} ({}{})", r.app, r.kind, if r.of_speakers { ", of the speakers" } else { "" }));
                 continue;
             }
-            let program = process.as_ref().map(|p| p.subject_with_task(ctx.cfg)).unwrap_or_else(|| format!("application {}", r.app));
+            let program = process.as_ref().map(|p| p.subject(ctx)).unwrap_or_else(|| format!("application {}", r.app));
             let about = format!("{program} records {}", r.kind);
             let who = process.as_ref().map(|p| format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300))).unwrap_or_else(|| format!("application {}", r.app));
             finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-RECORDING", format!("{name} is recording {} right now", r.kind),
@@ -242,7 +242,7 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         let exe = p.exe_path().unwrap_or("");
         let odd = ctx.cfg.is_temp_path(exe) || risky_home_place(exe, ctx.cfg).is_some();
         let system = ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
-        let about: Vec<String> = devices.iter().map(|device| format!("{} holds {device}", p.subject_with_task(ctx.cfg))).collect();
+        let about: Vec<String> = devices.iter().map(|device| format!("{} holds {device}", p.subject(ctx))).collect();
         let list = devices.into_iter().collect::<Vec<_>>().join(", ");
         if system && !odd {
             normal.insert(format!("{name}: {list}"));

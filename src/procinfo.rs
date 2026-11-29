@@ -7,6 +7,9 @@ use crate::mounts::{self, executable_mappings, Mounts};
 use crate::sys::SysRoot;
 use serde::{Deserialize, Serialize};
 
+/// The most of a script file that is hashed.
+const SCRIPT_BYTES: u64 = 256 * 1024 * 1024;
+
 /// Flag in /proc/<pid>/stat that marks kernel threads.
 pub const PF_KTHREAD: u64 = 0x0020_0000;
 
@@ -16,6 +19,9 @@ pub struct ProcInfo {
     pub ppid: u32,
     pub tgid: u32,
     pub uid: u32,
+    /// The user it acts as (it differs from `uid` in a SUID program, or one that has switched).
+    #[serde(default)]
+    pub euid: Option<u32>,
     pub state: char,
     pub comm: String,
     pub cmdline: Vec<String>,
@@ -84,31 +90,138 @@ impl ProcInfo {
         self.claimed().is_some() && self.mounts.as_ref().is_some_and(|m| m.user_made)
     }
 
-    /// A line for the evidence when the program file is not the one its path names.
-    /// What a finding about this process is about: the program file it runs, not its number.
-    pub fn subject(&self) -> String {
-        self.exe_path().map(str::to_string).unwrap_or_else(|| format!("{} (program file unknown)", self.display_name()))
+    /// What a finding about this process is about: who runs it and the program file it runs,
+    /// not its number; for a shell or an interpreter also what it was told to run, with the
+    /// fingerprint of a script file. The same script run by root is another thing, and so is a
+    /// script whose content has changed.
+    ///
+    /// The user and the program file are the kernel's word (`/proc/<pid>/status` and `exe`).
+    /// **The command line is only what the process says**: it can be rewritten after the start
+    /// (`setproctitle` does), so a process can name a script it does not run, and the file may
+    /// have been changed back since the process read it, or the script may load other files
+    /// that are not looked at here. An approval that rests on the command line is therefore
+    /// weaker than one that rests on the program file alone.
+    pub fn subject(&self, ctx: &ScanCtx) -> String {
+        let program = self.exe_path().map(str::to_string).unwrap_or_else(|| format!("{} (program file unknown)", self.display_name()));
+        let acting = self.euid.filter(|euid| *euid != self.uid).map(|euid| format!(" (acting as uid {euid})")).unwrap_or_default();
+        let who = format!("uid {}{acting}: {program}", self.uid);
+        match self.task(ctx) {
+            Some(task) => format!("{who} {task}"),
+            None => who,
+        }
     }
 
-    /// [`ProcInfo::subject`], and for a shell or an interpreter also what it was told to run.
-    pub fn subject_with_task(&self, cfg: &crate::config::Config) -> String {
-        let program = self.subject();
-        if !self.candidate_names().iter().any(|n| cfg.is_shell(n) || cfg.is_interpreter(n)) {
-            return program;
+    /// For a shell, an interpreter or a network tool: what its command line says it is to run.
+    fn task(&self, ctx: &ScanCtx) -> Option<String> {
+        use crate::modules::common::clip_id;
+        let names = self.candidate_names();
+        let listed = names.iter().any(|n| ctx.cfg.is_shell(n) || ctx.cfg.is_interpreter(n));
+        if !listed && !self.exe_basename().is_some_and(runs_any_code) {
+            return None;
         }
-        let mut words = self.cmdline.iter().skip(1);
-        let mut task = None;
+        let named = |list: &[&str]| names.iter().any(|n| list.iter().any(|w| n == w || n.strip_prefix(w).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))));
+        // for these every argument says what is done: where to connect, what to hand over
+        if named(&["nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat", "telnet", "openssl"]) {
+            let all = self.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
+            return (!all.is_empty()).then(|| clip_id(&all, 200));
+        }
+        let shell = named(&["sh", "bash", "dash", "zsh", "ksh", "mksh", "csh", "tcsh", "fish", "busybox", "rbash"]);
+        let awk = named(&["awk", "gawk", "mawk"]);
+        // options whose value is a file the program loads as code
+        const LOADS: [&str; 6] = ["-r", "--require", "--import", "--loader", "--rcfile", "--init-file"];
+        // options whose value is no script
+        const TAKES_VALUE: [&str; 6] = ["-W", "-X", "-o", "-I", "-cp", "-classpath"];
+        let mut parts: Vec<String> = Vec::new();
+        let mut words = self.cmdline.iter().skip(1).map(String::as_str);
         while let Some(word) = words.next() {
-            if word == "-c" || word == "-e" {
-                task = Some(format!("{word} {}", crate::modules::common::clip_id(words.next().map_or("", String::as_str), 200)));
+            // "sh -c", "bash -lc"; "-e" is code for perl, node, ruby and lua, not for a shell
+            let code = if shell { word.starts_with('-') && !word.starts_with("--") && word.ends_with('c') } else { ["-c", "-e", "--eval"].contains(&word) };
+            if code {
+                parts.push(format!("{word} {}", clip_id(words.next().unwrap_or(""), 200)));
                 break;
             }
-            if !word.starts_with('-') {
-                task = Some(crate::modules::common::clip_id(word, 200));
+            if word == "-m" && !shell {
+                let module = words.next().unwrap_or("");
+                parts.push(format!("-m {}", clip_id(module, 100)));
+                // Python looks in the working folder first
+                let inside = module.replace('.', "/");
+                parts.extend([format!("{inside}.py"), format!("{inside}/__main__.py")].iter().filter_map(|file| self.script(ctx, file, false)).filter(|found| !found.ends_with("(file not found)")));
+                break;
+            }
+            if word == "-jar" || awk && word == "-f" {
+                let file = words.next().unwrap_or("");
+                parts.push(format!("{word} {}", self.script(ctx, file, true).unwrap_or_default()));
+                break;
+            }
+            let loads = if LOADS.contains(&word) { words.next().map(|value| (word, value)) } else { word.split_once('=').filter(|(option, _)| LOADS.contains(option)) };
+            if let Some((option, value)) = loads {
+                parts.push(format!("{option} {}", self.script(ctx, value, false).unwrap_or_else(|| clip_id(value, 100))));
+                continue;
+            }
+            if TAKES_VALUE.contains(&word) {
+                words.next();
+                continue;
+            }
+            if word.starts_with('-') || word.starts_with('+') {
+                continue;
+            }
+            // the script, or a word such as a subcommand
+            let file = self.script(ctx, word, false);
+            // "deno run x.ts", "busybox sh x": the script comes after the first word
+            let more = file.is_none() && parts.is_empty() && named(&["deno", "bun", "busybox", "toybox"]);
+            parts.push(file.unwrap_or_else(|| clip_id(word, 200)));
+            if !more {
                 break;
             }
         }
-        task.map_or(program.clone(), |task| format!("{program} {task}"))
+        (!parts.is_empty()).then(|| parts.join(" "))
+    }
+
+    /// "path (sha256 …)" for a word of the command line that names a file, as the process sees
+    /// it. A word that looks like a file's (or `must` be one) and cannot be read says so;
+    /// `None` for any other word.
+    fn script(&self, ctx: &ScanCtx, word: &str, must: bool) -> Option<String> {
+        const ENDINGS: [&str; 13] = [".py", ".pl", ".rb", ".sh", ".js", ".mjs", ".cjs", ".ts", ".php", ".lua", ".jar", ".tcl", ".awk"];
+        let looks = must || word.contains('/') || ENDINGS.iter().any(|e| word.ends_with(e));
+        let path = if word.starts_with('/') {
+            word.to_string()
+        } else {
+            match &self.cwd {
+                Some(cwd) if cwd.starts_with('/') => format!("{}/{}", cwd.trim_end_matches('/'), word.trim_start_matches("./")),
+                _ => return looks.then(|| format!("{} (content not checked)", crate::modules::common::clip_id(word, 200))),
+            }
+        };
+        let shown = crate::modules::common::clip_id(&path, 200);
+        match self.open_script(ctx.sys, &path) {
+            Ok(file) => Some(match ctx.sys.sha256_once(file, SCRIPT_BYTES) {
+                Some((hash, true)) => format!("{shown} (sha256 {hash})"),
+                Some((hash, false)) => format!("{shown} (sha256 {hash} of its first {} MiB)", SCRIPT_BYTES >> 20),
+                None => format!("{shown} (content not checked)"),
+            }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => looks.then(|| format!("{shown} (file not found)")),
+            // a folder, or something this user may not read
+            Err(_) => looks.then(|| format!("{shown} (content not checked)")),
+        }
+    }
+
+    /// Open the file at `path` as this process sees it, if its user may read it.
+    fn open_script(&self, sys: &SysRoot, path: &str) -> std::io::Result<std::fs::File> {
+        use std::os::unix::fs::MetadataExt;
+        let reader = self.euid.unwrap_or(self.uid);
+        let Some(mounts) = &self.mounts else { return sys.open_named_by(path, reader) };
+        // in a mount namespace of its own the path can hold another file than here. It is
+        // looked up there, without following any link, and only a file that its owner is
+        // running, or that everyone may read, is read.
+        let unread = || std::io::Error::other("not read in this mount namespace");
+        if mounts.in_fuse(path) || sys.in_user_fuse(path) {
+            return Err(unread());
+        }
+        let found = mounts::find_in_process_root(sys, self.pid, path).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let m = found.metadata()?;
+        if !m.is_file() || !(m.mode() & 0o004 != 0 || m.uid() == reader && m.mode() & 0o400 != 0) {
+            return Err(unread());
+        }
+        crate::sys::read_found(&found)
     }
 
     pub fn mount_note(&self) -> String {
@@ -348,8 +461,10 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
         if info.comm.is_empty() {
             info.comm = status_field(st, "Name").unwrap_or("").to_string();
         }
-        if let Some(u) = status_field(st, "Uid").and_then(|v| v.split_whitespace().next()) {
-            info.uid = u.parse().unwrap_or(0);
+        if let Some(ids) = status_field(st, "Uid") {
+            let mut ids = ids.split_whitespace().map(|id| id.parse::<u32>().ok());
+            info.uid = ids.next().flatten().unwrap_or(0);
+            info.euid = ids.next().flatten();
         }
         if let Some(t) = status_field(st, "Tgid") {
             info.tgid = t.parse().unwrap_or(pid);

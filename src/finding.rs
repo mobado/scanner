@@ -121,6 +121,9 @@ pub struct Finding {
     /// The subjects of a finding you approved that were not there when you did.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_since_approval: Vec<String>,
+    /// The lower severity you approved it as, when it has grown more serious since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_as: Option<Severity>,
 }
 
 /// A subject longer than this is cut, and told apart by a fingerprint of all of it.
@@ -162,6 +165,7 @@ impl Finding {
             user_level: false,
             subjects: Vec::new(),
             new_since_approval: Vec::new(),
+            approved_as: None,
         }
     }
 
@@ -202,9 +206,13 @@ impl Finding {
         }
     }
 
-    /// "1 new since you approved it", for an approved finding that has gained something.
+    /// "now High, approved as Medium" and "1 new since you approved it", for an approved
+    /// finding that has grown more serious or gained something.
     pub fn approval_mark(&self) -> Option<String> {
-        (!self.new_since_approval.is_empty()).then(|| format!("{} new since you approved it", self.new_since_approval.len()))
+        let raised = self.approved_as.map(|was| format!("now {}, approved as {}", self.severity.label(), was.label()));
+        let new = (!self.new_since_approval.is_empty()).then(|| format!("{} new since you approved it", self.new_since_approval.len()));
+        let marks: Vec<String> = raised.into_iter().chain(new).collect();
+        (!marks.is_empty()).then(|| marks.join(" · "))
     }
 
     pub fn evidence(mut self, e: impl Into<String>) -> Self {

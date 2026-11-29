@@ -15,6 +15,14 @@ libraries) the fingerprint of its content is a subject. A check that adds a find
 hold more than its title says must give it all of its subjects, also those the evidence leaves
 out (`Finding::about`).
 
+An approval also records the severity, and the finding shows again when it has grown more
+serious. A finding about a running program names it with `ProcInfo::subject`: user, program
+file (both the kernel's word) and, for shells and interpreters, the task from the command line,
+with the fingerprint of a script file (read with `SysRoot::open_named_by`: only what that user
+may read). **The command line is only what the process says** and can be rewritten
+(`setproctitle`), so such an approval is weaker than one resting on the program file. Listening
+ports add who can reach them (`exposure`).
+
 ## Which program is it?
 
 A process chooses its short name (`comm`, with `prctl`) and its `argv[0]` (with `exec -a`)

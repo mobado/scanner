@@ -159,7 +159,7 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(severity, super::proc_audit::MODULE, "PROC-SECRET-ACCESS", format!("{} has the {store} open", p.display_name()))
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&files.into_iter().collect::<Vec<_>>().join("\n"), 600)))
-                    .about(std::iter::once(format!("{} opens the {store}", p.subject())).chain(p.foreign_code(ctx).unwrap_or_default().into_iter().map(|code| format!("{} runs {code} and opens the {store}", p.subject()))))
+                    .about(std::iter::once(format!("{} opens the {store}", p.subject(ctx))).chain(p.foreign_code(ctx).unwrap_or_default().into_iter().map(|code| format!("{} runs {code} and opens the {store}", p.subject(ctx)))))
                     .description("Only the browser (or the wallet program) should read these files. Password-stealing malware copies them, or slips its code into a program that may read them. If you do not know this program, or the code listed for it, disconnect from the network and change your passwords from another computer.")
                     .verify(format!("ls -l /proc/{}/fd", p.pid))
                     .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid)),
@@ -303,6 +303,8 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
     // (variable, value) → (severity, why, processes)
     let mut injected: BTreeMap<(String, String), (Severity, String, Vec<String>)> = BTreeMap::new();
     let mut sockets: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // "NAME=value" → the users whose processes have it: the same value run by root is news
+    let mut holders: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
     // secret name → processes (names only, never values)
     let mut secrets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     // proxy setting (passwords hidden) → (severity, processes)
@@ -318,23 +320,27 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
             let Some((name, value)) = entry.split_once('=') else { continue };
             if is_proxy_variable(name) && !value.is_empty() {
                 let shown = format!("{}={}", name.to_ascii_lowercase(), clip(&hide_secrets(value), 200));
+                holders.entry(shown.clone()).or_default().insert(p.uid);
                 proxies.entry(shown).or_insert((judge_proxy(value), BTreeSet::new())).1.insert(p.display_name());
             } else if let Some((severity, why)) = judge_variable(ctx.cfg, name, value) {
+                holders.entry(format!("{name}={}", clip(&hide_secrets(value), 200))).or_default().insert(p.uid);
                 injected.entry((name.to_string(), clip(&hide_secrets(value), 200))).or_insert((severity, hide_secrets(&why), Vec::new())).2.push(who(p));
             } else if name == "SSH_AUTH_SOCK" && !value.is_empty() && !usual_agent_socket(value) {
+                holders.entry(format!("SSH_AUTH_SOCK={value}")).or_default().insert(p.uid);
                 sockets.entry(value.to_string()).or_default().push(who(p));
             } else if value.len() >= 8 && names_a_secret(name) {
                 misplaced |= p.candidate_names().iter().any(|n| SHOULD_NOT_HOLD.contains(&n.as_str())) || p.exe_path().map(|e| ctx.cfg.is_temp_path(e) && !e.starts_with("/tmp/.mount_")).unwrap_or(false);
-                secrets.entry(name.to_string()).or_default().insert(p.display_name());
+                secrets.entry(name.to_string()).or_default().insert(format!("{} of uid {}", p.display_name(), p.uid));
             }
         }
     }
+    let held = |setting: &str| holders.get(setting).into_iter().flatten().map(|uid| format!("uid {uid}: {setting}")).collect::<Vec<_>>();
     let list = |users: &[String]| format!("{} process(es): {}", users.len(), clip(&users.iter().take(8).cloned().collect::<Vec<_>>().join(", "), 300));
     for ((name, value), (severity, why, users)) in injected {
         col.push(
             Finding::new(severity, super::proc_audit::MODULE, "PROC-ENV-INJECT", format!("{name} makes programs load extra code"))
                 .evidence(format!("{name}={value}\n{why}\n{}", list(&users)))
-                .about([format!("{name}={value}")])
+                .about(held(&format!("{name}={value}")))
                 .description("A variable in the environment makes programs run extra code when they start. Development tools set some of these; malware uses them to stay and to get into other programs without changing them.")
                 .verify(format!("grep -rn {name} /etc/environment /etc/environment.d ~/.config/environment.d ~/.profile ~/.bashrc 2>/dev/null")),
         );
@@ -343,7 +349,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, super::proc_audit::MODULE, "PROC-SSH-SOCKET", "Programs use an SSH key agent in an unusual place")
                 .evidence(format!("SSH_AUTH_SOCK={socket}\n{}", list(&users)))
-                .about([format!("SSH_AUTH_SOCK={socket}")])
+                .about(held(&format!("SSH_AUTH_SOCK={socket}")))
                 .description("Programs hand their SSH signing requests to whatever listens on this socket. A planted agent can record or misuse them. Password managers with their own agent also look like this.")
                 .verify(format!("ls -l {}", shq(&socket))),
         );
@@ -353,7 +359,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, super::proc_audit::MODULE, "PROC-ENV-PROXY", "Running programs send traffic through a proxy")
                 .evidence(clip(&lines.join("\n"), 900))
-                .about(proxies.keys())
+                .about(proxies.keys().flat_map(|setting| held(setting)))
                 .description("These programs started with a proxy setting, so their web traffic goes through that server. Company networks, VPN tools and debuggers do this; malware does it to read traffic.")
                 .verify("env | grep -i _proxy; grep -ri _proxy /etc/environment /etc/environment.d ~/.config/environment.d 2>/dev/null"),
         );

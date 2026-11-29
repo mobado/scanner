@@ -162,7 +162,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if capture { Severity::Medium } else { Severity::High }, MODULE, "NET-SNIFFER", format!("Program reads all network traffic: {name}"))
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket (all protocols), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
-                    .about([p.subject_with_task(ctx.cfg)])
+                    .about([p.subject(ctx)])
                     .description("A raw packet socket sees every frame on the network card, including unencrypted logins. tcpdump and Wireshark do that when you run them; anything else doing it needs an explanation.")
                     .verify("ss -f link -a -p")
                     .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid)),
@@ -284,6 +284,14 @@ fn describe(c: &Connection) -> String {
     )
 }
 
+/// What a connection's process is, for a finding's subject.
+fn whose(ctx: &ScanCtx, c: &Connection, name: &str) -> String {
+    match c.pid.and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid)) {
+        Some(p) => p.subject(ctx),
+        None => format!("uid {}: {}", c.uid, c.exe.as_deref().unwrap_or(name)),
+    }
+}
+
 fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<String>) {
     let conns = col.inventory.connections.clone();
     let listening: BTreeSet<u16> = conns.iter().filter(|c| c.listening).map(|c| c.local_port).collect();
@@ -321,7 +329,7 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         col.push(
             Finding::new(severity, MODULE, "NET-OUTBOUND-UNUSUAL", format!("Outgoing connections to unusual ports: {name}"))
                 .evidence(format!("remote port(s) {}\n{}", ports.join(", "), list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
-                .about(list.iter().map(|c| format!("{} port {}", c.exe.as_deref().unwrap_or(&name), c.remote_port)))
+                .about(list.iter().map(|c| format!("{} port {}", whose(ctx, c, &name), c.remote_port)))
                 .description(if steam {
                     "Steam connects to its game servers on these ports."
                 } else {
@@ -335,7 +343,7 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         col.push(
             Finding::new(Severity::Medium, MODULE, "NET-DNS-DIRECT", format!("Direct DNS traffic that bypasses the system resolver: {name}"))
                 .evidence(list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n"))
-                .about(list.iter().map(|c| format!("{} asks {} port {}", c.exe.as_deref().unwrap_or(&name), c.remote_addr, c.remote_port)))
+                .about(list.iter().map(|c| format!("{} asks {} port {}", whose(ctx, c, &name), c.remote_addr, c.remote_port)))
                 .description("A program talks DNS to a server that is not the system's resolver. Some programs do this on purpose, but it is also how DNS tunnelling hides data and commands in DNS queries.")
                 .verify(format!("ss -tunap | grep -F -- {}", shq(&name)))
                 .verify("resolvectl status 2>/dev/null; cat /etc/resolv.conf"),

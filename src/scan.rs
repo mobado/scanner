@@ -325,29 +325,32 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             }
         }
     }
-    let mut hidden_by_name = Vec::new();
+    let mut hidden_for_good = Vec::new();
     let findings: Vec<Finding> = once
         .into_iter()
         .filter(|f| f.severity >= opts.min_severity)
         .filter(|f| {
-            // hidden by a name that says nothing of what the finding may come to hold
-            if cfg.ignores_by_name(f) && f.subjects.len() > 1 {
-                hidden_by_name.push(Config::finding_key(f));
+            // hidden in a way that says nothing of what the finding may come to hold, or how
+            // serious it may grow
+            let by_name = cfg.ignores_by_name(f) && (f.subjects.len() > 1 || f.severity >= Severity::High);
+            let any_severity = f.severity >= Severity::High && cfg.approved_without_severity(f);
+            if by_name || any_severity {
+                hidden_for_good.push(Config::finding_key(f));
             }
             !cfg.suppresses(f)
         })
         .map(|mut f| {
-            // approved before, and now about something more
-            f.new_since_approval = cfg.unapproved(&f).unwrap_or_default();
+            // approved before, and now about something more, or more serious
+            cfg.mark_approval(&mut f);
             f.verify = f.verify.iter().map(|c| crate::finding::sudoize(c)).collect();
             f
         })
         .collect();
-    if !hidden_by_name.is_empty() {
+    if !hidden_for_good.is_empty() {
         col.note(format!(
-            "{} hidden finding(s) are about several things and are hidden by name in ignore_findings, so what is added to them stays hidden too: {}. To be told of new things, remove the line from the whitelist, scan again and choose \"Hide this finding\".",
-            hidden_by_name.len(),
-            crate::modules::common::clip(&hidden_by_name.join("; "), 900)
+            "{} hidden finding(s) are hidden by name (ignore_findings) or approved without a severity, so they stay hidden when they grow more serious, and by name also when something is added to them: {}. To be told, remove the entry from the whitelist, scan again and choose \"Hide this finding\".",
+            hidden_for_good.len(),
+            crate::modules::common::clip(&hidden_for_good.join("; "), 900)
         ));
     }
     let hidden = suppressed_before - findings.len();

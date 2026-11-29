@@ -144,11 +144,11 @@ fn check_containers(ctx: &ScanCtx, col: &mut Collector) {
         let caps = status_field(&status, "CapEff").and_then(|c| u64::from_str_radix(c, 16).ok()).unwrap_or(0);
         // CAP_SYS_ADMIN (21) and CAP_SYS_MODULE (16)
         if caps & (1 << 21) != 0 && caps & (1 << 16) != 0 {
-            privileged.push((format!("PID {} {} (CapEff {caps:x})", p.pid, clip(&p.cmdline_str(), 120)), p.subject_with_task(ctx.cfg)));
+            privileged.push((format!("PID {} {} (CapEff {caps:x})", p.pid, clip(&p.cmdline_str(), 120)), p.subject(ctx)));
         }
         if let Ok(mounts) = ctx.sys.read_string(format!("/proc/{}/mountinfo", p.pid)) {
             if mounts.contains("docker.sock") {
-                with_socket.push((format!("PID {} {}", p.pid, clip(&p.cmdline_str(), 120)), p.subject_with_task(ctx.cfg)));
+                with_socket.push((format!("PID {} {}", p.pid, clip(&p.cmdline_str(), 120)), p.subject(ctx)));
             }
         }
     }

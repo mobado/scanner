@@ -620,7 +620,20 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                     "BASE-LISTEN-NEW",
                     format!("New listening port(s) since the baseline: {} ({process})", ports.join(", ")),
                 )
-                .about(ports.iter().map(|port| format!("{} {port}", if exe.is_empty() { &process } else { &exe })))
+                .about(list.iter().map(|l| {
+                    // who runs it, and who can reach it, as the scan saw the port
+                    let program = if exe.is_empty() { &process } else { &exe };
+                    let seen: BTreeSet<String> = inv
+                        .connections
+                        .iter()
+                        .filter(|c| c.listening && c.local_port == l.port && c.proto.starts_with(l.proto.as_str()))
+                        .map(|c| match c.local_addr.parse() {
+                            Ok(address) => format!("uid {}: {program} {}/{}, reachable from {}", c.uid, l.proto, l.port, crate::modules::net_proc::exposure(&address)),
+                            Err(_) => format!("uid {}: {program} {}/{}", c.uid, l.proto, l.port),
+                        })
+                        .collect();
+                    if seen.is_empty() { format!("{program} {}/{}", l.proto, l.port) } else { seen.into_iter().collect::<Vec<_>>().join("; ") }
+                }))
                 .evidence(format!("{} owned by {process}{}\n(missing from {src})", ports.join(", "), if exe.is_empty() { String::new() } else { format!(" ({exe})") }))
                 .description(format!(
                     "{} A program is recognised by its file. Where that cannot be read (kernel threads and programs that have ended; in a scan without root, every other user's program), random ports are matched by the name alone, as for an installed program.",

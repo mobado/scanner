@@ -185,14 +185,24 @@ allowed_mentions to {"parse": []}, so that a file named @everyone pings nobody.
 Many findings are about several things, such as the names redirected in /etc/hosts or the
 libraries in /etc/ld.so.preload. A report lists them as the finding's subjects.
 .I Hide this finding
-in the window approves the finding with what it is about then, in an
+in the window approves the finding with what it is about then and how serious it is, in an
 .B [[approved_findings]]
-entry (rule, title and a fingerprint of each subject). When something is added, the finding is
-shown again, marked
-.IR "1 new since you approved it" .
+entry (rule, title, severity and a fingerprint of each subject). When something is added, the
+finding is shown again, marked
+.IR "1 new since you approved it" ;
+when it grows more serious, marked
+.IR "now High, approved as Medium" .
 A line in ignore_findings ("RULE|title", as earlier versions wrote) hides a finding whatever it
-comes to hold; the scan notes which of them hide findings about several things.
-ignore_rules and ignore_evidence_containing also hide what comes later.
+comes to hold and however serious it grows, and an approval without a severity (0.21.0 wrote
+none) however serious; the scan notes which of these hide High or Critical findings or findings
+about several things. ignore_rules and ignore_evidence_containing also hide what comes later.
+.SS Running programs
+A subject names the user, the program file and, for a shell or an interpreter, what it was told
+to run, with the fingerprint of a script file read as that user could read it. A listening port
+also says who can reach it. The user and the program file are the kernel's word. The command
+line is only what the process says: a program can rewrite it and claim to run a script that it
+does not run. The fingerprint is of the file as it is at the scan, and other files a script loads
+are not looked at. An approval of a script is therefore weaker than one of a compiled program.
 .SH EXIT STATUS
 0 no high or critical findings, 1 at least one high, 2 at least one critical, 3 error.
 .SH FILES

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.21.1
+* An approval no longer covers a finding that has grown more serious. It records the severity,
+  and the finding shows again as "now High, approved as Medium". Findings without subjects are
+  approved the same way (`[[approved_findings]]`, no longer by name).
+* Subjects of running programs name the user, so the same program run by root is news, and the
+  content of the script a shell or interpreter was told to run, so a rewritten script is news.
+  The documentation says what this rests on: the command line is only the process's own word.
+* Listening ports say who can reach them, so an approved port on this computer only that opens
+  to the network is news. A single public address is now called out as reachable from the
+  internet.
+* Approvals of running programs made with 0.21.0 show once more (their subjects have changed),
+  and the first night may count such High and Critical findings as new once.
+
 ## 0.21.0
 * Findings now list what they are about (`subjects`): redirected names, preload libraries,
   crontab lines, keys, programs and destinations, and so on, all of them, also those the
