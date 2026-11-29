@@ -1,11 +1,33 @@
-# Proposes new commits for the actions the workflow pins. Read what changed before merging: that
-# is the point of pinning them.
+# Proposes updates of what the build pins, as pull requests. Read what changed before merging:
+# that is the point of pinning. Each release is left a week before it is proposed (cooldown),
+# so that a hijacked one is likely found out first.
 version: 2
 updates:
+  # the actions the workflow pins to commits
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    # a release is left a week before it is proposed, so that a hijacked one is likely found out
+    cooldown:
+      default-days: 7
+
+  # the Rust dependencies (Cargo.toml, Cargo.lock). cargo deny says when one has a known
+  # vulnerability; this says when there is a newer one.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      # the window's crates are released together and only work in matching versions
+      egui:
+        patterns: ["eframe", "egui*"]
+
+  # the digest of the Debian image the .deb is built in
+  - package-ecosystem: docker
+    directory: /packaging/builder
+    schedule:
+      interval: weekly
     cooldown:
       default-days: 7

@@ -16,23 +16,60 @@
 #   /usr/lib/systemd/user/scanner-notify.{service,path,timer} notification about its result (enabled for all users)
 #   /usr/share/man/man1/scanner.1.gz                   manual page (man scanner)
 #   /usr/share/doc/scanner/                            README, copyright, changelog, VM test script
+#
+# The same commit built in the same image (packaging/builder/Dockerfile) gives the same file,
+# byte for byte: see "Rebuild it yourself" in README.md. For that, every date in the package is
+# the commit's (or SOURCE_DATE_EPOCH, if set), the folders of this computer are not written into
+# the program, and nothing depends on the user's umask, language, time zone or processors.
 set -eu
 cd "$(dirname "$0")/.."
+umask 022
+export LC_ALL=C TZ=UTC
+ROOT="$(pwd -P)"
 
 VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 ARCH="$(dpkg --print-architecture)"
 DEB_VERSION="${VERSION}-1"
 NAME="scanner_${DEB_VERSION}_${ARCH}"
 
+# The date of the package. safe.directory: in a container the folder belongs to someone else.
+if [ -z "${SOURCE_DATE_EPOCH:-}" ]; then
+    SOURCE_DATE_EPOCH="$(git -c safe.directory="$ROOT" log -1 --format=%ct 2>/dev/null || true)"
+    if [ -z "$SOURCE_DATE_EPOCH" ]; then
+        echo "» No git history and no SOURCE_DATE_EPOCH: dated now, so the file cannot be rebuilt exactly."
+        SOURCE_DATE_EPOCH="$(date +%s)"
+    elif [ -n "$(git -c safe.directory="$ROOT" status --porcelain 2>/dev/null)" ]; then
+        echo "» There are changes that are not committed: this package is not exactly the commit's."
+    fi
+fi
+case "$SOURCE_DATE_EPOCH" in
+    *[!0-9]*) echo "SOURCE_DATE_EPOCH must be a number of seconds" >&2; exit 1 ;;
+esac
+export SOURCE_DATE_EPOCH
+
 echo "» Building scanner $VERSION (release) …"
-cargo build --release --locked
+# From nothing, in a folder of its own: leftovers of another compiler or C library never get in.
+TARGET="$ROOT/target/deb"
+cargo clean --quiet --target-dir "$TARGET"
+# The folders of the sources, the dependencies and the build are written into the program (where
+# a panic happened, for one), so they get the same names everywhere. The later of two prefixes
+# wins. Separated by the byte 0x1f, so that a space in a path does no harm; flags of the user's
+# own (RUSTFLAGS) are not used.
+CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+REAL_CARGO_DIR="$(cd "$CARGO_DIR" 2>/dev/null && pwd -P || echo "$CARGO_DIR")"
+SEP="$(printf '\037')"
+FLAGS="--remap-path-prefix=$ROOT=/scanner"
+FLAGS="$FLAGS$SEP--remap-path-prefix=$CARGO_DIR=/cargo"
+FLAGS="$FLAGS$SEP--remap-path-prefix=$REAL_CARGO_DIR=/cargo"
+FLAGS="$FLAGS$SEP--remap-path-prefix=$TARGET=/target"
+env -u CARGO_BUILD_TARGET CARGO_ENCODED_RUSTFLAGS="$FLAGS" cargo build --release --locked --target-dir "$TARGET"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/$NAME"
 
 echo "» Putting the files in place …"
-install -D -m 0755 target/release/scanner                     "$PKG/usr/bin/scanner"
+install -D -m 0755 "$TARGET/release/scanner"                  "$PKG/usr/bin/scanner"
 install -D -m 0644 packaging/deb/scanner.desktop              "$PKG/usr/share/applications/scanner.desktop"
 install -D -m 0644 packaging/deb/scanner.svg                  "$PKG/usr/share/icons/hicolor/scalable/apps/scanner.svg"
 # The whitelist in /etc is created and kept up to date by postinst (scanner --update-config),
@@ -61,7 +98,7 @@ install -D -m 0644 packaging/alert.example                    "$PKG/usr/share/do
     echo
     echo "  * Release $VERSION. See https://github.com/mobado/scanner for details."
     echo
-    echo " -- mobado <mobado@users.noreply.github.com>  $(date -R)"
+    echo " -- mobado <mobado@users.noreply.github.com>  $(date -u -R -d "@$SOURCE_DATE_EPOCH")"
 } | gzip -9n > "$PKG/usr/share/doc/scanner/changelog.Debian.gz"
 chmod 0644 "$PKG/usr/share/doc/scanner/changelog.Debian.gz"
 
@@ -75,7 +112,8 @@ if command -v dpkg-shlibdeps >/dev/null 2>&1; then
 fi
 
 mkdir -p "$PKG/DEBIAN"
-SIZE="$(du -sk --exclude=DEBIAN "$PKG" | cut -f1)"
+# counted as dpkg-gencontrol does (each file rounded up to KiB), not as this disk stores it
+SIZE="$(find "$PKG" -path "$PKG/DEBIAN" -prune -o -printf '%y %s\n' | awk '$1 == "f" || $1 == "l" { kib += int(($2 + 1023) / 1024); next } { kib += 1 } END { print kib }')"
 cat > "$PKG/DEBIAN/control" <<EOF
 Package: scanner
 Version: $DEB_VERSION
@@ -100,7 +138,14 @@ Description: read-only intrusion and backdoor scanner for Debian 13
 EOF
 install -m 0755 packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm "$PKG/DEBIAN/"
 
+# the same rights and dates on everything, whoever builds and whenever
+find "$PKG" -type d -exec chmod 0755 {} +
+chmod 0644 "$PKG/DEBIAN/control"
+find "$PKG" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
+
 mkdir -p dist
-dpkg-deb --root-owner-group -Zxz --build "$PKG" "dist/$NAME.deb" >/dev/null
+# one thread: xz writes other bytes when it splits the work
+dpkg-deb --root-owner-group -Zxz -z6 --threads-max=1 --build "$PKG" "dist/$NAME.deb" >/dev/null
 echo "» Done: dist/$NAME.deb"
+sha256sum "dist/$NAME.deb"
 echo "  Install: sudo apt install ./dist/$NAME.deb"

@@ -1,0 +1,36 @@
+//! What the build pins is stated in more than one file: they must agree.
+
+use std::path::Path;
+
+fn read(file: &str) -> String {
+    std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).expect(file)
+}
+
+/// What follows `before` on the line that starts with it.
+fn value<'a>(text: &'a str, before: &str) -> &'a str {
+    text.lines().find_map(|l| l.trim_start().strip_prefix(before)).unwrap_or_else(|| panic!("no line {before}")).trim().trim_matches('"')
+}
+
+fn is_hash(text: &str) -> bool {
+    text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+#[test]
+fn the_package_is_built_with_the_rust_that_checks_it_in_a_pinned_image() {
+    let builder = read("packaging/builder/Dockerfile");
+    let workflow = read(".github/workflows/ci.yml");
+    assert_eq!(value(&builder, "ENV RUST_VERSION="), value(&workflow, "RUST_VERSION:"));
+    assert!(is_hash(value(&builder, "ENV RUST_SHA256=")));
+    // the one image, by digest: Dependabot keeps it, and the workflow reads it from here
+    let images: Vec<&str> = builder.lines().filter_map(|l| l.strip_prefix("FROM ")).collect();
+    assert_eq!(images.len(), 1);
+    let digest = images[0].strip_prefix("debian:trixie@sha256:").expect("debian:trixie by digest");
+    assert!(is_hash(digest), "{digest}");
+    // nothing in the workflow runs in an image named by a tag alone
+    assert!(!workflow.lines().any(|l| l.trim_start().starts_with("container:")));
+    let dependabot = read(".github/dependabot.yml");
+    for kind in ["github-actions", "cargo", "docker"] {
+        assert!(dependabot.contains(&format!("package-ecosystem: {kind}")), "{kind}");
+    }
+    assert_eq!(dependabot.matches("default-days: 7").count(), 3);
+}

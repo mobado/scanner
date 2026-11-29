@@ -3,7 +3,9 @@ name: CI
 # The program runs as root on other people's computers, so how it is built matters as much as
 # what it says:
 #   * every action is pinned to a commit (a tag can be moved by whoever takes over its
-#     repository); Dependabot proposes updates (.github/dependabot.yml)
+#     repository), and the image the .deb is built in to a digest; Dependabot proposes updates
+#     of both and of the Rust dependencies (.github/dependabot.yml)
+#   * the .deb is reproducible: it is built a second time and must come out the same
 #   * the jobs that run the project's and its dependencies' code may only read
 #   * only the last job may publish; it builds nothing
 #   * a release carries SHA256SUMS and a signed record of which workflow and commit built it:
@@ -23,7 +25,8 @@ permissions:
   contents: read
 
 env:
-  # the Rust version everything is built and checked with; raise it on purpose
+  # the Rust version everything is built and checked with; raise it on purpose, here and in
+  # packaging/builder/Dockerfile (a test compares them)
   RUST_VERSION: "1.100.0"
 
 jobs:
@@ -78,42 +81,66 @@ jobs:
           name: scanner-static-x86_64
           path: target/x86_64-unknown-linux-gnu/release/scanner
 
-  # The .deb is built inside Debian 13 itself, so its dependencies match Debian's libraries.
-  # No cache: what is released is built from the sources alone.
+  # The .deb is built in the image of packaging/builder/Dockerfile: Debian 13 pinned by digest
+  # with its packages as of one day, and one Rust. Its dependencies therefore match Debian's
+  # libraries. No cache: what is released is built from the sources alone.
   deb:
     needs: [test, deny]
     runs-on: ubuntu-latest
-    container: debian:trixie
     steps:
-      - name: Install build tools
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates curl dpkg-dev git pkg-config
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: ${{ env.RUST_VERSION }}
+      - name: Make the build image
+        run: docker build -t scanner-builder packaging/builder
       - name: Build the .deb
-        run: sh scripts/build-deb.sh
-      - name: Check the package
+        run: docker run --rm -v "$PWD:/src" -w /src scanner-builder sh scripts/build-deb.sh
+      - name: Install it on a plain Debian 13 and try it
         run: |
-          dpkg-deb -I dist/*.deb
-          apt-get install -y ./dist/*.deb
-          scanner --version
-          scanner --self-test
+          image="$(sed -n 's/^FROM //p' packaging/builder/Dockerfile)"
+          docker run --rm -v "$PWD/dist:/dist:ro" "$image" sh -euc \
+            'apt-get update && apt-get install -y /dist/*.deb && dpkg-deb -I /dist/*.deb && scanner --version && scanner --self-test'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scanner-deb
           path: dist/*.deb
           if-no-files-found: error
 
+  # Anyone can build the released file again and get the same bytes. This does it: on another
+  # machine, with the sources and the dependencies in other folders. A release waits for it.
+  rebuild:
+    needs: deb
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: again/somewhere/else
+      - name: Make the build image again
+        run: docker build -t scanner-builder again/somewhere/else/packaging/builder
+      - name: Build the .deb again
+        run: >
+          docker run --rm -v "$PWD/again/somewhere/else:/another/place" -w /another/place
+          -e CARGO_HOME=/another/cargo scanner-builder sh -c 'umask 077 && sh scripts/build-deb.sh'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scanner-deb
+          path: first
+      - name: The two must be the same, byte for byte
+        run: |
+          sha256sum first/*.deb again/somewhere/else/dist/*.deb
+          if ! cmp first/*.deb again/somewhere/else/dist/*.deb; then
+            dpkg-deb --raw-extract first/*.deb unpacked-first
+            dpkg-deb --raw-extract again/somewhere/else/dist/*.deb unpacked-again
+            diff -r unpacked-first unpacked-again || true
+            exit 1
+          fi
+
   # A release is made when a version tag arrives, or when main carries a version (Cargo.toml)
   # that has no release yet, so a plain "git push" of a new version publishes it too. A version
   # that is released is left as it is: its files never change under someone's feet.
   release:
-    needs: [test, deb]
+    needs: [test, deb, rebuild]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:

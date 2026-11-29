@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.21.5
+* The `.deb` is reproducible: the same commit built in `packaging/builder/Dockerfile` gives the
+  same file, byte for byte (see "Rebuild it yourself" in the README). Dates come from the commit
+  (`SOURCE_DATE_EPOCH`), the building computer's folders are no longer written into the program,
+  and owners, rights, order and compression are fixed.
+* GitHub builds the package a second time on another machine, and releases only if both are
+  identical.
+* The build image is pinned by digest, with Debian's packages as of the image's day and a Rust
+  download checked by its SHA-256.
+* Dependabot also proposes updates of the Rust dependencies and of the build image, with the
+  same week's wait as for the actions.
+
 ## 0.21.4
 * Dates and times are handled by `jiff`; `chrono`, which is declared unmaintained
   (RUSTSEC-2026-0543), is gone, and `cargo deny` passes without exceptions.
