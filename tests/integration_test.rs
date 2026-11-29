@@ -1019,8 +1019,8 @@ fn log_and_time_integrity_and_account_events() {
 fn logs_are_read_four_weeks_back_and_no_further() {
     use scanner::modules::common::{log_line_time, recent_lines};
     assert_eq!(Config::default().log_days, 28);
-    let reference = chrono::NaiveDate::from_ymd_opt(2026, 1, 10).expect("date").and_hms_opt(12, 0, 0).expect("time");
-    assert_eq!(log_line_time("Dec 30 10:00:00 h sshd[1]: x", reference).map(|t| t.format("%Y-%m-%d").to_string()), Some("2025-12-30".into()), "old syslog lines get the right year");
+    let reference = jiff::civil::date(2026, 1, 10).at(12, 0, 0, 0);
+    assert_eq!(log_line_time("Dec 30 10:00:00 h sshd[1]: x", reference).map(|t| t.date().to_string()), Some("2025-12-30".into()), "old syslog lines get the right year");
     assert!(log_line_time("2026-01-09T10:00:00.123456+01:00 h x", reference).is_some());
     assert!(log_line_time("2026-01-09T10:00:00+0100 h x", reference).is_some());
     let lines = vec![

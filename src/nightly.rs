@@ -11,11 +11,12 @@
 //! * Root's own alarm ([`run_alert`]) is out of their reach.
 //! * Old reports are removed, the newest kept.
 
+use crate::clock;
 use crate::config::Config;
 use crate::finding::{Finding, Severity};
 use crate::report::{Report, VerdictLevel};
 use crate::sys::{SysRoot, LARGE_READ};
-use chrono::{DateTime, Local};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
@@ -40,7 +41,7 @@ pub fn begin(mark: &Path) -> io::Result<Option<String>> {
         Err(_) if mark.exists() => Some("at an unknown time".to_string()),
         Err(e) => return Err(io::Error::other(e.to_string())),
     };
-    let now = Local::now().format("%Y-%m-%d %H:%M:%S %z");
+    let now = clock::local(clock::now(), clock::STAMP);
     crate::saving::save(&mark, format!("{now}\n").as_bytes())?;
     Ok(earlier)
 }
@@ -85,7 +86,7 @@ impl Summary {
             VerdictLevel::Alarm => "alarm",
         };
         Summary {
-            time: Local::now().to_rfc3339(),
+            time: clock::local(clock::now(), clock::ISO),
             verdict: verdict.into(),
             critical: s.critical,
             high: s.high,
@@ -99,23 +100,23 @@ impl Summary {
         }
     }
 
-    fn finished(&self) -> Option<DateTime<Local>> {
-        DateTime::parse_from_rfc3339(&self.time).ok().map(|t| t.with_timezone(&Local))
+    fn finished(&self) -> Option<Timestamp> {
+        clock::parse_iso(&self.time).map(|(t, _)| t)
     }
 
     /// "29 Nov 03:12"
     pub fn when(&self) -> String {
-        self.finished().map(|t| t.format("%-d %b %H:%M").to_string()).unwrap_or_else(|| "at an unknown time".into())
+        self.finished().map(|t| clock::local(t, "%-d %b %H:%M")).unwrap_or_else(|| "at an unknown time".into())
     }
 
     /// Is this the summary of a run that has just ended?
-    fn is_of_this_run(&self, now: DateTime<Local>) -> bool {
-        self.finished().is_some_and(|t| now.signed_duration_since(t).num_hours() < FRESH_HOURS)
+    fn is_of_this_run(&self, now: Timestamp) -> bool {
+        self.finished().is_some_and(|t| now.duration_since(t).as_hours() < FRESH_HOURS)
     }
 
     /// Has no run finished for days?
-    pub fn is_stale(&self, now: DateTime<Local>) -> bool {
-        self.finished().is_some_and(|t| now.signed_duration_since(t).num_days() >= STALE_DAYS)
+    pub fn is_stale(&self, now: Timestamp) -> bool {
+        self.finished().is_some_and(|t| now.duration_since(t).as_hours() / 24 >= STALE_DAYS)
     }
 
     /// "1 Critical, 2 High (1 new)", or what else there is to say about the findings.
@@ -137,7 +138,7 @@ impl Summary {
     }
 
     /// One line for the window.
-    pub fn headline(&self, now: DateTime<Local>) -> String {
+    pub fn headline(&self, now: Timestamp) -> String {
         let mut line = format!("Nightly scan {}: {}", self.when(), self.counts());
         if self.previous_unfinished {
             line.push_str(" · the one before it did not finish");
@@ -375,7 +376,7 @@ impl AlertCall {
 /// What to tell the alert program after a run: the verdict "alarm", "attention" or "failed" (the
 /// run left no result), with `always` also "notice" or "ok". `None` when it is not to be run.
 /// `unfinished` says that the run's mark is still there.
-pub fn alert_call(summary: Option<&Summary>, unfinished: bool, now: DateTime<Local>, always: bool) -> Option<AlertCall> {
+pub fn alert_call(summary: Option<&Summary>, unfinished: bool, now: Timestamp, always: bool) -> Option<AlertCall> {
     match summary.filter(|s| s.is_of_this_run(now)) {
         Some(s) if !unfinished => (always || s.critical + s.high > 0).then(|| AlertCall::new(&s.verdict, [s.critical, s.high, s.medium, s.low, s.info], s.new_critical, s.new_high)),
         _ => Some(AlertCall::new("failed", [0; 5], 0, 0)),
@@ -441,7 +442,7 @@ pub enum Alert {
 pub fn run_alert(program: &Path, summary: &Path, mark: &Path) -> Result<Alert, String> {
     let mark = std::path::absolute(mark).map_err(|e| e.to_string())?;
     let unfinished = std::fs::symlink_metadata(&mark).is_ok();
-    let (summary, now) = (read_summary(summary), Local::now());
+    let (summary, now) = (read_summary(summary), clock::now());
     // only a run with a result has anything to pass on
     let has_result = !unfinished && summary.as_ref().is_some_and(|s| s.is_of_this_run(now));
     let outcome = (|| {
@@ -482,7 +483,7 @@ pub struct Notice {
 
 /// What, if anything, a person should be told about this summary. `uptime` is how long the
 /// computer has been on, in seconds: right after a start, the missed night is about to be run.
-pub fn notice(summary: &Summary, now: DateTime<Local>, uptime: u64) -> Option<Notice> {
+pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> {
     let open = "Open Scanner to see the report.";
     if summary.is_stale(now) && uptime > 3600 {
         return Some(Notice {
@@ -508,7 +509,7 @@ pub fn notice(summary: &Summary, now: DateTime<Local>, uptime: u64) -> Option<No
 pub fn notify(path: &Path, told: &Path) -> Result<Option<Notice>, String> {
     let Some(summary) = read_summary(path) else { return Ok(None) };
     let uptime = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split('.').next()?.parse().ok()).unwrap_or(0);
-    let Some(notice) = notice(&summary, Local::now(), uptime) else { return Ok(None) };
+    let Some(notice) = notice(&summary, clock::now(), uptime) else { return Ok(None) };
     if std::fs::read_to_string(told).is_ok_and(|t| t.lines().any(|l| l == notice.key)) {
         return Ok(None);
     }

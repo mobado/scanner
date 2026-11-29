@@ -1,9 +1,11 @@
 //! Shared rules: assessment of command lines (systemd, cron, rc.local,
 //! shell files), file permissions and a small base64 decoder.
 
+use crate::clock;
 use crate::config::Config;
 use crate::finding::Severity;
-use chrono::{Datelike, NaiveDateTime};
+use jiff::civil::DateTime;
+use jiff::SignedDuration;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
@@ -393,16 +395,16 @@ pub fn split_quoted(line: &str) -> Vec<String> {
 /// The time of a log line: ISO ("2026-11-25T10:00:00+01:00", journal or rsyslog) or the old
 /// syslog form "Nov 25 10:00:00", whose year is taken from `reference` (the year before when
 /// that would put the line in the future).
-pub fn log_line_time(line: &str, reference: NaiveDateTime) -> Option<NaiveDateTime> {
+pub fn log_line_time(line: &str, reference: DateTime) -> Option<DateTime> {
     let mut words = line.split_whitespace();
     let first = words.next()?;
     if first.starts_with(|c: char| c.is_ascii_digit()) {
-        return chrono::DateTime::parse_from_str(first, "%Y-%m-%dT%H:%M:%S%.f%z").ok().map(|t| t.naive_local());
+        return clock::parse_iso(first).map(|(_, wall)| wall);
     }
     let stamp = format!("{first} {} {}", words.next()?, words.next()?);
-    let with_year = |year: i32| NaiveDateTime::parse_from_str(&format!("{year} {stamp}"), "%Y %b %d %H:%M:%S").ok();
+    let with_year = |year: i16| DateTime::strptime("%Y %b %d %H:%M:%S", format!("{year} {stamp}")).ok();
     match with_year(reference.year()) {
-        Some(t) if t <= reference + chrono::Duration::days(1) => Some(t),
+        Some(t) if t.duration_since(reference) <= SignedDuration::from_hours(24) => Some(t),
         _ => with_year(reference.year() - 1),
     }
 }
@@ -411,9 +413,10 @@ pub fn log_line_time(line: &str, reference: NaiveDateTime) -> Option<NaiveDateTi
 /// of that window; for a mounted disk or test folder it is the newest line in the log. Lines
 /// without a readable time are kept.
 pub fn recent_lines(lines: Vec<&str>, days: u32, live: bool) -> Vec<&str> {
-    let now = chrono::Local::now().naive_local();
+    let now = clock::wall(clock::now());
     let reference = if live { now } else { lines.iter().filter_map(|l| log_line_time(l, now)).max().unwrap_or(now) };
-    let oldest = reference - chrono::Duration::days(i64::from(days.max(1)));
+    // more days than the calendar holds: keep everything
+    let oldest = reference.checked_sub(SignedDuration::from_hours(24 * i64::from(days.max(1)))).unwrap_or(DateTime::MIN);
     lines.into_iter().filter(|l| log_line_time(l, reference).map(|t| t >= oldest).unwrap_or(true)).collect()
 }
 

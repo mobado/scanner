@@ -181,7 +181,7 @@ impl ScannerApp {
     /// One line about the nightly scan, with the way to its report.
     fn nightly_line(&mut self, ui: &mut egui::Ui) {
         let Some(summary) = &self.nightly else { return };
-        let now = chrono::Local::now();
+        let now = scanner::clock::now();
         let colour = if summary.critical > 0 {
             sev_color(Severity::Critical)
         } else if summary.high > 0 || summary.previous_unfinished || summary.is_stale(now) {

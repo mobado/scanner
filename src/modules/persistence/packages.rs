@@ -3,11 +3,12 @@
 
 use crate::sys::LARGE_READ;
 use super::MODULE;
+use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, shq};
 use crate::modules::{Collector, ScanCtx};
 use crate::sys::SysRoot;
-use chrono::TimeZone;
+use jiff::Timestamp;
 use std::cmp::Ordering;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -248,8 +249,7 @@ pub struct Run {
 
 fn local_time(text: &str) -> Option<SystemTime> {
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let naive = chrono::NaiveDateTime::parse_from_str(&text, "%Y-%m-%d %H:%M:%S").ok()?;
-    chrono::Local.from_local_datetime(&naive).latest().map(SystemTime::from)
+    clock::latest(clock::parse_wall(&text)?)
 }
 
 /// The runs in `/var/log/apt/history.log`. Commands that were handed a `.deb` file don't count:
@@ -288,8 +288,8 @@ pub fn history_runs(text: &str) -> Vec<Run> {
 pub fn aptitude_runs(text: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = vec![Run::default()];
     for line in text.lines() {
-        if let Ok(date) = chrono::DateTime::parse_from_str(&line.split_whitespace().collect::<Vec<_>>().join(" "), "%a, %b %d %Y %H:%M:%S %z") {
-            runs.push(Run { began: Some(date.into()), ..Run::default() });
+        if let Ok(date) = Timestamp::strptime("%a, %b %d %Y %H:%M:%S %z", line.split_whitespace().collect::<Vec<_>>().join(" ")) {
+            runs.push(Run { began: clock::system_time(date), ..Run::default() });
             continue;
         }
         let Some((tag, entry)) = line.strip_prefix('[').and_then(|l| l.split_once("] ")) else { continue };

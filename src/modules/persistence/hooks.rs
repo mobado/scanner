@@ -3,11 +3,14 @@
 //! (initramfs). Files are only read; `lsinitramfs` only lists what is in a boot image.
 
 use super::{parse_unit, record, EXEC_KEYS, MODULE};
+use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, shq, CmdIssue, clip_id};
 use crate::modules::secrets::{hide_secrets, is_proxy_variable, judge_proxy, judge_variable};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
+use jiff::civil::DateTime;
+use jiff::Timestamp;
 use std::collections::{BTreeSet, HashSet};
 use std::os::unix::fs::MetadataExt;
 
@@ -733,13 +736,13 @@ pub fn unknown_in_initramfs(entries: &[&str], exists: &dyn Fn(&str) -> bool, app
 }
 
 /// Was a package installed or changed within two days of this time?
-fn package_activity_near(log: &str, time: chrono::NaiveDateTime) -> Option<bool> {
-    let times: Vec<chrono::NaiveDateTime> = log.lines().filter_map(|l| chrono::NaiveDateTime::parse_from_str(l.get(..19)?, "%Y-%m-%d %H:%M:%S").ok()).collect();
+fn package_activity_near(log: &str, time: DateTime) -> Option<bool> {
+    let times: Vec<DateTime> = log.lines().filter_map(|l| clock::parse_wall(l.get(..19)?)).collect();
     // an older image than the log says nothing
     if times.iter().min().map(|first| *first > time).unwrap_or(true) {
         return None;
     }
-    Some(times.iter().any(|t| (*t - time).num_hours().abs() <= 48))
+    Some(times.iter().any(|t| t.duration_since(time).as_hours().abs() <= 48))
 }
 
 fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
@@ -756,11 +759,12 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
     images.sort_by_key(|i| std::cmp::Reverse(i.0));
     let log: String = ["/var/log/dpkg.log.1", "/var/log/dpkg.log"].iter().filter_map(|p| ctx.sys.read_string(p).ok()).collect::<Vec<_>>().join("\n");
     for (modified, path) in &images {
-        let time = chrono::DateTime::<chrono::Local>::from(*modified).naive_local();
+        // a time outside the calendar cannot be compared with the log
+        let Ok(time) = Timestamp::try_from(*modified).map(clock::wall) else { continue };
         if package_activity_near(&log, time) == Some(false) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-INITRAMFS-REBUILT", format!("Boot image changed without any package activity: {path}"))
-                    .evidence(format!("{path} was written {}; /var/log/dpkg.log shows nothing within two days of that", time.format("%Y-%m-%d %H:%M")))
+                    .evidence(format!("{path} was written {}; /var/log/dpkg.log shows nothing within two days of that", time.strftime("%Y-%m-%d %H:%M")))
                     .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 512 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))])
                     .description("The boot image is normally rebuilt when a kernel or a driver package is installed. Running update-initramfs by hand also does this; if nobody did, find out what changed it.")
                     .verify(format!("ls -l --time-style=full-iso {}", shq(path)))

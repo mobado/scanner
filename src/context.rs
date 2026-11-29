@@ -2,13 +2,14 @@
 //! Info, findings about a user's own files are marked as user level, and every finding that
 //! names a process or a file says who started it, which package it comes from and when.
 
+use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::Collector;
 use crate::pkgverify::packages_of;
 use crate::procinfo::ProcInfo;
 use crate::sys::SysRoot;
 use std::collections::HashMap;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, UNIX_EPOCH};
 
 /// Rules whose Low findings are everyday life on a desktop: listed, but out of the way.
 const ORDINARY: [&str; 18] = [
@@ -41,10 +42,6 @@ fn file_in(evidence: &str) -> Option<String> {
     Some(path.rsplit_once(':').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map(|(p, _)| p).unwrap_or(path).to_string())
 }
 
-fn local_time(t: SystemTime) -> String {
-    chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S %z").to_string()
-}
-
 /// When a process started: the kernel's boot time plus the ticks in /proc/<pid>/stat.
 fn started(sys: &SysRoot, pid: u32) -> Option<String> {
     let stat = sys.read_string(format!("/proc/{pid}/stat")).ok()?;
@@ -52,7 +49,7 @@ fn started(sys: &SysRoot, pid: u32) -> Option<String> {
     let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
     let boot: u64 = sys.read_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
     // Linux reports these ticks at 100 per second
-    Some(local_time(UNIX_EPOCH + Duration::from_secs(boot + ticks / 100)))
+    Some(clock::stamp(UNIX_EPOCH + Duration::from_secs(boot + ticks / 100)))
 }
 
 /// The program file of a process, without the "(deleted)" mark.
@@ -103,7 +100,7 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                     None => String::new(),
                 };
                 if let Ok(modified) = meta.modified() {
-                    lines.push(format!("context: {owner}modified {}", local_time(modified)));
+                    lines.push(format!("context: {owner}modified {}", clock::stamp(modified)));
                 }
             }
         }

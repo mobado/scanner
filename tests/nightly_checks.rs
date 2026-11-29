@@ -1,7 +1,8 @@
 //! What the nightly scan found has to reach a person: a summary everyone may read, a notification
 //! on the desktop, the full report for root, and old reports that go away.
 
-use chrono::{Duration, Local};
+use jiff::{SignedDuration, Timestamp};
+use scanner::clock;
 use scanner::nightly::{alert_call, latest_report, notice, read_summary, remove_old_reports, run_alert, write_summary, Alert, Summary};
 use scanner::report::Report;
 use scanner::{Finding, Severity};
@@ -20,9 +21,13 @@ fn report_with(levels: &[Severity]) -> Report {
     report
 }
 
+fn written(time: Timestamp) -> String {
+    clock::local(time, clock::ISO)
+}
+
 /// A summary in which every serious finding is new.
 fn summary(critical: usize, high: usize, medium: usize) -> Summary {
-    Summary { time: Local::now().to_rfc3339(), verdict: "x".into(), critical, high, medium, new_critical: critical, new_high: high, ..Summary::default() }
+    Summary { time: written(Timestamp::now()), verdict: "x".into(), critical, high, medium, new_critical: critical, new_high: high, ..Summary::default() }
 }
 
 #[test]
@@ -57,7 +62,7 @@ fn the_summary_holds_numbers_only_and_everyone_may_read_it() {
 
 #[test]
 fn a_person_is_told_about_what_matters() {
-    let now = Local::now();
+    let now = Timestamp::now();
     assert_eq!(notice(&summary(0, 0, 4), now, 7200), None, "nothing serious, no notification");
     let high = notice(&summary(0, 2, 1), now, 7200).expect("told");
     assert!(high.title == "Nightly scan: 2 High (new)" && !high.urgent, "{high:?}");
@@ -70,7 +75,7 @@ fn a_person_is_told_about_what_matters() {
     let lost = notice(&Summary { previous_unfinished: true, ..summary(0, 0, 0) }, now, 60).expect("told");
     assert!(lost.title.contains("did not finish"), "{lost:?}");
     // no finished run for days: told, but not in the first hour after a start
-    let old = Summary { time: (now - Duration::days(4)).to_rfc3339(), ..summary(0, 0, 0) };
+    let old = Summary { time: written(now - SignedDuration::from_hours(4 * 24)), ..summary(0, 0, 0) };
     assert_eq!(notice(&old, now, 600), None);
     let stopped = notice(&old, now, 7200).expect("told");
     assert!(stopped.title.contains("has stopped"), "{stopped:?}");
@@ -188,7 +193,7 @@ fn a_scan_writes_the_summary_and_tidies_the_reports() {
 
 #[test]
 fn the_alarm_is_for_what_is_serious_and_for_runs_without_a_result() {
-    let now = Local::now();
+    let now = Timestamp::now();
     let called = |s: Option<&Summary>, unfinished| alert_call(s, unfinished, now, false).map(|c| format!("{} {}/{}", c.arguments.join(" "), c.new_critical, c.new_high));
     let high = Summary { verdict: "attention".into(), new_high: 1, ..summary(0, 2, 3) };
     assert_eq!(called(Some(&high), false).as_deref(), Some("attention 0 2 3 0 0 0/1"));
@@ -200,7 +205,7 @@ fn the_alarm_is_for_what_is_serious_and_for_runs_without_a_result() {
     // the mark is still there, there is no summary, or only an earlier night's
     assert_eq!(called(Some(&summary(0, 0, 0)), true).as_deref(), failed);
     assert_eq!(called(None, false).as_deref(), failed);
-    let old = Summary { time: (now - Duration::hours(20)).to_rfc3339(), ..summary(1, 1, 0) };
+    let old = Summary { time: written(now - SignedDuration::from_hours(20)), ..summary(1, 1, 0) };
     assert_eq!(called(Some(&old), false).as_deref(), failed);
 }
 
@@ -328,7 +333,7 @@ fn findings_are_new_until_a_night_has_passed_them_on() {
     report.findings.push(Finding::new(High, "persistence", "PERS-X", "e"));
     report.finalize();
     write_summary(&file, &report, Some(&mark)).expect("summary");
-    let old = Summary { time: (Local::now() - Duration::days(1)).to_rfc3339(), ..read_summary(&file).expect("summary") };
+    let old = Summary { time: written(Timestamp::now() - SignedDuration::from_hours(24)), ..read_summary(&file).expect("summary") };
     fs::write(&file, serde_json::to_string(&old).expect("json")).expect("write");
     run_alert(&program, &file, &mark).expect("alarm");
     assert_eq!(night(&[(High, "e")]), (0, 1, true));

@@ -10,11 +10,7 @@ all-features = true
 # exception needs a reason, and is to be removed when it no longer applies.
 [advisories]
 yanked = "deny"
-ignore = [
-    # chrono was declared unmaintained in September 2026. No vulnerability is known; it reads and
-    # writes the dates in logs and reports. To be replaced (by jiff or time), and this line removed.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no known vulnerability; to be replaced" },
-]
+ignore = []
 
 # The program is GPL-3.0-only: only licences that can be combined with it.
 [licenses]

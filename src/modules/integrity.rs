@@ -2,8 +2,10 @@
 //! clock that can't be trusted (which breaks the timeline of an investigation).
 
 use super::{Collector, ScanCtx};
+use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::shq;
+use jiff::Timestamp;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, SystemTime};
 
@@ -110,14 +112,14 @@ fn check_wtmp(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 /// Login and administrator events logged within ten minutes of the given times.
-pub fn logins_near(lines: &[&str], times: &[chrono::DateTime<chrono::FixedOffset>]) -> Vec<String> {
+pub fn logins_near(lines: &[&str], times: &[Timestamp]) -> Vec<String> {
     const SIGNS: [&str; 7] = ["sshd", "sudo", "su[", "pkexec", "polkitd", "authentication failure", "session opened"];
     lines
         .iter()
         .filter(|l| SIGNS.iter().any(|s| l.contains(s)))
         .filter(|l| {
-            let stamp = l.split_whitespace().next().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok());
-            stamp.map(|t| times.iter().any(|j| (t - *j).num_seconds().abs() <= 600)).unwrap_or(false)
+            let stamp = l.split_whitespace().next().and_then(clock::parse_iso);
+            stamp.map(|(t, _)| times.iter().any(|j| t.duration_since(*j).as_secs().abs() <= 600)).unwrap_or(false)
         })
         .take(8)
         .map(|l| crate::modules::common::clip(l, 180))
@@ -126,13 +128,13 @@ pub fn logins_near(lines: &[&str], times: &[chrono::DateTime<chrono::FixedOffset
 
 /// Backward jumps of more than an hour in an ISO-stamped log.
 pub fn backward_jumps(text: &str) -> Vec<String> {
-    let mut last: Option<(chrono::DateTime<chrono::FixedOffset>, &str)> = None;
+    let mut last: Option<(Timestamp, &str)> = None;
     let mut out = Vec::new();
     for line in text.lines() {
         let Some(stamp) = line.split_whitespace().next() else { continue };
-        let Ok(t) = chrono::DateTime::parse_from_rfc3339(stamp) else { continue };
+        let Some((t, _)) = clock::parse_iso(stamp) else { continue };
         if let Some((prev, prev_line)) = last {
-            if (prev - t).num_seconds() > 3600 && out.len() < 5 {
+            if prev.duration_since(t).as_secs() > 3600 && out.len() < 5 {
                 out.push(format!("{}\n  then: {}", crate::modules::common::clip(prev_line, 140), crate::modules::common::clip(line, 140)));
             }
         }
@@ -149,7 +151,7 @@ fn check_time_order(ctx: &ScanCtx, col: &mut Collector) {
         let jumps = backward_jumps(&recent.join("\n"));
         if !jumps.is_empty() {
             // the times on both sides of each jump, to show what happened around them
-            let times: Vec<_> = jumps.iter().flat_map(|j| j.split_whitespace().filter_map(|w| chrono::DateTime::parse_from_rfc3339(w).ok())).collect();
+            let times: Vec<_> = jumps.iter().flat_map(|j| j.split_whitespace().filter_map(|w| clock::parse_iso(w).map(|(t, _)| t))).collect();
             let mut evidence = jumps.join("\n");
             let near = logins_near(&recent, &times);
             if !near.is_empty() {

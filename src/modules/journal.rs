@@ -13,6 +13,8 @@
 //! path the journal then records (it records nothing about namespaces). Their lines never lead to
 //! more than a Medium finding.
 
+use crate::clock;
+use jiff::Timestamp;
 use serde_json::Value;
 
 /// Facilities Debian logs logins with: auth and authpriv.
@@ -111,9 +113,7 @@ pub fn from_real_source(entry: &Entry) -> bool {
 
 /// The line as `journalctl -o short-iso` writes it, which the parser reads.
 pub fn to_line(entry: &Entry) -> String {
-    let time = chrono::DateTime::from_timestamp_micros(entry.time)
-        .map(|t| t.with_timezone(&chrono::Local).format("%Y-%m-%dT%H:%M:%S%:z").to_string())
-        .unwrap_or_else(|| "?".into());
+    let time = Timestamp::from_microsecond(entry.time).map(|t| clock::local(t, "%Y-%m-%dT%H:%M:%S%:z")).unwrap_or_else(|_| "?".into());
     // one message is one line, and the name stays one word
     let tag: String = entry.tag.chars().filter(|c| !c.is_whitespace() && *c != '[' && *c != ':').collect();
     let host = if entry.host.is_empty() { "?" } else { entry.host.as_str() };

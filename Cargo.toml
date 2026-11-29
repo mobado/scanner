@@ -1,6 +1,6 @@
 [package]
 name = "scanner"
-version = "0.21.3"
+version = "0.21.4"
 edition = "2021"
 description = "Read-only intrusion and backdoor scanner for Debian 13 (Trixie)"
 license = "GPL-3.0-only"
@@ -30,7 +30,8 @@ clap = { version = "4", features = ["derive"] }
 sha2 = "0.10"
 md5 = { package = "md-5", version = "0.10" }
 rustix = { version = "1", features = ["fs", "process"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+# dates and times, in the machine's own time zone (/etc/localtime, TZ and /usr/share/zoneinfo)
+jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "perf-inline"] }
 tempfile = "3"
 eframe = { version = "0.37", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }

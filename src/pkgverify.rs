@@ -13,10 +13,10 @@
 
 use crate::sys::LARGE_READ;
 use crate::baseline::{FROM_A_SOURCE, PACKAGE_CHANGED};
+use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::persistence::packages::explained_by_apt;
 use crate::sys::SysRoot;
-use chrono::TimeZone;
 use md5::{Digest, Md5};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -129,9 +129,8 @@ fn log_operations(sys: &SysRoot, since: SystemTime) -> BTreeMap<String, String> 
                 continue;
             }
             let stamp = format!("{} {}", f[0], f[1]);
-            let Ok(naive) = chrono::NaiveDateTime::parse_from_str(&stamp, "%Y-%m-%d %H:%M:%S") else { continue };
-            let Some(local) = chrono::Local.from_local_datetime(&naive).earliest() else { continue };
-            if SystemTime::from(local) >= since {
+            let Some(time) = clock::parse_wall(&stamp).and_then(clock::earliest) else { continue };
+            if time >= since {
                 ops.insert(bare(f[3]).to_string(), format!("{} {} {} → {} on {stamp}", f[2], f[3], f[4], f[5]));
             }
         }
@@ -369,8 +368,7 @@ fn explain_boot_files(sys: &SysRoot, findings: &mut [Finding], created: SystemTi
 /// Drop the baseline findings that apt explains; annotate the others with what was checked.
 pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str) -> Applied {
     let mut applied = Applied::default();
-    let Ok(created) = chrono::DateTime::parse_from_str(baseline_created, "%Y-%m-%d %H:%M:%S %z") else { return applied };
-    let created: SystemTime = created.into();
+    let Some(created) = clock::parse_stamp(baseline_created).and_then(clock::system_time) else { return applied };
     explain_boot_files(sys, findings, created, &mut applied);
     explain_packages(sys, findings, created, &mut applied);
     let paths: Vec<String> = findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(path_of).collect();

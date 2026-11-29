@@ -7,6 +7,7 @@
 
 use crate::sys::LARGE_READ;
 use super::{journal, Collector, ScanCtx};
+use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, recent_lines, shq};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -313,8 +314,8 @@ pub fn closed_password_boxes(lines: &[String]) -> HashSet<usize> {
     // (the process from "kscreenlocker_greet[91820]:", the time in seconds)
     let stamp = |line: &str| {
         let process = line.split_whitespace().find(|w| w.starts_with("kscreenlocker") && w.ends_with("]:"))?.to_string();
-        let time = chrono::DateTime::parse_from_str(line.split_whitespace().next()?, "%Y-%m-%dT%H:%M:%S%.f%z").ok()?;
-        Some((process, time.timestamp()))
+        let (time, _) = clock::parse_iso(line.split_whitespace().next()?)?;
+        Some((process, time.as_second()))
     };
     let mut unlocked: HashMap<String, Vec<i64>> = HashMap::new();
     for line in lines {

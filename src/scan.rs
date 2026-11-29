@@ -2,6 +2,7 @@
 //! filters according to the whitelist and builds the report.
 
 use crate::baseline::{self, Baseline};
+use crate::clock;
 use crate::config::Config;
 use crate::external_tools::{self, Tool};
 use crate::finding::{Finding, Severity};
@@ -365,7 +366,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     let mut report = Report {
         scanner: "scanner".into(),
         version: env!("CARGO_PKG_VERSION").into(),
-        generated_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string(),
+        generated_at: clock::local(clock::now(), clock::STAMP),
         warnings: Vec::new(),
         hostname,
         kernel,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.21.4
+* Dates and times are handled by `jiff`; `chrono`, which is declared unmaintained
+  (RUSTSEC-2026-0543), is gone, and `cargo deny` passes without exceptions.
+* A file with a modification time far outside the calendar could stop the whole scan; it is now
+  shown as modified "at an unknown time".
+* In the hour that is repeated when summer time ends, a time in the apt and dpkg logs is now read
+  as intended (the old library gave the later moment for the earlier one and the reverse).
+
 ## 0.21.3
 * What cannot be identified cannot be approved: a program read from a pipe or socket (also with
   its writer still running), a file that could not be read, is gone or changed after the start,

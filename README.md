@@ -126,7 +126,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.21.3-1_amd64.deb
+sudo apt install ./scanner_0.21.4-1_amd64.deb
 ```
 
 ### Check what you downloaded
@@ -136,7 +136,7 @@ From version 0.21.3 each release carries a signed record of the workflow and com
 it (needs the GitHub command line tool, `gh`, logged in):
 
 ```sh
-gh attestation verify scanner_0.21.3-1_amd64.deb --repo mobado/scanner
+gh attestation verify scanner_0.21.4-1_amd64.deb --repo mobado/scanner
 ```
 
 It succeeds only for a file that this repository's workflow built, and with `--format json`

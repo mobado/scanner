@@ -87,7 +87,7 @@ fn an_older_baseline_gives_one_quiet_line_instead_of_alarms() {
     std::thread::sleep(std::time::Duration::from_millis(1100));
     let mut base = Baseline::from_report(&before);
     base.scanner_version = "0.9.0".into();
-    base.created_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S %z").to_string();
+    base.created_at = scanner::clock::local(scanner::clock::now(), scanner::clock::STAMP);
     let file = dir.path().join("baseline.json");
     base.save(&file).expect("save");
     // one file appears after the baseline
