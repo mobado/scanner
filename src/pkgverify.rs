@@ -326,11 +326,24 @@ fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemT
             open.push(format!("… and {more} more"));
         }
         let count = changed.len() - applied.packages.len();
+        // a new version of the scanner is trusted no more than any other .deb: say how to check it
+        let own = changed.iter().map(parts).find(|p| p.0 == "scanner" && !applied.packages.contains(&p.0));
+        let itself = if own.is_some() {
+            "One of these is scanner itself. If you installed a new version, check the .deb file you installed with the first command below (it succeeds only for a file that this project built), then save a new baseline. If you installed none, take it seriously: someone may have put their own build here. "
+        } else {
+            ""
+        };
+        let mut finding = Finding::new(Severity::Medium, crate::baseline::MODULE, PACKAGE_CHANGED, format!("{count} package(s) changed since the baseline without apt installing them from a source"))
+            .about(about)
+            .evidence(open.join("\n"))
+            .description(format!("{itself}apt's history does not show that apt installed these versions from a software source after the baseline, or dpkg's files for them were written again afterwards. Installing a .deb file or using dpkg does this, so does very old history that has been removed. Check each one; when they are yours, save a new baseline. A very long list can mean that the system was moved to a new disk or restored from a backup, which makes all of dpkg's files look rewritten: after such a move, check a few and save a new baseline."));
+        if let Some((_, change, _)) = &own {
+            let version = versions(change).first().cloned().unwrap_or_default();
+            let file = format!("scanner_{version}_amd64.deb");
+            finding = finding.verify(format!("gh attestation verify {} --repo mobado/scanner", crate::modules::common::shq(&file)));
+        }
         kept.push(
-            Finding::new(Severity::Medium, crate::baseline::MODULE, PACKAGE_CHANGED, format!("{count} package(s) changed since the baseline without apt installing them from a source"))
-                .about(about)
-                .evidence(open.join("\n"))
-                .description("apt's history does not show that apt installed these versions from a software source after the baseline, or dpkg's files for them were written again afterwards. Installing a .deb file or using dpkg does this, so does very old history that has been removed. Check each one; when they are yours, save a new baseline. A very long list can mean that the system was moved to a new disk or restored from a backup, which makes all of dpkg's files look rewritten: after such a move, check a few and save a new baseline.")
+            finding
                 .verify(format!("apt-cache policy {}", crate::modules::common::shq(&first.0)))
                 .verify(format!("grep -B4 -A2 '{}:' /var/log/apt/history.log", first.0))
                 .verify(format!("dpkg -V {}", crate::modules::common::shq(&first.0))),

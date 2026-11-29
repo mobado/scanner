@@ -5,6 +5,11 @@ use crate::modules::Inventory;
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
+/// "8 related findings"
+pub fn related(count: usize) -> String {
+    format!("{count} related finding{}", if count == 1 { "" } else { "s" })
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Summary {
     pub critical: usize,
@@ -144,6 +149,20 @@ impl Report {
         }
     }
 
+    /// The findings listed under `parent`, the linked Critical finding that builds on them.
+    pub fn under(&self, parent: &Finding) -> Vec<&Finding> {
+        if parent.rule != crate::modules::correlate::SAME_PROGRAM {
+            return Vec::new();
+        }
+        self.findings.iter().filter(|f| f.part_of.as_deref() == Some(parent.title.as_str())).collect()
+    }
+
+    /// Is it listed under another finding of this report? Not when that one is gone (hidden,
+    /// or left out of a changes-only report): then it stands for itself.
+    pub fn is_listed_under_another(&self, f: &Finding) -> bool {
+        f.part_of.as_ref().is_some_and(|title| self.findings.iter().any(|p| p.rule == crate::modules::correlate::SAME_PROGRAM && &p.title == title))
+    }
+
     pub fn has_rule(&self, rule: &str) -> bool {
         self.findings.iter().any(|f| f.rule == rule)
     }
@@ -255,13 +274,17 @@ impl Report {
             "{bold} SUMMARY:{reset} {} critical · {} high · {} medium · {} low · {} info  ({} findings in total)",
             s.critical, s.high, s.medium, s.low, s.info, s.total
         );
+        let listed_under = self.findings.iter().filter(|f| self.is_listed_under_another(f)).count();
+        if listed_under > 0 {
+            let _ = writeln!(o, "          {listed_under} of them are listed under the critical finding that builds on them.");
+        }
         let v = self.verdict();
         let _ = writeln!(o, "{bold} VERDICT:{reset} {}", v.headline);
         let _ = writeln!(o, "          {}", v.detail);
         let _ = writeln!(o, "{line}");
 
         for sev in Severity::ALL_DESC {
-            let group: Vec<&Finding> = self.findings.iter().filter(|f| f.severity == sev).collect();
+            let group: Vec<&Finding> = self.findings.iter().filter(|f| f.severity == sev && !self.is_listed_under_another(f)).collect();
             if group.is_empty() {
                 continue;
             }
@@ -305,6 +328,14 @@ impl Report {
                     let _ = writeln!(o, "   Verify manually:");
                     for v in &f.verify {
                         let _ = writeln!(o, "     $ {v}");
+                    }
+                }
+                let under = self.under(f);
+                if !under.is_empty() {
+                    let _ = writeln!(o, "   {bold}{}{reset}, listed here only (the JSON and HTML reports have their details):", related(under.len()));
+                    for other in under {
+                        let mark = other.approval_mark().map(|mark| format!("  [{mark}]")).unwrap_or_default();
+                        let _ = writeln!(o, "     • [{}] {}  {dim}({}){reset}{mark}", other.severity.label(), other.title, other.rule);
                     }
                 }
                 let _ = writeln!(o);

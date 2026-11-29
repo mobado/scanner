@@ -128,6 +128,9 @@ pub struct Finding {
     /// Low instead of hidden: how serious it is without the approval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lowered_from: Option<Severity>,
+    /// The title of the Critical finding that builds on this one: it is listed under it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_of: Option<String>,
 }
 
 /// Marks a subject that does not tell one thing from another: a program that has already ended,
@@ -184,6 +187,7 @@ impl Finding {
             new_since_approval: Vec::new(),
             approved_as: None,
             lowered_from: None,
+            part_of: None,
         }
     }
 
@@ -283,6 +287,9 @@ impl Finding {
         }
         for subject in self.subjects.iter_mut().chain(&mut self.new_since_approval) {
             *subject = crate::display::line(subject);
+        }
+        if let Some(parent) = &mut self.part_of {
+            *parent = crate::display::line(parent);
         }
         self.tidy_subjects();
     }

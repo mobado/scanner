@@ -20,6 +20,16 @@ fn pid_of_evidence(evidence: &str) -> Option<&str> {
     evidence.strip_prefix("PID ")?.split_whitespace().next()
 }
 
+/// What findings about ports are put together by: the program file, or the process where that
+/// is not known.
+fn program_of_evidence(evidence: &str) -> String {
+    let first = evidence.lines().next().unwrap_or("");
+    match first.split_once(" exe=").and_then(|(_, rest)| rest.split_once(" cmdline=")) {
+        Some((exe, _)) if exe != "?" => exe.trim_end_matches(" (deleted)").to_string(),
+        _ => pid_of_evidence(evidence).unwrap_or("?").to_string(),
+    }
+}
+
 /// "Unknown listening port tcp/111 (rpcbind)" → "tcp/111"
 fn port_in_title(title: &str) -> String {
     title.split("port ").nth(1).and_then(|r| r.split(" (").next()).unwrap_or("?").to_string()
@@ -41,14 +51,14 @@ pub fn process_in_title(title: &str) -> Option<String> {
 pub fn group_listener_findings(col: &mut Collector, from: usize) {
     let tail: Vec<Finding> = col.findings.split_off(from);
     let mut keep: Vec<Finding> = Vec::new();
-    let mut by_pid: Vec<(String, Vec<Finding>)> = Vec::new();
+    let mut by_program: Vec<(String, Vec<Finding>)> = Vec::new();
     let mut orphans: Vec<Finding> = Vec::new();
     for f in tail {
         if f.rule == "NET-LISTEN-UNKNOWN" {
-            let pid = pid_of_evidence(&f.evidence).unwrap_or("?").to_string();
-            match by_pid.iter_mut().find(|(p, _)| *p == pid) {
+            let program = program_of_evidence(&f.evidence);
+            match by_program.iter_mut().find(|(p, _)| *p == program) {
                 Some((_, v)) => v.push(f),
-                None => by_pid.push((pid, vec![f])),
+                None => by_program.push((program, vec![f])),
             }
         } else if f.rule == "NET-ORPHAN-LISTEN" && f.severity == Severity::Low && f.evidence.contains("kernel thread") {
             orphans.push(f);
@@ -56,8 +66,9 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
             keep.push(f);
         }
     }
-    for (pid, mut group) in by_pid {
+    for (_, mut group) in by_program {
         let mut first = group.remove(0);
+        let mut pids = vec![pid_of_evidence(&first.evidence).unwrap_or("?").to_string()];
         let name = process_in_title(&first.title).unwrap_or_default();
         let mut ports = vec![port_in_title(&first.title)];
         for g in &group {
@@ -67,9 +78,15 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
                 first.description.clone_from(&g.description);
             }
             first.add_subjects(&g.subjects);
-            if let Some(sock) = g.evidence.lines().nth(1) {
+            // another process of the same program is named before its first socket
+            let pid = pid_of_evidence(&g.evidence).unwrap_or("?").to_string();
+            let known = pids.contains(&pid);
+            for line in g.evidence.lines().take(2).skip(usize::from(known)) {
                 first.evidence.push('\n');
-                first.evidence.push_str(sock);
+                first.evidence.push_str(line);
+            }
+            if !known {
+                pids.push(pid);
             }
         }
         ports.sort();
@@ -80,8 +97,9 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
         if let Some(note) = service_note(&name) {
             first.description.push_str(note);
         }
+        let pid = pids[0].clone();
         first.verify = vec![
-            format!("ss -tulpn | grep 'pid={pid},'"),
+            if pids.len() == 1 { format!("ss -tulpn | grep 'pid={pid},'") } else { format!("ss -tulpn | grep -E 'pid=({}),'", pids.join("|")) },
             format!("dpkg -S $(readlink -f /proc/{pid}/exe)"),
             format!("systemctl status {pid}"),
         ];

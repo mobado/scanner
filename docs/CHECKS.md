@@ -185,10 +185,17 @@ The further sign (3) is one of these:
 
 The parts of one application that start from its own folder, an update that replaced a running
 program's file, AppImages, Snap, Flatpak and Nix programs do not count. The check needs the
-`net_proc` and `persistence` modules. After a restart a program that deleted itself is gone, and
-for a program in a home folder only (1) and (2) may remain: each is then reported on its own
-(High for the listener, and for an `@reboot` job that starts a program newer than the
-baseline). A root program and unit that pose as parts of the system are still linked.
+`net_proc` and `persistence` modules, and no baseline. After a restart a program that deleted
+itself is gone, and for a program in a home folder only (1) and (2) may remain: each is then
+reported on its own (High for the listener and for what starts it). A root program and unit that
+pose as parts of the system are still linked.
+
+The findings that are about nothing but the program, the programs linked to it and the files
+that start it are listed under the Critical one, in one line each in the text report
+("8 related findings"), folded in the window and in the HTML page, and not again among the High
+and Medium findings. The counts include them; JSON keeps them with a `part_of` field. A finding
+that is also about something else stays by itself, and so do all of them when the Critical one
+is hidden.
 
 ## Network and hidden processes (`net_proc`)
 
@@ -200,7 +207,7 @@ baseline). A root program and unit that pose as parts of the system are still li
 | `NET-SUSP-PORT` | High | A connection to a typical backdoor port (4444, 1337, 31337 …) |
 | `NET-TMP-SOCKET` | Critical | A program from `/tmp`, `/var/tmp`, `/dev/shm` or `/run` holds a network socket |
 | `NET-DELETED-SOCKET` | Medium/Critical | A deleted binary holds a network socket |
-| `NET-LISTEN-UNKNOWN` | High–Info | A listening port that is not in the whitelist (grouped per program). High, when the network can reach it, for a program in a home folder (no package installs there) and for a program of no package that root runs (a whitelisted program name does not hide one among the packages' programs). Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
+| `NET-LISTEN-UNKNOWN` | High–Info | A listening port that is not in the whitelist (one finding for each program file, however many processes run it). High, when the network can reach it, for a program in a home folder (no package installs there) and for a program of no package that root runs (a whitelisted program name does not hide one among the packages' programs). Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
 | `NET-ORPHAN-LISTEN` | High/Low | A listening socket without any owner process (Low when the NFS client explains it) |
 | `NET-SS-MISMATCH` | High | `ss` sees a listening port that `/proc/net` hides, in three comparisons in a row (short-lived sockets only get a note) |
 | `NET-HIDDEN-PID` | High | A PID the scheduler knows but `/proc` does not list |
@@ -356,7 +363,8 @@ every network, to one address, or only to this computer.
 |------|-------------|---------|
 | `PERS-SYSTEMD-EXEC` | Critical–Medium | A systemd unit/timer starts a suspicious command |
 | `PERS-SYSTEMD-LOCAL` / `-USER` / `-LINK` / `-PERMS` | Low–High | A locally made unit, a user unit (also one that lasts until logout), a link to an odd place, loose permissions. Looked in: `/etc`, `/run`, `/usr/local/lib` and `/usr/lib` `systemd/{system,user}`, the `system.control` folders of `systemctl set-property`, `/etc/xdg/systemd/user`, `/usr/local/share/systemd/user`, `~/.config/systemd/user` and `user.control`, `~/.local/share/systemd/user` and `/run/user/<uid>/systemd/user` (and `user.control`). Units under `/run/user`, `/run/systemd/user` and `/run/systemd/system.control` are judged but not kept in the baseline |
-| `PERS-CRON-CMD` / `-REBOOT` / `-USER` / `-UNKNOWN` / `-PERMS` | Critical–Low | Suspicious cron jobs and unknown cron files. `-REBOOT` is Medium, and High when it starts a program of no package, where users can write, that came or changed after the baseline |
+| `PERS-CRON-CMD` / `-REBOOT` / `-USER` / `-UNKNOWN` / `-PERMS` | Critical–Low | Suspicious cron jobs and unknown cron files. High when it starts a compiled program of no package (see `PERS-STARTS-UNOWNED`) |
+| `PERS-STARTS-UNOWNED` | High | A cron job, unit, autostart entry, login or shell start script, `rc.local`, init script, udev rule or other file that starts things runs a compiled program that no package installed, and no other finding is about it (a login script in `/etc/profile.d`, for one). Where there is one, such as `PERS-CRON-REBOOT` or `PERS-SYSTEMD-LOCAL`, that finding is raised to High instead. Needs no baseline. A program among the system's own (`/usr/bin`, `/usr/lib` …) is pointed out as posing as part of the system. Scripts are judged by what they hold; AppImages, aliases and the scanner itself are left out, and so are menu entries and link handlers, which start only what a person chooses |
 | `PERS-AT-JOBS` | Medium | Pending `at` jobs |
 | `PERS-RC-LOCAL` | Medium+ | `/etc/rc.local` contains commands |
 | `PERS-LDPRELOAD` | Critical | `/etc/ld.so.preload` is filled in |
@@ -539,7 +547,7 @@ than Medium. `auth.log` has no such fields, and its findings say that they may b
 | `BASE-EDITOR-NEW` | Low | A new editor extension |
 | `BASE-LOCAL-PACKAGE` | Medium | A package that no source offers and that was not installed in this version when the baseline was made, also one that looks like an old Debian package. Packages a release upgrade leaves behind were installed then and stay quiet |
 | `BASE-PACKAGE-REPLACED` | High/Medium | A package's checksum list, install scripts, debconf script (`config`) or triggers (`/var/lib/dpkg/info`) changed while its version stayed the same. High when no source offers the package |
-| `BASE-PACKAGE-CHANGED` | Medium | Packages installed in another version, newly installed or with new files for another architecture, that apt's history does not explain (see below); one finding with the list. After moving the system to a new disk or restoring a backup every package can show here: check a few and save a new baseline |
+| `BASE-PACKAGE-CHANGED` | Medium | Packages installed in another version, newly installed or with new files for another architecture, that apt's history does not explain (see below); one finding with the list. After moving the system to a new disk or restoring a backup every package can show here: check a few and save a new baseline. A new version of scanner itself installed from a `.deb` is listed too, with the `gh attestation verify` command to check the file |
 | `BASE-FIREWALL-OFF` | High | A firewall that was on is off |
 | `BASE-FIREWALL-RULE` | Medium/Low | A new accept rule since the baseline (root; compared without counters, with the members of named sets). Medium for incoming chains, Low for forwarded and other traffic. In Docker's and libvirt's own chains (not `DOCKER-USER`) private addresses and `veth*`/`br-*` names are ignored, so a new container is not a new rule |
 | `BASE-EFI-FILE-CHANGED` | Medium/Info | A boot file built on this computer (such as a local `grubx64.efi`) changed; Info when `dpkg.log` shows an update of GRUB (or fwupd) after the baseline, and the baseline then takes the new file in |

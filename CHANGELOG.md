@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.24.0
+After a test run of Catstorm in a virtual machine:
+* What starts a compiled program of no package by itself is High without any baseline: the
+  findings about it (cron, systemd units, autostart …) are raised, and one is made
+  (`PERS-STARTS-UNOWNED`) where there was none, such as for a script in `/etc/profile.d`. A
+  program among the system's own is pointed out as posing as part of it.
+* The findings that the linked Critical finding builds on are listed under it: as one line each
+  in the text report, folded in the window and the HTML page, and not again among the High and
+  Medium findings. In JSON they have a `part_of` field.
+* All listening ports of one program are one finding, however many processes run it.
+* A new version of scanner that apt does not explain says that it is the scanner itself, and
+  how to check the file.
+
 ## 0.23.0
 After a test run of Prometei as root in a virtual machine:
 * A unit of no package in `/usr/lib/systemd/system` or `user` is High (`PERS-UNOWNED-UNIT`),

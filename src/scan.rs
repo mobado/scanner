@@ -300,6 +300,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     }
 
     progress("Linking the findings …");
+    correlate::raise_unpackaged_starts(&ctx, &mut col);
     if let Some(made) = baseline_made {
         correlate::raise_new_reboot_jobs(&ctx, &mut col, made);
     }
@@ -335,7 +336,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         }
     }
     let mut hidden_for_good = Vec::new();
-    let findings: Vec<Finding> = once
+    let mut findings: Vec<Finding> = once
         .into_iter()
         .filter(|f| f.severity >= opts.min_severity)
         .filter(|f| {
@@ -359,6 +360,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             f
         })
         .collect();
+    // what a linked Critical finding builds on is listed under it
+    correlate::fold(&mut findings, &col.linked);
     if !hidden_for_good.is_empty() {
         col.note(format!(
             "{} hidden finding(s) are hidden by name (ignore_findings) or approved without a severity, so they stay hidden when they grow more serious, and by name also when something is added to them: {}. To be told, remove the entry from the whitelist, scan again and choose \"Hide this finding\".",

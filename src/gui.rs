@@ -94,6 +94,8 @@ pub struct ScannerApp {
     scan_warning: Option<String>,
     /// Index of the finding shown in the detail panel.
     selected: Option<usize>,
+    /// The findings (by title) whose related findings are unfolded in the list.
+    unfolded: std::collections::HashSet<String>,
     /// What the nightly scan found, as everyone may know it.
     nightly: Option<nightly::Summary>,
 }
@@ -144,6 +146,7 @@ impl ScannerApp {
             sudo_note,
             scan_warning: None,
             selected: None,
+            unfolded: Default::default(),
             nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),
         };
         // asked for the nightly report: it takes the place of the first scan, if it can be read
@@ -673,22 +676,57 @@ impl ScannerApp {
             ui.label(RichText::new(if r.findings.is_empty() { "No findings. Compare against a baseline regularly to detect changes." } else { "No findings match the filter." }).color(MUTED));
             return;
         }
+        // findings that a linked one builds on are listed under it, folded away, as long as that
+        // one is shown itself
+        let parent_of: Vec<Option<usize>> = r
+            .findings
+            .iter()
+            .map(|f| {
+                let title = f.part_of.as_ref()?;
+                visible.iter().copied().find(|&i| r.findings[i].rule == scanner::modules::correlate::SAME_PROGRAM && &r.findings[i].title == title)
+            })
+            .collect();
+        let top: Vec<usize> = visible.iter().copied().filter(|&i| parent_of[i].is_none()).collect();
         let selected = match self.selected {
             Some(s) if visible.contains(&s) => s,
-            _ => visible[0],
+            _ => top.first().copied().unwrap_or(visible[0]),
         };
         let ctx = ui.ctx().clone();
         let mut new_sel = None;
         let mut action = None;
+        let mut fold = None;
         let height = ui.available_height();
         let list_w = (ui.available_width() * 0.44).clamp(300.0, 600.0);
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(list_w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_min_height(height);
                 egui::ScrollArea::vertical().id_salt("finding-list").auto_shrink([false, false]).show(ui, |ui| {
-                    for &i in &visible {
+                    for &i in &top {
                         if list_row(ui, &r.findings[i], i == selected).clicked() {
                             new_sel = Some(i);
+                        }
+                        let under: Vec<usize> = visible.iter().copied().filter(|&j| parent_of[j] == Some(i)).collect();
+                        if under.is_empty() {
+                            continue;
+                        }
+                        let title = &r.findings[i].title;
+                        let open = self.unfolded.contains(title);
+                        let label = format!("{}  {}", if open { "⏷" } else { "⏵" }, scanner::report::related(under.len()));
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            if ui.add(egui::Button::new(RichText::new(label).color(MUTED)).frame(false)).clicked() {
+                                fold = Some(title.clone());
+                            }
+                        });
+                        if open {
+                            for j in under {
+                                ui.horizontal(|ui| {
+                                    ui.add_space(18.0);
+                                    if list_row(ui, &r.findings[j], j == selected).clicked() {
+                                        new_sel = Some(j);
+                                    }
+                                });
+                            }
                         }
                     }
                 });
@@ -705,6 +743,11 @@ impl ScannerApp {
             });
         });
         self.selected = Some(new_sel.unwrap_or(selected));
+        if let Some(title) = fold {
+            if !self.unfolded.remove(&title) {
+                self.unfolded.insert(title);
+            }
+        }
         if let Some(a) = action {
             self.apply_hide(a);
         }

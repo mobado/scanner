@@ -3,15 +3,17 @@
 //! One finding at a time, a program in a home folder that listens on a port and a cron job that
 //! starts it are each something a person may well have set up. Together with a program that
 //! removed itself, or one started from a temporary or download folder in the same minute, they
-//! are what an intrusion looks like. [`link`] says so in one Critical finding.
+//! are what an intrusion looks like. [`link`] says so in one Critical finding, and [`fold`]
+//! lists the findings it builds on under it.
 //!
-//! [`raise_new_reboot_jobs`] needs the baseline: an `@reboot` job that starts a new program.
+//! [`raise_unpackaged_starts`] needs no baseline: what starts a program of no package by itself
+//! is High. [`raise_new_reboot_jobs`] needs one: an `@reboot` job that starts a new program.
 
-use super::common::{clip, is_appimage_mount, program_words, risky_home_place, shq};
+use super::common::{clip, is_appimage_mount, program_words, risky_home_place, shq, split_quoted};
 use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, Connection};
 use super::persistence::keys::in_writable_place;
-use super::persistence::parse_cron_line;
-use super::{Collector, ScanCtx};
+use super::persistence::{is_any_unit, parse_cron_line, parse_unit, EXEC_KEYS};
+use super::{desktop_session, persistence, Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::pkgverify::packages_of;
@@ -25,6 +27,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const MODULE: &str = "correlation";
 /// Several signs point to the same program.
 pub const SAME_PROGRAM: &str = "CORR-SAME-PROGRAM";
+/// Something starts a program of no package by itself, and no other finding is about that.
+pub const STARTS_UNOWNED: &str = "PERS-STARTS-UNOWNED";
 
 /// Processes started this close to each other started together (the kernel counts in
 /// hundredths of a second).
@@ -81,18 +85,24 @@ fn names(line: &str, program: &str) -> bool {
     })
 }
 
+/// The ways a file may write a program's path: "~/x" for one in the home folder it speaks of.
+fn forms(program: &str, home: Option<&str>, file: &str) -> Vec<String> {
+    let mut forms = vec![program.to_string()];
+    if let Some(rest) = home.and_then(|h| program.strip_prefix(&format!("{h}/"))) {
+        forms.extend(["~/", "$HOME/", "${HOME}/", "%h/"].iter().map(|start| format!("{start}{rest}")));
+        // cron starts its jobs in the home folder
+        if file.starts_with(CRONTABS) {
+            forms.push(format!("./{rest}"));
+        }
+    }
+    forms
+}
+
 /// The lines of the files that start things which start this program: (file, line).
 fn starters(program: &str, files: &[(String, String, Option<String>)]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for (file, text, home) in files {
-        let mut forms = vec![program.to_string()];
-        if let Some(rest) = home.as_ref().and_then(|h| program.strip_prefix(&format!("{h}/"))) {
-            forms.extend(["~/", "$HOME/", "${HOME}/", "%h/"].iter().map(|start| format!("{start}{rest}")));
-            // cron starts its jobs in the home folder
-            if file.starts_with(CRONTABS) {
-                forms.push(format!("./{rest}"));
-            }
-        }
+        let forms = forms(program, home.as_deref(), file);
         for line in text.lines().map(str::trim).filter(|l| !l.starts_with(['#', ';'])) {
             if forms.iter().any(|form| names(line, form)) {
                 found.push((file.clone(), clip(line, 200)));
@@ -182,16 +192,16 @@ fn started(boot: i64, p: &ProcInfo) -> Option<i64> {
     Some(boot + i64::try_from(p.start_ticks? / 100).ok()?)
 }
 
-/// For a program root runs: what ties it to the rest of what the scan found. It and the unit
-/// that starts it pose as parts of the system; or a file everyone may write to was changed in
-/// the minute it started.
-fn system_signs(ctx: &ScanCtx, col: &Collector, program: &str, group: &[&ProcInfo], starts: &[(String, String)]) -> Vec<String> {
+/// For a program root runs: what ties it to the rest of what the scan found, as (what, the
+/// file). It and the unit that starts it pose as parts of the system; or a file everyone may
+/// write to was changed in the minute it started.
+fn system_signs(ctx: &ScanCtx, col: &Collector, program: &str, group: &[&ProcInfo], starts: &[(String, String)]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let found = |rule: &'static str| col.findings.iter().filter(move |f| f.rule == rule);
     if among_packaged_programs(program) {
         let units: BTreeSet<&str> = found("PERS-UNOWNED-UNIT").filter_map(|f| f.evidence.lines().next()).collect();
         if let Some((unit, _)) = starts.iter().find(|(file, _)| units.contains(file.as_str())) {
-            out.push(format!("{program} and {unit}, which starts it, both lie among the packages' files, and no package installed either"));
+            out.push((format!("{program} and {unit}, which starts it, both lie among the packages' files, and no package installed either"), unit.clone()));
         }
     }
     let boot = ctx.sys.read_string("/proc/stat").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse::<i64>().ok());
@@ -204,10 +214,63 @@ fn system_signs(ctx: &ScanCtx, col: &Collector, program: &str, group: &[&ProcInf
             (apart <= SAME_TIME_TICKS as i64 / 100 && file != program).then_some((apart, p.pid))
         });
         if let Some((apart, pid)) = near.min() {
-            out.push(format!("{file}, a file everyone may write to, changed {apart} s from when PID {pid} started"));
+            out.push((format!("{file}, a file everyone may write to, changed {apart} s from when PID {pid} started"), file.to_string()));
         }
     }
     out
+}
+
+/// What the findings about one linked program are told by (see [`fold`]).
+#[derive(Debug, Clone, Default)]
+pub struct Linked {
+    /// The title of the Critical finding.
+    pub title: String,
+    /// The program, and the programs linked to it.
+    pub programs: Vec<String>,
+    pub hashes: Vec<String>,
+    pub pids: Vec<u32>,
+    /// The lines that start it, as "file: line".
+    pub entries: Vec<String>,
+    /// The files that start it, the links that switch those on, and the files that tie it.
+    pub files: Vec<String>,
+}
+
+impl Linked {
+    /// Is the finding about nothing but this program and what belongs to it?
+    fn covers(&self, f: &Finding) -> bool {
+        let shown = crate::display::line;
+        let mentions = |text: &str| {
+            self.programs.iter().any(|p| names(text, &shown(p))) || self.hashes.iter().any(|h| text.contains(h.as_str())) || self.entries.iter().any(|e| text.contains(&shown(e)))
+        };
+        let about_file = |text: &str| {
+            self.files.iter().map(|file| shown(file)).any(|file| {
+                // a unit or a menu entry starts one thing; a table or a script may hold others
+                let whole = file.ends_with(".service") || file.ends_with(".desktop");
+                text == file || text.starts_with(&format!("{file} ")) || whole && text.starts_with(&format!("{file}:"))
+            })
+        };
+        if !f.subjects.is_empty() {
+            return f.subjects.iter().all(|s| mentions(s) || about_file(s));
+        }
+        let first = f.evidence.lines().next().unwrap_or("");
+        self.pids.iter().any(|pid| first.starts_with(&format!("PID {pid} "))) || mentions(&f.evidence) || about_file(first)
+    }
+}
+
+/// List each finding that a linked Critical one builds on under it.
+pub fn fold(findings: &mut [Finding], linked: &[Linked]) {
+    for link in linked {
+        let title = crate::display::line(&link.title);
+        // one that is hidden, or approved away, takes nothing with it
+        if !findings.iter().any(|f| f.rule == SAME_PROGRAM && f.title == title) {
+            continue;
+        }
+        for f in findings.iter_mut().filter(|f| f.rule != SAME_PROGRAM && f.part_of.is_none()) {
+            if link.covers(f) {
+                f.part_of = Some(title.clone());
+            }
+        }
+    }
 }
 
 /// A Critical finding for each program of no package that starts by itself, is on the network
@@ -231,9 +294,11 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         .inventory
         .persistence_files
         .keys()
+        .filter(|file| starts_by_itself(file))
         .filter_map(|file| Some((file.clone(), ctx.sys.read_string_max(file, STARTER_BYTES).ok()?, home_for(ctx, file, None))))
         .collect();
     let mut found = Vec::new();
+    let mut folds = Vec::new();
     for (program, group) in &processes {
         // (a) something starts it by itself
         let starts = starters(program, &files);
@@ -254,8 +319,12 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         }
         // (c) something hides
         let mut ties = linked(ctx, program, group, &processes);
+        let mut tie_files = Vec::new();
         if group.iter().any(|p| p.uid == 0 && p.claimed().is_none()) {
-            ties.extend(system_signs(ctx, col, program, group, &starts).into_iter().map(|what| (what, None)));
+            for (what, file) in system_signs(ctx, col, program, group, &starts) {
+                ties.push((what, None));
+                tie_files.push(file);
+            }
         }
         if ties.is_empty() {
             continue;
@@ -271,15 +340,31 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         for socket in network.iter().take(8) {
             evidence.push_str(&format!("\non the network: {socket}"));
         }
+        let title = format!("Several signs point to the same program: {program}");
+        let mut belongs = Linked {
+            title: title.clone(),
+            programs: vec![program.clone()],
+            hashes: facts.iter().map(|f| f.sha256.clone()).collect(),
+            pids: group.iter().map(|p| p.pid).collect(),
+            entries: starts.iter().map(|(file, line)| format!("{file}: {line}")).collect(),
+            files: starts.iter().map(|(file, _)| file.clone()).chain(tie_files).collect(),
+        };
+        let switched_on: Vec<String> = col.inventory.enabled_units.iter().flatten().filter(|(_, target)| belongs.files.contains(target)).map(|(link, _)| link.clone()).collect();
+        belongs.files.extend(switched_on);
         for (what, other) in ties.iter().take(8) {
             evidence.push_str(&format!("\nlinked: {what}"));
-            if let Some(hash) = other.and_then(|q| programs::of_process(ctx.sys, q)) {
+            let Some(q) = other else { continue };
+            belongs.programs.extend(q.exe_path().map(str::to_string));
+            belongs.pids.push(q.pid);
+            if let Some(hash) = programs::of_process(ctx.sys, q) {
                 evidence.push_str(&format!(" ({})", hash.line()));
+                belongs.hashes.push(hash.sha256);
             }
         }
+        folds.push(belongs);
         let content = facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into());
         found.push(
-            Finding::new(Severity::Critical, MODULE, SAME_PROGRAM, format!("Several signs point to the same program: {program}"))
+            Finding::new(Severity::Critical, MODULE, SAME_PROGRAM, title)
                 .evidence(evidence)
                 .about([format!("{program} {content}")])
                 .about(starts.iter().map(|(file, line)| format!("{program} starts from {file}: {line}")))
@@ -291,6 +376,171 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
     col.findings.extend(found);
+    col.linked = folds;
+}
+
+/// Scripts that run by themselves: where they lie.
+const SCRIPT_PLACES: [&str; 21] = [
+    "/etc/profile", "/etc/bash.bashrc", "/etc/zsh/", "/etc/rc.local", "/etc/init.d/", "/etc/cron.hourly/", "/etc/cron.daily/",
+    "/etc/cron.weekly/", "/etc/cron.monthly/", "/etc/cron.yearly/", "/etc/anacrontab", "/etc/X11/", "/etc/update-motd.d/",
+    "/etc/NetworkManager/dispatcher.d/", "/etc/network/if-", "/usr/lib/systemd/system-sleep/", "/etc/systemd/system-sleep/",
+    "/var/spool/cron/atjobs/", "/etc/gdm3/", "/etc/lightdm/", "/etc/sddm/",
+];
+
+/// Scripts in a home folder that run at login or when a shell starts.
+const OWN_SCRIPTS: [&str; 11] = [".bashrc", ".profile", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv", ".xinitrc", ".xsession", ".xprofile"];
+
+/// Does the file start things without anyone asking? A menu entry, or the list of programs that
+/// open files and links, starts something only when a person chooses it.
+fn starts_by_itself(file: &str) -> bool {
+    !(file.ends_with("mimeapps.list") || file.ends_with(".desktop") && !file.contains("/autostart/"))
+}
+
+/// What a file that starts things runs: (the line, the command in it).
+fn commands(file: &str, text: &str) -> Vec<(String, String)> {
+    if !starts_by_itself(file) {
+        return Vec::new();
+    }
+    let name = basename(file);
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';']));
+    if file.contains("/systemd/") && (is_any_unit(name) || name.ends_with(".conf")) {
+        parse_unit(text)
+            .into_iter()
+            .filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str()))
+            .map(|(_, key, value)| (format!("{key}={value}"), value.trim_start_matches(['-', '@', ':', '+', '!', '|']).to_string()))
+            .collect()
+    } else if name.ends_with(".desktop") {
+        lines().filter_map(|l| Some((l.to_string(), l.strip_prefix("Exec=")?.to_string()))).collect()
+    } else if name.ends_with(".rules") && file.contains("udev") {
+        lines()
+            .flat_map(|l| l.split(',').filter_map(move |part| Some((l.to_string(), part.trim().strip_prefix("RUN")?.split_once('=')?.1.trim().trim_matches('"').to_string()))))
+            .collect()
+    } else if file == "/etc/crontab" || file.starts_with("/etc/cron.d/") || file.starts_with(CRONTABS) {
+        let system = !file.starts_with(CRONTABS);
+        lines().filter_map(|l| Some((l.to_string(), parse_cron_line(l, system)?.2))).collect()
+    } else if SCRIPT_PLACES.iter().any(|place| file.starts_with(place))
+        || OWN_SCRIPTS.contains(&name)
+        || ["/.config/plasma-workspace/", "/.config/autostart-scripts/"].iter().any(|d| file.contains(d))
+    {
+        // an alias runs nothing until someone types it
+        lines().filter(|l| !l.starts_with("alias ")).map(|l| (l.to_string(), l.to_string())).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Commands that start a program named further along the line.
+const HANDS_ON: [&str; 6] = ["timeout", "sudo", "flock", "stdbuf", "start-stop-daemon", "runuser"];
+
+/// The programs a command runs: its first word, and those after separators and wrappers.
+fn run_by(command: &str) -> Vec<String> {
+    let mut spaced = format!(" {command} ");
+    for separator in [";", "&", "|", "(", ")", "{", "}"] {
+        spaced = spaced.replace(separator, " ; ");
+    }
+    for keyword in [" then ", " do ", " else "] {
+        spaced = spaced.replace(keyword, " ; ");
+    }
+    let mut run = program_words(&spaced);
+    let words = split_quoted(&spaced);
+    if words.iter().any(|w| HANDS_ON.contains(&basename(w))) {
+        run.extend(words.iter().filter(|w| w.starts_with('/')).cloned());
+    }
+    // how init scripts name their program
+    run.extend(words.iter().filter_map(|w| w.strip_prefix("DAEMON=").map(str::to_string)));
+    // sh -c '/path --option'
+    for pair in words.windows(2).filter(|pair| pair[0] == "-c" && pair[1].trim().contains(' ')) {
+        run.extend(run_by(&pair[1]));
+    }
+    run
+}
+
+/// The path a word of a command means.
+fn written_out(word: &str, home: Option<&str>, file: &str) -> Option<String> {
+    let in_home = ["~/", "$HOME/", "${HOME}/", "%h/"].iter().find_map(|start| word.strip_prefix(start)).or_else(|| word.strip_prefix("./").filter(|_| file.starts_with(CRONTABS)));
+    match (in_home, home) {
+        (Some(rest), Some(home)) => Some(format!("{home}/{rest}")),
+        _ => word.starts_with('/').then(|| word.to_string()),
+    }
+}
+
+/// The file at the end of the links that start at `path`.
+fn followed(ctx: &ScanCtx, path: &str) -> String {
+    let mut at = crate::pkgverify::tidy(path);
+    for _ in 0..8 {
+        let Some(target) = ctx.sys.read_link(&at) else { break };
+        at = crate::pkgverify::tidy(&ctx.sys.resolve_link_target(&at, &target));
+    }
+    at
+}
+
+/// What starts a compiled program of no package by itself is High, with or without a baseline:
+/// the findings about it are raised, and where there is none, one is made.
+pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
+    let own = crate::procinfo::own_exe(ctx.sys);
+    // (file, program) → (the line, the home folder the file speaks of)
+    let mut starts: BTreeMap<(String, String), (String, Option<String>)> = BTreeMap::new();
+    for file in col.inventory.persistence_files.keys() {
+        let Ok(text) = ctx.sys.read_string_max(file, STARTER_BYTES) else { continue };
+        let system_table = file == "/etc/crontab" || file.starts_with("/etc/cron.d/");
+        for (line, command) in commands(file, &text) {
+            let user = system_table.then(|| parse_cron_line(&line, true).and_then(|c| c.1)).flatten();
+            let home = home_for(ctx, file, user.as_deref());
+            for program in run_by(&command).iter().filter_map(|word| written_out(word, home.as_deref(), file)) {
+                starts.entry((file.clone(), program)).or_insert_with(|| (line.clone(), home.clone()));
+            }
+        }
+    }
+    let targets: BTreeMap<&str, String> = starts.keys().map(|(_, program)| (program.as_str(), followed(ctx, program))).collect();
+    let paths: BTreeSet<String> = targets.values().cloned().collect();
+    // compiled programs only: a script of one's own is judged by what it holds. An AppImage is
+    // an application a person keeps wherever they downloaded it to
+    let compiled: BTreeSet<String> = unpackaged(ctx, &paths.into_iter().collect::<Vec<_>>())
+        .into_iter()
+        .filter(|path| own.as_deref() != Some(path.as_str()) && !path.to_ascii_lowercase().ends_with(".appimage"))
+        .filter(|path| ctx.sys.open(path).is_ok_and(|file| programs::starts_as(&file).0))
+        .collect();
+    let mut made = Vec::new();
+    for ((file, program), (line, home)) in &starts {
+        let Some(target) = targets.get(program.as_str()).filter(|t| compiled.contains(*t)) else { continue };
+        let facts = programs::at(ctx.sys, target);
+        let content = facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into());
+        let subject = format!("{program} {}", facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into()));
+        let poses = if among_packaged_programs(target) {
+            "\nit lies among the system's own programs, where only packages put them, so that it looks like part of the system"
+        } else {
+            ""
+        };
+        let ways = forms(program, home.as_deref(), file);
+        let about_it: Vec<usize> = (0..col.findings.len())
+            .filter(|&at| {
+                let f = &col.findings[at];
+                [persistence::MODULE, desktop_session::MODULE].contains(&f.module.as_str())
+                    && !f.rule.starts_with("PERS-UNOWNED")
+                    && f.rule != STARTS_UNOWNED
+                    && f.evidence.contains(file.as_str())
+                    && ways.iter().any(|way| names(&f.evidence, way))
+            })
+            .collect();
+        for &at in &about_it {
+            let f = &mut col.findings[at];
+            f.severity = f.severity.max(Severity::High);
+            f.evidence.push_str(&format!("\n{file} starts a program that no package installed: {program} ({content}){poses}"));
+            f.add_subjects([&subject]);
+        }
+        if about_it.is_empty() {
+            made.push(
+                Finding::new(Severity::High, persistence::MODULE, STARTS_UNOWNED, format!("{file} starts a program that no package installed: {program}"))
+                    .evidence(format!("{file}: {}\nthe program: {content}{poses}", clip(line, 300)))
+                    .about([format!("{file}: {line}"), subject])
+                    .description("Something starts this program by itself, and no package installed it. Programs you install by hand are started like this; so is malware that wants to survive a restart. Check that you know both the line and the program, and look the hash up on VirusTotal or MalwareBazaar if not.")
+                    .verify(format!("cat {}", shq(file)))
+                    .verify(format!("sha256sum {}", shq(program)))
+                    .verify(format!("dpkg -S {}", shq(target))),
+            );
+        }
+    }
+    col.findings.extend(made);
 }
 
 /// The program an `@reboot` line of this crontab starts, written out.
@@ -298,13 +548,7 @@ fn reboot_programs(ctx: &ScanCtx, file: &str, line: &str) -> Vec<String> {
     let system = !file.starts_with(CRONTABS);
     let Some((_, user, command)) = parse_cron_line(line, system) else { return Vec::new() };
     let home = home_for(ctx, file, user.as_deref());
-    program_words(&command)
-        .into_iter()
-        .filter_map(|word| match (["~/", "$HOME/", "${HOME}/", "./"].iter().find_map(|start| word.strip_prefix(start)), &home) {
-            (Some(rest), Some(home)) => Some(format!("{home}/{rest}")),
-            _ => word.starts_with('/').then_some(word),
-        })
-        .collect()
+    program_words(&command).iter().filter_map(|word| written_out(word, home.as_deref(), file)).collect()
 }
 
 /// An `@reboot` job that starts a program of no package, in a place where users can write, that
@@ -351,5 +595,27 @@ mod tests {
         }
         assert!(loose_in_home("/home/anna/crashed.dump") && loose_in_home("/root/x"));
         assert!(!loose_in_home("/home/anna/app/x") && !loose_in_home("/home/anna") && !loose_in_home("/usr/bin/x"));
+    }
+
+    #[test]
+    fn the_programs_a_command_runs_are_found() {
+        for command in [
+            "/opt/x/agent",
+            "nohup /opt/x/agent >/dev/null 2>&1 &",
+            "(/opt/x/agent &)",
+            "if [ -x /opt/x/agent ]; then /opt/x/agent; fi",
+            "test -f /etc/x && /opt/x/agent --quiet",
+            "timeout 60 /opt/x/agent",
+            "sh -c '/opt/x/agent -d'",
+            "DAEMON=/opt/x/agent",
+        ] {
+            assert!(run_by(command).iter().any(|p| p == "/opt/x/agent"), "{command}: {:?}", run_by(command));
+        }
+        // what is only mentioned is not run
+        for command in ["cat /opt/x/agent", "rm -f /opt/x/agent", "echo /opt/x/agent"] {
+            assert!(!run_by(command).iter().any(|p| p == "/opt/x/agent"), "{command}");
+        }
+        assert!(commands("/home/anna/.bashrc", "alias a=/opt/x/agent\n# /opt/x/agent\n").is_empty());
+        assert!(commands("/etc/sudoers", "anna ALL=(root) /opt/x/agent\n").is_empty());
     }
 }

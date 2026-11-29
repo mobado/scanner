@@ -29,7 +29,11 @@ deleted itself, it is tied to a program that did or that runs from a temporary o
 folder, or, run by root, it poses as part of the system or came with a file everyone may write
 to), the report says **this computer is probably compromised**, in one Critical finding. High and
 Critical findings about programs give their SHA-256, also for deleted ones, to look up on
-VirusTotal or MalwareBazaar.
+VirusTotal or MalwareBazaar. The findings that Critical one builds on are listed under it,
+folded, instead of once more among the others.
+
+None of this needs a baseline: whatever starts a compiled program that no package installed (a
+cron job, unit, autostart entry or login script) is High on the very first scan.
 
 Every rule is listed in [docs/CHECKS.md](docs/CHECKS.md). What changed between versions is in
 [CHANGELOG.md](CHANGELOG.md).
@@ -136,7 +140,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.23.0-1_amd64.deb
+sudo apt install ./scanner_0.24.0-1_amd64.deb
 ```
 
 ### Check what you downloaded
@@ -146,7 +150,7 @@ From version 0.21.3 each release carries a signed record of the workflow and com
 it (needs the GitHub command line tool, `gh`, logged in):
 
 ```sh
-gh attestation verify scanner_0.23.0-1_amd64.deb --repo mobado/scanner
+gh attestation verify scanner_0.24.0-1_amd64.deb --repo mobado/scanner
 ```
 
 It succeeds only for a file that this repository's workflow built, and with `--format json`
@@ -164,7 +168,7 @@ byte, so you need not trust GitHub or whoever published it. With Docker (about t
 
 ```sh
 git clone https://github.com/mobado/scanner && cd scanner
-git checkout v0.23.0                     # the version you downloaded
+git checkout v0.24.0                     # the version you downloaded
 docker build -t scanner-builder packaging/builder
 docker run --rm -v "$PWD:/src" -w /src scanner-builder sh scripts/build-deb.sh
 sha256sum dist/*.deb                     # the same as in the release's SHA256SUMS

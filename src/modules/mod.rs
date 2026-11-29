@@ -122,6 +122,8 @@ pub struct Collector {
     /// Things that were skipped or could not be read.
     pub notes: Vec<String>,
     pub inventory: Inventory,
+    /// The programs several signs point to, with what belongs to each.
+    pub linked: Vec<correlate::Linked>,
 }
 
 impl Collector {
