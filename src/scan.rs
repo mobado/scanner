@@ -6,7 +6,7 @@ use crate::clock;
 use crate::config::Config;
 use crate::external_tools::{self, Tool};
 use crate::finding::{Finding, Severity};
-use crate::modules::{auth_logs, desktop_session,integrity, kernel, services, fs_perms, net_proc, persistence, proc_audit, updates, Collector, ScanCtx};
+use crate::modules::{auth_logs, correlate, desktop_session,integrity, kernel, services, fs_perms, net_proc, persistence, proc_audit, updates, Collector, ScanCtx};
 use crate::procinfo;
 use crate::report::Report;
 use crate::sys::{self, SysRoot};
@@ -248,6 +248,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     }
 
     let mut baseline_compared = None;
+    let mut baseline_made = None;
     let mut upgraded_files = Vec::new();
     let mut updated_packages = Vec::new();
     if let Some(path) = &opts.baseline_compare {
@@ -291,11 +292,18 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
                 upgraded_files = apt.upgraded.into_iter().chain(apt.matching).map(|(p, _)| p).chain(apt.rewritten).collect();
                 col.findings.extend(f);
                 col.notes.extend(notes);
+                baseline_made = clock::parse_stamp(&b.created_at).and_then(clock::system_time);
                 baseline_compared = Some(crate::display::line(&format!("{} (created {} on {})", path.display(), b.created_at, b.hostname)));
             }
             Err(e) => col.note(format!("The baseline could not be read: {e}")),
         }
     }
+
+    progress("Linking the findings …");
+    if let Some(made) = baseline_made {
+        correlate::raise_new_reboot_jobs(&ctx, &mut col, made);
+    }
+    correlate::link(&ctx, &mut col);
 
     progress("Adding context to the findings …");
     crate::context::add(sys, &processes, &mut col);

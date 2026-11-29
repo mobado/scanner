@@ -96,7 +96,8 @@ fn a_back_door_in_steams_folder_is_not_trusted() {
     write(root, "/proc/net/tcp", "header\n   0: 00000000:6987 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 700 1 0 100 0 0 10 0\n");
     let report = scan(root, &[ModuleId::NetProc, ModuleId::ProcAudit]);
     assert_eq!(of(&report, "PROC-NAMESPACE").iter().map(|f| f.severity).collect::<Vec<_>>(), vec![Severity::High]);
-    assert_eq!(of(&report, "NET-LISTEN-UNKNOWN").iter().map(|f| f.severity).collect::<Vec<_>>(), vec![Severity::Medium]);
+    // a program in a home folder that the whole network can reach
+    assert_eq!(of(&report, "NET-LISTEN-UNKNOWN").iter().map(|f| f.severity).collect::<Vec<_>>(), vec![Severity::High]);
 }
 
 #[test]
@@ -138,7 +139,8 @@ fn look_alikes_are_still_reported() {
     let report = scan(root, &[ModuleId::NetProc, ModuleId::ProcAudit]);
     assert_eq!(of(&report, "PROC-NAMESPACE").len(), 1);
     assert_eq!(of(&report, "NET-ARGV0-MASK").len(), 1, "only the installed sshd may retitle itself");
-    assert!(of(&report, "NET-LISTEN-UNKNOWN").iter().all(|f| f.severity == Severity::Medium));
+    let listening = of(&report, "NET-LISTEN-UNKNOWN");
+    assert!(!listening.is_empty() && listening.iter().all(|f| f.severity == Severity::High), "{listening:?}");
 }
 
 #[test]

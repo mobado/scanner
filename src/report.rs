@@ -170,7 +170,14 @@ impl Report {
         } else {
             " This scan did not run as root, so parts of the system could not be checked."
         };
-        let (level, headline, detail) = if s.critical > 0 {
+        let linked = self.findings.iter().any(|f| f.rule == crate::modules::correlate::SAME_PROGRAM && f.severity == Severity::Critical);
+        let (level, headline, detail) = if linked {
+            (
+                VerdictLevel::Alarm,
+                "This computer is probably compromised – several signs point to the same program".to_string(),
+                "Disconnect it from the network now. Read the finding \"Several signs point to the same program\": before you delete or restart anything, copy the program and note the hashes. The safe way back is to reinstall from trusted media and to change your passwords from another computer.".to_string(),
+            )
+        } else if s.critical > 0 {
             (
                 VerdictLevel::Alarm,
                 format!("Possible intrusion – {} critical finding(s) need attention now", s.critical),

@@ -28,6 +28,7 @@ pub mod nightly;
 mod offspring;
 pub mod pkgverify;
 pub mod procinfo;
+pub mod programs;
 mod reading;
 pub mod report;
 pub mod sandbox;

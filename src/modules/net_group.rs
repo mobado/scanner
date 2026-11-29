@@ -64,7 +64,9 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
             ports.push(port_in_title(&g.title));
             if g.severity > first.severity {
                 first.severity = g.severity;
+                first.description.clone_from(&g.description);
             }
+            first.add_subjects(&g.subjects);
             if let Some(sock) = g.evidence.lines().nth(1) {
                 first.evidence.push('\n');
                 first.evidence.push_str(sock);

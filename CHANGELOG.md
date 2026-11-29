@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.22.0
+After a test run of the Prometei botnet's program in a virtual machine:
+* Signs about the same program are linked. A program of no package that starts by itself, is on
+  the network and removed its own file, or is tied to a program that hides, gives one Critical
+  finding (`CORR-SAME-PROGRAM`), and the conclusion says the computer is probably compromised.
+* A program in a home folder that listens to the network is High (was Medium).
+* An `@reboot` job that starts a program of no package, newer than the baseline, is High.
+* Every program running from a home folder is reported, also one directly in it
+  (`PROC-HOME-EXE`, now once for each program). A UPX-packed program running from a folder users
+  can write to is High (`PROC-PACKED`).
+* The baseline records the programs in home folders, their download folders and `~/.local/bin`;
+  new and changed ones are reported (`BASE-HOME-PROGRAM-NEW`, `-CHANGED`). An older baseline
+  gets the list from the next clean scan as root.
+* High and Critical findings about programs give their SHA-256, also for deleted programs.
+* A program's finding about several listening ports now lists every port as a subject, so an
+  approval of such a finding shows it once as having new ones.
+
 ## 0.21.5
 * The `.deb` is reproducible: the same commit built in `packaging/builder/Dockerfile` gives the
   same file, byte for byte (see "Rebuild it yourself" in the README). Dates come from the commit

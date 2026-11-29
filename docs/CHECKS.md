@@ -160,6 +160,22 @@ library is compared by inode only.
   comes from a package.
 * A finding about a process ends with a `context:` line: PID, parent, user, package and start
   time. A finding about a file says its package (for system folders) and when it changed.
+* A High or Critical finding about a process or a program file gives the program's SHA-256, also
+  for a program that has been deleted (read through `/proc/<pid>/exe`), and says when it is
+  packed with UPX. Look the hash up on VirusTotal or MalwareBazaar. Nothing in a report masks
+  hashes or addresses: they are what you need.
+
+## Signs that point together (`correlation`)
+
+| Rule | Usual level | Meaning |
+|------|-------------|---------|
+| `CORR-SAME-PROGRAM` | **Critical** | One program of no package (1) is started by a file that starts things (cron, a systemd unit, autostart, a shell start file …), (2) listens on the network or is connected to another computer, and (3) removed its own file, or is tied to a program that hides: one that deleted itself or runs from a temporary or download folder (or the wastebasket) and started within a minute of it, or one that is its parent or child (then also a program loose in a home folder or with a hidden name). The report's conclusion then says that the computer is probably compromised |
+
+The parts of one application that start from its own folder, an update that replaced a running
+program's file, AppImages, Snap, Flatpak and Nix programs do not count. The check needs the
+`net_proc` and `persistence` modules. After a restart the program that deleted itself is gone,
+so only (1) and (2) remain: each is then reported on its own (High for the listener, and for an
+`@reboot` job that starts a program newer than the baseline).
 
 ## Network and hidden processes (`net_proc`)
 
@@ -171,7 +187,7 @@ library is compared by inode only.
 | `NET-SUSP-PORT` | High | A connection to a typical backdoor port (4444, 1337, 31337 …) |
 | `NET-TMP-SOCKET` | Critical | A program from `/tmp`, `/var/tmp`, `/dev/shm` or `/run` holds a network socket |
 | `NET-DELETED-SOCKET` | Medium/Critical | A deleted binary holds a network socket |
-| `NET-LISTEN-UNKNOWN` | Medium–Info | A listening port that is not in the whitelist (grouped per program). Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
+| `NET-LISTEN-UNKNOWN` | High–Info | A listening port that is not in the whitelist (grouped per program). High for a program in a home folder (no package installs there) that the network can reach. Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
 | `NET-ORPHAN-LISTEN` | High/Low | A listening socket without any owner process (Low when the NFS client explains it) |
 | `NET-SS-MISMATCH` | High | `ss` sees a listening port that `/proc/net` hides, in three comparisons in a row (short-lived sockets only get a note) |
 | `NET-HIDDEN-PID` | High | A PID the scheduler knows but `/proc` does not list |
@@ -270,7 +286,8 @@ every network, to one address, or only to this computer.
 | `PROC-SHM-CWD` | Medium | A process works in `/dev/shm` |
 | `PROC-ROOT-ODD-PATH` | Medium/Low | A root process from outside the package folders |
 | `PROC-HIGH-CPU` | Medium/Low | At least `high_cpu_percent` (70) CPU on average (a miner sign): after 10 minutes for programs outside the system folders, after `high_cpu_minutes` (60) for installed ones; `cpu_heavy_programs` (browsers, compilers, players, indexers) are skipped |
-| `PROC-HOME-EXE` | Medium/Low | A process started from the download folder, the wastebasket or a hidden file (Low from a cache folder) |
+| `PROC-HOME-EXE` | Medium–Info | Every program that runs from a home folder, one finding for each, with its SHA-256. Medium from the folder itself, the download folder, the wastebasket or as a hidden file; Low from a cache, a hidden folder or another folder; Info for Steam and Rust's toolchains |
+| `PROC-PACKED` | High | A running program packed with UPX, from a home or temporary folder or another place users can write to |
 | `PROC-APPIMAGE` | Low | A program running from a mounted AppImage |
 | `PROC-TRACED` | Critical–Low | A process is being traced (`TracerPid`): Critical when an unknown program traces sshd, sudo, a browser, a key agent …; Low for an installed debugger on an ordinary program |
 | `PROC-HIDDEN-MOUNT` | Critical–Medium | A mount over `/proc/<pid>` (hides a process), or over parts of `/etc`, `/usr/bin`, libraries … |
@@ -326,7 +343,7 @@ every network, to one address, or only to this computer.
 |------|-------------|---------|
 | `PERS-SYSTEMD-EXEC` | Critical–Medium | A systemd unit/timer starts a suspicious command |
 | `PERS-SYSTEMD-LOCAL` / `-USER` / `-LINK` / `-PERMS` | Low–High | A locally made unit, a user unit (also one that lasts until logout), a link to an odd place, loose permissions. Looked in: `/etc`, `/run`, `/usr/local/lib` and `/usr/lib` `systemd/{system,user}`, the `system.control` folders of `systemctl set-property`, `/etc/xdg/systemd/user`, `/usr/local/share/systemd/user`, `~/.config/systemd/user` and `user.control`, `~/.local/share/systemd/user` and `/run/user/<uid>/systemd/user` (and `user.control`). Units under `/run/user`, `/run/systemd/user` and `/run/systemd/system.control` are judged but not kept in the baseline |
-| `PERS-CRON-CMD` / `-REBOOT` / `-USER` / `-UNKNOWN` / `-PERMS` | Critical–Low | Suspicious cron jobs and unknown cron files |
+| `PERS-CRON-CMD` / `-REBOOT` / `-USER` / `-UNKNOWN` / `-PERMS` | Critical–Low | Suspicious cron jobs and unknown cron files. `-REBOOT` is Medium, and High when it starts a program of no package, where users can write, that came or changed after the baseline |
 | `PERS-AT-JOBS` | Medium | Pending `at` jobs |
 | `PERS-RC-LOCAL` | Medium+ | `/etc/rc.local` contains commands |
 | `PERS-LDPRELOAD` | Critical | `/etc/ld.so.preload` is filled in |
@@ -501,6 +518,7 @@ than Medium. `auth.log` has no such fields, and its findings say that they may b
 | `BASE-SSH-KEY-NEW` | **Critical** | A new key in an `authorized_keys` file |
 | `BASE-BLUETOOTH-NEW` | High/Medium | A new paired Bluetooth device (High for a keyboard) |
 | `BASE-ADDON-NEW` | Medium | A browser add-on that was not switched on before |
+| `BASE-HOME-PROGRAM-NEW` / `-CHANGED` | High/Medium | A compiled program or script that may be run (execute permission) that was not there before in a home folder itself, its download folders (three levels) or `~/.local/bin`; or a compiled one that changed. High when packed with UPX. At most 30 are listed one by one. Part of `fs_perms`; a baseline from an earlier version gets the list from the next clean scan as root |
 | `BASE-EDITOR-NEW` | Low | A new editor extension |
 | `BASE-LOCAL-PACKAGE` | Medium | A package that no source offers and that was not installed in this version when the baseline was made, also one that looks like an old Debian package. Packages a release upgrade leaves behind were installed then and stay quiet |
 | `BASE-PACKAGE-REPLACED` | High/Medium | A package's checksum list, install scripts, debconf script (`config`) or triggers (`/var/lib/dpkg/info`) changed while its version stayed the same. High when no source offers the package |

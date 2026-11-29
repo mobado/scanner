@@ -83,6 +83,8 @@ pub struct Baseline {
     pub installed_packages: Option<Vec<String>>,
     #[serde(default)]
     pub package_sums: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub home_programs: Option<BTreeMap<String, String>>,
 }
 
 /// The parts of a recorded key that identify it: the file and the fingerprint.
@@ -258,6 +260,43 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
                 .verify(format!("dpkg -V {}", shq(package)))
                 .verify(format!("grep -E ' (install|upgrade) {}:' /var/log/dpkg.log", package))
                 .verify(format!("sudo apt install --reinstall {}   # restores the source's build, if a source offers it", shq(package))),
+        );
+    }
+}
+
+/// Most new or changed programs in home folders listed one by one.
+const HOME_PROGRAMS_SHOWN: usize = 30;
+
+/// Programs that came to a home folder, its download folders or `~/.local/bin` since the
+/// baseline, and compiled ones that changed. Packed ones are High, and are listed first.
+fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
+    let (Some(old), Some(new)) = (&base.home_programs, &inv.home_programs) else { return };
+    let packed = |what: &str| what.contains("packed with UPX");
+    let mut news: Vec<(&String, &String, bool)> = new
+        .iter()
+        .filter_map(|(path, now)| match old.get(path) {
+            None => Some((path, now, false)),
+            Some(before) => (before != now && now.starts_with("ELF")).then_some((path, now, true)),
+        })
+        .collect();
+    news.sort_by_key(|(path, now, changed)| (!packed(now), *changed, *path));
+    if news.len() > HOME_PROGRAMS_SHOWN {
+        notes.push(format!("{} more new or changed programs in home folders were not listed", news.len() - HOME_PROGRAMS_SHOWN));
+    }
+    for (path, now, changed) in news.into_iter().take(HOME_PROGRAMS_SHOWN) {
+        let (rule, title) = if changed {
+            ("BASE-HOME-PROGRAM-CHANGED", format!("A program in a home folder changed since the baseline: {path}"))
+        } else {
+            ("BASE-HOME-PROGRAM-NEW", format!("New program in a home folder since the baseline: {path}"))
+        };
+        out.push(
+            Finding::new(if packed(now) { Severity::High } else { Severity::Medium }, MODULE, rule, title)
+                .evidence(format!("{path}\n{now}\n(compared with {src})"))
+                .about([format!("{path} {now}")])
+                .description("A program lies where you keep your own files, and it was not there, or was different, when the baseline was made. Downloads, builds and updates of your own do this; so does malware. Check that you know it, and look the hash up on VirusTotal or MalwareBazaar if not.")
+                .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
+                .verify(format!("file {}", shq(path)))
+                .verify(format!("sha256sum {}", shq(path))),
         );
     }
 }
@@ -470,6 +509,7 @@ impl Baseline {
             firewall_rules: r.inventory.firewall_rules.clone(),
             installed_packages: r.inventory.installed_packages.clone(),
             package_sums: r.inventory.package_sums.clone(),
+            home_programs: r.inventory.home_programs.clone(),
         }
     }
 
@@ -583,6 +623,10 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         }
     } else {
         notes.push("SUID/SGID was not compared with the baseline (fs_perms did not run in both scans)".into());
+    }
+
+    if both("fs_perms") {
+        compare_home_programs(base, inv, &src, &mut out, &mut notes);
     }
 
     if both("net_proc") {

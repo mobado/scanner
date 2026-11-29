@@ -1,6 +1,7 @@
 //! The four internal detection modules and what they share.
 
 pub mod common;
+pub mod correlate;
 pub mod desktop_session;
 pub mod auth_logs;
 pub mod browsers;
@@ -83,6 +84,10 @@ pub struct Inventory {
     /// Editor extensions ("folder: id"); `None` when persistence did not run.
     #[serde(default)]
     pub editor_plugins: Option<Vec<String>>,
+    /// Programs lying in home folders, their download folders and `~/.local/bin`: path → what
+    /// it is and its SHA-256; `None` when fs_perms did not run.
+    #[serde(default)]
+    pub home_programs: Option<BTreeMap<String, String>>,
     /// Names of packages no software source offers; `None` when they could not be compared.
     #[serde(default)]
     pub local_packages: Option<Vec<String>>,

@@ -7,6 +7,7 @@ use crate::finding::{Finding, Severity};
 use crate::modules::Collector;
 use crate::pkgverify::packages_of;
 use crate::procinfo::ProcInfo;
+use crate::programs;
 use crate::sys::SysRoot;
 use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
@@ -18,6 +19,9 @@ const ORDINARY: [&str; 18] = [
     "NET-BLUETOOTH", "EXT-LYNIS-SUGGEST", "PERS-GNOME-EXTENSION", "PERS-SYSTEMD-USER",
     "PROC-HIGH-CPU", "AUTH-NEW-USER-ORDINARY", "NET-ORPHAN-LISTEN-ORDINARY",
 ];
+
+/// Folders in a home where installed programs live: the Steam client and Rust's toolchains.
+const OWN_INSTALLATIONS: [&str; 3] = ["/.local/share/Steam/", "/.steam/", "/.rustup/toolchains/"];
 
 /// Rules whose Low findings are ordinary when the program comes from a package.
 const ORDINARY_WHEN_PACKAGED: [&str; 5] = ["NET-OUTBOUND-UNUSUAL", "NET-LISTEN-UNKNOWN", "PROC-DELETED", "PROC-ROOT-ODD-PATH", "PROC-IO-URING"];
@@ -89,6 +93,12 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                 line.push_str(&format!(", started {time}"));
             }
             lines.push(line);
+            // what to look the program up by, also when it has been deleted
+            if f.severity >= Severity::High {
+                if let Some(facts) = programs::of_process(sys, p).filter(|facts| !f.evidence.contains(&facts.sha256)) {
+                    lines.push(format!("context: program of PID {}: {}", p.pid, facts.line()));
+                }
+            }
         } else if let Some(path) = file_in(&f.evidence) {
             if let Ok(meta) = sys.symlink_metadata(&path) {
                 // only where packages put files: "package: none" says nothing about a log or
@@ -102,9 +112,16 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                 if let Ok(modified) = meta.modified() {
                     lines.push(format!("context: {owner}modified {}", clock::stamp(modified)));
                 }
+                if f.severity >= Severity::High && meta.is_file() {
+                    let facts = programs::program_at(sys, &path).filter(|facts| !f.evidence.contains(&facts.sha256));
+                    if let Some(facts) = facts {
+                        lines.push(format!("context: {}", facts.line()));
+                    }
+                }
             }
         }
-        let ordinary = ORDINARY.contains(&rule_key(f).as_str()) || (packaged && ORDINARY_WHEN_PACKAGED.contains(&f.rule.as_str()));
+        let own_installation = f.rule == "PROC-HOME-EXE" && OWN_INSTALLATIONS.iter().any(|d| f.title.contains(d));
+        let ordinary = own_installation || ORDINARY.contains(&rule_key(f).as_str()) || (packaged && ORDINARY_WHEN_PACKAGED.contains(&f.rule.as_str()));
         if f.severity == Severity::Low && ordinary {
             f.severity = Severity::Info;
         }

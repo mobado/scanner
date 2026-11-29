@@ -1,9 +1,12 @@
 //! proc_audit: running processes and suspicious run paths.
 
 use super::common::{clip, is_appimage_mount, risky_home_place, shq};
+use super::persistence::keys::in_writable_place;
 use super::{Collector, ScanCtx};
+use crate::config::Config;
 use crate::finding::{Finding, Severity};
 use crate::procinfo::ProcInfo;
+use crate::programs::{self, Facts};
 use std::collections::BTreeMap;
 
 pub const MODULE: &str = "proc_audit";
@@ -40,6 +43,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let uptime: Option<f64> = ctx.sys.read_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok()));
     // library path entry → processes that use it
     let mut library_paths: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
+    // program file (with "(deleted)") → processes, for those in places users can write to
+    let mut writable: BTreeMap<&str, Vec<&ProcInfo>> = BTreeMap::new();
 
     for p in ctx.processes {
         if p.is_kernel_thread() || p.state == 'Z' || (own.is_some() && p.exe_path() == own.as_deref()) {
@@ -102,16 +107,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
 
-        if let Some(place) = risky_home_place(exe, cfg) {
-            // programs unpack helpers into caches; downloads and hidden files are less expected
-            let severity = if place == "a cache folder" { Severity::Low } else { Severity::Medium };
-            col.push(
-                Finding::new(severity, MODULE, "PROC-HOME-EXE", format!("Process running from {place}: {exe}"))
-                    .evidence(evidence(p))
-                    .description("The program was started from a place where programs are not normally installed. Something you downloaded and ran yourself looks like this; so does malware that arrived as a download.")
-                    .verify_all(verify(p))
-                    .verify(format!("ls -l --time-style=full-iso {}", shq(exe))),
-            );
+        if in_writable_place(exe) && !p.forged() && !is_appimage_mount(ctx.sys, exe) {
+            writable.entry(p.exe.as_deref().unwrap_or(exe)).or_default().push(p);
         }
 
         if is_appimage_mount(ctx.sys, exe) {
@@ -198,6 +195,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             );
         }
     }
+    check_writable_programs(ctx, col, &writable);
     super::procwatch::check_tracing(ctx, col);
     super::procwatch::check_mounts(ctx, col);
     super::procwatch::check_app_spawns(ctx, col);
@@ -222,6 +220,65 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
     group_restart_needed(col, first_finding);
+}
+
+/// Where in a home folder a program runs from, and how unexpected that is. Programs in the
+/// home folder come from no package.
+fn home_place(exe: &str, cfg: &Config) -> Option<(Severity, &'static str)> {
+    let rest = match exe.strip_prefix("/home/") {
+        Some(rest) => rest.split_once('/')?.1,
+        None => exe.strip_prefix("/root/")?,
+    };
+    Some(match risky_home_place(exe, cfg) {
+        // programs unpack helpers into caches; downloads and hidden files are less expected
+        Some("a cache folder") => (Severity::Low, "a cache folder"),
+        Some(place) => (Severity::Medium, place),
+        None if !rest.contains('/') => (Severity::Medium, "the home folder itself"),
+        None if rest.split('/').any(|part| part.starts_with('.')) => (Severity::Low, "a hidden folder"),
+        None => (Severity::Low, "a folder in a home folder"),
+    })
+}
+
+/// One finding for each program run from a home folder, and one for each packed program run
+/// from any place users can write to.
+fn check_writable_programs(ctx: &ScanCtx, col: &mut Collector, programs_run: &BTreeMap<&str, Vec<&ProcInfo>>) {
+    for processes in programs_run.values() {
+        let Some((first, exe)) = processes.first().and_then(|p| Some((*p, p.exe_path()?))) else { continue };
+        let home = home_place(exe, ctx.cfg);
+        let facts = processes.iter().find_map(|p| programs::of_process(ctx.sys, p));
+        let packed = facts.as_ref().is_some_and(|f| f.upx);
+        if home.is_none() && !packed {
+            continue;
+        }
+        let mut shown = evidence(first);
+        if processes.len() > 1 {
+            let others: Vec<String> = processes.iter().skip(1).take(10).map(|p| p.pid.to_string()).collect();
+            shown.push_str(&format!("
+{} processes run it, also PID {}", processes.len(), others.join(", ")));
+        }
+        shown.push_str(&format!("
+the program: {}", facts.as_ref().map(Facts::line).unwrap_or_else(|| "(content not checked)".into())));
+        let subject = format!("{exe} {}", facts.as_ref().map(Facts::hash).unwrap_or_else(|| "(content not checked)".into()));
+        if let Some((severity, place)) = home {
+            col.push(
+                Finding::new(severity, MODULE, "PROC-HOME-EXE", format!("Process running from {place}: {exe}"))
+                    .evidence(shown.clone())
+                    .about([&subject])
+                    .description("The program belongs to no package and runs from a home folder. Something you downloaded, built or installed for yourself looks like this; so does malware that arrived as a download. Check that you know it.")
+                    .verify_all(verify(first))
+                    .verify(format!("ls -l --time-style=full-iso {}", shq(exe))),
+            );
+        }
+        if packed {
+            col.push(
+                Finding::new(Severity::High, MODULE, "PROC-PACKED", format!("Packed program (UPX) running from a folder users can write to: {exe}"))
+                    .evidence(shown)
+                    .about([&subject])
+                    .description("UPX packs a program so that its contents cannot be read from the file. A few programs are shipped like that, but malware that arrives in a home or temporary folder often is. Look the hash up on VirusTotal or MalwareBazaar before anything else.")
+                    .verify_all(verify(first)),
+            );
+        }
+    }
 }
 
 /// Processes younger than this are not judged by their CPU use.

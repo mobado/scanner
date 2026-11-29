@@ -23,6 +23,11 @@ running programs, boot options, AppArmor, failed logins and administrator action
 updates.
 It can also run debsums and lynis.
 .PP
+Signs about the same program are linked: one of no package that starts by itself, is on the
+network and is tied to a program that deleted itself or runs from a temporary or download folder
+is one Critical finding, and the report says that the computer is probably compromised. High and
+Critical findings about programs give their SHA\-256, also for deleted ones.
+.PP
 It is strictly read-only: it never changes the system. The only files it writes are the
 reports and baselines you ask for, and the automatic baseline in /var/lib/scanner.
 .PP
@@ -81,7 +86,8 @@ Show only findings from this level up: info (the default), low, medium, high or 
 Info is ordinary desktop activity; it is listed on one line each and never changes the verdict.
 .TP
 .BI \-\-baseline\-save " FILE"
-Save a baseline of SUID/SGID files, listening ports and persistence files.
+Save a baseline of SUID/SGID files, listening ports, persistence files and the programs in home
+folders.
 .TP
 .BI \-\-baseline\-compare " FILE"
 Compare with a saved baseline. Without it the automatic baseline is used. As root the file

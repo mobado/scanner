@@ -17,12 +17,17 @@ export buttons).
 | `services` | Web shells in web folders, container socket and Docker API exposure, privileged containers, rootless sockets and the Podman API |
 | `integrity` | Cleared or silenced logs, damaged login records, journal verification, clock and time jumps, kernel start options, GRUB scripts, the kernel file against its package, disk errors, shim and GRUB on the EFI partition |
 | `proc_audit` | Programs running from `/tmp`, `/dev/shm`, deleted from disk or from memory, `LD_PRELOAD`, `LD_LIBRARY_PATH`, long-running high CPU use (miners), traced processes, mounts that hide or replace files, shells and download tools started by browsers or document viewers, other programs holding saved passwords, cookies or wallets open, environment variables that load code, who asks the password wallet (listens briefly), SSH agent sockets, tokens in environments, io_uring and unexplained namespaces, libraries loaded into key programs, who answers as the wallet and desktop portal, root-like capabilities, proxy variables |
-| `fs_perms` | SUID/SGID files, file capabilities, locked (immutable) files, programs in temporary folders, replaced system programs and PAM modules, dangerous permissions, downloads and hidden programs in home folders, browser add-ons, settings and helper programs (native messaging), private keys, logins and `.env` files that others can read, rewritten programs and backdated files, the merged /usr links and diversions |
+| `fs_perms` | SUID/SGID files, file capabilities, locked (immutable) files, programs in temporary folders, replaced system programs and PAM modules, dangerous permissions, downloads and hidden programs in home folders, new programs there since the baseline, browser add-ons, settings and helper programs (native messaging), private keys, logins and `.env` files that others can read, rewritten programs and backdated files, the merged /usr links and diversions |
 | `persistence` | systemd units and timers (system and user), cron, `at`, udev rules, `rc.local`, `ld.so.preload`/`ld.so.conf`, SSH keys (all home folders) and `sshd_config`, TLS keys and added CAs, PAM, shell files, accounts, groups and sudoers, apt software sources and hooks, shell command histories, network and sleep scripts, polkit rules, systemd generators and drop-ins, binfmt_misc, git hooks, dpkg/pip/npm settings, environment files that load code, the boot image (initramfs), kernel hooks and unified kernel images, Podman Quadlets, GnuPG helpers and PKCS#11 libraries, apt settings and signing keys, Python startup files, login and rotation scripts, proxies, files of no package in system folders, local packages, editor plugins (Vim, Neovim, VS Code, JetBrains) and project tasks that run when a folder is opened |
 | `desktop_session` | Autostart, session and login-screen scripts, session D-Bus services and portals, settings of KDE Plasma, GNOME, XFCE and window managers, programs reading the keyboard, remote desktop programs, Flatpak, Snap and AppImage, Wayland or X11, automatic login and sessions, open X servers, typing tools, menu entries, PipeWire, recording, camera and microphone, portal permissions, programs that open links and files. Findings are labelled `[xdg]`, `[kde]`, `[gnome]` …; skipped on servers without a desktop |
 | `updates` | Pending security updates, other updates, reboot needed, old package lists, missing security source, processor microcode and firmware updates |
 | `auth_logs` | Failed logins in the journal (only lines from the programs that write them) / `auth.log`: SSH guessing, unknown users, a success after many failures, logins from the internet, wrong sudo/su/desktop passwords, pkexec and polkit approvals, forged-looking lines |
 | external tools | `debsums` and `lynis` (if installed) |
+
+When one program of no package starts by itself, is on the network and is tied to a program
+that deleted itself or runs from a temporary or download folder, the report says **this computer
+is probably compromised**, in one Critical finding. High and Critical findings about programs
+give their SHA-256, also for deleted ones, to look up on VirusTotal or MalwareBazaar.
 
 Every rule is listed in [docs/CHECKS.md](docs/CHECKS.md). What changed between versions is in
 [CHANGELOG.md](CHANGELOG.md).
@@ -103,6 +108,7 @@ src/
 ├── pkgverify.rs        was a changed file changed by apt? (dpkg checksums + dpkg.log)
 ├── second_look.rs      runs Lynis' failed package check again
 ├── context.rs          Info level, user level, who and which package behind a finding
+├── programs.rs         SHA-256, compiled program or script, packed with UPX
 ├── report.rs           sorted final report (Critical first), verdict, JSON and readable text
 ├── html.rs             self-contained HTML report
 ├── scan.rs             orchestration (run_scan, run_scan_auto)
@@ -128,7 +134,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.21.5-1_amd64.deb
+sudo apt install ./scanner_0.22.0-1_amd64.deb
 ```
 
 ### Check what you downloaded
@@ -138,7 +144,7 @@ From version 0.21.3 each release carries a signed record of the workflow and com
 it (needs the GitHub command line tool, `gh`, logged in):
 
 ```sh
-gh attestation verify scanner_0.21.5-1_amd64.deb --repo mobado/scanner
+gh attestation verify scanner_0.22.0-1_amd64.deb --repo mobado/scanner
 ```
 
 It succeeds only for a file that this repository's workflow built, and with `--format json`
@@ -156,7 +162,7 @@ byte, so you need not trust GitHub or whoever published it. With Docker (about t
 
 ```sh
 git clone https://github.com/mobado/scanner && cd scanner
-git checkout v0.21.5                     # the version you downloaded
+git checkout v0.22.0                     # the version you downloaded
 docker build -t scanner-builder packaging/builder
 docker run --rm -v "$PWD:/src" -w /src scanner-builder sh scripts/build-deb.sh
 sha256sum dist/*.deb                     # the same as in the release's SHA256SUMS
@@ -439,7 +445,8 @@ the static binary can be downloaded from the run's *Artifacts*.
 
 **A baseline from a freshly installed, trusted computer helps the most**, above all on a
 desktop, where your own files and apps give much ordinary noise: later scans then point at what
-changed. A new SSH key is *Critical*; a new file in a download folder is *Low*.
+changed. A new SSH key is *Critical*; a new program in a home folder, its download folder or
+`~/.local/bin` is *Medium*, *High* when it is packed with UPX.
 
 The scanner makes the baseline itself: the first complete scan **as root** (all five core
 modules, `desktop_session` included) saves `/var/lib/scanner/baseline.json` (folder mode 0700), and every later scan,

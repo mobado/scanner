@@ -235,7 +235,7 @@ fn note_exposure(col: &mut Collector) {
     }
 }
 
-fn ip_is_link_local(ip: &IpAddr) -> bool {
+pub(crate) fn ip_is_link_local(ip: &IpAddr) -> bool {
     matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80)
 }
 
@@ -495,13 +495,19 @@ fn check_socket_owner(
             // the Steam client waiting on Steam's own ports (Remote Play) is ordinary, but its
             // folder is the user's: it stays in sight as Low
             let steam = is_steam_port(s.local.port()) && is_steam_client(p, ctx.processes);
-            let severity = if steam || user_app { Severity::Low } else { Severity::Medium };
+            // a program in a home folder belongs to no package; one the network can reach
+            // from there is serious
+            let from_home = p.exe_path().is_some_and(|e| ["/home/", "/root/"].iter().any(|d| e.starts_with(d)));
+            let reachable = !ip_is_loopback(&s.local.ip()) && !ip_is_link_local(&s.local.ip());
+            let severity = if steam || user_app { Severity::Low } else if from_home && reachable { Severity::High } else { Severity::Medium };
             col.push(
                 Finding::new(severity, MODULE, "NET-LISTEN-UNKNOWN", format!("Unknown listening port {}/{} ({})", s.proto.family(), s.local.port(), p.display_name()))
                     .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
                     .about([about.as_str()])
                     .description(if steam {
                         "Steam uses this port for games and Remote Play. Turn Remote Play off in Steam's settings if you do not stream games to other devices."
+                    } else if severity == Severity::High {
+                        "A program in a home folder, which no package installed, waits for connections from the network. Servers you build or download yourself do this; so do backdoors and botnet programs installed without root. Check the program, and add it to the whitelist if it is yours."
                     } else {
                         "The port is not in the whitelist. Check that the service is intended and otherwise add it to allowed_listen_ports."
                     })

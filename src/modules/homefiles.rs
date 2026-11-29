@@ -7,7 +7,8 @@ use super::fs_perms::MODULE;
 use super::persistence::history::judge_command;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use std::collections::BTreeSet;
+use crate::programs;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use crate::walk::Entry as DirEntry;
@@ -243,7 +244,47 @@ fn disguised(path: &str, entry: &DirEntry) -> Finding {
         .verify(format!("less {}", shq(path)))
 }
 
+/// Most programs recorded for the baseline, and the most bytes hashed for it.
+const PROGRAMS: usize = 5000;
+const PROGRAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Note every program in a home folder itself, its download folders and `~/.local/bin`, so that
+/// the baseline can show new ones: compiled programs and scripts that may be run.
+fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
+    let mut found = BTreeMap::new();
+    let (mut hashed, mut left_out) = (0u64, 0usize);
+    for home in homes {
+        let mut places = vec![(home.clone(), 1), (format!("{home}/.local/bin"), 1)];
+        places.extend(download_folders(ctx, home).into_iter().map(|folder| (folder, 3)));
+        for (folder, depth) in places {
+            for entry in files(ctx, &folder, depth) {
+                let Some(meta) = entry.metadata().ok().filter(|m| m.mode() & 0o111 != 0) else { continue };
+                let Ok(file) = ctx.sys.open_real(entry.path()) else { continue };
+                let (elf, script) = programs::starts_as(&file);
+                if !(elf || script) {
+                    continue;
+                }
+                let path = ctx.sys.display(entry.path());
+                if found.len() >= PROGRAMS {
+                    left_out += 1;
+                    continue;
+                }
+                let size = meta.size().min(programs::HASH_BYTES);
+                let facts = (hashed + size <= PROGRAM_BYTES).then(|| programs::of_file(ctx.sys, file)).flatten();
+                hashed += if facts.is_some() { size } else { 0 };
+                let kind = if elf { "ELF program" } else { "script" };
+                found.insert(path, facts.map(|f| f.line()).unwrap_or_else(|| format!("{kind}, (content not checked)")));
+            }
+        }
+    }
+    if left_out > 0 {
+        col.note(format!("{left_out} programs in home folders were not recorded for the baseline (limit {PROGRAMS})"));
+    }
+    col.inventory.home_programs = Some(found);
+}
+
 pub(crate) fn check_home_files(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
+    record_programs(ctx, col, homes);
     for home in homes {
         for folder in download_folders(ctx, home) {
             check_downloads(ctx, col, &folder);
