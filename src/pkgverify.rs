@@ -319,6 +319,8 @@ fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemT
         }
     }
     if let Some(first) = changed.iter().map(parts).find(|p| !applied.packages.contains(&p.0)) {
+        // every package, also those the evidence only counts
+        let about = open.clone();
         let more = open.len().saturating_sub(40);
         open.truncate(40);
         if more > 0 {
@@ -327,6 +329,7 @@ fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemT
         let count = changed.len() - applied.packages.len();
         kept.push(
             Finding::new(Severity::Medium, crate::baseline::MODULE, PACKAGE_CHANGED, format!("{count} package(s) changed since the baseline without apt installing them from a source"))
+                .about(about)
                 .evidence(open.join("\n"))
                 .description("apt's history does not show that apt installed these versions from a software source after the baseline, or dpkg's files for them were written again afterwards. Installing a .deb file or using dpkg does this, so does very old history that has been removed. Check each one; when they are yours, save a new baseline. A very long list can mean that the system was moved to a new disk or restored from a backup, which makes all of dpkg's files look rewritten: after such a move, check a few and save a new baseline.")
                 .verify(format!("apt-cache policy {}", crate::modules::common::shq(&first.0)))
@@ -436,6 +439,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
         watched.sort();
         kept.push(
             Finding::new(Severity::Info, crate::baseline::MODULE, "BASE-PERSIST-WATCHED", format!("{} file(s) are watched from now on", watched.len()))
+                .about(&watched)
                 .evidence(format!("not in the baseline, unchanged since before it was made, from no package:\n{}", watched.join("\n")))
                 .description("An older version of the scanner made the baseline and did not record these kinds of files. They are added to it after a clean scan as root, and changes are reported from then on.")
                 .verify("ls -l --time-style=full-iso <file>"),

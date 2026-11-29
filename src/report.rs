@@ -266,13 +266,20 @@ impl Report {
             if sev == Severity::Info {
                 let _ = writeln!(o, "   Ordinary activity, listed for review. The JSON and HTML reports have the details.");
                 for f in &group {
-                    let _ = writeln!(o, "  • {}{}  {dim}({}){reset}", if f.user_level { "[user] " } else { "" }, f.title, f.rule);
+                    let new = f.approval_mark().map(|mark| format!("  [{mark}: {}]", crate::modules::common::clip(&f.new_since_approval.join("; "), 200))).unwrap_or_default();
+                    let _ = writeln!(o, "  • {}{}  {dim}({}){reset}{new}", if f.user_level { "[user] " } else { "" }, f.title, f.rule);
                 }
                 continue;
             }
             for (i, f) in group.iter().enumerate() {
                 let _ = writeln!(o, "{bold}{}. {}{reset}", i + 1, f.title);
                 let _ = writeln!(o, "   {dim}module {} · rule {}{}{reset}", f.module, f.rule, if f.user_level { " · user level (your own files): review" } else { "" });
+                if let Some(mark) = f.approval_mark() {
+                    let _ = writeln!(o, "   {bold}{mark}:{reset}");
+                    for subject in &f.new_since_approval {
+                        let _ = writeln!(o, "     + {subject}");
+                    }
+                }
                 if !f.description.is_empty() {
                     let _ = writeln!(o, "   {}", f.description);
                 }

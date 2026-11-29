@@ -80,7 +80,7 @@ fn suspicious_line(ctx: &ScanCtx, entry: &DirEntry) -> Option<String> {
         // lines that search for or print such text are what security scripts are full of
         .filter(|l| !l.starts_with('#') && !l.contains("grep") && !l.starts_with("echo ") && !l.starts_with("printf "))
         .find_map(|l| match judge_command(ctx, l) {
-            Some((Severity::High | Severity::Critical, why)) if shell || !why.starts_with("uses /dev/tcp") => Some(format!("{}  ← {why}", clip(l, 200))),
+            Some((Severity::High | Severity::Critical, why)) if shell || !why.starts_with("uses /dev/tcp") => Some(format!("{}  ← {why}", crate::modules::common::clip_id(l, 200))),
             _ => None,
         })
 }
@@ -99,6 +99,7 @@ fn looks_like_script(name: &str, kind: Option<&str>) -> bool {
 fn suspicious_script(path: &str, line: &str) -> Finding {
     Finding::new(Severity::High, MODULE, "FS-SCRIPT-SUSPICIOUS", format!("Script with suspicious commands: {path}"))
         .evidence(format!("{path}\n{line}"))
+        .about([format!("{path}: {line}")])
         .description("The script contains a command typical of a break-in (a reverse shell, deleting logs, switching off the history …). Do not run it. If you did not put it there, find out when it appeared.")
         .verify(format!("less {}", shq(path)))
         .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
@@ -138,6 +139,7 @@ fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
         return;
     }
     programs.sort();
+    let about: Vec<String> = programs.iter().map(|p| p.rsplit_once(" (").map_or(p.as_str(), |(path, _)| path).to_string()).collect();
     let count = programs.len();
     if count > 15 {
         programs.truncate(15);
@@ -146,6 +148,7 @@ fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
     col.push(
         Finding::new(Severity::Low, MODULE, "FS-DOWNLOAD-PROGRAM", format!("Programs ready to run in the download folder: {folder}"))
             .evidence(clip(&programs.join("\n"), 1500))
+            .about(about)
             .description("These downloaded files are allowed to run. Installers and AppImages you fetched yourself are normal; remove what you do not recognise.")
             .verify(format!("find {} -maxdepth 3 -type f -perm /111 -exec file {{}} +", shq(folder))),
     );
@@ -216,6 +219,7 @@ fn check_desktop_folder(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                 if let Some(severity) = worst.iter().map(|i| i.severity).max() {
                     col.push(
                         Finding::new(severity, MODULE, "FS-SCRIPT-SUSPICIOUS", format!("Desktop icon with a suspicious command: {path}"))
+                            .about([format!("{path}: Exec={}", crate::modules::common::clip_id(command, 300))])
                             .evidence(format!("{path}\nExec={}  ← {}", clip(command, 300), reasons(&worst)))
                             .description("Clicking this icon runs a command typical of a break-in. Do not click it; find out where it came from.")
                             .verify(format!("cat {}", shq(&path))),

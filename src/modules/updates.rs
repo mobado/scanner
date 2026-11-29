@@ -77,6 +77,7 @@ fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, MODULE, "UPD-NO-SECURITY-REPO", "The Debian security updates are not enabled")
                 .evidence(debian.iter().map(|s| format!("{} {} {}", s.origin, s.uri, s.suites)).collect::<Vec<_>>().join("\n"))
+                .about(debian.iter().map(|s| format!("{} {}", s.uri, s.suites)))
                 .description("No software source provides security updates, so known holes stay open. Add the security source (deb http://security.debian.org/debian-security <release>-security main) or restore it in /etc/apt/sources.list.d.")
                 .verify("apt-cache policy | grep -i security")
                 .verify("grep -rn security /etc/apt/sources.list /etc/apt/sources.list.d/"),
@@ -94,6 +95,7 @@ fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "UPD-OLD-REPO", format!("Software sources for an older Debian than {release}"))
                 .evidence(old.join("\n"))
+                .about(old.iter().map(|line| line.split_once(' ').map_or(line.as_str(), |(_, source)| source)))
                 .description("Packages from an older release can hold the system back or mix versions. Remove the source if it is left over from an upgrade.")
                 .verify("grep -rn . /etc/apt/sources.list /etc/apt/sources.list.d/"),
         );
@@ -198,6 +200,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 format!("{} security update(s) are available ({} updates in total)", security.len(), pending.len()),
             )
             .evidence(evidence(&security) + &if pending.len() > security.len() { format!("\n— plus {} other update(s): see apt list --upgradable", all.len() - security.len()) } else { String::new() })
+            .about(security.iter().map(|p| &p.name))
             .description("Installed packages have newer versions that fix security problems. Until they are installed, known vulnerabilities stay open. Install them with: sudo apt update && sudo apt upgrade (then reboot if a kernel or libc update was included).")
             .verify_all(verify),
         );
@@ -206,6 +209,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "UPD-AVAILABLE", format!("{} update(s) are available (none marked as security)", pending.len()))
                 .evidence(evidence(&all))
+                .about(pending.iter().map(|p| &p.name))
                 .description("Newer package versions exist. Keeping the system up to date is the best protection: sudo apt update && sudo apt upgrade.")
                 .verify_all(verify),
         );
@@ -217,6 +221,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "UPD-STALE-LISTS", format!("The package lists are {days} days old"))
                 .evidence(format!("/var/lib/apt/periodic/update-success-stamp is {days} days old"))
+                .about(["the package lists are old"])
                 .description("apt only knows about updates from the last 'apt update', so there may be more updates than shown. Refresh with: sudo apt update.")
                 .verify("ls -l --time-style=long-iso /var/lib/apt/periodic/update-success-stamp")
                 .verify("sudo apt update"),
@@ -240,6 +245,7 @@ fn check_reboot_required(ctx: &ScanCtx, col: &mut Collector) {
         )
         .evidence(format!("{flag} exists{}", if list.is_empty() { String::new() } else { format!("\npackages: {}", list.join(", ")) }))
         .description("Updates that were already installed (for example a new kernel) only take effect after a reboot, until then the old, possibly vulnerable version is still running.")
+        .about(&list)
         .verify("cat /run/reboot-required.pkgs")
         .verify("uname -r; ls /boot/vmlinuz-*"),
     );

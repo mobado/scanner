@@ -96,6 +96,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, MODULE, "KERN-MODULE-UNTRUSTED", "Kernel modules from outside the Debian kernel")
                 .evidence(untrusted.join("\n"))
+                .about(&untrusted)
                 .description("These modules were built outside the kernel (O), are unsigned (E) or were forced in (F). Drivers installed with DKMS look like this; rootkits too. Add the ones you know to allowed_out_of_tree_modules.")
                 .verify("lsmod")
                 .verify("dkms status 2>/dev/null")
@@ -175,6 +176,7 @@ fn check_modprobe_config(ctx: &ScanCtx, col: &mut Collector) {
                     col.push(
                         Finding::new(sev, MODULE, "KERN-MODPROBE-CMD", format!("Suspicious modprobe command in {path}"))
                             .evidence(format!("{path}:{}: {t}", i + 1))
+                            .about([format!("{path}: {t}")])
                             .description(format!("modprobe runs this command as root when the module is loaded. Suspicious: {}.", reasons(&issues)))
                             .verify(format!("cat {}", shq(&path))),
                     );

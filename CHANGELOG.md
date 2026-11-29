@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.21.0
+* Findings now list what they are about (`subjects`): redirected names, preload libraries,
+  crontab lines, keys, programs and destinations, and so on, all of them, also those the
+  evidence leaves out.
+* A new thing is now told as new: the alarm, the summary and the notification count a finding
+  as new when its rule did not report one of its subjects the night before. Before, another
+  name in `/etc/hosts` under the same title counted as "none new".
+* The whitelist no longer hides what comes later. *Hide this finding* approves what the finding
+  is about then; when something is added, it shows again with "1 new since you approved it".
+  Approvals hold fingerprints, not file contents.
+* Findings about a whole file (hook scripts, SUID and changed system programs, preload
+  libraries and the like) show again when the file's content changes.
+* Old `ignore_findings` lines work as before; the notes say which of them hide findings about
+  several things.
+* The first night after the update may count known High and Critical findings as new once.
+
 ## 0.20.2
 * The alarm is told what is new: `NEW_CRITICAL` and `NEW_HIGH` count the findings that were not
   there on the last night that was passed on. The summary, the window's line and the

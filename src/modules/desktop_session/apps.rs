@@ -27,6 +27,7 @@ pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "DESK-REMOTE-SCREEN", format!("A remote desktop program is running: {name}"))
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+                .about([p.subject_with_task(ctx.cfg)])
                 .description("It lets another computer see, and usually control, this one – under Wayland too. Support tools like AnyDesk are also what scammers ask people to install. Remove it or switch it off if you do not use it.")
                 .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid))
                 .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),
@@ -98,6 +99,7 @@ fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             let who = if name == "global" { "every Flatpak app".to_string() } else { name.clone() };
             col.push(
                 Finding::new(severity, MODULE, "DESK-FLATPAK-OVERRIDE", format!("Extra Flatpak permissions for {who}: {path}"))
+                    .about(grants.iter().map(|g| format!("{path}: {}", g.1)))
                     .evidence(format!("{path}\n{}", grants.into_iter().map(|g| g.1).collect::<Vec<_>>().join("\n")))
                     .description("An override gives an app more than it asked for, past its sandbox. Flatseal and 'flatpak override' do this; check that you meant it.")
                     .verify(format!("cat {}", shq(&path)))
@@ -131,6 +133,7 @@ fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 }
                 col.push(
                     Finding::new(if verified { Severity::Low } else { Severity::Medium }, MODULE, "DESK-FLATPAK-REMOTE", format!("Flatpak source {}: {name}", if verified { "outside Flathub" } else { "without signature check" }))
+                        .about([format!("{config}: {name} {url}")])
                         .evidence(format!("{config}\n{name} {url}{}", if verified { "" } else { " (gpg-verify=false)" }))
                         .description("Apps and updates from this source run as you. Check that you added it yourself.")
                         .verify("flatpak remotes --show-details"),
@@ -142,6 +145,7 @@ fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         apps.sort();
         col.push(
             Finding::new(Severity::Low, MODULE, "DESK-FLATPAK-ACCESS", "Flatpak apps with wide access")
+                .about(&apps)
                 .evidence(clip(&apps.join("\n"), 1500))
                 .description("These apps can reach much of your files or run things outside the sandbox. Many popular apps ask for this; know which ones do.")
                 .verify("flatpak list --app")
@@ -170,6 +174,7 @@ fn check_snaps(ctx: &ScanCtx, col: &mut Collector) {
     if !odd.is_empty() {
         col.push(
             Finding::new(Severity::Medium, MODULE, "DESK-SNAP", "Snap packages without the store's protection")
+                .about(&odd)
                 .evidence(odd.join("\n"))
                 .description("These snaps were not checked by the store or run without a sandbox. Developers do this; check that you installed them.")
                 .verify("snap list"),
@@ -178,6 +183,7 @@ fn check_snaps(ctx: &ScanCtx, col: &mut Collector) {
     if !classic.is_empty() {
         col.push(
             Finding::new(Severity::Low, MODULE, "DESK-SNAP", "Snap packages with full access (classic)")
+                .about(&classic)
                 .evidence(classic.join("\n"))
                 .description("Classic snaps run like normal programs, with access to everything you have. Editors and developer tools are often classic.")
                 .verify("snap list"),
@@ -214,6 +220,8 @@ fn check_appimages(ctx: &ScanCtx, col: &mut Collector, user: &str, home: &str) {
     let first = found[0].split(" (").next().unwrap_or("").to_string();
     col.push(
         Finding::new(Severity::Low, MODULE, "DESK-APPIMAGE", format!("AppImage programs of {user}"))
+            // the program, not its size, which changes with an update
+            .about(found.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(path, _)| path)))
             .evidence(clip(&found.join("\n"), 1500))
             .description("AppImages are programs that apt neither installed nor updates, and nothing checks who made them. Keep the ones you fetched from their maker, and update them yourself.")
             .verify(format!("sha256sum {}", shq(&first))),

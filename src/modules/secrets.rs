@@ -105,6 +105,7 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Info, super::proc_audit::MODULE, "PROC-BROWSER-MODULE", format!("A browser runs the video module from your profile: {file}"))
                 .evidence(format!("{path}\n{hash}\n{} process(es): {}", processes.len(), clip(&processes.join(", "), 300)))
+                .about([format!("{file}: {hash}")])
                 .description("Chrome and browsers built like it download the Widevine module for protected video (Netflix, Spotify) into your profile and run it. It is accepted at exactly this place in the browser's own profile. A program of yours could replace the file there, so it is listed: it should change only when the browser updates it.")
                 .verify(format!("ls -l --time-style=full-iso {}", shq(file))),
         );
@@ -158,6 +159,7 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(severity, super::proc_audit::MODULE, "PROC-SECRET-ACCESS", format!("{} has the {store} open", p.display_name()))
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&files.into_iter().collect::<Vec<_>>().join("\n"), 600)))
+                    .about(std::iter::once(format!("{} opens the {store}", p.subject())).chain(p.foreign_code(ctx).unwrap_or_default().into_iter().map(|code| format!("{} runs {code} and opens the {store}", p.subject()))))
                     .description("Only the browser (or the wallet program) should read these files. Password-stealing malware copies them, or slips its code into a program that may read them. If you do not know this program, or the code listed for it, disconnect from the network and change your passwords from another computer.")
                     .verify(format!("ls -l /proc/{}/fd", p.pid))
                     .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid)),
@@ -332,6 +334,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, super::proc_audit::MODULE, "PROC-ENV-INJECT", format!("{name} makes programs load extra code"))
                 .evidence(format!("{name}={value}\n{why}\n{}", list(&users)))
+                .about([format!("{name}={value}")])
                 .description("A variable in the environment makes programs run extra code when they start. Development tools set some of these; malware uses them to stay and to get into other programs without changing them.")
                 .verify(format!("grep -rn {name} /etc/environment /etc/environment.d ~/.config/environment.d ~/.profile ~/.bashrc 2>/dev/null")),
         );
@@ -340,6 +343,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, super::proc_audit::MODULE, "PROC-SSH-SOCKET", "Programs use an SSH key agent in an unusual place")
                 .evidence(format!("SSH_AUTH_SOCK={socket}\n{}", list(&users)))
+                .about([format!("SSH_AUTH_SOCK={socket}")])
                 .description("Programs hand their SSH signing requests to whatever listens on this socket. A planted agent can record or misuse them. Password managers with their own agent also look like this.")
                 .verify(format!("ls -l {}", shq(&socket))),
         );
@@ -349,15 +353,18 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, super::proc_audit::MODULE, "PROC-ENV-PROXY", "Running programs send traffic through a proxy")
                 .evidence(clip(&lines.join("\n"), 900))
+                .about(proxies.keys())
                 .description("These programs started with a proxy setting, so their web traffic goes through that server. Company networks, VPN tools and debuggers do this; malware does it to read traffic.")
                 .verify("env | grep -i _proxy; grep -ri _proxy /etc/environment /etc/environment.d ~/.config/environment.d 2>/dev/null"),
         );
     }
     if !secrets.is_empty() {
         let lines: Vec<String> = secrets.iter().map(|(name, who)| format!("{name}: {}", clip(&who.iter().cloned().collect::<Vec<_>>().join(", "), 200))).collect();
+        let about = secrets.iter().flat_map(|(name, who)| who.iter().map(move |program| format!("{name}: {program}")));
         col.push(
             Finding::new(if misplaced { Severity::Medium } else { Severity::Low }, super::proc_audit::MODULE, "PROC-ENV-SECRETS", "Programs carry keys or tokens in their environment")
                 .evidence(format!("variable names and the programs that have them (values are not read into this report):\n{}", clip(&lines.join("\n"), 1500)))
+                .about(about)
                 .description("Every program started from a shell inherits its variables, and other programs of the same user can read them. Keep keys in a file only you can read, or give them only to the program that needs them.")
                 .verify("tr '\\0' '\\n' < /proc/<pid>/environ | cut -d= -f1"),
         );
@@ -443,6 +450,7 @@ pub(crate) fn check_files(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
         let first = files[0].split(" (mode").next().unwrap_or("").to_string();
         col.push(
             Finding::new(severity, super::fs_perms::MODULE, "FS-SECRET-PERMS", title)
+                .about(&files)
                 .evidence(clip(&files.join("\n"), 1500))
                 .description(text.to_string())
                 .verify(format!("ls -l {}", shq(&first)))

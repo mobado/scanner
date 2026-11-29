@@ -12,7 +12,7 @@
 //! * Old reports are removed, the newest kept.
 
 use crate::config::Config;
-use crate::finding::Severity;
+use crate::finding::{Finding, Severity};
 use crate::report::{Report, VerdictLevel};
 use crate::sys::{SysRoot, LARGE_READ};
 use chrono::{DateTime, Local};
@@ -155,38 +155,66 @@ const KNOWN: &str = "known-findings";
 /// Those of the run just made, until it has been passed on.
 const PENDING: &str = "pending-findings";
 
-/// How often a High or Critical finding of one name was there.
+/// How often something a High or Critical finding is about was there.
 #[derive(Debug, Serialize, Deserialize)]
 struct Seen {
     critical: bool,
-    /// As the whitelist names a finding: "RULE|title".
+    /// "RULE#subject" for each subject of a finding; "RULE|title" for one without subjects.
     finding: String,
     count: usize,
+}
+
+/// What a finding is told apart by from one night to the next.
+fn identities(f: &Finding) -> Vec<String> {
+    if f.subjects.is_empty() {
+        vec![Config::finding_key(f)]
+    } else {
+        f.subjects.iter().map(|subject| format!("{}#{subject}", f.rule)).collect()
+    }
 }
 
 fn serious(report: &Report) -> Vec<Seen> {
     let mut counted: BTreeMap<(bool, String), usize> = BTreeMap::new();
     for f in report.findings.iter().filter(|f| f.severity >= Severity::High) {
-        *counted.entry((f.severity == Severity::Critical, Config::finding_key(f))).or_default() += 1;
+        for identity in identities(f) {
+            *counted.entry((f.severity == Severity::Critical, identity)).or_default() += 1;
+        }
     }
     counted.into_iter().map(|((critical, finding), count)| Seen { critical, finding, count }).collect()
 }
 
-/// (new Critical, new High) findings of `now` compared with `before`. A High finding that was
-/// Critical before is not news; a Critical one that was High is.
-fn new_since(before: &[Seen], now: &[Seen]) -> (usize, usize) {
-    let count = |list: &[Seen], critical: bool, finding: &str| list.iter().filter(|s| s.critical == critical && s.finding == finding).map(|s| s.count).sum::<usize>();
-    let (mut critical, mut high) = (0, 0);
-    for seen in now {
-        let had = count(before, seen.critical, &seen.finding);
-        if seen.critical {
-            critical += seen.count.saturating_sub(had);
-        } else {
-            let lowered = count(before, true, &seen.finding).saturating_sub(count(now, true, &seen.finding));
-            high += seen.count.saturating_sub(had + lowered);
-        }
+/// (new Critical, new High) findings of `report` compared with what was there `before`: a
+/// finding is new when the same rule did not have one of its subjects then (without subjects:
+/// when there was no finding of its rule and title). A High finding that was Critical before is
+/// not news; a Critical one that was High is.
+fn new_since(before: &[Seen], report: &Report) -> (usize, usize) {
+    // what was there, each time it was there, to be matched once
+    let mut left: BTreeMap<(bool, String), usize> = BTreeMap::new();
+    for seen in before {
+        *left.entry((seen.critical, seen.finding.clone())).or_default() += seen.count;
     }
-    (critical, high)
+    let mut take = |critical: bool, identity: &str| match left.get_mut(&(critical, identity.to_string())) {
+        Some(n) if *n > 0 => {
+            *n -= 1;
+            true
+        }
+        _ => false,
+    };
+    let mut count = |severity: Severity| {
+        let mut new = 0;
+        for f in report.findings.iter().filter(|f| f.severity == severity) {
+            let mut unknown = false;
+            for identity in identities(f) {
+                let known = if severity == Severity::Critical { take(true, &identity) } else { take(false, &identity) || take(true, &identity) };
+                unknown |= !known;
+            }
+            new += usize::from(unknown);
+        }
+        new
+    };
+    // the Critical ones first: what is left of them may stand for a finding that became High
+    let critical = count(Severity::Critical);
+    (critical, count(Severity::High))
 }
 
 /// Compare the run's serious findings with those last passed on, and keep them until
@@ -206,7 +234,7 @@ fn compare_with_passed_on(mark: &Path, report: &Report) -> io::Result<(usize, us
         Err(e) if e.is_not_found() => Vec::new(),
         Err(e) => return Err(io::Error::other(e.to_string())),
     };
-    Ok(new_since(&before, &now))
+    Ok(new_since(&before, report))
 }
 
 /// The last run's findings have been passed on: from now they are old.

@@ -101,6 +101,7 @@ fn check_wtmp(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if torn { Severity::Medium } else { Severity::Low }, MODULE, "INT-WTMP", format!("Damaged login records in {path}"))
                     .evidence(format!("{path}: {len} bytes{}, {zero} empty record(s)", if torn { " (not a whole number of records)" } else { "" }))
+                    .about([torn.then(|| format!("{path}: not a whole number of records")), (zero > 0).then(|| format!("{path}: {zero} empty record(s)"))].into_iter().flatten())
                     .description("Login history with holes can mean entries were erased to hide a login; a crash or power cut also does it.")
                     .verify("last -x -f /var/log/wtmp | head -40"),
             );
@@ -157,6 +158,7 @@ fn check_time_order(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Medium, MODULE, "INT-TIME-BACKWARDS", format!("Time jumps backwards in {log}"))
                     .evidence(evidence)
+                    .about(jumps.iter().map(|jump| format!("{log}: {jump}")))
                     .description("Later lines carry an earlier time. The clock was set back (or lines were inserted), so the order of events can't be trusted around these points.")
                     .verify(format!("grep -n . {log} | head -50"))
                     .verify("journalctl -u systemd-timesyncd --since=-28days"),
@@ -211,6 +213,7 @@ pub fn journal_finding(failed: &[&str]) -> Finding {
         (Severity::Medium, "The system journal fails verification", "Journal files are damaged. A crash can cause this; so can someone editing logs.")
     };
     Finding::new(severity, MODULE, "INT-JOURNAL-CORRUPT", title)
+        .about(failed)
         .evidence(failed.join("\n"))
         .description(text)
         .verify("sudo journalctl --verify")

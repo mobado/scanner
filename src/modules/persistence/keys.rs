@@ -97,6 +97,7 @@ fn report(ctx: &ScanCtx, col: &mut Collector, rule: &str, what: &str, found: Vec
         col.push(
             Finding::new(severity, MODULE, rule, format!("{what}: {}", crate::procinfo::basename(&path)))
                 .evidence(format!("{}\n{}\n{path}: {why}", n.file, clip(&n.line, 300)))
+                .about([format!("{}: {path}", n.file)])
                 .description(text.to_string())
                 .verify(format!("cat {}", shq(&n.file)))
                 .verify(format!("ls -l {}; dpkg -S {}", shq(&path), shq(&path))),
@@ -141,6 +142,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 col.push(
                     Finding::new(severity, MODULE, "PERS-KEY-MODULE", format!("A key module runs a command: {name}"))
                         .evidence(format!("{path}\nremote: {}\n{}", clip(&command, 300), reasons(&issues)))
+                        .about([format!("{path}: remote: {command}")])
                         .description("Every program that uses key modules (browsers, SSH, VPNs) starts this command.")
                         .verify(format!("cat {}", shq(&path))),
                 );
@@ -227,6 +229,7 @@ pub(crate) fn check_loaded(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::High, crate::modules::proc_audit::MODULE, "PROC-KEY-LIBRARY", format!("{name} runs code from an odd place"))
                     .evidence(format!("PID {} UID {} exe={}\n{}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&odd.join("\n"), 700)))
+                    .about(odd.iter().map(|code| format!("{}: {code}", p.exe.as_deref().unwrap_or("?"))))
                     .description("A program that handles keys or passwords runs code from a temporary or home folder or from memory, or, in a mount namespace somebody made, a file that is not the one its path names. Unless you built it yourself, treat your keys and passwords as read.")
                     .verify(format!("grep -E ' r.x. .*(/tmp/|/shm/|/run/user/|/home/|/root/|/memfd:)' /proc/{}/maps", p.pid)),
             );

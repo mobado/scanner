@@ -126,7 +126,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.20.2-1_amd64.deb
+sudo apt install ./scanner_0.21.0-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
@@ -249,7 +249,9 @@ commands for manual verification*, e.g. `ls -l /proc/1234/exe`, `dpkg -S`,
   (listening ports of a program installed under `/usr`) or *Hide every … finding*.
   The choice is saved in the whitelist – `/etc/scanner/whitelist.toml` when running as
   root (also used by the nightly timer), otherwise `~/.config/scanner/whitelist.toml` –
-  and *Show hidden findings again* undoes it.
+  and *Show hidden findings again* undoes it. *Hide this finding* approves what the finding is
+  about **now**: when something is added to it, it comes back, marked *1 new since you approved
+  it* (see below).
 * **Full scan + save report** runs everything (all modules, the deep PID scan and every
   installed tool) and saves the report as JSON and text.
 * **Export** as text, JSON or a self-contained **HTML** page.
@@ -286,8 +288,39 @@ never an interpreter), `allowed_suid` (supports `*`),
 `allowed_ld_preload`, `allowed_argv0_mismatch`, `fs_exclude_paths`,
 `log_days` (how far back the log checks look, 28) and `login_fail_threshold` (login check), `common_remote_ports`,
 `trusted_resolvers`, `allowed_out_of_tree_modules`, `known_rootkit_modules`, `web_roots`,
-`ignore_rules` (rule ids), `ignore_findings` (single findings hidden in the window)
-and `ignore_evidence_containing`.
+`ignore_rules` (rule ids), `approved_findings` and `ignore_findings` (single findings, see
+below) and `ignore_evidence_containing`.
+
+### What a finding is about
+
+Many findings gather several things: the redirected names in `/etc/hosts`, the libraries in
+`/etc/ld.so.preload`, the lines of a crontab, the keys that can log in. Such a finding lists
+them in `subjects` (in the JSON report): paths, host names, command lines, programs and where
+they connect, never process numbers. Where a finding is about a file as a whole (a hook script,
+a SUID program, a system program that differs from its package, a preload library), the
+fingerprint of its content is among them, so a replaced file counts as something new.
+A finding without subjects is about what its title says.
+
+*Hide this finding* writes an entry like this at the end of the whitelist:
+
+```toml
+[[approved_findings]]
+rule = "NET-HOSTS-OVERRIDE"
+title = "/etc/hosts redirects update or security sites"
+subjects = ["sha256:5b0c…"]   # one for each thing it was about
+```
+
+The finding stays hidden while everything it is about is approved (by an entry of the same
+rule). When something is added, it is shown again with *1 new since you approved it* and what
+is new; hide it again to approve that too. The fingerprints keep root's own file contents out
+of a whitelist that everyone may read; by hand you may also write the subjects as the JSON
+report shows them. Keep your other settings above the `[[approved_findings]]` entries.
+
+Lines in `ignore_findings` (`"RULE|title"`, which earlier versions wrote) work as before:
+they hide the finding **whatever it comes to hold**. When such a line hides a finding about
+several things, the scan says so under *Notes*; to be told of new things, remove the line,
+scan again and hide the finding. `ignore_rules` and `ignore_evidence_containing` also hide
+whatever comes later.
 
 On GitHub, every push runs the tests, builds the static binary and runs the self-test;
 the static binary can be downloaded from the run's *Artifacts*.
@@ -434,13 +467,15 @@ at night, prints what it answered and says whether it succeeded. It really sends
 program sends.
 
 **What is new.** The same High finding every night soon goes unread, so the program is also told
-how many are new, in `NEW_CRITICAL` and `NEW_HIGH`: findings (rule and title) that were not
-there, or less often there, in the last night that was passed on. A High finding that becomes
+how many are new, in `NEW_CRITICAL` and `NEW_HIGH`: findings that are about something (a
+[subject](#what-a-finding-is-about)) that the same rule did not report in the last night that
+was passed on, so a second name redirected in `/etc/hosts` is new although the title is the
+same. Findings without subjects are told apart by rule and title. A High finding that becomes
 Critical is new; a Critical one that becomes High is not. If the program fails, that night is
 not passed on and its findings stay new. The example is loud (system log as critical, `wall`)
 for what is new, for a run without a result and for a test, and logs a short reminder otherwise.
-The first night after an update counts everything as new. The known ones are kept in
-`/var/lib/scanner/known-findings` (root only).
+The first night after installing 0.20.2 or 0.21.0 may count known findings as new once. The
+known ones are kept in `/var/lib/scanner/known-findings` (root only).
 
 **Silence does not mean that all is well.** A switched-off timer, a removed alert file or
 package, or a computer that is off raises no alarm. Give the program a line that says only

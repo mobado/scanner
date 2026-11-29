@@ -427,6 +427,16 @@ pub fn clip(s: &str, max: usize) -> String {
     }
 }
 
+/// [`clip`] for text that is also a finding's subject: a cut one ends in a fingerprint of the
+/// whole, so that a change past the cut is still a change.
+pub fn clip_id(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{} ({})", clip(s, max), crate::finding::fingerprint(s))
+    }
+}
+
 /// Quote a path or name for a shell command. A name with hidden characters is written as
 /// `$'…'` with escapes, so nothing in a copied command can end the terminal's protection of
 /// pasted text or look like something else. Otherwise single quotes, with quotes and

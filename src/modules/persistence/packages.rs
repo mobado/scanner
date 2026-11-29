@@ -544,6 +544,7 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Info, MODULE, "PERS-RETIRED-PACKAGE", format!("{} Debian package(s) installed that the sources no longer carry", retired.len()))
                 .evidence(clip(&names.join(", "), 1500))
+                .about(&names)
                 .description("Packages with a Debian maintainer that apt installed and no source offers any more, usually left over from an upgrade to a new Debian release. They get no more updates; apt autoremove or apt purge removes the ones you do not need.")
                 .verify("apt list '~o'")
                 .verify(format!("apt-cache policy {}", shq(&retired[0].name))),
@@ -554,6 +555,8 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "PERS-LOCAL-PACKAGE", format!("{} package(s) installed that no software source offers", unknown.len()))
                 .evidence(clip(&lines.join("\n"), 1500))
+                // a new version from a file is a new thing
+                .about(unknown.iter().map(|p| format!("{} {}", p.name, p.version)))
                 .description("These were installed from a .deb file, or their source has been removed. apt never updates them and nothing checks who made them. Their install scripts ran as root: check that you know each one.")
                 .verify(format!("apt-cache policy {}", shq(&unknown[0].name)))
                 .verify("grep ' install ' /var/log/dpkg.log | tail -30"),
@@ -565,6 +568,7 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(if core { Severity::Medium } else { Severity::Low }, MODULE, "PERS-PKG-NEWER", format!("{} package(s) newer than anything the sources offer", newer.len()))
                 .evidence(clip(&lines.join("\n"), 1500))
+                .about(newer.iter().map(|(p, _)| format!("{} {}", p.name, p.version)))
                 .description(if core {
                     "A central system package has a version no source offers, so apt will not replace it. A removed backports source can leave this; so can a planted build."
                 } else {

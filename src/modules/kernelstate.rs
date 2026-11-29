@@ -115,12 +115,32 @@ fn programs_from_proc(ctx: &ScanCtx) -> Vec<BpfProgram> {
     found.into_values().collect()
 }
 
+/// "eth0 (2) generic id 42" without the numbers the kernel hands out.
+fn without_ids(line: &str) -> String {
+    let mut words = line.split_whitespace();
+    let mut kept = Vec::new();
+    while let Some(word) = words.next() {
+        match word {
+            "id" | "prog_id" | "link_id" => drop(words.next()),
+            w if w.starts_with('(') && w.ends_with(')') && w[1..w.len() - 1].chars().all(|c| c.is_ascii_digit()) => {}
+            w => kept.push(w),
+        }
+    }
+    kept.join(" ")
+}
+
 pub fn judge_bpf(programs: &[BpfProgram], network: &[String], col: &mut Collector) {
     let listed: Vec<&BpfProgram> = programs.iter().filter(|p| !p.is_systemd_filter()).collect();
     if listed.is_empty() && network.is_empty() {
         return;
     }
     let unexpected = listed.iter().filter(|p| !p.is_expected()).count();
+    // what each program is and who holds it; its number is new at every load
+    let about: Vec<String> = listed
+        .iter()
+        .map(|p| format!("{} {} held by {}", p.kind, p.name, if p.holders.is_empty() { "no process".to_string() } else { p.holders.join(", ") }))
+        .chain(network.iter().map(|n| format!("attached to the network: {}", without_ids(n))))
+        .collect();
     let mut lines: Vec<String> = listed
         .iter()
         .map(|p| format!("id {} {} {} held by {}{}", p.id, p.kind, p.name, if p.holders.is_empty() { "no process".to_string() } else { p.holders.join(", ") }, if p.is_expected() { "" } else { "  ← unfamiliar" }))
@@ -131,6 +151,7 @@ pub fn judge_bpf(programs: &[BpfProgram], network: &[String], col: &mut Collecto
     col.push(
         Finding::new(if unexpected > 0 { Severity::Medium } else { Severity::Low }, MODULE, "KERN-EBPF", "eBPF programs that can watch system calls or network traffic")
             .evidence(clip(&lines.join("\n"), 1800))
+            .about(about)
             .description("eBPF programs run inside the kernel. Monitoring tools, VPNs and containers use them; modern rootkits do too, to hide files and traffic without a kernel module. Check the unfamiliar ones.")
             .verify("bpftool prog show   # package bpftool")
             .verify("bpftool net show"),
@@ -191,6 +212,7 @@ fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "KERN-EBPF-PINNED", "Pinned eBPF objects")
                 .evidence(clip(&pinned.join("\n"), 900))
+                .about(&pinned)
                 .description("Pinned eBPF programs and maps stay in the kernel after their program exits. Check that you know which software put them there.")
                 .verify("ls -laR /sys/fs/bpf"),
         );
@@ -231,6 +253,7 @@ fn check_taint(ctx: &ScanCtx, col: &mut Collector) {
     col.push(
         Finding::new(severity, MODULE, "KERN-TAINTED", "The kernel is marked as tainted")
             .evidence(lines.join("\n"))
+            .about(marks.iter().map(|(letter, text)| format!("{letter}: {text}{}", if gone.contains(letter) { " – its module is gone" } else { "" })))
             .description("The kernel remembers until the next reboot that something unusual happened. Vendor drivers (graphics, VirtualBox) and warnings are common; a module that was loaded and then removed, or removed by force, is what a rootkit installer leaves behind.")
             .verify("cat /proc/sys/kernel/tainted")
             .verify("journalctl -k | grep -iE 'taint|module verification'"),
@@ -335,6 +358,7 @@ fn check_boot(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "KERN-BOOT-ENTRY", "Firmware boot entries that start another loader")
                 .evidence(clip(&unfamiliar.join("\n"), 900))
+                .about(&unfamiliar)
                 .description("These entries start something other than Debian's, Windows' or the standard loader. Other operating systems and vendor tools add such entries; the baseline reports when one appears or changes.")
                 .verify("efibootmgr -v   # package efibootmgr")
                 .verify(format!("ls -l {}", shq(EFI_DIR))),
@@ -451,6 +475,7 @@ fn check_security_module(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "KERN-APPARMOR-PROFILES", "AppArmor profiles that do not protect")
                 .evidence(clip(&weak.join("\n"), 1200))
+                .about(&weak)
                 .description("A profile in complain mode only logs, and a disabled one does nothing. Some packages ship profiles that way; one you did not change yourself deserves a look.")
                 .verify("aa-status   # package apparmor")
                 .verify("ls -l /etc/apparmor.d/disable"),

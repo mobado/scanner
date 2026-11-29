@@ -298,6 +298,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                             col.push(
                                 Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Enabled unit points to an unusual location: {name}"))
                                     .evidence(format!("{abs} -> {t}"))
+                                    .about([format!("{abs} -> {t}")])
                                     .description("The unit is enabled through a symlink pointing outside systemd's normal directories. That way a unit file can be hidden in e.g. /tmp or /opt.")
                                     .verify(format!("ls -l {}", shq(&abs)))
                                     .verify(format!("systemctl cat {}", shq(&name))),
@@ -378,6 +379,9 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             u.scope,
             clip(&body.join("\n"), 800)
         );
+        // the unit, and each thing it says it runs or waits for
+        let from = if read_from != u.abs { format!("{} -> {read_from}", u.abs) } else { u.abs.clone() };
+        let about: Vec<String> = std::iter::once(from).chain(body.iter().map(|line| format!("{}: {line}", u.abs))).collect();
         let kind = match u.name.rsplit('.').next() {
             Some("timer") => "timer",
             Some("path") => "path trigger",
@@ -396,7 +400,8 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 f.severity = Severity::Critical;
             }
             col.push(
-                f.verify(format!("systemctl cat {}", shq(&u.name)))
+                f.about(&about)
+                    .verify(format!("systemctl cat {}", shq(&u.name)))
                     .verify(format!("systemctl status {}", shq(&u.name)))
                     .verify(format!("dpkg -S {}", shq(&read_from))),
             );
@@ -406,6 +411,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             col.push(
                 Finding::new(sev, MODULE, "PERS-SYSTEMD-LOCAL", format!("Locally created systemd {kind}: {}", u.name))
                     .evidence(evidence.clone())
+                    .about(&about)
                     .description("The unit file is in /etc/systemd/system (or /usr/local) and does not come from a package. Check that it is intended and otherwise add it to allowed_systemd_units.")
                     .verify(format!("systemctl cat {}", shq(&u.name)))
                     .verify(format!("dpkg -S {}", shq(&u.abs)))
@@ -422,6 +428,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             col.push(
                 Finding::new(if is_enabled { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SYSTEMD-USER", format!("{place}: {}", u.name))
                     .evidence(evidence.clone())
+                    .about(&about)
                     .description("User units start when the user logs in (or at boot with lingering) and need no root privileges – a common way to survive reboots.")
                     .verify(format!("cat {}", shq(&u.abs)))
                     .verify("loginctl list-users; ls /var/lib/systemd/linger"),
@@ -516,20 +523,23 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 format!("{path}: {}\n(runs as {who}, schedule {sched})", line.trim()),
                 "The cron job looks like it starts a backdoor or a downloaded script.",
             ) {
-                col.push(f.verify(format!("cat {}", shq(&path))).verify(format!("crontab -l -u {}", shq(&who))));
+                col.push(f.about([format!("{path}: {}", line.trim())]).verify(format!("cat {}", shq(&path))).verify(format!("crontab -l -u {}", shq(&who))));
             } else if sched == "@reboot" && !allowed {
                 col.push(
                     Finding::new(Severity::Medium, MODULE, "PERS-CRON-REBOOT", format!("Cron job that runs at every boot ({path})"))
                         .evidence(format!("{path}: {}", line.trim()))
+                        .about([format!("{path}: {}", line.trim())])
                         .description("@reboot jobs start automatically at every reboot and are an easy way to keep a foothold.")
                         .verify(format!("cat {}", shq(&path))),
                 );
             }
         }
+        let about: Vec<String> = entries.iter().map(|e| format!("{path}: {e}")).collect();
         if !system && !entries.is_empty() && !allowed {
             col.push(
                 Finding::new(Severity::Medium, MODULE, "PERS-CRON-USER", format!("User crontab for {fname}"))
                     .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
+                    .about(&about)
                     .description("The user has their own scheduled jobs. Check that they are known and otherwise add \"crontabs/<user>\" to allowed_cron_files.")
                     .verify(format!("crontab -l -u {}", shq(&fname))),
             );
@@ -537,6 +547,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown file in /etc/cron.d: {fname}"))
                     .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
+                    .about([&path])
+                    .about(&about)
                     .description("The file is not among the known Debian default files. Check which package it belongs to.")
                     .verify(format!("dpkg -S {}", shq(&path)))
                     .verify(format!("cat {}", shq(&path))),
@@ -566,11 +578,12 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 issues.retain(|i| i.severity >= Severity::High);
             }
             if let Some(f) = issue_finding("PERS-CRON-CMD", format!("Suspicious content in cron script: {path}"), &issues, format!("{path}\n{}", clip(&lines.join("\n"), 800)), "The script runs automatically from cron/anacron.") {
-                col.push(f.verify(format!("cat {}", shq(&path))).verify(format!("dpkg -S {}", shq(&path))));
+                col.push(f.about(lines.iter().map(|l| format!("{path}: {l}"))).verify(format!("cat {}", shq(&path))).verify(format!("dpkg -S {}", shq(&path))));
             } else if !known {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown cron script: {path}"))
                         .evidence(path.clone())
+                        .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
                         .description("The script runs regularly but is not among the known Debian default scripts.")
                         .verify(format!("dpkg -S {}", shq(&path)))
                         .verify(format!("cat {}", shq(&path))),
@@ -579,11 +592,13 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
 
-    let at_jobs = ctx.sys.dir_names("/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).count();
+    let jobs: Vec<String> = ctx.sys.dir_names("/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).collect();
+    let at_jobs = jobs.len();
     if at_jobs > 0 {
         col.push(
             Finding::new(Severity::Medium, MODULE, "PERS-AT-JOBS", format!("{at_jobs} pending at job(s)"))
                 .evidence("/var/spool/cron/atjobs")
+                .about(jobs.iter().map(|job| format!("/var/spool/cron/atjobs/{job}")))
                 .description("at jobs run once at a given time and can be used to restart a backdoor.")
                 .verify("atq")
                 .verify("at -c <jobbnummer>"),
@@ -618,6 +633,7 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
                 if executable { "executable – started by systemd at boot" } else { "not executable" },
                 clip(&active.join("\n"), 800)
             ))
+            .about(&active)
             .description(if issues.is_empty() {
                 "rc.local is rarely used in Debian 13. Commands here run as root at every boot if the file is executable.".to_string()
             } else {
@@ -664,9 +680,19 @@ fn check_ld_preload(ctx: &ScanCtx, col: &mut Collector) {
     if libs.is_empty() {
         return;
     }
+    // a line may name several libraries; one whose file is replaced is news as well
+    let about: Vec<String> = libs
+        .iter()
+        .flat_map(|line| line.split([' ', '\t', ':']).filter(|l| !l.is_empty()))
+        .map(|lib| match lib.starts_with('/').then(|| ctx.sys.sha256_real(&ctx.sys.path(lib), 64 * 1024 * 1024)).flatten() {
+            Some(hash) => format!("{lib} (sha256 {hash})"),
+            None => lib.to_string(),
+        })
+        .collect();
     col.push(
         Finding::new(Severity::Critical, MODULE, "PERS-LDPRELOAD", "/etc/ld.so.preload loads libraries into every program")
             .evidence(format!("{path}:\n{}", libs.join("\n")))
+            .about(about)
             .description("Libraries in /etc/ld.so.preload are loaded into every dynamically linked program. It is the most common method for user-mode rootkits to hide files, processes and connections.")
             .verify(format!("cat {path}"))
             .verify_all(libs.iter().map(|l| format!("ls -l {} && dpkg -S {}", shq(l), shq(l)))),

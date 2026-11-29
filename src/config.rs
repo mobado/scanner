@@ -90,8 +90,31 @@ pub struct Config {
     pub ignore_rules: Vec<String>,
     /// Ignore findings whose evidence contains any of these snippets.
     pub ignore_evidence_containing: Vec<String>,
-    /// Single findings hidden with "Hide this finding" in the window ("RULE|title").
+    /// Single findings hidden by their name ("RULE|title"), whatever they come to hold. The
+    /// window does this for findings that list nothing; for others it writes
+    /// `approved_findings`.
     pub ignore_findings: Vec<String>,
+    /// Findings you approved with "Hide this finding", with what they were about then. One that
+    /// gains something shows again. (A list of tables, so it comes last.)
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub approved_findings: Vec<Approval>,
+}
+
+/// A finding you approved.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Approval {
+    pub rule: String,
+    pub title: String,
+    /// What it was about then: fingerprints ("sha256:…", as the window writes them, so that the
+    /// whitelist, which everyone may read, does not repeat what only root may), or the subjects
+    /// written out as a JSON report shows them.
+    pub subjects: Vec<String>,
+}
+
+/// How the whitelist notes a subject.
+pub fn approval_mark(subject: &str) -> String {
+    format!("sha256:{}", crate::finding::fingerprint(subject))
 }
 
 fn s(list: &[&str]) -> Vec<String> {
@@ -334,6 +357,7 @@ impl Default for Config {
             ignore_rules: Vec::new(),
             ignore_evidence_containing: Vec::new(),
             ignore_findings: Vec::new(),
+            approved_findings: Vec::new(),
         }
     }
 }
@@ -437,11 +461,54 @@ impl Config {
     /// Should the finding be hidden according to the whitelist?
     pub fn suppresses(&self, f: &crate::finding::Finding) -> bool {
         self.ignore_rules.iter().any(|r| r == &f.rule)
-            || self.ignore_findings.iter().any(|k| *k == Config::finding_key(f) || Config::unlabelled_key(f).as_ref() == Some(k))
+            || self.ignores_by_name(f)
             || self
                 .ignore_evidence_containing
                 .iter()
                 .any(|needle| !needle.is_empty() && f.evidence.contains(needle.as_str()))
+            || self.unapproved(f).is_some_and(|new| new.is_empty())
+    }
+
+    /// Is it hidden by its name alone, with `ignore_findings`?
+    pub fn ignores_by_name(&self, f: &crate::finding::Finding) -> bool {
+        self.ignore_findings.iter().any(|k| *k == Config::finding_key(f) || Config::unlabelled_key(f).as_ref() == Some(k))
+    }
+
+    /// For a finding you have approved, or approved a part of: the subjects you have not. `None`
+    /// when no approval is about it. Approvals are those of the same rule; one with the same
+    /// title belongs to the finding even when nothing in it is the same any more.
+    pub fn unapproved(&self, f: &crate::finding::Finding) -> Option<Vec<String>> {
+        if f.subjects.is_empty() {
+            return None;
+        }
+        let same_rule: Vec<&Approval> = self.approved_findings.iter().filter(|a| a.rule == f.rule).collect();
+        let approved: std::collections::HashSet<&str> = same_rule.iter().flat_map(|a| a.subjects.iter().map(String::as_str)).collect();
+        let new: Vec<String> = f.subjects.iter().filter(|s| !approved.contains(s.as_str()) && !approved.contains(approval_mark(s).as_str())).cloned().collect();
+        (new.len() < f.subjects.len() || same_rule.iter().any(|a| a.title == f.title)).then_some(new)
+    }
+
+    /// Hide a finding as it is now. One with subjects is approved with them, so that it shows
+    /// again when it gains one; one without is hidden by its name.
+    pub fn approve(&mut self, f: &crate::finding::Finding) {
+        let key = Config::finding_key(f);
+        if f.subjects.is_empty() {
+            if !self.ignore_findings.contains(&key) {
+                self.ignore_findings.push(key);
+            }
+            return;
+        }
+        // an entry by name would go on hiding whatever comes
+        let unlabelled = Config::unlabelled_key(f);
+        self.ignore_findings.retain(|k| *k != key && Some(k) != unlabelled.as_ref());
+        let at = self.approved_findings.iter().position(|a| a.rule == f.rule && a.title == f.title).unwrap_or_else(|| {
+            self.approved_findings.push(Approval { rule: f.rule.clone(), title: f.title.clone(), subjects: Vec::new() });
+            self.approved_findings.len() - 1
+        });
+        let entry = &mut self.approved_findings[at];
+        // what was approved before stays approved, should it come back
+        entry.subjects.extend(f.subjects.iter().map(|s| approval_mark(s)));
+        entry.subjects.sort();
+        entry.subjects.dedup();
     }
 }
 

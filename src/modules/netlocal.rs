@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
 fn finding(col: &mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: &str) {
-    col.push(Finding::new(severity, MODULE, rule, title).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify.to_string()));
+    // every line of the evidence is a thing of its own
+    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify.to_string()));
 }
 
 // ---------------------------------------------------------------- Bluetooth

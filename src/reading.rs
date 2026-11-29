@@ -56,6 +56,7 @@ impl Reported {
             let lines: Vec<String> = links.iter().take(NOTES).map(|(path, user)| format!("{path} (chosen by what user {user} can change)")).collect();
             col.push(
                 Finding::new(Severity::Medium, module, "FS-LINK-UNREADABLE", format!("A link leads to a file its owner cannot read: {first}"))
+                    .about(links.iter().map(|(path, _)| path))
                     .evidence(clip(&format!("{}{}", lines.join("\n"), more(links.len())), 1500))
                     .description("The scanner runs as root and was led to a file that the person who controls this path may not read. It was not read. Programs do not make such links; one may be an attempt to get root to copy a secret into the report.")
                     .verify(format!("namei -l {}", shq(&first))),
@@ -65,6 +66,7 @@ impl Reported {
             let lines: Vec<String> = padded.iter().take(NOTES).map(|(path, limit)| format!("{path}: only the first {} were read", size(*limit))).collect();
             col.push(
                 Finding::new(Severity::Medium, module, "FS-READ-CUT", format!("A file is too large to be read whole: {first}"))
+                    .about(padded.iter().map(|(path, _)| path))
                     .evidence(clip(&format!("{}{}", lines.join("\n"), more(padded.len())), 1500))
                     .description("Settings files and scripts are small. This one is so large that its end was not checked, where commands can be hidden behind padding. Look at what it holds.")
                     .verify(format!("ls -ls {}", shq(&first)))

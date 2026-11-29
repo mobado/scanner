@@ -3,7 +3,7 @@
 use crate::sys::LARGE_READ;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, mode_string, shq};
+use crate::modules::common::{clip_id, clip, mode_string, shq};
 use crate::modules::net_proc::{parse_proc_net, Proto};
 use crate::procinfo::status_field;
 use std::io::Read;
@@ -72,6 +72,7 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(if direct { Severity::Critical } else { Severity::High }, MODULE, "SVC-WEBSHELL", format!("Possible web shell: {shown}"))
                         .evidence(format!("{shown}: contains {pattern}\n{}", clip(line.trim(), 240)))
+                        .about([format!("{shown}: {pattern}: {}", clip_id(line.trim(), 200))])
                         .description("The file runs commands or code that a web visitor sends – the way attackers keep control of a web server. Some obfuscated plug-ins look similar; compare with a clean copy of the application.")
                         .verify(format!("ls -l --time-style=full-iso {}", shq(&shown)))
                         .verify(format!("grep -nE 'eval|system|exec|base64_decode' {}", shq(&shown))),
@@ -105,6 +106,7 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::High, MODULE, "SVC-PODMAN-API", "Podman's control service listens on the network")
                     .evidence(format!("PID {} UID {}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300)))
+                    .about([format!("user {} {}", p.uid, crate::modules::common::clip_id(&p.cmdline_str(), 200))])
                     .description("Anyone who reaches this port can start containers as this user, and as root when root runs it. It has no password.")
                     .verify(format!("ss -tlnp | grep 'pid={},'", p.pid)),
             );
@@ -117,6 +119,7 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(Severity::High, MODULE, "SVC-DOCKER-API", "Docker API open on the network without encryption (port 2375)")
                         .evidence(format!("listening on {}", s.local))
+                        .about([format!("listening on {}", s.local)])
                         .description("Anyone who reaches this port can start containers as root on this machine.")
                         .verify("ss -tlnp | grep 2375"),
                 );
@@ -141,19 +144,20 @@ fn check_containers(ctx: &ScanCtx, col: &mut Collector) {
         let caps = status_field(&status, "CapEff").and_then(|c| u64::from_str_radix(c, 16).ok()).unwrap_or(0);
         // CAP_SYS_ADMIN (21) and CAP_SYS_MODULE (16)
         if caps & (1 << 21) != 0 && caps & (1 << 16) != 0 {
-            privileged.push(format!("PID {} {} (CapEff {caps:x})", p.pid, clip(&p.cmdline_str(), 120)));
+            privileged.push((format!("PID {} {} (CapEff {caps:x})", p.pid, clip(&p.cmdline_str(), 120)), p.subject_with_task(ctx.cfg)));
         }
         if let Ok(mounts) = ctx.sys.read_string(format!("/proc/{}/mountinfo", p.pid)) {
             if mounts.contains("docker.sock") {
-                with_socket.push(format!("PID {} {}", p.pid, clip(&p.cmdline_str(), 120)));
+                with_socket.push((format!("PID {} {}", p.pid, clip(&p.cmdline_str(), 120)), p.subject_with_task(ctx.cfg)));
             }
         }
     }
-    let mut report = |rule: &str, title: &str, list: Vec<String>, text: &str| {
+    let mut report = |rule: &str, title: &str, list: Vec<(String, String)>, text: &str| {
         if !list.is_empty() {
             col.findings.push(
                 Finding::new(Severity::High, MODULE, rule, title)
-                    .evidence(list.into_iter().take(15).collect::<Vec<_>>().join("\n"))
+                    .about(list.iter().map(|(_, program)| program))
+                    .evidence(list.into_iter().take(15).map(|(line, _)| line).collect::<Vec<_>>().join("\n"))
                     .description(text)
                     .verify("docker ps --no-trunc 2>/dev/null; podman ps 2>/dev/null")
                     .verify("docker inspect --format '{{.Name}} privileged={{.HostConfig.Privileged}} {{.HostConfig.Binds}}' $(docker ps -q) 2>/dev/null"),

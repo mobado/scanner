@@ -298,7 +298,18 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
         col.note(format!("{} was stopped after {} s", tool.binary(), cfg.external_tool_timeout_secs));
     }
     let findings = match tool {
-        Tool::Debsums => parse_debsums(&out.stdout, &out.stderr),
+        Tool::Debsums => {
+            let mut found = parse_debsums(&out.stdout, &out.stderr);
+            // a changed file with what it holds now: changed once more is news once more
+            let live = crate::sys::SysRoot::live();
+            for f in &mut found {
+                if let Some(path) = f.title.strip_prefix("Changed package file: ").map(str::to_string) {
+                    let hash = live.sha256_real(std::path::Path::new(&path), 256 * 1024 * 1024).unwrap_or_else(|| "unread".into());
+                    f.add_subjects([format!("{path} sha256 {hash}")]);
+                }
+            }
+            found
+        }
         Tool::Lynis => {
             let report = std::fs::read_to_string("/var/log/lynis-report.dat").unwrap_or_default();
             parse_lynis(&out.stdout, &report)
@@ -377,6 +388,7 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
         let files: Vec<String> = low.iter().map(|f| f.title.trim_start_matches("Changed package file: ").to_string()).collect();
         rest.push(
             Finding::new(Severity::Low, &module, "EXT-DEBSUMS-CHANGED", format!("{} documentation/data files differ from their packages", files.len()))
+                .about(&files)
                 .evidence(files.join("\n"))
                 .description("These files under /usr/share do not match their .deb packages. They are not programs, so this is usually a local edit or a package script that rewrote them. Programs and libraries that differ are reported separately and are far more serious.")
                 .verify("debsums -c")
@@ -432,6 +444,8 @@ pub fn parse_lynis(stdout: &str, report_dat: &str) -> Vec<Finding> {
     if suggestions > 0 {
         out.push(
             Finding::new(Severity::Low, &module, "EXT-LYNIS-SUGGEST", format!("Lynis has {suggestions} hardening suggestions"))
+                // each suggestion, also those the evidence only counts
+                .about(report_dat.lines().filter_map(|l| l.strip_prefix("suggestion[]=")).map(|l| l.split('|').take(2).collect::<Vec<_>>().join(": ")))
                 .evidence({
                     let mut lines: Vec<String> = report_dat
                         .lines()

@@ -102,6 +102,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             out.push(
                 Finding::new(Severity::Critical, MODULE, "BASE-SSH-KEY-NEW", format!("New SSH key since the baseline: {file}"))
                     .evidence(format!("{key}\n(compared with {src})"))
+                    .about([key_identity(key)].map(|(file, key)| format!("{file}: {key}")))
                     .description("Whoever holds the private half of this key can log in as this user without a password. Unless you added it, remove the line and treat the machine as broken into.")
                     .verify(format!("ssh-keygen -lf {}", shq(&file)))
                     .verify(format!("ls -l --time-style=full-iso {}", shq(&file))),
@@ -113,6 +114,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             out.push(
                 Finding::new(Severity::Medium, MODULE, "BASE-ADDON-NEW", format!("New browser add-on since the baseline: {}", crate::modules::common::clip(addon.rsplit(": ").next().unwrap_or(addon), 80)))
                     .evidence(format!("{addon}\n(compared with {src})"))
+                    .about([addon])
                     .description("Add-ons can read pages and passwords as you type them. Check that you installed this one.")
                     .verify("Open the browser's add-on page and look for it"),
             );
@@ -123,6 +125,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             out.push(
                 Finding::new(Severity::Low, MODULE, "BASE-EDITOR-NEW", format!("New editor extension since the baseline: {}", crate::modules::common::clip(plugin.rsplit(": ").next().unwrap_or(plugin), 80)))
                     .evidence(format!("{plugin}\n(compared with {src})"))
+                    .about([plugin])
                     .description("An extension can read your files and run programs. Check that you installed this one.")
                     .verify("Open the editor's extension view and look for it"),
             );
@@ -188,6 +191,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             out.push(
                 Finding::new(severity, MODULE, "BASE-FIREWALL-RULE", title)
                     .evidence(format!("{}\n(compared with {src})", crate::modules::common::clip(&fresh.join("\n"), 1200)))
+                    .about(fresh.iter().map(|r| comparable_rule(r)))
                     .description("An accept rule opens a way through the firewall. Adding a rule of your own, a VPN, containers or virtual machines do this; check that you know each one. Save a new baseline when they are yours.")
                     .verify("nft list ruleset")
                     .verify("iptables-legacy-save"),
@@ -202,6 +206,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
                 out.push(
                     Finding::new(Severity::Medium, MODULE, "BASE-EFI-FILE-CHANGED", format!("A boot file built on this computer changed since the baseline: {path}"))
                         .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {before}\n(compared with {src})"))
+                        .about([format!("{path} sha256 {hash}")])
                         .description("grub-install writes this file again after a GRUB update. If GRUB was not updated, something else changed what starts before the operating system.")
                         .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
                         .verify("grep -E ' (upgrade|install) grub' /var/log/dpkg.log | tail"),
@@ -248,6 +253,7 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
         out.push(
             Finding::new(severity, MODULE, "BASE-PACKAGE-REPLACED", format!("A package changed without a new version since the baseline: {package}"))
                 .evidence(format!("{key}\nfingerprint now {sum}\nbefore {before}\n(compared with {src})"))
+                .about([format!("{key} fingerprint {sum}")])
                 .description("The list of files or the install scripts that dpkg keeps for this package are different, but the version is the same. Installing another build of the package does this, and so does editing dpkg's records to hide a changed file.")
                 .verify(format!("dpkg -V {}", shq(package)))
                 .verify(format!("grep -E ' (install|upgrade) {}:' /var/log/dpkg.log", package))
@@ -300,6 +306,7 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
         let source = if local.contains(name) { "a source offers this package: no" } else { FROM_A_SOURCE };
         out.push(
             Finding::new(Severity::Medium, MODULE, PACKAGE_CHANGED, format!("Package changed since the baseline: {name}"))
+                .about([format!("{name} {}", list(versions))])
                 .evidence(format!("{name}\nbefore: {was}  now: {}{arch}\n{source}\n(compared with {src})", list(versions)))
                 .description("The installed package is not the one the baseline recorded.")
                 .verify(format!("apt-cache policy {}", shq(name)))
@@ -544,12 +551,14 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 None => out.push(
                     Finding::new(Severity::Critical, MODULE, "BASE-SUID-NEW", format!("New SUID/SGID file since the baseline: {path}"))
                         .evidence(format!("{ev}\n(missing from {src})"))
+                        .about([&ev])
                         .description("The file got SUID/SGID after the baseline was created. Unless it comes from a known package installation, this is a strong sign of a root backdoor.")
                         .verify_all(verify),
                 ),
                 Some(o) if o.sha256.is_some() && e.sha256.is_some() && o.sha256 != e.sha256 => out.push(
                     Finding::new(Severity::Critical, MODULE, "BASE-SUID-CHANGED", format!("SUID/SGID file content changed: {path}"))
                         .evidence(format!("{ev}\npreviously sha256 {}", o.sha256.as_deref().unwrap_or("?")))
+                        .about([&ev])
                         .description("The content of a SUID/SGID file has changed since the baseline. After a package update that is expected (check with debsums); otherwise the binary may have been replaced.")
                         .verify_all(verify)
                         .verify("grep -E ' (upgrade|install) ' /var/log/dpkg.log | tail -20"),
@@ -557,6 +566,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 Some(o) if o.mode != e.mode || o.uid != e.uid || o.gid != e.gid => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-SUID-PERMS", format!("SUID/SGID file permissions changed: {path}"))
                         .evidence(format!("now: {} {}:{}  before: {} {}:{}", e.mode, e.uid, e.gid, o.mode, o.uid, o.gid))
+                        .about([format!("{path} mode {} owner {}:{}", e.mode, e.uid, e.gid)])
                         .description("Permissions or owner have changed since the baseline.")
                         .verify_all(verify),
                 ),
@@ -610,6 +620,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                     "BASE-LISTEN-NEW",
                     format!("New listening port(s) since the baseline: {} ({process})", ports.join(", ")),
                 )
+                .about(ports.iter().map(|port| format!("{} {port}", if exe.is_empty() { &process } else { &exe })))
                 .evidence(format!("{} owned by {process}{}\n(missing from {src})", ports.join(", "), if exe.is_empty() { String::new() } else { format!(" ({exe})") }))
                 .description(format!(
                     "{} A program is recognised by its file. Where that cannot be read (kernel threads and programs that have ended; in a scan without root, every other user's program), random ports are matched by the name alone, as for an installed program.",
@@ -640,6 +651,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 None => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-NEW", format!("New persistence file since the baseline: {path}"))
                         .evidence(format!("{path} sha256 {hash}\n(missing from {src})"))
+                        .about([format!("{path} sha256 {hash}")])
                         .description("A file that controls automatic execution (systemd, cron, ssh, pam, shell files …) has appeared.")
                         .verify(format!("cat {}", shq(path)))
                         .verify(format!("dpkg -S {}", shq(path))),
@@ -647,6 +659,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 Some(old) if old != hash => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-CHANGED", format!("Persistence file changed since the baseline: {path}"))
                         .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {old}"))
+                        .about([format!("{path} sha256 {hash}")])
                         .description("The file controls automatic execution or login and has changed. Check the change.")
                         .verify(format!("cat {}", shq(path)))
                         .verify(format!("ls -l --time-style=full-iso {}", shq(path))),
@@ -736,6 +749,7 @@ fn compare_desktop(old: Option<&[String]>, new: Option<&[String]>, src: &str, ou
     out.push(
         Finding::new(severity, MODULE, "BASE-DESKTOP-NEW", title)
             .evidence(format!("{}\n(compared with {src})", fresh.join("\n")))
+            .about(&fresh)
             .description("Servers do not grow a desktop by themselves. Someone installed or started graphical software, which can be a way to control the machine remotely.")
             .verify("grep ' install ' /var/log/dpkg.log | tail -30")
             .verify("ps -e -o pid,user,lstart,cmd | grep -iE 'xorg|vnc|wayland|xvfb'"),
@@ -747,6 +761,7 @@ fn compare_boot(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, 
     let mut push = |severity: Severity, rule: &str, title: String, evidence: String| {
         out.push(
             Finding::new(severity, MODULE, rule, title)
+                .about([&evidence])
                 .evidence(format!("{evidence}\n(compared with {src})"))
                 .description("How the machine starts has changed since the baseline. Firmware updates, new operating systems and changes in the firmware setup do this; a boot-level attack does too.")
                 .verify("efibootmgr -v")
@@ -797,6 +812,7 @@ fn describe_account(a: &AccountEntry) -> String {
 fn compare_accounts(old: &[AccountEntry], new: &[AccountEntry], src: &str, out: &mut Vec<Finding>) {
     let finding = |sev, rule: &str, title: String, evidence: String, text: &str, name: &str| {
         Finding::new(sev, MODULE, rule, title)
+            .about([&evidence])
             .evidence(format!("{evidence}\n(compared with {src})"))
             .description(text)
             .verify(format!("getent passwd {}; id {}", shq(name), shq(name)))

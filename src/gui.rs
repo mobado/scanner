@@ -509,11 +509,13 @@ impl ScannerApp {
                 }
             });
             ui.label(RichText::new(format!("{} known SUID files · {} allowed ports", self.cfg.allowed_suid.len(), self.cfg.allowed_listen_ports.len())).small().color(MUTED));
-            let hidden = self.cfg.ignore_findings.len() + self.cfg.ignore_rules.len();
-            ui.label(RichText::new(format!("Hidden by you: {} finding(s), {} rule(s)", self.cfg.ignore_findings.len(), self.cfg.ignore_rules.len())).small().color(MUTED));
+            let findings = self.cfg.ignore_findings.len() + self.cfg.approved_findings.len();
+            let hidden = findings + self.cfg.ignore_rules.len();
+            ui.label(RichText::new(format!("Hidden by you: {findings} finding(s), {} rule(s)", self.cfg.ignore_rules.len())).small().color(MUTED));
             ui.label(RichText::new(format!("\"Hide\" saves to {}", self.whitelist_target().display())).small().color(MUTED));
             if ui.add_enabled(hidden > 0, egui::Button::new("Show hidden findings again")).clicked() {
                 self.cfg.ignore_findings.clear();
+                self.cfg.approved_findings.clear();
                 self.cfg.ignore_rules.clear();
                 self.status = match self.save_whitelist() {
                     Ok(p) => format!("Nothing is hidden any more ({}). Run a scan to see the findings again.", p.display()),
@@ -724,7 +726,7 @@ impl ScannerApp {
     fn save_whitelist(&mut self) -> Result<PathBuf, String> {
         let path = self.whitelist_target();
         let body = self.cfg.to_toml().map_err(|e| e.to_string())?;
-        let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules to show those findings again.\n\n{body}");
+        let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n\n{body}");
         // a personal whitelist is written as the person, also from the window running as root
         scanner::saving::save(&path, text.as_bytes()).map_err(|e| e.to_string())?;
         scanner::config_update::write_record(&path).map_err(|e| e.to_string())?;
@@ -734,11 +736,13 @@ impl ScannerApp {
 
     fn apply_hide(&mut self, action: HideAction) {
         let what = match &action {
-            HideAction::One(key) => {
-                if !self.cfg.ignore_findings.contains(key) {
-                    self.cfg.ignore_findings.push(key.clone());
+            HideAction::One(finding) => {
+                self.cfg.approve(finding);
+                if finding.subjects.is_empty() {
+                    "The finding is hidden"
+                } else {
+                    "The finding is hidden until something new is added to it"
                 }
-                "The finding is hidden"
             }
             HideAction::Rule(rule) => {
                 if !self.cfg.ignore_rules.contains(rule) {
@@ -763,6 +767,10 @@ impl ScannerApp {
                 let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
                 !cfg.suppresses(f) && !trusted_process
             });
+            // what another approval covers in part is marked at once
+            for f in &mut r.findings {
+                f.new_since_approval = cfg.unapproved(f).unwrap_or_default();
+            }
             r.finalize();
         }
         self.selected = None;
@@ -1048,7 +1056,7 @@ impl ScannerApp {
 }
 
 enum HideAction {
-    One(String),
+    One(Box<Finding>),
     Rule(String),
     Process(String),
 }
@@ -1086,9 +1094,12 @@ fn list_row(ui: &mut egui::Ui, f: &Finding, selected: bool) -> egui::Response {
     p.text(
         egui::pos2(brect.right() + 8.0, brect.center().y),
         egui::Align2::LEFT_CENTER,
-        format!("{} · {}", f.module, f.rule),
+        match f.approval_mark() {
+            Some(mark) => format!("{} · {mark}", f.rule),
+            None => format!("{} · {}", f.module, f.rule),
+        },
         egui::FontId::proportional(11.0),
-        MUTED,
+        if f.new_since_approval.is_empty() { MUTED } else { ACCENT },
     );
     p.text(
         egui::pos2(card.left() + 12.0, card.bottom() - 13.0),
@@ -1114,6 +1125,14 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
     ui.add_space(6.0);
     ui.label(RichText::new(&f.title).size(18.0).strong().color(Color32::WHITE));
     ui.add_space(6.0);
+    if let Some(mark) = f.approval_mark() {
+        ui.label(RichText::new(mark).strong().color(ACCENT));
+        egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(f.new_since_approval.join("\n")).monospace().size(12.0));
+        });
+        ui.add_space(8.0);
+    }
     if !f.description.is_empty() {
         ui.label(RichText::new("What it means").strong().color(MUTED));
         ui.label(&f.description);
@@ -1154,10 +1173,14 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
     ui.horizontal_wrapped(|ui| {
         if ui
             .button("Hide this finding")
-            .on_hover_text("Saved in the whitelist, so it does not come back in later scans.")
+            .on_hover_text(if f.subjects.is_empty() {
+                "Saved in the whitelist, so it does not come back in later scans."
+            } else {
+                "Saved in the whitelist with what it is about now. It shows again if something new is added to it."
+            })
             .clicked()
         {
-            action = Some(HideAction::One(Config::finding_key(f)));
+            action = Some(HideAction::One(Box::new(f.clone())));
         }
         if f.rule == "NET-LISTEN-UNKNOWN" {
             if let Some(name) = process_in_title(&f.title) {

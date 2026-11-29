@@ -1,7 +1,7 @@
 //! More process checks (part of `proc_audit`): processes that are being traced (code
 //! injection, password theft) and mounts that hide processes or replace system files.
 
-use super::common::{clip, shq};
+use super::common::{clip_id, clip, shq};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -57,6 +57,7 @@ pub(crate) fn check_tracing(ctx: &ScanCtx, col: &mut Collector) {
                     p.exe.as_deref().unwrap_or("?"),
                     if tracer_exe.is_empty() { "?" } else { tracer_exe }
                 ))
+                .about([format!("{} traced by {}", p.subject(), if tracer_exe.is_empty() { &name } else { tracer_exe })])
                 .description("A tracing process can read everything the other one handles (passwords, keys) and change what it does. Developers do this with debuggers; attackers inject code into sshd, sudo or browsers this way.")
                 .verify(format!("grep TracerPid /proc/{}/status", p.pid))
                 .verify(format!("ps -o pid,user,etime,cmd -p {tracer_pid}"))
@@ -106,6 +107,7 @@ pub(crate) fn check_app_spawns(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(severity, MODULE, "PROC-APP-SPAWN", format!("{} started {tool}", app.display_name()))
                         .evidence(format!("PID {} exe={}\ncmdline=\"{}\"\nstarted below PID {} ({})", p.pid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), app.pid, app.display_name()))
+                        .about([format!("{} started {}: {}", app.subject(), p.subject(), clip_id(&p.cmdline_str(), 200))])
                         .description("A browser, mail program or document viewer does not normally run shells or download tools. A malicious page, attachment or macro does exactly that.")
                         .verify(format!("pstree -asp {}", p.pid))
                         .verify(format!("ps -o pid,ppid,user,lstart,cmd -p {},{}", p.pid, app.pid)),
@@ -158,6 +160,7 @@ pub(crate) fn check_mounts(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "PROC-HIDDEN-MOUNT", format!("Something is mounted over {point}"))
                 .evidence(format!("{source}: {}", clip(line, 300)))
+                .about([format!("{point}: {kind} from {from}, part {root}")])
                 .description(format!("A mount from {from} ({kind}, part {root}) {why}. This needs root and is a way to hide or swap files without a rootkit."))
                 .verify(format!("findmnt {}", shq(&point)))
                 .verify(format!("grep -F -- {} /proc/1/mountinfo", shq(&point))),

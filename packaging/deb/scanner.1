@@ -164,7 +164,8 @@ being run. If it fails, scanner\-diff.service is marked as failed.
 .PP
 The environment variables NEW_CRITICAL and NEW_HIGH say how many of those findings are new since
 the last night that was passed on, so that the program can be loud for what is new and brief about
-what is known. A finding is told apart by its rule and title. A night counts as passed on when the
+what is known. A finding is new when it is about something that the same rule did not report then
+(see WHITELIST); one that lists nothing is told apart by its rule and title. A night counts as passed on when the
 program succeeded or did not need to run; without a program, when it left a result.
 .SS Silence
 A switched\-off timer, a removed program or package, or a computer that is off raises no alert.
@@ -180,6 +181,18 @@ The program is given numbers only. Titles in the reports can hold what an attack
 a file name. A program that sends them on should take them from the text report, where hidden
 characters are written out, escape them for the format it sends, and for Discord set
 allowed_mentions to {"parse": []}, so that a file named @everyone pings nobody.
+.SH WHITELIST
+Many findings are about several things, such as the names redirected in /etc/hosts or the
+libraries in /etc/ld.so.preload. A report lists them as the finding's subjects.
+.I Hide this finding
+in the window approves the finding with what it is about then, in an
+.B [[approved_findings]]
+entry (rule, title and a fingerprint of each subject). When something is added, the finding is
+shown again, marked
+.IR "1 new since you approved it" .
+A line in ignore_findings ("RULE|title", as earlier versions wrote) hides a finding whatever it
+comes to hold; the scan notes which of them hide findings about several things.
+ignore_rules and ignore_evidence_containing also hide what comes later.
 .SH EXIT STATUS
 0 no high or critical findings, 1 at least one high, 2 at least one critical, 3 error.
 .SH FILES

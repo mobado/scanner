@@ -113,6 +113,40 @@ pub struct Finding {
     /// not a change to the system.
     #[serde(default)]
     pub user_level: bool,
+    /// What the finding is about, when its title does not say it all: paths, host names,
+    /// command lines, libraries, keys. Stable between scans (no process numbers or times).
+    /// A subject that was not there before is news, and shows an approved finding again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub subjects: Vec<String>,
+    /// The subjects of a finding you approved that were not there when you did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_since_approval: Vec<String>,
+}
+
+/// A subject longer than this is cut, and told apart by a fingerprint of all of it.
+const SUBJECT_CHARS: usize = 400;
+
+/// More subjects than this are summed up in one, which changes when any of the rest does.
+const SUBJECTS: usize = 2000;
+
+/// A short fingerprint of a text.
+pub fn fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// An AppImage's folder in /tmp gets a new name at every start.
+fn steady(subject: &str) -> String {
+    let mut out = String::with_capacity(subject.len());
+    let mut rest = subject;
+    while let Some(at) = rest.find("/.mount_") {
+        let end = at + "/.mount_".len();
+        out.push_str(&rest[..end]);
+        out.push('*');
+        rest = rest[end..].trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+    }
+    out.push_str(rest);
+    out
 }
 
 impl Finding {
@@ -126,7 +160,51 @@ impl Finding {
             description: String::new(),
             verify: Vec::new(),
             user_level: false,
+            subjects: Vec::new(),
+            new_since_approval: Vec::new(),
         }
+    }
+
+    /// Add things the finding is about. Give all of them, also those its evidence leaves out.
+    pub fn about<I, S>(mut self, subjects: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.add_subjects(subjects);
+        self
+    }
+
+    /// [`Finding::about`] for a finding that is already made.
+    pub fn add_subjects<I, S>(&mut self, subjects: I)
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let new = subjects.into_iter().map(|s| steady(s.as_ref().trim())).filter(|s| !s.is_empty());
+        self.subjects.extend(new);
+    }
+
+    /// Put the subjects in order, each once, none too long and not too many.
+    fn tidy_subjects(&mut self) {
+        for subject in &mut self.subjects {
+            if subject.chars().count() > SUBJECT_CHARS {
+                let print = fingerprint(subject);
+                let start: String = subject.chars().take(SUBJECT_CHARS - 60).collect();
+                *subject = format!("{start}… ({print})");
+            }
+        }
+        self.subjects.sort();
+        self.subjects.dedup();
+        if self.subjects.len() > SUBJECTS {
+            let rest = self.subjects.split_off(SUBJECTS - 1);
+            self.subjects.push(format!("{} more ({})", rest.len(), fingerprint(&rest.join("\n"))));
+        }
+    }
+
+    /// "1 new since you approved it", for an approved finding that has gained something.
+    pub fn approval_mark(&self) -> Option<String> {
+        (!self.new_since_approval.is_empty()).then(|| format!("{} new since you approved it", self.new_since_approval.len()))
     }
 
     pub fn evidence(mut self, e: impl Into<String>) -> Self {
@@ -153,6 +231,10 @@ impl Finding {
         for command in &mut self.verify {
             *command = crate::display::line(command);
         }
+        for subject in self.subjects.iter_mut().chain(&mut self.new_since_approval) {
+            *subject = crate::display::line(subject);
+        }
+        self.tidy_subjects();
     }
 
     pub fn verify_all<I, S>(mut self, cmds: I) -> Self

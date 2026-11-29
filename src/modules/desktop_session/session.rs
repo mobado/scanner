@@ -12,8 +12,12 @@ use std::os::unix::fs::MetadataExt;
 
 type Homes = [(String, u32, String)];
 
-fn finding(col: &mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: &str) {
-    col.push(Finding::new(severity, MODULE, rule, title).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify.to_string()));
+/// Make a finding. It is about each line of its evidence; where a line holds something that
+/// changes between scans, such as a process number, the caller says what it is about instead.
+fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: &str) -> &'a mut Finding {
+    let at = col.findings.len();
+    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify.to_string()));
+    &mut col.findings[at]
 }
 
 // ---------------------------------------------------------------- automatic login
@@ -87,15 +91,17 @@ fn check_sessions(ctx: &ScanCtx, col: &mut Collector) {
         let graphical = ["x11", "wayland", "mir"].contains(&get("TYPE"));
         let remote = get("REMOTE") == "1";
         let line = format!("session {id}: user {} type {} service {}{}", get("USER"), get("TYPE"), get("SERVICE"), if remote { format!(" from {}", get("REMOTE_HOST")) } else { String::new() });
+        // a session's number changes at every login; who, how and from where do not
+        let about = vec![line.split_once(": ").map_or(line.as_str(), |(_, who)| who).to_string()];
         if remote && (graphical || get("SERVICE").contains("xrdp")) {
             finding(col, Severity::Medium, "DESK-SESSION-REMOTE", format!("A graphical session from another computer: {}", get("USER")), line,
-                "Someone is using a desktop on this machine over the network. Check that it is you.", &format!("loginctl session-status {id}"));
+                "Someone is using a desktop on this machine over the network. Check that it is you.", &format!("loginctl session-status {id}")).subjects = about;
         } else if remote {
             finding(col, Severity::Info, "DESK-SESSION-REMOTE", format!("Logged in from another computer right now: {}", get("USER")), line,
-                "A remote login is open at the moment.", &format!("loginctl session-status {id}"));
+                "A remote login is open at the moment.", &format!("loginctl session-status {id}")).subjects = about;
         } else if graphical && get("USER") == "root" {
             finding(col, Severity::Medium, "DESK-SESSION-ROOT", "root is logged in to a graphical desktop".into(), line,
-                "A whole desktop running as root gives every program in it full control. Log in as yourself and use sudo.", &format!("loginctl session-status {id}"));
+                "A whole desktop running as root gives every program in it full control. Log in as yourself and use sudo.", &format!("loginctl session-status {id}")).subjects = about;
         }
     }
 }
@@ -111,7 +117,8 @@ fn check_x_servers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             let why = if no_check { "access control is switched off (-ac)" } else { "it accepts connections over the network (-listen tcp)" };
             finding(col, Severity::High, "DESK-XSERVER-OPEN", format!("The X display is open to others: {}", p.display_name()),
                 format!("PID {} UID {}\ncmdline=\"{}\"\n{why}", p.pid, p.uid, clip(&p.cmdline_str(), 300)),
-                "Anyone who can reach the X display can read what is typed in X11 programs, take pictures of them and type into them.", "ss -tlnp | grep ':60'");
+                "Anyone who can reach the X display can read what is typed in X11 programs, take pictures of them and type into them.", "ss -tlnp | grep ':60'")
+                .subjects = vec![format!("{}: {why}", p.subject())];
         }
     }
     for (_, _, home) in homes {
@@ -171,7 +178,8 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         let foreign = unexcused.as_ref().map(foreign_note).unwrap_or_else(|| p.mount_note());
         finding(col, severity, "DESK-INPUT-INJECT", format!("A program can type and click for you: {name}"),
             format!("PID {} UID {} exe={}\ncmdline=\"{}\"{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), if uinput { "\nholds /dev/uinput (a virtual keyboard)" } else { "" }),
-            "It can send key presses and mouse clicks, also under Wayland. Automation and remote-control tools do this; a program you do not know could run commands as you. A tool written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.",&format!("ls -l /proc/{}/fd | grep uinput", p.pid));
+            "It can send key presses and mouse clicks, also under Wayland. Automation and remote-control tools do this; a program you do not know could run commands as you. A tool written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.",&format!("ls -l /proc/{}/fd | grep uinput", p.pid))
+            .subjects = std::iter::once(p.subject_with_task(ctx.cfg)).chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject()))).collect();
     }
     let people: Vec<String> = ctx
         .sys
@@ -183,7 +191,8 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         .collect();
     if !people.is_empty() {
         finding(col, Severity::Medium, "DESK-INPUT-GROUP", "Users who can read every keyboard".into(), format!("members of the group input: {}", people.join(", ")),
-            "Every program these users start can read all key presses, passwords included, past Wayland's protection. Remove the group unless a tool you use needs it.", "getent group input");
+            "Every program these users start can read all key presses, passwords included, past Wayland's protection. Remove the group unless a tool you use needs it.", "getent group input")
+            .subjects = people.iter().map(|person| format!("{person} is in the group input")).collect();
     }
     let mut rules = Vec::new();
     for dir in ["/etc/udev/rules.d", "/usr/local/lib/udev/rules.d"] {

@@ -95,6 +95,7 @@ pub fn judge_capabilities(ctx: &ScanCtx, path: &str, caps: &[&str], detail: &str
     col.push(
         Finding::new(severity, MODULE, "FS-CAPABILITY", format!("File with special rights (capabilities): {path}"))
             .evidence(format!("{path} {} {detail}", caps.join(",")))
+            .about(caps.iter().map(|cap| format!("{path}: {cap}")))
             .description(if root_power {
                 "Capabilities give a program parts of root's power without SUID. These ones are enough to take over the machine, so they are a common hidden backdoor. If you do not know why the file has them, remove them with setcap -r."
             } else {
@@ -242,6 +243,8 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
     let total = groups.len();
     for (top, (severity, mut files)) in groups.into_iter().take(40) {
         files.sort();
+        // every file, also those the evidence only counts
+        let about: Vec<String> = files.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(path, _)| path).to_string()).collect();
         let count = files.len();
         let more = count.saturating_sub(10);
         files.truncate(10);
@@ -251,6 +254,7 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
         col.push(
             Finding::new(severity, MODULE, "FS-TMP-EXEC", format!("Program file(s) in a temporary folder: {top}"))
                 .evidence(clip(&files.join("\n"), 1500))
+                .about(about)
                 .description("Programs do not normally live in temporary folders. Installers and developers put them there for a short time; malware does it because everyone may write there. Check what created them (owner and time) before you delete anything.")
                 .verify(format!("ls -laR {}", shq(&top)))
                 .verify(format!("find {} -type f -perm /111 -exec file {{}} +", shq(&top))),
@@ -359,6 +363,7 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
         odd.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         let severity = odd[0].0;
         let count = odd.len();
+        let about: Vec<String> = odd.iter().map(|o| o.1.clone()).collect();
         let mut lines: Vec<String> = odd.into_iter().take(20).map(|o| o.1).collect();
         if count > 20 {
             lines.push(format!("… and {} more", count - 20));
@@ -366,6 +371,7 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
         col.push(
             Finding::new(severity, MODULE, "FS-TIMESTAMP", "Files in system folders with times that do not fit")
                 .evidence(lines.join("\n"))
+                .about(about)
                 .description("Attackers set a file's date back so it looks old (timestomping). Copying or unpacking files with their old dates does the same, so check what each file is and when it really changed (Change: in stat).")
                 .verify("stat <file>")
                 .verify("dpkg -S <file>"),
@@ -378,6 +384,7 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
             col.push(
                 Finding::new(Severity::Critical, MODULE, "FS-PACKAGE-CHANGED", format!("Program changed after installation and differs from its package: {path}"))
                     .evidence(format!("{path}\npackage {package}: the file was changed after the package was installed, and its content does not match the package's checksum"))
+                    .about([content_of(ctx, &path)])
                     .description("A program that apt installed has been rewritten since. Investigate, then reinstall the package.")
                     .verify(format!("stat {}", shq(&path)))
                     .verify(format!("dpkg --verify {}", shq(package.split(':').next().unwrap_or(&package)))),
@@ -420,6 +427,7 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
             Verdict::Differs { package } => col.push(
                 Finding::new(Severity::Critical, MODULE, "FS-SYSTEM-CHANGED", format!("System program differs from its package: {path}"))
                     .evidence(format!("{path}\npackage {package}: the content does not match the checksum the package ships"))
+                    .about([content_of(ctx, &path)])
                     .description("This program handles logins or shows what runs on the machine, and it is not the file Debian installed. A replaced version can steal passwords or hide an attacker. Investigate, then reinstall the package.")
                     .verify(format!("dpkg --verify {}", shq(package.split(':').next().unwrap_or(&package))))
                     .verify(format!("apt-get install --reinstall {}", shq(package.split(':').next().unwrap_or(&package)))),
@@ -427,6 +435,7 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
             Verdict::NotPackaged if path.starts_with(pam_dir) => col.push(
                 Finding::new(Severity::High, MODULE, "FS-SYSTEM-UNPACKAGED", format!("PAM module that no package installed: {path}"))
                     .evidence(path.clone())
+                    .about([content_of(ctx, &path)])
                     .description("PAM modules take part in every login. One that no package owns was copied there by hand or by a program outside apt; a malicious one can accept a secret password or record yours.")
                     .verify(format!("dpkg -S {}", shq(&path)))
                     .verify(format!("grep -rn {} /etc/pam.d", shq(crate::procinfo::basename(&path)))),
@@ -435,4 +444,9 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
         }
     }
     paths.into_iter().collect()
+}
+
+/// A file's path with the fingerprint of its content: changed once more is news once more.
+fn content_of(ctx: &ScanCtx, path: &str) -> String {
+    format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "unread".into()))
 }

@@ -4,7 +4,7 @@
 
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, shq};
+use crate::modules::common::{clip, shq, clip_id};
 use crate::modules::{homeindex, Collector, ScanCtx};
 use crate::pkgverify::{tidy, verify_paths, Verdict};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -348,8 +348,11 @@ fn check_writable(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &
             format!("{why}\n  affects {}{rest}", places.iter().take(3).copied().collect::<Vec<_>>().join(", "))
         })
         .collect();
+    // every place, also those the evidence only counts
+    let about: Vec<String> = found.iter().flat_map(|(why, places)| places.iter().map(move |place| format!("{place}: {why}"))).collect();
     col.push(
         Finding::new(Severity::High, MODULE, "PERS-PYTHON-WRITABLE", "Others can change what Python runs at every start")
+            .about(about)
             .evidence(clip(&lines.join("\n"), 1500))
             .description(format!("Whoever can write to a folder Python loads from can put a path file or code there, which then runs {who}. A chmod -R 777 or a package installation gone wrong leaves this behind. Remove the extra rights, for example with chmod go-w, setfacl -b or chown."))
             .verify(format!("namei -l {}", shq(&first)))
@@ -404,6 +407,7 @@ fn added_folders(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &A
             col.push(
                 Finding::new(Severity::High, MODULE, "PERS-PYTHON-PATH", format!("A Python path file adds a folder that others control: {pth}"))
                     .evidence(format!("{pth}\n{}", clip(&odd.join("\n"), 800)))
+                    .about(odd.iter().map(|o| format!("{pth}: {}", o.trim())))
                     .description("Python adds this folder to the places it loads code from and runs a sitecustomize.py or usercustomize.py found there at every start. Whoever can write to the folder runs code in your Python programs.")
                     .verify(format!("cat {}", shq(pth)))
                     .verify(format!("dpkg -S {}", shq(pth))),
@@ -456,7 +460,9 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         }
         let through = reached.get(&path);
         let odd = through.is_some_and(|t| t.1);
-        let dangers: Vec<String> = code.iter().filter_map(|l| python_danger(l).map(|why| format!("{}  ← {why}", clip(l, 220)))).collect();
+        let dangers: Vec<String> = code.iter().filter_map(|l| python_danger(l).map(|why| format!("{}  ← {why}", clip_id(l, 220)))).collect();
+        // the lines that matter and all the file holds: a compiled one can only be compared whole
+        let about: Vec<String> = dangers.iter().map(|d| format!("{path}: {d}")).chain([format!("{path} content {}", ctx.sys.sha256_real(&ctx.sys.path(&path), 64 * 1024 * 1024).unwrap_or_else(|| "unread".into()))]).collect();
         let severity = if !dangers.is_empty() || odd {
             Severity::High
         } else if packaged.is_some() || has_dpkg {
@@ -472,6 +478,7 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         col.push(
             Finding::new(severity, MODULE, "PERS-PYTHON-STARTUP", format!("Python runs code from this file at every start: {path}"))
                 .evidence(format!("{path}\n{origin}\n{}", clip(&shown.join("\n"), 800)))
+                .about(about)
                 .description("Every Python program, including system tools that use Python, runs this code before its own. Development tools add such files; it is also a quiet way to stay on a machine.")
                 .verify(format!("cat {}", shq(&path)))
                 .verify(format!("dpkg -S {}", shq(&path))),

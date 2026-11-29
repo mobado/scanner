@@ -83,10 +83,12 @@ fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
         Err(_) => {}
     }
     let Some(severity) = found.values().map(|f| f.0).max() else { return };
+    let about: Vec<String> = found.iter().flat_map(|(what, (_, places))| places.iter().map(move |place| format!("{what} in {place}"))).collect();
     let lines: Vec<String> = found.into_iter().map(|(what, (_, places))| format!("{what}\n  in {}", places.join(", "))).collect();
     col.push(
         Finding::new(severity, MODULE, "INT-BOOT-OPTIONS", "Kernel start options weaken the system")
             .evidence(clip(&lines.join("\n"), 900))
+            .about(about)
             .description("Options on the kernel's command line switch protections off or change what starts. People set some for speed or hardware problems; an attacker uses them to get in at the next start.")
             .verify("cat /proc/cmdline")
             .verify("grep -r CMDLINE /etc/default/grub /etc/default/grub.d; cat /etc/kernel/cmdline; grep -n '^\\s*linux' /boot/grub/grub.cfg"),
@@ -120,6 +122,7 @@ fn check_grub_scripts(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "INT-GRUB-SCRIPT", format!("Boot menu script that no package installed: {path}"))
                 .evidence(path.clone())
+                .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
                 .description(format!("GRUB runs these scripts as root when the boot menu is rebuilt and puts their output in the menu.{why}"))
                 .verify(format!("cat {}", shq(&path))),
         );
@@ -143,6 +146,7 @@ fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "INT-KERNEL-FILE", title)
                 .evidence(format!("{path}\n{text}"))
+                .about([with_content(ctx, &path)])
                 .description("The kernel controls everything on the machine. A changed one can hide anything; a kernel you built yourself also shows up here.")
                 .verify(format!("dpkg -S {}", shq(&path)))
                 .verify("dpkg --verify $(dpkg -S /boot/vmlinuz-* | cut -d: -f1)"),
@@ -285,8 +289,11 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         lines.sort();
+        // each file with what it holds, so that one replaced again is told
+        let about: Vec<String> = lines.iter().map(|line| with_content(ctx, line.split([' ', ':']).next().unwrap_or(line))).collect();
         col.push(
             Finding::new(severity, MODULE, "INT-EFI-FILE", title)
+                .about(about)
                 .evidence(lines.join("\n"))
                 .description(text)
                 .verify(format!("sha256sum {esp}/debian/*.efi /usr/lib/shim/*.signed /usr/lib/grub/*-signed/*.signed"))
@@ -301,4 +308,9 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_grub_scripts(ctx, col);
     check_kernel_files(ctx, col);
     check_disk_errors(ctx, col);
+}
+
+/// A file's path with the fingerprint of its content.
+fn with_content(ctx: &ScanCtx, path: &str) -> String {
+    format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "unread".into()))
 }

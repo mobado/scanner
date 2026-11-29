@@ -389,9 +389,19 @@ fn check_socket_owner(
     let remote_loop = ip_is_loopback(&s.remote.ip());
     // A listening socket is reported once, even if several processes share it.
     let first_owner_of_listener = s.is_listening() && reported.insert((format!("LISTEN:{}", s.inode), 0));
+    let who = p.subject_with_task(cfg);
+    // what this socket is: where it goes, or the port it waits on
+    let end = if s.is_listening() { format!("listens on {} port {}", s.proto.family(), s.local.port()) } else { format!("connects to {}", s.remote) };
+    let about = format!("{who} {end}");
+    // one finding for each process and rule; every further socket is one more of its subjects
     let mut once = |rule: &str, f: Finding, col: &mut Collector| {
         if reported.insert((rule.to_string(), p.pid)) {
-            col.push(f);
+            col.push(f.about([&about]));
+        } else {
+            let process = format!("PID {} ", p.pid);
+            if let Some(earlier) = col.findings.iter_mut().rev().find(|f| f.rule == rule && f.evidence.starts_with(&process)) {
+                earlier.add_subjects([&about]);
+            }
         }
     };
 
@@ -455,6 +465,7 @@ fn check_socket_owner(
                 col.push(
                     Finding::new(Severity::Low, MODULE, "NET-LOCAL-SERVER", format!("Local server run by a script: {} on port {}", p.display_name(), s.local.port()))
                         .evidence(format!("{}\nreachable from only this computer", proc_evidence(p, s)))
+                        .about([&about])
                         .description("A script serves something on this computer only. Development tools and local apps do this; web pages in your browser can talk to it, so know what it is.")
                         .verify_all(proc_verify(p)),
                 );
@@ -484,6 +495,7 @@ fn check_socket_owner(
             col.push(
                 Finding::new(severity, MODULE, "NET-LISTEN-UNKNOWN", format!("Unknown listening port {}/{} ({})", s.proto.family(), s.local.port(), p.display_name()))
                     .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
+                    .about([&about])
                     .description(if steam {
                         "Steam uses this port for games and Remote Play. Turn Remote Play off in Steam's settings if you do not stream games to other devices."
                     } else {
@@ -837,6 +849,7 @@ fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::High, MODULE, "NET-HIDDEN-PID", format!("Dold process: PID {pid}"))
                 .evidence(evidence)
+                .about([info.as_ref().map_or_else(|| "a process that cannot be read".to_string(), |p| p.subject_with_task(ctx.cfg))])
                 .description("The process is visible to the kernel scheduler but not in the /proc listing. That is a typical sign of a rootkit filtering readdir() on /proc.")
                 .verify(format!("cat /proc/{pid}/status"))
                 .verify(format!("ls -l /proc/{pid}/exe"))
@@ -871,10 +884,13 @@ fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
     from_proc.retain(|p| ctx.sys.exists(format!("/proc/{p}/status")));
     for (pids, what) in [(from_ps, "ps does not show it although /proc lists it"), (from_proc, "ps shows it although the /proc listing does not")] {
         for pid in pids.into_iter().take(20) {
-            let command = crate::procinfo::read_proc(ctx.sys, pid).map(|p| format!("exe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300))).unwrap_or_default();
+            let info = crate::procinfo::read_proc(ctx.sys, pid);
+            let about = format!("{}: {what}", info.as_ref().map_or_else(|| "a process that cannot be read".to_string(), |p| p.subject_with_task(ctx.cfg)));
+            let command = info.map(|p| format!("exe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300))).unwrap_or_default();
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-HIDDEN-PS", format!("Process lists disagree about PID {pid}"))
                     .evidence(format!("PID {pid}: {what}\n{command}"))
+                    .about([about])
                     .description("Two ways of listing processes give different answers. A replaced ps program or a rootkit that filters one of the lists causes this.")
                     .verify(format!("ps -p {pid} -f; ls -d /proc/{pid}"))
                     .verify("dpkg --verify procps"),
@@ -939,6 +955,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "NET-KTHREAD-FAKE", format!("User process disguised as a kernel thread: {}", if looks_bracketed { argv0.to_string() } else { p.comm.clone() }))
                     .evidence(format!("PID {} UID {} exe={} cmdline=\"{}\" comm={}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 200), p.comm))
+                    .about([format!("{} calls itself {}", p.subject_with_task(cfg), if looks_bracketed { argv0 } else { p.comm.as_str() })])
                     .description("Real kernel threads have no executable and no command line. A normal process calling itself [kworker/…] or similar is trying to hide in the ps list.")
                     .verify_all(proc_verify_basic(p.pid)),
             );
@@ -960,6 +977,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(masquerade_level(p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{}\" actually runs {exe_b}", p.comm))
                         .evidence(format!("PID {} UID {} argv[0]=\"{}\" comm={} exe={}", p.pid, p.uid, clip(argv0, 120), p.comm, p.exe.as_deref().unwrap_or("?")))
+                        .about([format!("{} calls itself {}", p.subject_with_task(cfg), p.comm)])
                         .description("The program calls itself \"/proc/self/exe\", as Chromium helpers do, but shows another name in process lists although it is not an installed program. Malware does this to look like something else.")
                         .verify_all(proc_verify_basic(p.pid)),
                 );
@@ -989,6 +1007,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(masquerade_level(p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{a0_name}\" actually runs {exe_b}"))
                 .evidence(format!("PID {} UID {} argv[0]=\"{}\" exe={}", p.pid, p.uid, clip(argv0, 120), p.exe.as_deref().unwrap_or("?")))
+                .about([format!("{} calls itself {a0_name}", p.subject_with_task(cfg))])
                 .description("The name in the command line does not match the binary in /proc/<pid>/exe. Many services change their title on purpose (add them to allowed_argv0_mismatch), but malware does it to look like system processes.")
                 .verify_all(proc_verify_basic(p.pid)),
         );

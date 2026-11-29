@@ -85,6 +85,32 @@ impl ProcInfo {
     }
 
     /// A line for the evidence when the program file is not the one its path names.
+    /// What a finding about this process is about: the program file it runs, not its number.
+    pub fn subject(&self) -> String {
+        self.exe_path().map(str::to_string).unwrap_or_else(|| format!("{} (program file unknown)", self.display_name()))
+    }
+
+    /// [`ProcInfo::subject`], and for a shell or an interpreter also what it was told to run.
+    pub fn subject_with_task(&self, cfg: &crate::config::Config) -> String {
+        let program = self.subject();
+        if !self.candidate_names().iter().any(|n| cfg.is_shell(n) || cfg.is_interpreter(n)) {
+            return program;
+        }
+        let mut words = self.cmdline.iter().skip(1);
+        let mut task = None;
+        while let Some(word) = words.next() {
+            if word == "-c" || word == "-e" {
+                task = Some(format!("{word} {}", crate::modules::common::clip_id(words.next().map_or("", String::as_str), 200)));
+                break;
+            }
+            if !word.starts_with('-') {
+                task = Some(crate::modules::common::clip_id(word, 200));
+                break;
+            }
+        }
+        task.map_or(program.clone(), |task| format!("{program} {task}"))
+    }
+
     pub fn mount_note(&self) -> String {
         let Some(m) = &self.mounts else { return String::new() };
         match &m.claimed {

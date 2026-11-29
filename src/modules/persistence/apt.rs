@@ -146,6 +146,7 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Medium, MODULE, "PERS-APT-UNSIGNED", format!("Software source without signature check: {}", s.uri))
                     .evidence(line.clone())
+                    .about([without_line_number(&line)])
                     .description("trusted=yes or allow-insecure=yes makes apt install packages from here without checking who made them. Whoever controls the server or the network can install anything as root.")
                     .verify(format!("cat {}", shq(s.origin.rsplit_once(':').map(|(p, _)| p).unwrap_or(&s.origin))))
                     .verify("apt-cache policy"),
@@ -169,6 +170,8 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "PERS-APT-THIRDPARTY", format!("Software source outside Debian: {host}"))
                 .evidence(clip(&lines.join("\n"), 600))
+                // without the line numbers, which move when the file is edited
+                .about(lines.iter().map(|l| without_line_number(l)))
                 .description("Packages from this source can run anything as root when they are installed or upgraded. Check that you added it yourself; then add the host to trusted_apt_hosts.")
                 .verify("grep -rn . /etc/apt/sources.list /etc/apt/sources.list.d/")
                 .verify("apt-cache policy"),
@@ -242,6 +245,13 @@ fn without_password(value: &str) -> String {
     }
 }
 
+/// "/etc/apt/sources.list:3 http://host" without the ":3".
+fn without_line_number(line: &str) -> String {
+    let (origin, rest) = line.split_once(' ').unwrap_or((line, ""));
+    let origin = origin.rsplit_once(':').filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map_or(origin, |(path, _)| path);
+    format!("{origin} {rest}")
+}
+
 fn check_settings(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/apt/apt.conf".to_string()];
     files.extend(ctx.sys.dir_names("/etc/apt/apt.conf.d").into_iter().map(|n| format!("/etc/apt/apt.conf.d/{n}")));
@@ -256,6 +266,7 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "PERS-APT-CONFIG", format!("apt's download settings are changed: {path}"))
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("These settings weaken the checks on what apt installs as root, or send the downloads through another server. Company mirrors and caches use some of them; check that you set it.")
                 .verify(format!("grep -vi -E 'password|auth' {}", shq(&path))),
         );
@@ -291,6 +302,7 @@ fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "PERS-APT-KEY", title)
                 .evidence(clip(&files.join("\n"), 900))
+                .about(&files)
                 .description(text)
                 .verify(format!("gpg --show-keys {}", shq(&first))),
         );
@@ -334,6 +346,7 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(severity, MODULE, "PERS-APT-HOOK", format!("apt runs a suspicious command: {path}"))
                     .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                    .about(lines.iter().map(|l| format!("{path}: {l}")))
                     .description(format!("apt runs this as root on every update or install. Suspicious: {}.", reasons(&issues)))
                     .verify(format!("cat {}", shq(&path)))
                     .verify(format!("dpkg -S {}", shq(&path))),

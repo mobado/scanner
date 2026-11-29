@@ -362,6 +362,7 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Medium, MODULE, "NET-FIREWALL-ALLOW", "The firewall lets certain internet addresses in")
                     .evidence(clip(&rules.public_allows.join("\n"), 900))
+                    .about(&rules.public_allows)
                     .description("These rules accept connections from an address on the internet, to every port or to the ports they name. A server of your own or a VPN may need one; an intruder adds one to get back in.")
                     .verify("nft list ruleset")
                     .verify("iptables-legacy-save"),

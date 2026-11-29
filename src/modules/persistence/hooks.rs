@@ -4,7 +4,7 @@
 
 use super::{parse_unit, record, EXEC_KEYS, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, shq, CmdIssue};
+use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, shq, CmdIssue, clip_id};
 use crate::modules::secrets::{hide_secrets, is_proxy_variable, judge_proxy, judge_variable};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
@@ -46,9 +46,16 @@ pub(super) fn serious_lines(ctx: &ScanCtx, text: &str) -> (Vec<CmdIssue>, Vec<St
     (issues, lines)
 }
 
-fn simple(severity: Severity, rule: &str, title: String, path: &str, evidence: String, description: String) -> Finding {
+/// The subject that stands for all a script says.
+fn content(text: &str) -> String {
+    format!("content {}", crate::finding::fingerprint(text))
+}
+
+/// A finding about one file; `about` is each thing in it that the finding stands for.
+fn simple(severity: Severity, rule: &str, title: String, path: &str, about: &[String], evidence: String, description: String) -> Finding {
     Finding::new(severity, MODULE, rule, title)
         .evidence(evidence)
+        .about(std::iter::once(path.to_string()).chain(about.iter().map(|line| format!("{path}: {line}"))))
         .description(description)
         .verify(format!("cat {}", shq(path)))
         .verify(format!("dpkg -S {}", shq(path)))
@@ -76,13 +83,16 @@ fn check_generators(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         if owned.contains(&path) || (packaged_dir && !has_dpkg) {
             continue;
         }
-        let (issues, lines) = serious_lines(ctx, &ctx.sys.read_string(&path).unwrap_or_default());
+        let text = ctx.sys.read_string(&path).unwrap_or_default();
+        let (issues, mut lines) = serious_lines(ctx, &text);
+        lines.push(content(&text));
         let severity = max_severity(&issues).unwrap_or(Severity::High).max(Severity::High);
         col.push(simple(
             severity,
             "PERS-SYSTEMD-GENERATOR",
             format!("systemd generator that no package installed: {path}"),
             &path,
+            &lines,
             format!("{path}\n{}", clip(&lines.join("\n"), 600)),
             "systemd runs generators as root very early at every boot and reload, and they can create services out of thin air. Local ones are rare; make sure you know this one.".into(),
         ));
@@ -153,6 +163,7 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             "PERS-SYSTEMD-DROPIN",
             format!("Drop-in adds commands to {unit}: {path}"),
             &path,
+            &body,
             evidence,
             format!("A drop-in changes a service without touching its file, so the service looks untouched. This one adds a command or loads a library, and no package accounts for it.{why}"),
         ).verify(format!("systemctl cat {}", shq(&unit))));
@@ -191,6 +202,7 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
                 "PERS-TRIGGER-UNIT",
                 format!("A trigger created on the fly: {path}"),
                 &path,
+                &trigger_lines(&text),
                 format!("{path}\n{}", clip(&trigger_lines(&text).join("\n"), 500)),
                 "A path or socket unit that exists only while the system runs starts a service when a file changes or someone connects. Check that you made it.".into(),
             ));
@@ -215,6 +227,7 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
                 "PERS-TRANSIENT-UNIT",
                 format!("Suspicious service started on the fly: {path}"),
                 &path,
+                &lines,
                 format!("{path}\n{}", clip(&lines.join("\n"), 600)),
                 format!("A service that was created while the system ran, without a unit file on disk. Suspicious: {}.", reasons(&issues)),
             ));
@@ -258,21 +271,23 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
             let Some((name, value)) = assignment(line) else { continue };
             if is_proxy_variable(name) && !value.is_empty() {
-                proxies.push((judge_proxy(value), clip(&hide_secrets(line.trim()), 220)));
+                proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
             }
             // a line that adds to what is already there ("$PYTHONPATH:/x") still adds the rest
             if let Some((severity, why)) = judge_variable(ctx.cfg, name, value) {
                 worst = worst.max(Some(severity));
-                lines.push(format!("{}  ← {}", clip(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
+                lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
             }
         }
         if let Some(severity) = proxies.iter().map(|p| p.0).max() {
+            let proxies: Vec<String> = proxies.into_iter().map(|p| p.1).collect();
             col.push(simple(
                 severity,
                 "PERS-ENV-PROXY",
                 format!("Environment setting sends traffic through a proxy: {path}"),
                 &path,
-                format!("{path}\n{}", clip(&proxies.into_iter().map(|p| p.1).collect::<Vec<_>>().join("\n"), 500)),
+                &proxies,
+                format!("{path}\n{}", clip(&proxies.join("\n"), 500)),
                 "Programs that start with this environment send their web traffic through the named server, which can watch or change it. Company networks and debugging tools use proxies; check that you set it.".into(),
             ));
         }
@@ -282,6 +297,7 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             "PERS-ENV-INJECT",
             format!("Environment setting loads extra code: {path}"),
             &path,
+            &lines,
             format!("{path}\n{}", clip(&lines.join("\n"), 700)),
             "Every program that starts with this environment loads or runs the named code. It is a way to stay on a machine that checks for LD_PRELOAD alone would miss.".into(),
         ));
@@ -317,7 +333,8 @@ fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         if !runs || owned.contains(&path) {
             continue;
         }
-        let (issues, lines) = serious_lines(ctx, &ctx.sys.read_string(&path).unwrap_or_default());
+        let text = ctx.sys.read_string(&path).unwrap_or_default();
+        let (issues, lines) = serious_lines(ctx, &text);
         let severity = match max_severity(&issues) {
             Some(s) => s,
             None if !has_dpkg => continue,
@@ -328,6 +345,7 @@ fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
             "PERS-KERNEL-HOOK",
             format!("Kernel installation script that no package installed: {path}"),
             &path,
+            &[lines.clone(), vec![content(&text)]].concat(),
             format!("{path}\n{}", clip(&lines.join("\n"), 600)),
             "It runs as root every time a kernel or boot image is installed, and can change what starts at boot. Drivers built by hand and boot signing use such scripts.".into(),
         ));
@@ -349,9 +367,10 @@ fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
             "PERS-UKI",
             "Unified kernel images are used".into(),
             &images[0],
+            &[],
             images.join("\n"),
             "Kernel, start options and boot image are one file on the EFI partition. apt's checksums do not cover it, so the baseline watches it for changes; Secure Boot with your own signature protects it.".into(),
-        ));
+        ).about(&images));
     }
 }
 
@@ -389,7 +408,7 @@ fn check_quadlets(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let severity = max_severity(&issues).unwrap_or(if risks.is_empty() { Severity::Info } else { Severity::Medium });
         let mut lines = vec![path.clone()];
         lines.extend(risks);
-        lines.extend(commands.iter().map(|c| format!("Exec={}", clip(c, 200))));
+        lines.extend(commands.iter().map(|c| format!("Exec={}", clip_id(c, 200))));
         if !issues.is_empty() {
             lines.push(reasons(&issues));
         }
@@ -398,6 +417,7 @@ fn check_quadlets(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             "PERS-QUADLET",
             format!("A container starts with the system or at login: {path}"),
             &path,
+            &lines[1..],
             clip(&lines.join("\n"), 700),
             "Podman turns this file into a service. A container with host folders, the host network or full privileges is not shut off from the computer.".into(),
         ));
@@ -447,6 +467,7 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         col.push(
             Finding::new(severity, MODULE, "PERS-BINFMT", format!("Extra file format runs a program of its own: {name}"))
                 .evidence(format!("{base}/{name}\ninterpreter {interpreter}\nflags: {flags}"))
+                .about([format!("{name}: interpreter {interpreter}, flags {flags}")])
                 .description("The kernel starts this interpreter automatically whenever a matching file is run. Registering one is a quiet way to have your code started by other people's programs; check where the interpreter came from.")
                 .verify(format!("cat {base}/{}", shq(&name)))
                 .verify(format!("dpkg -S {}", shq(&interpreter)))
@@ -514,6 +535,7 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 "PERS-GIT-HOOK",
                 format!("Git hook in a system folder: {path}"),
                 &path,
+                &[lines.clone(), vec![content(&text)]].concat(),
                 format!("{path}\n{}", clip(&lines.join("\n"), 600)),
                 format!("Git runs this script, with the rights of whoever uses the repository (often root here).{why}"),
             ));
@@ -531,6 +553,7 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 "PERS-GIT-HOOK",
                 format!("Git is set to run something: {key} in {path}"),
                 &path,
+                &[format!("{key} = {value}")],
                 format!("{path}\n{key} = {}", clip(&value, 300)),
                 "With this setting git runs a program or hooks from another place whenever it is used. Some developer tools set it; so can someone who wants their code run.".into(),
             ));
@@ -617,6 +640,7 @@ fn check_package_tools(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dp
         col.push(
             Finding::new(severity, MODULE, "PERS-PKG-CONFIG", format!("{} is set to use other sources or run scripts: {path}", if npm { "npm" } else { "pip" }))
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Packages installed with this tool come from another server, skip the certificate check or run an extra script. Company and test setups do this; an attacker does it to slip in their own code.")
                 // only the settings, never the lines that hold tokens
                 .verify(format!("grep -vi -E 'token|auth|password' {}", shq(&path))),
@@ -638,7 +662,8 @@ fn check_package_tools(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dp
             _ if has_dpkg && !owned.contains(&path) => Severity::Medium,
             _ => continue,
         };
-        col.push(simple(severity, "PERS-DPKG-HOOK", format!("dpkg runs a command at every installation: {path}"), &path, format!("{path}\n{}", clip(&hooks.join("\n"), 600)), "dpkg runs this as root whenever a package is installed or removed.".into()));
+        let about: Vec<String> = hooks.iter().map(|h| h.to_string()).collect();
+        col.push(simple(severity, "PERS-DPKG-HOOK", format!("dpkg runs a command at every installation: {path}"), &path, &about, format!("{path}\n{}", clip(&hooks.join("\n"), 600)), "dpkg runs this as root whenever a package is installed or removed.".into()));
     }
 }
 
@@ -670,6 +695,7 @@ fn check_initramfs_sources(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
             "PERS-INITRAMFS-HOOK",
             format!("Script added to the boot image that no package installed: {path}"),
             &path,
+            &[lines.clone(), vec![content(&text)]].concat(),
             format!("{path}\n{}", clip(&lines.join("\n"), 600)),
             "Scripts here are built into the boot image (initramfs) and run as root before the system disk is even mounted. Disk unlocking and special hardware use this; so can a boot-level backdoor.".into(),
         ));
@@ -735,6 +761,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-INITRAMFS-REBUILT", format!("Boot image changed without any package activity: {path}"))
                     .evidence(format!("{path} was written {}; /var/log/dpkg.log shows nothing within two days of that", time.format("%Y-%m-%d %H:%M")))
+                    .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 512 * 1024 * 1024).unwrap_or_else(|| "unread".into()))])
                     .description("The boot image is normally rebuilt when a kernel or a driver package is installed. Running update-initramfs by hand also does this; if nobody did, find out what changed it.")
                     .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
                     .verify("grep -E ' (install|upgrade|trigproc) ' /var/log/dpkg.log | tail -20"),
@@ -772,6 +799,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Medium, MODULE, "PERS-INITRAMFS-UNKNOWN", format!("Files in the boot image that the system does not explain: {path}"))
                     .evidence(clip(&unknown.join("\n"), 1500))
+                    .about(unknown.iter().map(|u| format!("{path}: {u}")))
                     .description("These scripts or programs are inside the boot image but have no source on the system. A removed package can leave an old image like this; a file planted in the image runs before anything else. Rebuilding with update-initramfs -u removes foreign files, so keep a copy first.")
                     .verify(format!("lsinitramfs {}", shq(path)))
                     .verify(format!("unmkinitramfs {} /root/initramfs-copy   # unpack a copy to look at", shq(path))),

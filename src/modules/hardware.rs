@@ -68,6 +68,8 @@ fn check_usb(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<String>) 
     if !combined.is_empty() {
         col.push(
             Finding::new(Severity::High, MODULE, "KERN-USB-BADUSB", "A USB device is both a keyboard and a drive")
+                // the device, in whichever port it sits
+                .about(combined.iter().map(|c| c.split_once(": ").map_or(c.as_str(), |(_, device)| device)))
                 .evidence(combined.join("\n"))
                 .description("A memory stick that also acts as a keyboard can type commands by itself (Rubber Ducky, BadUSB). A few combined gadgets are honest; unplug it if you do not know it, and look at what was typed.")
                 .verify("lsusb -t")
@@ -87,6 +89,12 @@ fn check_usb(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<String>) 
     if !seen.is_empty() && combined.is_empty() {
         col.push(
             Finding::new(Severity::Medium, MODULE, "KERN-USB-HISTORY", "A keyboard that was also a drive has been plugged in")
+                // the port and the keyboard, without the time of the log line
+                .about(seen.iter().map(|s| {
+                    let port = s.split_once(": ").map_or(s.as_str(), |(port, _)| port);
+                    let keyboard = s.split_once("input: ").and_then(|(_, rest)| rest.split(" as ").next()).unwrap_or("a keyboard");
+                    format!("{port}: {keyboard}")
+                }))
                 .evidence(clip(&seen.join("\n"), 900))
                 .description("The kernel log shows one USB port registering a keyboard and a drive. That is how BadUSB sticks look; some honest gadgets too. Think about what was plugged in at that time.")
                 .verify("journalctl -k --boot=all | grep -iE 'mass storage|keyboard'"),
@@ -127,6 +135,7 @@ fn check_thunderbolt(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<S
     if !open.is_empty() {
         col.push(
             Finding::new(Severity::Medium, MODULE, "KERN-THUNDERBOLT-OPEN", "Thunderbolt devices get memory access without being approved")
+                .about(&open)
                 .evidence(open.join("\n"))
                 .description("Anyone who can plug something in can read or change the computer's memory. Set the Thunderbolt security level in the firmware to 'user' or higher, or enable the IOMMU.")
                 .verify("cat /sys/bus/thunderbolt/devices/domain*/security")
@@ -136,6 +145,7 @@ fn check_thunderbolt(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<S
     if !devices.is_empty() {
         col.push(
             Finding::new(Severity::Low, MODULE, "KERN-THUNDERBOLT", "Approved Thunderbolt devices are connected")
+                .about(&devices)
                 .evidence(devices.join("\n"))
                 .description("Docks and displays are normal. Such a device can reach memory, so know each one.")
                 .verify("boltctl list   # package bolt"),

@@ -5,7 +5,7 @@
 use super::history::judge_command;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, capped, clip, shq};
+use crate::modules::common::{analyze_command, capped, clip, clip_id, shq};
 use crate::modules::{homeindex, Collector, ScanCtx};
 use serde_json::Value;
 
@@ -40,7 +40,7 @@ pub fn editor_commands(ctx: &ScanCtx, text: &str, lua: bool) -> Vec<(Severity, S
             let command = inner.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ' '));
             let (severity, why) = judge_command(ctx, command).or_else(|| judge_command(ctx, l))?;
             // fetching and running code is never an editor's job
-            Some((severity.max(Severity::Medium), format!("{}  ← {why}", clip(l, 220))))
+            Some((severity.max(Severity::Medium), format!("{}  ← {why}", clip_id(l, 220))))
         })
         .collect()
 }
@@ -81,6 +81,7 @@ fn check_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         col.push(
             Finding::new(severity, MODULE, "PERS-EDITOR-SCRIPT", format!("An editor script runs a suspicious command: {path}"))
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
+                .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Vim and Neovim run their scripts whenever you open them, also with sudo if you kept your settings. Check that you added this.")
                 .verify(format!("cat {}", shq(&path))),
         );
@@ -160,6 +161,7 @@ fn check_extensions(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 col.push(
                     Finding::new(severity, MODULE, "PERS-EDITOR-EXTENSION", format!("Editor extensions that did not come the usual way: {root}"))
                         .evidence(format!("{root}\n{}", clip(&lines.join("\n"), 800)))
+                        .about(lines.iter().map(|l| format!("{root}: {l}")))
                         .description("An extension can read your files, run programs and use your keys. Check that you installed each of these.")
                         .verify(format!("ls -l --time-style=full-iso {}", shq(&root))),
                 );
@@ -293,8 +295,8 @@ fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowe
             let why = typed.or_else(|| analyze_command(command, ctx.cfg).into_iter().find(|i| i.severity >= Severity::Critical).map(|i| i.reason));
             suspicious |= why.is_some();
             match why {
-                Some(why) => format!("{}  ← {why}", clip(command, 220)),
-                None => clip(command, 220),
+                Some(why) => format!("{}  ← {why}", clip_id(command, 220)),
+                None => clip_id(command, 220),
             }
         })
         .collect();
@@ -309,6 +311,7 @@ fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowe
     col.push(
         Finding::new(if suspicious || allowed.is_some() { Severity::High } else { Severity::Medium }, MODULE, "PERS-VSCODE-TASK", format!("{title}: {path}"))
             .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
+            .about(lines.iter().map(|l| format!("{path}: {l}")))
             .description(text)
             .verify(format!("cat {}", shq(path))),
     );
@@ -328,6 +331,7 @@ fn check_folder_tasks(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-VSCODE-AUTOTASKS", format!("VS Code runs folder tasks of {user} without asking"))
                     .evidence(allowed.join("\n"))
+                    .about(&allowed)
                     .description("With task.allowAutomaticTasks \"on\", a trusted project can run commands the moment you open it, with no question. Set it to \"off\" unless you need it.")
                     .verify(format!("grep -n allowAutomaticTasks {}", shq(first))),
             );
@@ -370,6 +374,7 @@ pub fn check_editors(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         col.push(
             Finding::new(Severity::Info, MODULE, "PERS-JETBRAINS-PLUGIN", format!("{} plugin(s) added to JetBrains editors", plugins.len()))
                 .evidence(clip(&plugins.join("\n"), 1500))
+                .about(&plugins)
                 .description("A plugin can read your files and run programs. The baseline notices new ones; check that you installed each of these.")
                 .verify("ls -l --time-style=full-iso ~/.local/share/JetBrains/*/"),
         );

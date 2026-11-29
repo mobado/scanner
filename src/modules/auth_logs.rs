@@ -298,6 +298,7 @@ pub fn unconfirmed_lines(lines: &[(String, String)], col: &mut Collector) {
     let shown: Vec<String> = lines.iter().rev().take(10).rev().map(|(line, exe)| format!("{}\n   sent by: {}", clip(line, 220), if exe.is_empty() { "a program that had already exited" } else { exe })).collect();
     col.push(
         Finding::new(Severity::Low, MODULE, "AUTH-LOG-UNCONFIRMED", format!("{} login message(s) in the journal are not from the program that writes them", lines.len()))
+            .about(lines.iter().map(|(_, exe)| if exe.is_empty() { "a program that had already exited" } else { exe.as_str() }))
             .evidence(shown.join("\n"))
             .description("They look like logins or refused passwords, but the journal does not show that the right program sent them, so they are not counted in any other finding. Any program can write such lines (for example with logger) to raise false alarms; a real program that exits at once can also end up here.")
             .verify("sudo journalctl --since=-28days -o verbose SYSLOG_FACILITY=4 SYSLOG_FACILITY=10 | less   # compare _EXE and _UID"),
@@ -411,6 +412,8 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
         return;
     }
     let total = done.len();
+    // what was done, without when and how often
+    let about: Vec<String> = done.iter().map(|line| line.splitn(2, ' ').nth(1).unwrap_or(line).to_string()).collect();
     // the odd ones first, then the newest
     done.reverse();
     done.sort_by_key(|l| !l.ends_with("unusual place"));
@@ -418,6 +421,7 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
     col.push(
         Finding::new(if odd { Severity::Medium } else { Severity::Low }, MODULE, "AUTH-ADMIN-ACTIONS", "Administrator rights used from the desktop")
             .evidence(format!("{total} in the period, for example:\n{}", done.join("\n")))
+            .about(about)
             .description("Programs run with pkexec and approvals in password dialogs. Installing software and changing settings looks like this; anything you did not do yourself is a warning.")
             .verify("sudo journalctl -t pkexec -t polkitd --since=-28days"),
     );
@@ -444,6 +448,7 @@ fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &d
     col.push(
         Finding::new(if password { Severity::Medium } else { Severity::Low }, MODULE, "AUTH-SSH-PUBLIC", format!("SSH login from the internet: {source}"))
             .evidence(format!("{} login(s): {}\nlatest: {}", accepted.len(), clip(&who.join(", "), 300), clip(&last.line, 300)))
+            .about(who.iter().map(|who| format!("{who} from {source}")))
             .description("Someone logged in to this machine from an address on the internet. Check that it was you. If SSH does not need to be reachable from outside, close the port in the router or firewall.")
             .verify(journal(source))
             .verify("sudo last -i | head -40"),
@@ -478,6 +483,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
                         col.push(
                             Finding::new(Severity::High, MODULE, "AUTH-SSH-ROOT-PASSWORD", format!("root logged in over SSH with a password from {source}"))
                                 .evidence(clip(&e.line, 300))
+                                .about([format!("root with a password from {source} at {}", e.time)])
                                 .description("Someone logged in as root with a password over the network. If that was not you, the password is known to someone else. Use SSH keys and keep PermitRootLogin at prohibit-password.")
                                 .verify(journal(source))
                                 .verify("sudo last -x | head -40"),
@@ -491,6 +497,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "AUTH-SSH-SUCCESS-AFTER-FAIL", format!("SSH login succeeded after many failed attempts from {source}"))
                     .evidence(format!("{before} failed attempt(s) before this login by {}:\n{}", e.user, clip(&e.line, 300)))
+                    .about([format!("{} from {source} at {}", e.user, e.time)])
                     .description("An address that kept guessing eventually got in. Unless this was you mistyping, treat the account as taken over: change the password, check authorized_keys, and look at what the session did.")
                     .verify(journal(source))
                     .verify("sudo last -x | head -40")
@@ -525,6 +532,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "AUTH-SSH-FAILED", "Failed SSH logins")
                 .evidence(lines.join("\n"))
+                .about(few.iter().map(|(_, source, _)| source.to_string()))
                 .description("A few wrong passwords or user names over SSH – often a typing mistake or a passing scanner.")
                 .verify("sudo journalctl _UID=0 -t sshd -t sshd-session --since=-28days | grep -E 'Failed|Invalid user'"),
         );
@@ -541,6 +549,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
         col.push(
             Finding::new(level(total, threshold), MODULE, "AUTH-SSH-INVALID-USER", "SSH logins with user names that do not exist")
                 .evidence(format!("{total} attempt(s), {} different name(s):\n{}", unknown.len(), clip(&lines.join("\n"), 900)))
+                .about(unknown.keys())
                 .description("Attempts with made-up user names (admin, test, oracle …) are typical of automated scanners trying to break in.")
                 .verify("sudo journalctl _UID=0 -t sshd -t sshd-session --since=-28days | grep 'Invalid user'"),
         );

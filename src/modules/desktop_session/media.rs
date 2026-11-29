@@ -14,8 +14,12 @@ use std::collections::BTreeSet;
 
 type Homes = [(String, u32, String)];
 
-fn finding(col: &mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: String) {
-    col.push(Finding::new(severity, MODULE, rule, title).evidence(clip(&evidence, 1200)).description(description.to_string()).verify(verify));
+/// Make a finding. It is about each line of its evidence; where a line holds something that
+/// changes between scans, such as a process number, the caller says what it is about instead.
+fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: String) -> &'a mut Finding {
+    let at = col.findings.len();
+    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 1200)).description(description.to_string()).verify(verify));
+    &mut col.findings[at]
 }
 
 // ---------------------------------------------------------------- settings
@@ -110,7 +114,8 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let verify = format!("cat {}", shq(&path));
         if path.ends_with(".lua") {
             finding(col, Severity::Low, "DESK-AUDIO-SCRIPT", format!("Own sound server script: {path}"), path.clone(),
-                "WirePlumber runs this script whenever the desktop's sound starts. Check that you added it.", verify.clone());
+                "WirePlumber runs this script whenever the desktop's sound starts. Check that you added it.", verify.clone())
+                .add_subjects([format!("{path} content {}", crate::finding::fingerprint(&text))]);
         }
         let found = audio_settings(&text);
         if !found.commands.is_empty() {
@@ -198,9 +203,12 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
                 normal.insert(format!("{} ({}{})", r.app, r.kind, if r.of_speakers { ", of the speakers" } else { "" }));
                 continue;
             }
+            let program = process.as_ref().map(|p| p.subject_with_task(ctx.cfg)).unwrap_or_else(|| format!("application {}", r.app));
+            let about = format!("{program} records {}", r.kind);
             let who = process.as_ref().map(|p| format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300))).unwrap_or_else(|| format!("application {}", r.app));
             finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-RECORDING", format!("{name} is recording {} right now", r.kind),
-                who, "A program is taking sound or pictures at this moment. If you did not start it, someone may be listening or watching.", "pw-top -b -n 1; pw-dump | grep -B5 -A20 'Stream/Input'".to_string());
+                who, "A program is taking sound or pictures at this moment. If you did not start it, someone may be listening or watching.", "pw-top -b -n 1; pw-dump | grep -B5 -A20 'Stream/Input'".to_string())
+                .subjects = vec![about];
         }
     }
     if !normal.is_empty() {
@@ -234,6 +242,7 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         let exe = p.exe_path().unwrap_or("");
         let odd = ctx.cfg.is_temp_path(exe) || risky_home_place(exe, ctx.cfg).is_some();
         let system = ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let about: Vec<String> = devices.iter().map(|device| format!("{} holds {device}", p.subject_with_task(ctx.cfg))).collect();
         let list = devices.into_iter().collect::<Vec<_>>().join(", ");
         if system && !odd {
             normal.insert(format!("{name}: {list}"));
@@ -241,7 +250,8 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         }
         finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-DEVICE-OPEN", format!("{name} holds the camera or microphone"),
             format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{list}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)),
-            "A program from outside the system folders has the camera or microphone open.", format!("ls -l /proc/{}/fd | grep -E 'video|snd'", p.pid));
+            "A program from outside the system folders has the camera or microphone open.", format!("ls -l /proc/{}/fd | grep -E 'video|snd'", p.pid))
+            .subjects = about;
     }
     if !normal.is_empty() {
         finding(col, Severity::Info, "DESK-DEVICE-OPEN", "Programs holding the camera or microphone".into(), normal.into_iter().collect::<Vec<_>>().join("\n"),
@@ -310,8 +320,10 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
             }
             if !lines.is_empty() {
                 lines.sort();
+                let about = lines.iter().map(|line| format!("user {uid}, {table}: {line}")).collect();
                 finding(col, severity, "DESK-PORTAL-GRANT", format!("Apps with standing permission to {what} (user {uid})"), lines.join("\n"),
-                    "The desktop remembers this answer and does not ask again. Take back what you do not want in the system settings, or with 'flatpak permissions'.", format!("flatpak permissions {table}"));
+                    "The desktop remembers this answer and does not ask again. Take back what you do not want in the system settings, or with 'flatpak permissions'.", format!("flatpak permissions {table}"))
+                    .subjects = about;
             }
         }
     }

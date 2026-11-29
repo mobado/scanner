@@ -90,6 +90,7 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                         col.push(
                             Finding::new(sev, MODULE, "PERS-UDEV", format!("udev rule runs a suspicious command: {name}"))
                                 .evidence(format!("{path}:{}: {}", i + 1, clip(t, 300)))
+                                .about([format!("{path}: {t}")])
                                 .description(format!(
                                     "udev runs this as root when a device appears (also at every boot).{}",
                                     if issues.is_empty() { " The program is outside the system folders.".to_string() } else { format!(" Suspicious: {}.", reasons(&issues)) }
@@ -133,6 +134,7 @@ pub fn check_at_jobs(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(sev, MODULE, "PERS-AT-CMD", format!("Suspicious at job: {name}"))
                     .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                    .about(lines.iter().map(|l| format!("{path}: {l}")))
                     .description(format!("A queued job will run this later. Suspicious: {}.", reasons(&issues)))
                     .verify("atq")
                     .verify(format!("cat {}", shq(&path))),
@@ -149,6 +151,7 @@ pub fn check_keys_and_certificates(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-CA-ADDED", format!("Added certificate authority: {name}"))
                     .evidence(path.clone())
+                    .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(&path), 16 * 1024 * 1024).unwrap_or_else(|| "unread".into()))])
                     .description("A locally added certificate authority is trusted for every HTTPS connection. Companies add their own; an attacker's would let them read encrypted traffic.")
                     .verify(format!("openssl x509 -in {} -noout -subject -issuer -dates", shq(&path))),
             );

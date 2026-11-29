@@ -104,6 +104,7 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, MODULE, "NET-WG-PEER", format!("WireGuard peer that no configuration file lists: {key}"))
                 .evidence(format!("interface {iface}\npeer {key}\nendpoint {endpoint}\nallowed addresses {allowed}"))
+                .about([format!("{iface}: peer {key}, allowed {allowed}")])
                 .description("The peer was added while the tunnel was running and is not written down. It can reach this machine until the next restart of the tunnel.")
                 .verify("wg show")
                 .verify(format!("grep -rl -F -- {} /etc/wireguard /etc/NetworkManager /etc/systemd/network", shq(&key))),
@@ -135,6 +136,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "NET-TUNNEL-PROGRAM", format!("Tunnelling program is running: {name}"))
                     .evidence(describe(p))
+                    .about([format!("{} {}", p.subject(), crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
                     .description("This program makes the machine, or a service on it, reachable from outside through another server, without opening a port here. Developers use such tools on purpose; if you did not start it, stop and investigate.")
                     .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid))
                     .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),
@@ -145,6 +147,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if p.uid == 0 { Severity::High } else { Severity::Medium }, MODULE, "NET-SSH-REVERSE", "Reverse SSH tunnel is open")
                     .evidence(describe(p))
+                    .about([format!("{} {}", p.subject(), crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
                     .description("ssh -R lets the other computer connect back into this one (or your network) through the encrypted connection, past any firewall. Check that you set it up.")
                     .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid))
                     .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),
@@ -162,6 +165,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "NET-SSH-REVERSE", format!("SSH settings open reverse tunnels: {path}"))
                     .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                    .about(lines.iter().map(|l| format!("{path}: {l}")))
                     .description("Every connection that uses this setting lets the other computer connect back. Check that you added it.")
                     .verify(format!("grep -in remoteforward {}", shq(&path))),
             );
@@ -195,6 +199,7 @@ fn check_agent_forwarding(col: &mut Collector, path: &str, text: &str) {
     col.push(
         Finding::new(if everyone { Severity::Medium } else { Severity::Low }, MODULE, "NET-SSH-AGENT", format!("SSH forwards your key agent: {path}"))
             .evidence(format!("{path}\nForwardAgent yes for: {}", clip(&hosts.join(", "), 400)))
+            .about(hosts.iter().map(|host| format!("{path}: Host {host}")))
             .description("A server you log in to can use your keys while the connection is open. With 'Host *' every server can, including a compromised one. Forward only to hosts you trust, or use ProxyJump.")
             .verify(format!("grep -n -i -B3 forwardagent {}", shq(path))),
     );

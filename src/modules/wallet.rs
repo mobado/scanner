@@ -193,6 +193,7 @@ pub fn judge_holder(ctx: &ScanCtx, uid: u32, name: &str, p: &ProcInfo) -> Option
     };
     Some(
         Finding::new(severity, MODULE, "PROC-SECRET-SERVICE", title)
+            .about([format!("{} answers as {name}", p.subject_with_task(ctx.cfg))])
             .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nholds {name} on the session bus of user {uid}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
             .description("Programs send passwords to whoever holds this name, or ask it for files and screen pictures. Another wallet program you chose looks like this; so does an impostor, or code slipped into the usual program.")
             .verify(format!("busctl --user status {name}"))
@@ -251,6 +252,7 @@ pub(crate) fn watch(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "PROC-SECRET-CALL", "A program that ended at once asked the password wallet")
                         .evidence(format!("session of user {uid}: {asked}"))
+                        .about([format!("session of user {uid}: {asked}")])
                         .description("The program was gone before it could be identified. Command line tools do this; run the full scan again and watch whether it repeats.")
                         .verify("dbus-monitor --session --profile \"interface='org.freedesktop.Secret.Service'\""),
                 );
@@ -276,6 +278,7 @@ pub(crate) fn watch(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(severity, MODULE, "PROC-SECRET-CALL", format!("{} asked the password wallet for secrets", p.display_name()))
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nasked: {}\n{why}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&asked, 400)))
+                    .about([p.subject_with_task(ctx.cfg)])
                     .description("While the wallet is unlocked, any program in your session can ask it for saved passwords. If you do not know this program, disconnect from the network and change your passwords from another computer.")
                     .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid))
                     .verify(format!("pstree -asp {}", p.pid)),

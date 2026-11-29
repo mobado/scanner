@@ -10,7 +10,7 @@ use crate::procinfo;
 use crate::report::Report;
 use crate::sys::{self, SysRoot};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -309,20 +309,47 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col);
 
     // Whitelist, minimum severity and duplicates
-    let mut seen = HashSet::new();
     let suppressed_before = col.findings.len();
-    let findings: Vec<Finding> = std::mem::take(&mut col.findings)
+    // the same finding twice is one finding, about all that either was about
+    let mut first: HashMap<(String, String, String), usize> = HashMap::new();
+    let mut once: Vec<Finding> = Vec::new();
+    for f in std::mem::take(&mut col.findings) {
+        match first.get(&(f.rule.clone(), f.title.clone(), f.evidence.clone())) {
+            Some(&at) => {
+                once[at].add_subjects(&f.subjects);
+                once[at].make_visible();
+            }
+            None => {
+                first.insert((f.rule.clone(), f.title.clone(), f.evidence.clone()), once.len());
+                once.push(f);
+            }
+        }
+    }
+    let mut hidden_by_name = Vec::new();
+    let findings: Vec<Finding> = once
         .into_iter()
-        .filter(|f| f.severity >= opts.min_severity && !cfg.suppresses(f))
-        .filter(|f| seen.insert((f.rule.clone(), f.title.clone(), f.evidence.clone())))
-        .collect();
-    let findings: Vec<Finding> = findings
-        .into_iter()
+        .filter(|f| f.severity >= opts.min_severity)
+        .filter(|f| {
+            // hidden by a name that says nothing of what the finding may come to hold
+            if cfg.ignores_by_name(f) && f.subjects.len() > 1 {
+                hidden_by_name.push(Config::finding_key(f));
+            }
+            !cfg.suppresses(f)
+        })
         .map(|mut f| {
+            // approved before, and now about something more
+            f.new_since_approval = cfg.unapproved(&f).unwrap_or_default();
             f.verify = f.verify.iter().map(|c| crate::finding::sudoize(c)).collect();
             f
         })
         .collect();
+    if !hidden_by_name.is_empty() {
+        col.note(format!(
+            "{} hidden finding(s) are about several things and are hidden by name in ignore_findings, so what is added to them stays hidden too: {}. To be told of new things, remove the line from the whitelist, scan again and choose \"Hide this finding\".",
+            hidden_by_name.len(),
+            crate::modules::common::clip(&hidden_by_name.join("; "), 900)
+        ));
+    }
     let hidden = suppressed_before - findings.len();
     if hidden > 0 {
         col.note(format!("{hidden} findings hidden by the whitelist, minimum severity or duplicate filter"));

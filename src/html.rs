@@ -63,6 +63,9 @@ pre{background:#12161c;padding:8px;border-radius:4px;overflow:auto;font-size:13p
                 esc(&format!("{}{}", f.rule, if f.user_level { " · user level" } else { "" })),
                 esc(&f.title)
             ));
+            if let Some(mark) = f.approval_mark() {
+                o.push_str(&format!("<p><b>{}</b></p><pre>{}</pre>", esc(&mark), esc(&f.new_since_approval.join("\n"))));
+            }
             if !f.description.is_empty() {
                 o.push_str(&format!("<p>{}</p>", esc(&f.description)));
             }

@@ -41,7 +41,8 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         if !ctx.sys.metadata(&path).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false) {
             continue;
         }
-        let (issues, lines) = serious_lines(ctx, &ctx.sys.read_string(&path).unwrap_or_default());
+        let text = ctx.sys.read_string(&path).unwrap_or_default();
+        let (issues, lines) = serious_lines(ctx, &text);
         let severity = match max_severity(&issues) {
             Some(s) => s,
             None if has_dpkg => Severity::Medium,
@@ -51,6 +52,7 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         col.push(
             Finding::new(severity, MODULE, "PERS-MOTD", format!("Script that runs as root at every login: {path}"))
                 .evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&lines.join("\n"), 600)))
+                .about(lines.iter().map(|l| format!("{path}: {l}")).chain([format!("{path} content {}", crate::finding::fingerprint(&text))]))
                 .description("The scripts in /etc/update-motd.d build the login message and run as root whenever someone logs in on the console or over SSH.")
                 .verify(format!("cat {}", shq(&path)))
                 .verify(format!("dpkg -S {}", shq(&path))),
@@ -101,6 +103,7 @@ fn check_logrotate(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         col.push(
             Finding::new(severity, MODULE, "PERS-LOGROTATE", format!("Log rotation runs a script from this file: {path}"))
                 .evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&script.join("\n"), 600)))
+                .about(script.iter().map(|l| format!("{path}: {}", l.trim())))
                 .description("logrotate runs these commands as root, usually once a day. Check that they belong to a program you installed.")
                 .verify(format!("cat {}", shq(&path)))
                 .verify(format!("dpkg -S {}", shq(&path))),
@@ -154,6 +157,7 @@ fn check_proxy_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         col.push(
             Finding::new(severity, MODULE, "PERS-ENV-PROXY", format!("A command line tool sends its traffic through a proxy: {path}"))
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 500)))
+                .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Downloads and uploads of this tool pass through the named server, which can watch or change them. Company networks and debugging tools use proxies; check that you set it.")
                 .verify(format!("grep -i proxy {} | sed -E 's#//[^@/]*@#//#'", shq(&path))),
         );
@@ -189,6 +193,7 @@ fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         col.push(
             Finding::new(Severity::Low, MODULE, "PERS-PAC-FILE", "Proxy auto-config files are on this computer")
                 .evidence(clip(&found.join("\n"), 700))
+                .about(&found)
                 .description("Such a file tells browsers which server to send each address through. It only acts where a browser or the desktop is set to use it; check that you know why it is here.")
                 .verify(format!("cat {}", shq(&found[0]))),
         );
@@ -285,6 +290,8 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         let first = files[0].clone();
+        // all of them, also those the evidence only counts
+        let about = files.clone();
         let more = files.len().saturating_sub(30);
         let mut lines: Vec<String> = files.into_iter().take(30).collect();
         if more > 0 {
@@ -293,6 +300,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "PERS-UNOWNED-LIB", title)
                 .evidence(lines.join("\n"))
+                .about(about)
                 .description("apt did not put these files in the system's library folder, and apt never checks or updates them. Software installed by hand does this; so does a planted program.")
                 .verify(format!("ls -l --time-style=full-iso {}", shq(&first)))
                 .verify(format!("dpkg -S {}", shq(&first))),
@@ -320,6 +328,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "PERS-UNOWNED-SYSTEM", "Other files of no package in systemd's folders")
                 .evidence(clip(&lines.join("\n"), 800))
+                .about(&lines)
                 .description("Mount units, targets and scripts here change what the system starts. Check that you or an administrator added them.")
                 .verify(format!("ls -l --time-style=full-iso {}", shq(&added[0].1))),
         );

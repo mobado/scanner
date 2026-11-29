@@ -29,6 +29,7 @@ fn check_usr_merge(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::High, MODULE, "FS-USRMERGE", "System folders are not linked the way Debian 13 sets them up")
                 .evidence(wrong.join("\n"))
+                .about(&wrong)
                 .description("Programs and libraries are looked for in these places. A changed link or a second folder can make the system run other files than the ones apt checks.")
                 .verify("ls -ld /bin /sbin /lib /lib64"),
         );
@@ -55,6 +56,7 @@ fn check_diversions(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, MODULE, "FS-DIVERSION", "Programs were diverted by hand")
                 .evidence(clip(&local.join("\n"), 900))
+                .about(&local)
                 .description("A diversion makes apt install the real file under another name, so another file can sit in its place and stay there through upgrades. Administrators do this on purpose; check that you did.")
                 .verify("dpkg-divert --list")
                 .verify(format!("ls -l {}", shq(&first))),

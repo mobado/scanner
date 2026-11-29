@@ -6,7 +6,7 @@
 use super::gvdb::{self, Setting};
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_user_command, clip, shq};
+use crate::modules::common::{clip_id, analyze_user_command, clip, shq};
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
@@ -31,14 +31,16 @@ fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, kind: &str, c
     for command in commands {
         if let Some((severity, why)) = judge_desktop_command(ctx, command) {
             worst = worst.max(Some(severity));
-            lines.push(format!("{}  ← {why}", clip(command, 250)));
+            lines.push(format!("{}  ← {why}", clip_id(command, 250)));
         }
     }
     let Some(severity) = worst else { return };
+    let about: Vec<String> = lines.iter().map(|line| format!("{path}: {line}")).collect();
     lines.truncate(10);
     col.push(
         Finding::new(severity, MODULE, "PERS-DESKTOP-COMMAND", format!("{kind} runs a suspicious command: {path}"))
             .evidence(format!("{path}\n{}", lines.join("\n")))
+            .about(about)
             .description(format!("{kind} starts this without asking. Check that you set it up; remove it in the desktop's settings if not."))
             .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
             .verify(format!("less {}", shq(path))),
@@ -48,6 +50,7 @@ fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, kind: &str, c
 fn setting_finding(col: &mut Collector, severity: Severity, rule: &str, title: String, path: &str, evidence: Vec<String>, description: &str) {
     col.push(
         Finding::new(severity, MODULE, rule, title)
+            .about(evidence.iter().map(|line| format!("{path}: {line}")))
             .evidence(format!("{path}\n{}", clip(&evidence.join("\n"), 800)))
             .description(description.to_string())
             .verify(format!("ls -l --time-style=full-iso {}", shq(path))),
@@ -232,6 +235,9 @@ fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             vec![if starts { "the script can ask other services to start programs (callDBus)".to_string() } else { "switched on in kwinrc".to_string() }],
             "KWin scripts run inside the window manager and see every window. Ones from the KDE store are normal; check that you added it.",
         );
+        if let Some(made) = col.findings.last_mut() {
+            made.add_subjects([format!("{path} content {}", crate::finding::fingerprint(&code))]);
+        }
     }
     let rules = format!("{config}/kwinrulesrc");
     if let Ok(text) = ctx.sys.read_string(&rules) {

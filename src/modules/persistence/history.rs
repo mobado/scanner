@@ -3,7 +3,7 @@
 
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, clip, shq, MINER_REASON};
+use crate::modules::common::{analyze_command, clip_id, shq, MINER_REASON};
 use crate::modules::{Collector, ScanCtx};
 
 const FILES: [&str; 4] = [".bash_history", ".zsh_history", ".sh_history", ".local/share/fish/fish_history"];
@@ -97,13 +97,15 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
             for line in text.lines() {
                 let Some(command) = command_of(line) else { continue };
                 let Some((severity, why)) = judge_command(ctx, command) else { continue };
-                let shown = format!("{}  ← {why}", clip(command, 200));
+                let shown = format!("{}  ← {why}", clip_id(command, 200));
                 if !hits.iter().any(|(_, l)| *l == shown) {
                     hits.push((severity, shown));
                 }
             }
             let Some(worst) = hits.iter().map(|(s, _)| *s).max() else { continue };
             let total = hits.len();
+            // all of them, also those the evidence leaves out
+            let about: Vec<String> = hits.iter().map(|(_, line)| format!("{path}: {line}")).collect();
             // worst first, newest first among equals
             hits.reverse();
             hits.sort_by(|a, b| b.0.cmp(&a.0));
@@ -111,6 +113,7 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
             col.push(
                 Finding::new(worst, MODULE, "PERS-HISTORY", format!("{total} suspicious command(s) in {user}'s shell history: {path}"))
                     .evidence(format!("{path}\n{}", lines.join("\n")))
+                    .about(about)
                     .description("These commands were typed in a shell. If you or an installer you trust ran them, that is fine; if you do not recognise them, someone else has used the account.")
                     .verify(format!("less {}", shq(&path)))
                     .verify("last -F | head -20"),

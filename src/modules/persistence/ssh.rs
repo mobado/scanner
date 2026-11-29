@@ -96,6 +96,7 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
     check_perms(ctx, col, "/etc/ssh/sshd_config", "PERS-SSHD-PERMS", "sshd_config");
     let mk = |sev, rule: &str, title: String, s: &SshdSetting, desc: &str| {
         Finding::new(sev, MODULE, rule, title)
+            .about([format!("{}: {} {}{}", s.file, s.key, s.value, if s.in_match { " (inside a Match block)" } else { "" })])
             .evidence(format!(
                 "{}: {} {}{}",
                 s.file,
@@ -148,6 +149,7 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
         col.push(
             Finding::new(crate::modules::common::max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium), MODULE, "PERS-SSH-RC", format!("{rc} exists (runs at every SSH login)"))
                 .evidence(clip(&text, 600))
+                .about([format!("{rc} content {}", crate::finding::fingerprint(&text))])
                 .description("sshrc runs for every user at login and is rarely used on Debian.")
                 .verify(format!("cat {rc}")),
         );
@@ -311,6 +313,8 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     if k.options.is_empty() { String::new() } else { format!(" [{}]", k.options.join(",")) }
                 ));
                 let ev = format!("{path}:{} ({user})\n{}", lineno + 1, clip(line.trim(), 400));
+                // the key by its fingerprint, with what it may do
+                let about = [format!("{path}: {} {fp}{}", k.key_type, if k.options.is_empty() { String::new() } else { format!(" [{}]", k.options.join(",")) })];
                 let verify = vec![
                     format!("ssh-keygen -lf {}", shq(&path)),
                     format!("sed -n '{}p' {}", lineno + 1, shq(&path)),
@@ -322,6 +326,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     col.push(
                         Finding::new(sev, MODULE, "PERS-SSH-COMMAND", format!("SSH key with command= for {user}"))
                             .evidence(ev.clone())
+                            .about(&about)
                             .description(format!(
                                 "The key runs a forced command at login: {cmd}. Legitimate for e.g. backups, but attackers use it to start backdoors quietly.{}",
                                 if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) }
@@ -333,6 +338,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     col.push(
                         Finding::new(Severity::High, MODULE, "PERS-SSH-ENV", format!("SSH key with environment= for {user}"))
                             .evidence(ev.clone())
+                            .about(&about)
                             .description("The key sets environment variables at login (e.g. LD_PRELOAD).")
                             .verify_all(verify.clone()),
                     );
@@ -341,6 +347,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     col.push(
                         Finding::new(Severity::Medium, MODULE, "PERS-SSH-TUNNEL", format!("SSH key that allows tunnels for {user}"))
                             .evidence(ev.clone())
+                            .about(&about)
                             .description("The key is limited to port or tunnel forwarding – can be used as a hidden way into the network.")
                             .verify_all(verify.clone()),
                     );
@@ -349,6 +356,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     col.push(
                         Finding::new(Severity::Medium, MODULE, "PERS-SSH-WEAK", format!("Weak SSH key for {user}"))
                             .evidence(ev.clone())
+                            .about(&about)
                             .description("DSA keys and RSA keys under 2048 bits are obsolete and not accepted by OpenSSH in Debian 13 – unusual on a freshly installed system.")
                             .verify_all(verify.clone()),
                     );
@@ -357,6 +365,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     col.push(
                         Finding::new(Severity::Low, MODULE, "PERS-SSH-NOCOMMENT", format!("SSH key without a comment for {user}"))
                             .evidence(ev.clone())
+                            .about(&about)
                             .description("The key has no comment, so you cannot see whose it is. Attackers often add keys without a comment.")
                             .verify_all(verify.clone()),
                     );
@@ -364,6 +373,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     col.push(
                         Finding::new(if *uid == 0 { Severity::High } else { Severity::Medium }, MODULE, "PERS-SSH-UNKNOWN-KEY", format!("Unknown SSH key for {user}: \"{}\"", k.comment))
                             .evidence(ev.clone())
+                            .about(&about)
                             .description("The key's comment is not in allowed_ssh_key_comments.")
                             .verify_all(verify.clone()),
                     );
@@ -373,6 +383,8 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                 col.push(
                     Finding::new(if *uid == 0 { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SSH-KEYS", format!("{} SSH key(s) allow login as {user}", inventory.len()))
                         .evidence(format!("{path}\n{}", inventory.join("\n")))
+                        // each key, with its comment and options
+                        .about(inventory.iter().map(|key| format!("{path}: {key}")))
                         .description("Overview of keys that can log in. Fill allowed_ssh_key_comments with known comments and only unknown keys will be reported.")
                         .verify(format!("ssh-keygen -lf {}", shq(&path))),
                 );
@@ -381,9 +393,11 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
         let rc = format!("{home}/.ssh/rc");
         if ctx.sys.exists(&rc) {
             record(ctx, col, &rc);
+            let text = ctx.sys.read_string(&rc).unwrap_or_default();
             col.push(
                 Finding::new(Severity::Medium, MODULE, "PERS-SSH-RC", format!("{rc} exists (runs at every SSH login)"))
-                    .evidence(clip(&ctx.sys.read_string(&rc).unwrap_or_default(), 600))
+                    .evidence(clip(&text, 600))
+                    .about([format!("{rc} content {}", crate::finding::fingerprint(&text))])
                     .description("~/.ssh/rc runs at every login for the user and is a known persistence method.")
                     .verify(format!("cat {}", shq(&rc))),
             );

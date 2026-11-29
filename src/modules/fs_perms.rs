@@ -228,6 +228,8 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         e.size,
         e.sha256.as_deref().unwrap_or("?")
     );
+    // the file as it is now: other content, owner or mode is something else than what was approved
+    let about = format!("{} sha256 {} mode {} owner {}:{}", e.path, e.sha256.as_deref().unwrap_or("unread"), e.mode, e.uid, e.gid);
     let verify = vec![
         format!("stat {}", shq(&e.path)),
         format!("dpkg -S {}", shq(&e.path)),
@@ -239,6 +241,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         col.push(
             Finding::new(Severity::Critical, MODULE, "FS-SUID-WRITABLE", format!("World-writable {kind} file: {}", e.path))
                 .evidence(ev)
+                .about([&about])
                 .description("Anyone can overwrite a file that runs with elevated privileges – a direct path to root.")
                 .verify_all(verify),
         );
@@ -249,6 +252,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         col.push(
             Finding::new(Severity::Critical, MODULE, "FS-SUID-TEMP", format!("{kind} file in a suspicious location: {}", e.path))
                 .evidence(ev)
+                .about([&about])
                 .description("SUID/SGID programs in /tmp, /dev/shm, home directories or web directories are a classic way for an attacker to keep root access.")
                 .verify_all(verify),
         );
@@ -261,6 +265,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         col.push(
             Finding::new(Severity::Critical, MODULE, "FS-SUID-SHELL", format!("SUID shell or interpreter: {}", e.path))
                 .evidence(ev)
+                .about([&about])
                 .description("This program can run any command, and with SUID root it does so as root for every user. Debian never installs it that way; it is one of the most common backdoors. Remove the bit with chmod u-s and find out who set it.")
                 .verify_all(verify),
         );
@@ -270,6 +275,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         col.push(
             Finding::new(Severity::High, MODULE, "FS-SUID-NONROOT", format!("SUID file owned by someone other than root: {}", e.path))
                 .evidence(ev)
+                .about([&about])
                 .description("The program runs with another user's privileges. Check that it belongs to a package and is intended.")
                 .verify_all(verify),
         );
@@ -279,6 +285,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
     col.push(
         Finding::new(sev, MODULE, "FS-SUID-UNKNOWN", format!("{kind} file not in the whitelist: {}", e.path))
             .evidence(ev)
+            .about([&about])
             .description("The file has SUID/SGID but is not among the known Debian default files. Check that it comes from an installed package (dpkg -S) and otherwise add it to allowed_suid.")
             .verify_all(verify),
     );

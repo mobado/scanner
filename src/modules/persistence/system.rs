@@ -77,6 +77,8 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
             }
             let modname = crate::procinfo::basename(&module).trim_end_matches(".so").to_string();
             let ev = format!("{path}:{}: {}", lineno + 1, line.trim());
+            // the line itself, wherever in the file it stands
+            let about = [format!("{path}: {}", line.trim())];
             let verify = vec![format!("cat {}", shq(&path)), "dpkg -V libpam-modules libpam-runtime".to_string()];
             let ctl = control.to_lowercase();
             let lets_through = ctl == "sufficient" || ctl.contains("success=done") || ctl.contains("default=done");
@@ -84,6 +86,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(Severity::Critical, MODULE, "PERS-PAM-PERMIT", format!("pam_permit.so lets logins through in {path}"))
                         .evidence(ev.clone())
+                        .about(&about)
                         .description("pam_permit always succeeds. As 'sufficient' in auth/account you can log in without the right password – a classic PAM backdoor. (Debian's default 'required pam_permit.so' after pam_deny is normal.)")
                         .verify_all(verify.clone()),
                 );
@@ -95,6 +98,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(sev, MODULE, "PERS-PAM-EXEC", format!("pam_exec runs a program in {path}"))
                         .evidence(ev.clone())
+                        .about(&about)
                         .description(format!(
                             "pam_exec runs an external program at login – sometimes used to steal passwords (expose_authtok).{}",
                             if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) }
@@ -106,6 +110,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(Severity::High, MODULE, "PERS-PAM-PATH", format!("PAM module from an unusual path: {module}"))
                         .evidence(ev.clone())
+                        .about(&about)
                         .description("PAM modules are loaded into the login with root privileges. A module outside the normal directories is very suspicious.")
                         .verify_all(verify.clone())
                         .verify(format!("dpkg -S {}", shq(&module))),
@@ -114,6 +119,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(Severity::Medium, MODULE, "PERS-PAM-UNKNOWN", format!("Unknown PAM module {modname} in {path}"))
                         .evidence(ev.clone())
+                        .about(&about)
                         .description("The module is not in the list of known PAM modules. Check which package it comes from.")
                         .verify_all(verify.clone())
                         .verify(format!("dpkg -S {modname}.so")),
@@ -193,7 +199,7 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
             }
         }
         if let Some(f) = issue_finding("PERS-SHELLRC", format!("Suspicious content in {path}"), &issues, format!("{path}\n{}", clip(&lines.join("\n"), 800)), "The file runs every time a shell or a login starts.") {
-            col.push(f.verify(format!("cat {}", shq(&path))).verify(format!("dpkg -S {} 2>/dev/null || echo 'not from any package'", shq(&path))));
+            col.push(f.about(lines.iter().map(|l| format!("{path}: {l}"))).verify(format!("cat {}", shq(&path))).verify(format!("dpkg -S {} 2>/dev/null || echo 'not from any package'", shq(&path))));
         }
     }
 }
@@ -288,6 +294,7 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
                 col.push(
                     Finding::new(if all { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SUDO-NOPASSWD", format!("sudo without a password in {path}"))
                         .evidence(format!("{path}: {line}"))
+                        .about([format!("{path}: {line}")])
                         .description("The rule gives root privileges without a password. Attackers add such lines to keep root.")
                         .verify("sudo -l -U <user>")
                         .verify(format!("cat {}", shq(&path))),

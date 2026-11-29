@@ -298,6 +298,7 @@ fn check_native_messaging(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
         col.push(
             Finding::new(severity, MODULE, "FS-BROWSER-NATIVE", format!("Browser add-ons can start a program: {path}"))
                 .evidence(format!("{path}\npath: {program}\n{why}"))
+                .about([format!("{path}: {program}")])
                 .description("This 'native messaging host' lets a browser add-on run a program on your computer, outside the browser's protection. Password managers and desktop integration use it; check that you know the program.")
                 .verify(format!("cat {}", shq(&path)))
                 .verify(format!("ls -l {}", shq(&program)))
@@ -328,6 +329,7 @@ fn report_addons(col: &mut Collector, profile: &str, addons: Vec<AddOn>) {
         col.push(
             Finding::new(a.severity, MODULE, "FS-BROWSER-ADDON", format!("Browser add-on to check: {} ({})", clip(&a.name, 60), a.id))
                 .evidence(format!("profile {profile}\n{} [{}]: {}", clip(&a.name, 120), a.id, a.why))
+                .about([format!("{profile}: {} {}", a.id, a.why)])
                 .description("Add-ons can read pages, passwords as you type them, and send data away. This one did not come the normal way through the browser's store. Remove it in the browser if you do not know it.")
                 .verify(format!("ls -la {}", shq(profile))),
         );
@@ -340,6 +342,7 @@ fn report_settings(col: &mut Collector, place: &str, found: Vec<(Severity, Strin
     col.push(
         Finding::new(severity, MODULE, "FS-BROWSER-SETTING", format!("Browser setting to check: {place}"))
             .evidence(format!("{place}\n{}", clip(&lines.join("\n"), 800)))
+            .about(lines.iter().map(|line| format!("{place}: {line}")))
             .description("A setting or start option reroutes, opens up or weakens the browser. VPNs, company networks and web developers use these; so does malware that spies on browsing. Change it back if you did not choose it.")
             .verify(format!("ls -l --time-style=full-iso {}", shq(place))),
     );
@@ -409,7 +412,7 @@ fn check_launchers(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                 continue;
             }
             for (severity, why) in browser_options(line) {
-                found.push((severity, format!("{why}: {}", clip(line, 200))));
+                found.push((severity, format!("{why}: {}", crate::modules::common::clip_id(line, 200))));
             }
         }
         report_settings(col, &path, found);

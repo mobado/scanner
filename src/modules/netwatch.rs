@@ -63,6 +63,7 @@ fn check_name_broadcasts(col: &mut Collector) {
         col.push(
             Finding::new(Severity::Info, MODULE, "NET-LLMNR", "Names are also looked up by asking the local network (LLMNR)")
                 .evidence(lines.join("\n"))
+                .about(&lines)
                 .description("On a network you do not control, another computer can answer such questions with its own address. Set LLMNR=no (and MulticastDNS=no) in /etc/systemd/resolved.conf if you do not need it.")
                 .verify("resolvectl status"),
         );
@@ -112,6 +113,7 @@ fn check_route_tables(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "NET-ROUTE-TABLE", "Some traffic takes separate routing tables")
                 .evidence(clip(&other.join("\n"), 900))
+                .about(&other)
                 .description("Routing rules can send chosen traffic a different way than the ordinary routes show, for example through a tunnel. VPNs and containers do this; check that you know each one.")
                 .verify("ip rule show; ip route show table all"),
         );
@@ -160,6 +162,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if capture { Severity::Medium } else { Severity::High }, MODULE, "NET-SNIFFER", format!("Program reads all network traffic: {name}"))
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket (all protocols), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+                    .about([p.subject_with_task(ctx.cfg)])
                     .description("A raw packet socket sees every frame on the network card, including unencrypted logins. tcpdump and Wireshark do that when you run them; anything else doing it needs an explanation.")
                     .verify("ss -f link -a -p")
                     .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid)),
@@ -171,6 +174,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "NET-SNIFFER", "Something reads all network traffic")
                 .evidence(format!("{unowned} raw packet socket(s) for all protocols; {why}"))
+                .about((1..=unowned).map(|n| format!("raw packet socket {n} without an owner")))
                 .description("A raw packet socket sees every frame on the network card. Run the scan as root to learn which program holds it.")
                 .verify("ss -f link -a -p")
                 .verify("cat /proc/net/packet"),
@@ -213,6 +217,22 @@ pub fn iptables_redirects(saved: &str) -> Vec<String> {
         .collect()
 }
 
+/// A rule without how often it has matched, which changes all the time.
+fn without_counters(rule: &str) -> String {
+    let mut words = rule.split_whitespace();
+    let mut kept = Vec::new();
+    while let Some(word) = words.next() {
+        match word {
+            // "counter packets 3 bytes 180"
+            "packets" | "bytes" => drop(words.next()),
+            // "[3:180]"
+            w if w.starts_with('[') && w.ends_with(']') && w.contains(':') && w.trim_matches(['[', ']']).chars().all(|c| c.is_ascii_digit() || c == ':') => {}
+            w => kept.push(w),
+        }
+    }
+    kept.join(" ")
+}
+
 fn check_nat(ctx: &ScanCtx, col: &mut Collector) {
     if !ctx.sys.is_live() || !ctx.privileged {
         return;
@@ -226,6 +246,7 @@ fn check_nat(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, MODULE, "NET-NAT-REDIRECT", "Old-style iptables rules redirect traffic")
                 .evidence(clip(&rules.join("\n"), 1200))
+                .about(rules.iter().map(|r| without_counters(r)))
                 .description("These rules use the old iptables system, which the usual nftables listing does not show. Debian does not use it by default, so rules there are easy to overlook.")
                 .verify("iptables-legacy-save -t nat"),
         );
@@ -243,6 +264,7 @@ fn check_nat(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "NET-NAT-REDIRECT", "Firewall rules redirect or forward traffic")
                 .evidence(clip(&rules.join("\n"), 1200))
+                .about(rules.iter().map(|r| without_counters(r)))
                 .description("These rules send incoming or outgoing traffic to another address or port. Port forwarding for your own services does this; an attacker uses it to open a way in or to reroute your connections.")
                 .verify("nft list ruleset"),
         );
@@ -299,6 +321,7 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         col.push(
             Finding::new(severity, MODULE, "NET-OUTBOUND-UNUSUAL", format!("Outgoing connections to unusual ports: {name}"))
                 .evidence(format!("remote port(s) {}\n{}", ports.join(", "), list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
+                .about(list.iter().map(|c| format!("{} port {}", c.exe.as_deref().unwrap_or(&name), c.remote_port)))
                 .description(if steam {
                     "Steam connects to its game servers on these ports."
                 } else {
@@ -312,6 +335,7 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         col.push(
             Finding::new(Severity::Medium, MODULE, "NET-DNS-DIRECT", format!("Direct DNS traffic that bypasses the system resolver: {name}"))
                 .evidence(list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n"))
+                .about(list.iter().map(|c| format!("{} asks {} port {}", c.exe.as_deref().unwrap_or(&name), c.remote_addr, c.remote_port)))
                 .description("A program talks DNS to a server that is not the system's resolver. Some programs do this on purpose, but it is also how DNS tunnelling hides data and commands in DNS queries.")
                 .verify(format!("ss -tunap | grep -F -- {}", shq(&name)))
                 .verify("resolvectl status 2>/dev/null; cat /etc/resolv.conf"),
@@ -333,6 +357,7 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-RESOLVER", "/etc/resolv.conf points to an unusual place")
                     .evidence(format!("{path} -> {target}"))
+                    .about([format!("{path} -> {target}")])
                     .description("Whoever controls the file decides where every name lookup goes.")
                     .verify("ls -l /etc/resolv.conf"),
             );
@@ -356,6 +381,7 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
         col.push(
             Finding::new(Severity::Medium, MODULE, "NET-RESOLVER", "Unknown DNS server on the internet")
                 .evidence(format!("{path}: {}", unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")))
+                .about(unknown.iter().map(|s| format!("{path}: {s}")))
                 .description("The resolver is a public server that is not one of the well-known ones. It can see and change every name lookup. If your provider or VPN gave you this address, add it to trusted_resolvers.")
                 .verify("cat /etc/resolv.conf; resolvectl status 2>/dev/null"),
         );
@@ -368,23 +394,34 @@ const PROTECTED_DOMAINS: [&str; 9] = [
     "debian.org", "github.com", "githubusercontent.com", "kernel.org", "letsencrypt.org", "virustotal.com", "clamav.net", "pypi.org", "docker.io",
 ];
 
+/// Is this one of the names, or below one of them, that no hosts file should send elsewhere?
+fn is_protected(name: &str) -> bool {
+    PROTECTED_DOMAINS.iter().any(|d| name == *d || name.ends_with(&format!(".{d}")))
+}
+
 fn check_hosts(ctx: &ScanCtx, col: &mut Collector) {
     let Ok(text) = ctx.sys.read_string("/etc/hosts") else { return };
     let hits: Vec<String> = text
         .lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
         .filter(|l| {
-            l.split_whitespace().skip(1).any(|n| {
-                let n = n.to_lowercase();
-                PROTECTED_DOMAINS.iter().any(|d| n == *d || n.ends_with(&format!(".{d}")))
-            })
+            l.split_whitespace().skip(1).any(|n| is_protected(&n.to_lowercase()))
         })
         .map(|l| l.to_string())
         .collect();
     if !hits.is_empty() {
+        let about: Vec<String> = hits
+            .iter()
+            .flat_map(|line| {
+                let mut words = line.split_whitespace();
+                let address = words.next().unwrap_or("");
+                words.map(|name| name.to_lowercase()).filter(|n| is_protected(n)).map(move |name| format!("{name} -> {address}"))
+            })
+            .collect();
         col.push(
             Finding::new(Severity::High, MODULE, "NET-HOSTS-OVERRIDE", "/etc/hosts redirects update or security sites")
                 .evidence(hits.join("\n"))
+                .about(about)
                 .description("Entries in /etc/hosts override DNS. Redirecting Debian, GitHub or security sites can block updates or serve fake ones. Ad-blocking host lists should not contain these.")
                 .verify("grep -nE 'debian|github|kernel|virustotal|clamav|pypi|docker' /etc/hosts"),
         );
@@ -419,6 +456,7 @@ fn check_arp_and_routes(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, MODULE, "NET-ROUTE-DEFAULT", "Two default gateways with the same priority")
                 .evidence(format!("metric {metric}: {}", list.iter().cloned().collect::<Vec<_>>().join(", ")))
+                .about(list.iter().map(|gateway| format!("metric {metric}: {gateway}")))
                 .description("Traffic is split between two gateways. That happens with some network setups, but an added gateway can also send your traffic through an attacker.")
                 .verify("ip route show"),
         );
@@ -440,6 +478,7 @@ fn check_arp_and_routes(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(if gateway { Severity::High } else { Severity::Low }, MODULE, "NET-ARP-DUPLICATE", format!("Several addresses share one hardware address on {dev}"))
                 .evidence(format!("{mac}: {}{}", ips.iter().cloned().collect::<Vec<_>>().join(", "), if gateway { " (includes the default gateway)" } else { "" }))
+                .about(ips.iter().map(|ip| format!("{dev}: {mac} answers for {ip}{}", if routes.iter().any(|(_, gw, _)| gw.to_string() == *ip) { " (gateway)" } else { "" })))
                 .description(if gateway {
                     "Another address uses the same hardware address as your gateway. That is what ARP spoofing (a man in the middle on the local network) looks like; some routers do it legitimately with several addresses."
                 } else {

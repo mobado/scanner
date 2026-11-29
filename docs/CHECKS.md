@@ -4,6 +4,17 @@ Every finding has a stable **rule id**. Use it in `ignore_rules` (whitelist) to 
 whole rule off, or look it up here. Severities are the usual level; some rules go up or down
 depending on the evidence (for example a binary deleted from `/usr` is Low, from `/home` High).
 
+## What a finding is about
+
+A finding that gathers several things lists them as its `subjects` (JSON report): paths, host
+names, command lines, libraries, keys, programs and where they connect; never process numbers.
+The nightly alarm counts a finding as new when its rule did not report one of them the night
+before, and a finding approved with *Hide this finding* shows again when it gains one. For a
+file that matters as a whole (hook scripts, SUID and changed system programs, preload
+libraries) the fingerprint of its content is a subject. A check that adds a finding which can
+hold more than its title says must give it all of its subjects, also those the evidence leaves
+out (`Finding::about`).
+
 ## Which program is it?
 
 A process chooses its short name (`comm`, with `prctl`) and its `argv[0]` (with `exec -a`)
