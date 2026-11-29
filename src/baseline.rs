@@ -85,6 +85,10 @@ pub struct Baseline {
     pub package_sums: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub home_programs: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub enabled_units: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub local_programs: Option<BTreeMap<String, String>>,
 }
 
 /// The parts of a recorded key that identify it: the file and the fingerprint.
@@ -301,6 +305,59 @@ fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
     }
 }
 
+/// A unit switched on since the baseline (pkgverify drops those that came with an apt install
+/// or upgrade).
+pub const UNIT_ENABLED: &str = "BASE-UNIT-ENABLED";
+
+fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
+    let (Some(old), Some(new)) = (&base.enabled_units, &inv.enabled_units) else { return };
+    for (link, target) in new {
+        let before = old.get(link);
+        if before == Some(target) {
+            continue;
+        }
+        let name = link.rsplit('/').next().unwrap_or(link);
+        let title = match before {
+            None => format!("A unit was switched on since the baseline: {name}"),
+            Some(_) => format!("A switched-on unit points elsewhere since the baseline: {name}"),
+        };
+        let was = before.map(|b| format!("\nbefore: {b}")).unwrap_or_default();
+        out.push(
+            Finding::new(Severity::High, MODULE, UNIT_ENABLED, title)
+                .evidence(format!("{link}\n-> {target}{was}\n(compared with {src})"))
+                .about([format!("{link} -> {target}")])
+                .description("A switched-on unit starts by itself, at boot or at login. No apt install or upgrade since the baseline explains this one: check that you switched it on.")
+                .verify(format!("ls -l {}", shq(link)))
+                .verify(format!("systemctl cat {}", shq(name)))
+                .verify(format!("dpkg -S {}", shq(target))),
+        );
+    }
+}
+
+/// New and changed files in /usr/local/bin and /usr/local/sbin.
+fn compare_local_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
+    let (Some(old), Some(new)) = (&base.local_programs, &inv.local_programs) else { return };
+    let news: Vec<(&String, &String, bool)> = new.iter().filter(|(path, now)| old.get(*path) != Some(*now)).map(|(path, now)| (path, now, old.contains_key(path))).collect();
+    if news.len() > HOME_PROGRAMS_SHOWN {
+        notes.push(format!("{} more new or changed files in /usr/local were not listed", news.len() - HOME_PROGRAMS_SHOWN));
+    }
+    for (path, now, changed) in news.into_iter().take(HOME_PROGRAMS_SHOWN) {
+        let (rule, title) = if changed {
+            ("BASE-LOCAL-PROGRAM-CHANGED", format!("A program in /usr/local changed since the baseline: {path}"))
+        } else {
+            ("BASE-LOCAL-PROGRAM-NEW", format!("New program in /usr/local since the baseline: {path}"))
+        };
+        out.push(
+            Finding::new(if now.contains("packed with UPX") { Severity::High } else { Severity::Medium }, MODULE, rule, title)
+                .evidence(format!("{path}\n{now}\n(compared with {src})"))
+                .about([format!("{path} {now}")])
+                .description("/usr/local holds what was installed by hand, outside apt. Check that you or an administrator put it there.")
+                .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
+                .verify(format!("sha256sum {}", shq(path))),
+        );
+    }
+}
+
 /// The rule for packages that are not installed as the baseline recorded them. Comparing makes
 /// one finding per package; those that apt explains are then dropped (see `pkgverify`).
 pub const PACKAGE_CHANGED: &str = "BASE-PACKAGE-CHANGED";
@@ -385,7 +442,9 @@ pub fn newly_tracked(path: &str) -> bool {
 
 /// Kinds of files that later versions started to track: in a baseline made by an older
 /// version they are new to the baseline, not suspicious.
-pub const NEWLY_TRACKED: [&str; 81] = [
+pub const NEWLY_TRACKED: [&str; 83] = [
+    "/usr/lib/systemd/system/",
+    "/usr/lib/systemd/user/",
     "/usr/local/lib/systemd/user/",
     "/usr/local/share/systemd/user/",
     "/etc/xdg/systemd/",
@@ -510,6 +569,8 @@ impl Baseline {
             installed_packages: r.inventory.installed_packages.clone(),
             package_sums: r.inventory.package_sums.clone(),
             home_programs: r.inventory.home_programs.clone(),
+            enabled_units: r.inventory.enabled_units.clone(),
+            local_programs: r.inventory.local_programs.clone(),
         }
     }
 
@@ -735,6 +796,10 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         }
     } else {
         notes.push("Persistence files were not compared with the baseline (persistence did not run in both scans)".into());
+    }
+    if both("persistence") {
+        compare_enabled_units(base, inv, &src, &mut out);
+        compare_local_programs(base, inv, &src, &mut out, &mut notes);
     }
     if both("persistence") && !base.accounts.is_empty() && !inv.accounts.is_empty() {
         compare_accounts(&base.accounts, &inv.accounts, &src, &mut out);

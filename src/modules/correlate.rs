@@ -41,8 +41,13 @@ const OTHER_PACKAGES: [&str; 4] = ["/snap/", "/app/", "/var/lib/flatpak/", "/nix
 
 const CRONTABS: &str = "/var/spool/cron/crontabs/";
 
+/// Does a path lie where packages put programs (and not in /usr/local)?
+pub(crate) fn among_packaged_programs(path: &str) -> bool {
+    ["/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/lib/", "/bin/", "/sbin/", "/lib/"].iter().any(|d| path.starts_with(d))
+}
+
 /// Which of these programs belong to no package?
-fn unpackaged(ctx: &ScanCtx, paths: &[String]) -> BTreeSet<String> {
+pub(crate) fn unpackaged(ctx: &ScanCtx, paths: &[String]) -> BTreeSet<String> {
     let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();
     let owned = if has_dpkg { packages_of(ctx.sys, paths) } else { Default::default() };
     paths
@@ -171,8 +176,43 @@ fn linked<'a>(ctx: &ScanCtx, program: &str, group: &[&ProcInfo], programs: &BTre
     out
 }
 
+/// When a process started, in seconds since 1970.
+fn started(boot: i64, p: &ProcInfo) -> Option<i64> {
+    // Linux counts these in hundredths of a second
+    Some(boot + i64::try_from(p.start_ticks? / 100).ok()?)
+}
+
+/// For a program root runs: what ties it to the rest of what the scan found. It and the unit
+/// that starts it pose as parts of the system; or a file everyone may write to was changed in
+/// the minute it started.
+fn system_signs(ctx: &ScanCtx, col: &Collector, program: &str, group: &[&ProcInfo], starts: &[(String, String)]) -> Vec<String> {
+    let mut out = Vec::new();
+    let found = |rule: &'static str| col.findings.iter().filter(move |f| f.rule == rule);
+    if among_packaged_programs(program) {
+        let units: BTreeSet<&str> = found("PERS-UNOWNED-UNIT").filter_map(|f| f.evidence.lines().next()).collect();
+        if let Some((unit, _)) = starts.iter().find(|(file, _)| units.contains(file.as_str())) {
+            out.push(format!("{program} and {unit}, which starts it, both lie among the packages' files, and no package installed either"));
+        }
+    }
+    let boot = ctx.sys.read_string("/proc/stat").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse::<i64>().ok());
+    let Some(boot) = boot else { return out };
+    for file in found("FS-WORLD-WRITABLE").filter_map(|f| f.title.strip_prefix("World-writable file in a system location: ")) {
+        let Ok(meta) = ctx.sys.symlink_metadata(file) else { continue };
+        let near = group.iter().filter_map(|p| {
+            let start = started(boot, p)?;
+            let apart = (meta.mtime() - start).abs().min((meta.ctime() - start).abs());
+            (apart <= SAME_TIME_TICKS as i64 / 100 && file != program).then_some((apart, p.pid))
+        });
+        if let Some((apart, pid)) = near.min() {
+            out.push(format!("{file}, a file everyone may write to, changed {apart} s from when PID {pid} started"));
+        }
+    }
+    out
+}
+
 /// A Critical finding for each program of no package that starts by itself, is on the network
-/// and either removed its own file or is linked to a program that hides (see [`linked`]).
+/// and either removed its own file, is linked to a program that hides (see [`linked`]), or is
+/// root's and tied to other findings (see [`system_signs`]).
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
@@ -213,7 +253,10 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         // (c) something hides
-        let ties = linked(ctx, program, group, &processes);
+        let mut ties = linked(ctx, program, group, &processes);
+        if group.iter().any(|p| p.uid == 0 && p.claimed().is_none()) {
+            ties.extend(system_signs(ctx, col, program, group, &starts).into_iter().map(|what| (what, None)));
+        }
         if ties.is_empty() {
             continue;
         }
@@ -240,7 +283,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(evidence)
                 .about([format!("{program} {content}")])
                 .about(starts.iter().map(|(file, line)| format!("{program} starts from {file}: {line}")))
-                .description("This program belongs to no package, something starts it by itself, it is on the network, and it removed its own file or is linked to a program that hides: one that removed itself or runs from a temporary or download folder and started in the same minute, or a parent or child that is out of place. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence.")
+                .description("This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence.")
                 .verify(format!("ls -l --time-style=full-iso {}", shq(program)))
                 .verify(format!("sha256sum /proc/{}/exe", first.pid))
                 .verify(format!("grep -rnF {} /var/spool/cron /etc/cron* /etc/systemd /home/*/.config 2>/dev/null", shq(basename(program))))

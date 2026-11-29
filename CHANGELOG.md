@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.23.0
+After a test run of Prometei as root in a virtual machine:
+* A unit of no package in `/usr/lib/systemd/system` or `user` is High (`PERS-UNOWNED-UNIT`),
+  and kept in the baseline.
+* Programs of no package in `/usr/bin`, `/usr/sbin` and `/usr/libexec` are High
+  (`PERS-UNOWNED-BIN`).
+* The baseline records which units are switched on (the links in `*.wants` and the like) with
+  what they point to; a new or redirected one that no apt install or upgrade explains is High
+  (`BASE-UNIT-ENABLED`). It also records `/usr/local/bin` and `/usr/local/sbin`; new and changed
+  files there are reported.
+* A program of no package that root runs and the network can reach is High, also under a
+  whitelisted name among the packages' programs.
+* The linked Critical finding also counts, for a root program, that it and its unit pose as part
+  of the system, or that a file everyone may write to was changed in the minute it started.
+* An older baseline gets the new lists from the next clean scan as root.
+
 ## 0.22.0
 After a test run of the Prometei botnet's program in a virtual machine:
 * Signs about the same program are linked. A program of no package that starts by itself, is on

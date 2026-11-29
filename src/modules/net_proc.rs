@@ -7,6 +7,7 @@
 use crate::sys::LARGE_READ;
 use super::common::{clip, is_steam_port, shq};
 use super::sandboxes::is_steam_client;
+use super::correlate;
 use super::{Collector, ScanCtx};
 use crate::error::{Result, ScanError};
 use crate::finding::{Finding, Severity};
@@ -300,6 +301,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut reported: HashSet<(String, u32)> = HashSet::new();
     let mut connections = Vec::new();
     let first_finding = col.findings.len();
+    // which of the programs that hold sockets belong to no package
+    let programs: BTreeSet<String> = ctx.processes.iter().filter(|p| !p.socket_fds.is_empty()).filter_map(|p| p.exe_path().map(str::to_string)).collect();
+    let of_no_package = correlate::unpackaged(ctx, &programs.into_iter().collect::<Vec<_>>());
 
     for s in &sockets {
         let pids = owners.get(&s.inode).cloned().unwrap_or_default();
@@ -329,7 +333,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         pids.sort_by_key(|p| *p == 1);
         for pid in pids {
             if let Some(p) = by_pid.get(&pid) {
-                check_socket_owner(ctx, s, p, col, &mut reported);
+                check_socket_owner(ctx, s, p, col, &mut reported, &of_no_package);
             }
         }
     }
@@ -382,6 +386,7 @@ fn check_socket_owner(
     p: &ProcInfo,
     col: &mut Collector,
     reported: &mut HashSet<(String, u32)>,
+    of_no_package: &BTreeSet<String>,
 ) {
     let cfg = ctx.cfg;
     let names = p.candidate_names();
@@ -486,12 +491,13 @@ fn check_socket_owner(
             );
         } else if first_owner_of_listener
             && !cfg.is_listen_allowed(s.proto.family(), s.local.port())
-            && !cfg.is_listen_process_allowed(&p.display_name(), p.exe_path())
+            // a trusted name says nothing about a program no package put among the system's
+            && !(cfg.is_listen_process_allowed(&p.display_name(), p.exe_path()) && !poses(p, of_no_package))
             && !(p.is_program(&["dnsmasq"]) && p.exe_path().map(|e| e.starts_with("/usr/")).unwrap_or(false) && p.cmdline_str().contains("--conf-file=/var/lib/libvirt/dnsmasq/"))
             // only this machine (loopback) or only the directly attached link (fe80::)
             && (cfg.report_loopback_listeners || !(ip_is_loopback(&s.local.ip()) || ip_is_link_local(&s.local.ip())))
         {
-            let user_app = p.uid != 0 && p.exe_path().map(|e| ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| e.starts_with(d))).unwrap_or(false);
+            let user_app = p.uid != 0 && !poses(p, of_no_package) && p.exe_path().map(|e| ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| e.starts_with(d))).unwrap_or(false);
             // the Steam client waiting on Steam's own ports (Remote Play) is ordinary, but its
             // folder is the user's: it stays in sight as Low
             let steam = is_steam_port(s.local.port()) && is_steam_client(p, ctx.processes);
@@ -499,13 +505,19 @@ fn check_socket_owner(
             // from there is serious
             let from_home = p.exe_path().is_some_and(|e| ["/home/", "/root/"].iter().any(|d| e.starts_with(d)));
             let reachable = !ip_is_loopback(&s.local.ip()) && !ip_is_link_local(&s.local.ip());
-            let severity = if steam || user_app { Severity::Low } else if from_home && reachable { Severity::High } else { Severity::Medium };
+            // root running a program that no package installed, open to the network (a
+            // container's own files are not the host's; a service with a mount namespace of
+            // its own still runs the host's)
+            let root_unpackaged = p.uid == 0 && reachable && p.claimed().is_none() && p.exe_path().is_some_and(|e| of_no_package.contains(e));
+            let severity = if steam || user_app { Severity::Low } else if root_unpackaged || from_home && reachable { Severity::High } else { Severity::Medium };
             col.push(
                 Finding::new(severity, MODULE, "NET-LISTEN-UNKNOWN", format!("Unknown listening port {}/{} ({})", s.proto.family(), s.local.port(), p.display_name()))
                     .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
                     .about([about.as_str()])
                     .description(if steam {
                         "Steam uses this port for games and Remote Play. Turn Remote Play off in Steam's settings if you do not stream games to other devices."
+                    } else if root_unpackaged {
+                        "A program that no package installed runs as root and waits for connections from the network. Software installed by hand does this; so do backdoors and botnet programs that gained root. Check the program, and add it to the whitelist if it is yours."
                     } else if severity == Severity::High {
                         "A program in a home folder, which no package installed, waits for connections from the network. Servers you build or download yourself do this; so do backdoors and botnet programs installed without root. Check the program, and add it to the whitelist if it is yours."
                     } else {
@@ -550,6 +562,11 @@ fn check_socket_owner(
             col,
         );
     }
+}
+
+/// Does the program lie among the packages' programs without belonging to any package?
+fn poses(p: &ProcInfo, of_no_package: &BTreeSet<String>) -> bool {
+    p.claimed().is_none() && p.exe_path().is_some_and(|e| correlate::among_packaged_programs(e) && of_no_package.contains(e))
 }
 
 /// Services that belong on 127.0.0.1: (what it is, how serious it is to expose it).

@@ -210,6 +210,14 @@ fn is_unit_name(n: &str) -> bool {
     [".service", ".timer", ".socket", ".path"].iter().any(|e| n.ends_with(e))
 }
 
+/// The endings of every kind of unit that can be switched on or start something.
+const UNIT_ENDINGS: [&str; 9] = [".service", ".timer", ".socket", ".path", ".mount", ".automount", ".target", ".swap", ".slice"];
+
+/// Is it the name of a unit file?
+pub(super) fn is_any_unit(name: &str) -> bool {
+    UNIT_ENDINGS.iter().any(|e| name.ends_with(e))
+}
+
 const STANDARD_UNIT_DIRS: [&str; 8] = [
     "/etc/systemd/", "/usr/lib/systemd/", "/lib/systemd/", "/run/systemd/", "/usr/local/lib/systemd/", "/dev/null", "/usr/share/", "/var/lib/systemd/",
 ];
@@ -267,6 +275,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
     let mut enabled: HashSet<String> = HashSet::new();
     let mut seen_real = HashSet::new();
     let mut units: Vec<UnitRef> = Vec::new();
+    let mut switched_on = std::collections::BTreeMap::new();
     for (dir, scope, local) in &dirs {
         let real = ctx.sys.path(dir);
         let canon = ctx.sys.canonicalize_real(&real).unwrap_or_else(|_| real.clone());
@@ -275,7 +284,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         }
         for e in ctx.sys.walk(&real).max_depth(2).filter_map(|e| e.ok()) {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !is_unit_name(&name) {
+            if !is_any_unit(&name) {
                 continue;
             }
             let abs = ctx.sys.display(e.path());
@@ -286,6 +295,17 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let in_wants = e.depth() == 2 && (parent.ends_with(".wants") || parent.ends_with(".requires") || parent.ends_with(".upholds"));
+            // what is switched on, for the baseline; /run is empty again after a restart
+            if in_wants && !abs.starts_with("/run/") {
+                let target = match ctx.sys.read_link(&abs) {
+                    Some(t) => crate::pkgverify::tidy(&ctx.sys.resolve_link_target(&abs, &t)),
+                    None => format!("a file, sha256 {}", ctx.sys.sha256_real(e.path(), 1024 * 1024).unwrap_or_else(|| "(content not checked)".into())),
+                };
+                switched_on.insert(abs.clone(), target);
+            }
+            if !is_unit_name(&name) {
+                continue;
+            }
             if in_wants {
                 enabled.insert(name.clone());
                 if e.path_is_symlink() {
@@ -449,6 +469,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
     }
     summaries.sort_by(|a, b| a.name.cmp(&b.name));
     col.inventory.units = summaries;
+    col.inventory.enabled_units = Some(switched_on);
 }
 
 // ---------------------------------------------------------------- cron

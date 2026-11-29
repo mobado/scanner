@@ -88,6 +88,14 @@ pub struct Inventory {
     /// it is and its SHA-256; `None` when fs_perms did not run.
     #[serde(default)]
     pub home_programs: Option<BTreeMap<String, String>>,
+    /// The links that switch units on (`*.wants`, `*.requires`, `*.upholds`): link → what it
+    /// points to; `None` when persistence did not run.
+    #[serde(default)]
+    pub enabled_units: Option<BTreeMap<String, String>>,
+    /// What lies in `/usr/local/bin` and `/usr/local/sbin`: path → what it is; `None` when
+    /// persistence did not run.
+    #[serde(default)]
+    pub local_programs: Option<BTreeMap<String, String>>,
     /// Names of packages no software source offers; `None` when they could not be compared.
     #[serde(default)]
     pub local_packages: Option<Vec<String>>,

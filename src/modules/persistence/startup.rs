@@ -1,16 +1,17 @@
 //! More things that run or reroute by themselves: login message scripts, log rotation
-//! scripts, proxy settings of command line tools, proxy auto-config files, and programs in
-//! system folders that no package installed.
+//! scripts, proxy settings of command line tools, proxy auto-config files, and programs and
+//! units in system folders that no package installed.
 
 use super::hooks::serious_lines;
-use super::{record, MODULE};
+use super::{is_any_unit, parse_unit, record, EXEC_KEYS, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{capped, clip, cut_short, max_severity, reasons, shq};
 use crate::modules::secrets::{hide_secrets, judge_proxy};
 use crate::modules::{debianfs, homeindex, Collector, ScanCtx};
-use crate::pkgverify::{verify_paths, Verdict};
+use crate::pkgverify::{tidy, verify_paths, Verdict};
+use crate::programs;
 use md5::{Digest, Md5};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
@@ -202,20 +203,31 @@ fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 // ---------------------------------------------------------------- files of no package
 
-/// "/lib/x" and "/usr/lib/x" are the same file on a merged system.
+/// "/lib/x" and "/usr/lib/x" are the same file on a merged system, as are /bin and /sbin.
 fn merged(path: &str) -> String {
-    match path.strip_prefix("/lib/") {
-        Some(rest) => format!("/usr/lib/{rest}"),
-        None => path.to_string(),
+    if ["/lib/", "/bin/", "/sbin/"].iter().any(|d| path.starts_with(d)) {
+        format!("/usr{path}")
+    } else {
+        path.to_string()
     }
 }
+
+/// The folders of programs that belong to packages: what no package put there does not.
+const PROGRAM_FOLDERS: [&str; 3] = ["/usr/bin", "/usr/sbin", "/usr/libexec"];
+
+/// The folders where only packages put units.
+const PACKAGE_UNITS: [&str; 2] = ["/usr/lib/systemd/system", "/usr/lib/systemd/user"];
+
+/// Where an administrator puts programs by hand.
+const LOCAL_FOLDERS: [&str; 2] = ["/usr/local/bin", "/usr/local/sbin"];
 
 /// Every path in the packages' file lists that lies in the swept folders.
 fn listed_paths(ctx: &ScanCtx) -> HashSet<String> {
     let mut owned = HashSet::new();
     for file in ctx.sys.dir_names("/var/lib/dpkg/info").into_iter().filter(|n| n.ends_with(".list")) {
         let Ok(text) = ctx.sys.read_string(format!("/var/lib/dpkg/info/{file}")) else { continue };
-        owned.extend(text.lines().filter(|l| l.starts_with("/usr/lib/") || l.starts_with("/lib/") || l.starts_with("/etc/systemd/")).map(merged));
+        const SWEPT: [&str; 7] = ["/usr/lib/", "/lib/", "/etc/systemd/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/"];
+        owned.extend(text.lines().filter(|l| SWEPT.iter().any(|d| l.starts_with(d)) || l.starts_with("/usr/libexec/")).map(merged));
     }
     // a diverted file lives under its new name
     if let Ok(text) = ctx.sys.read_string("/var/lib/dpkg/diversions") {
@@ -253,11 +265,120 @@ fn is_program(ctx: &ScanCtx, path: &str, mode: u32) -> bool {
     mode & 0o111 != 0 || name.ends_with(".so") || name.contains(".so.") || ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x7fELF"
 }
 
+/// Programs of no package in /usr/bin, /usr/sbin and /usr/libexec. Links (those of
+/// update-alternatives among them) and copies of packaged files are left out.
+fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<String>) {
+    let mut candidates = Vec::new();
+    for dir in PROGRAM_FOLDERS {
+        let walk = ctx.sys.walk(&ctx.sys.path(dir)).filter_map(|e| e.ok());
+        for entry in capped(walk, 100_000, dir).filter(|e| e.file_type().is_file()) {
+            let path = ctx.sys.display(entry.path());
+            let mode = entry.metadata().map(|m| m.mode()).unwrap_or(0);
+            if !owned.contains(&path) && is_program(ctx, &path, mode) {
+                candidates.push(path);
+                if candidates.len() >= 2000 {
+                    cut_short("the program folders for programs of no package (unlisted programs)", 2000);
+                    break;
+                }
+            }
+        }
+    }
+    let mut found = without_copies(ctx, candidates);
+    found.sort();
+    if found.is_empty() {
+        return;
+    }
+    let told: Vec<(String, Option<programs::Facts>)> = found.into_iter().map(|path| (path.clone(), programs::at(ctx.sys, &path))).collect();
+    let about: Vec<String> = told.iter().map(|(path, facts)| format!("{path} {}", facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into()))).collect();
+    let mut lines: Vec<String> = told.iter().take(30).map(|(path, facts)| format!("{path} ({})", facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "content not checked".into()))).collect();
+    if told.len() > 30 {
+        lines.push(format!("… and {} more", told.len() - 30));
+    }
+    col.push(
+        Finding::new(Severity::High, MODULE, "PERS-UNOWNED-BIN", "Programs in /usr/bin, /usr/sbin or /usr/libexec that no package installed")
+            .evidence(lines.join("\n"))
+            .about(about)
+            .description("These folders hold the programs that packages install, and apt knows nothing of these files. What you or an administrator install by hand belongs in /usr/local; malware that gains root puts itself here to look like part of the system. Look the hash up on VirusTotal or MalwareBazaar.")
+            .verify(format!("ls -l --time-style=full-iso {}", shq(&told[0].0)))
+            .verify(format!("dpkg -S {}", shq(&told[0].0))),
+    );
+}
+
+/// Units of no package where only packages put units. A unit there looks like part of the
+/// system.
+fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<String>) {
+    for dir in PACKAGE_UNITS {
+        for name in ctx.sys.dir_names(dir).into_iter().filter(|n| is_any_unit(n)) {
+            let path = format!("{dir}/{name}");
+            if owned.contains(&path) {
+                continue;
+            }
+            let Ok(meta) = ctx.sys.symlink_metadata(&path) else { continue };
+            let read_from = if meta.file_type().is_symlink() {
+                let Some(target) = ctx.sys.read_link(&path).map(|t| tidy(&ctx.sys.resolve_link_target(&path, &t))) else { continue };
+                // a masked unit, or another name for a package's unit
+                if target == "/dev/null" || owned.contains(&merged(&target)) {
+                    continue;
+                }
+                target
+            } else if meta.is_file() {
+                path.clone()
+            } else {
+                continue;
+            };
+            let text = ctx.sys.read_string(&read_from).unwrap_or_default();
+            let runs: Vec<String> = parse_unit(&text).into_iter().filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str())).map(|(_, key, value)| format!("{key}={value}")).collect();
+            record(ctx, col, &path);
+            let switched_on: Vec<&String> = col.inventory.enabled_units.iter().flatten().filter(|(link, _)| link.ends_with(&format!("/{name}"))).map(|(link, _)| link).collect();
+            let state = match switched_on.first() {
+                Some(link) => format!("switched on by {link}"),
+                None => "not switched on".into(),
+            };
+            let link = if read_from != path { format!(" -> {read_from}") } else { String::new() };
+            let content = format!("sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(&read_from), 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()));
+            let finding = Finding::new(Severity::High, MODULE, "PERS-UNOWNED-UNIT", format!("Unit file of no package among the packages' units: {path}"))
+                .evidence(format!("{path}\n{content}{link}\n{state}\n{}", clip(&runs.join("\n"), 600)))
+                .about([format!("{path}{link} {content}")])
+                .about(runs.iter().map(|line| format!("{path}: {line}")))
+                .description("Packages put their units in this folder, and no package installed this one. Units you write belong in /etc/systemd. Malware that gains root puts its service here to look like part of the system. Check what it starts.")
+                .verify(format!("systemctl cat {}", shq(&name)))
+                .verify(format!("dpkg -S {}", shq(&path)))
+                .verify(format!("ls -l --time-style=full-iso {}", shq(&path)));
+            col.push(finding);
+        }
+    }
+}
+
+/// Note what lies in /usr/local/bin and /usr/local/sbin, so that the baseline shows new files.
+fn record_local_programs(ctx: &ScanCtx, col: &mut Collector) {
+    let mut found = BTreeMap::new();
+    for dir in LOCAL_FOLDERS {
+        if !ctx.sys.may_read(dir) {
+            continue;
+        }
+        let walk = ctx.sys.walk(&ctx.sys.path(dir)).max_depth(2).filter_map(|e| e.ok());
+        for entry in capped(walk, 2000, dir) {
+            let path = ctx.sys.display(entry.path());
+            if entry.path_is_symlink() {
+                if let Some(target) = ctx.sys.read_link(&path) {
+                    found.insert(path, format!("link to {target}"));
+                }
+            } else if entry.file_type().is_file() {
+                let what = programs::at(ctx.sys, &path).map(|f| f.line()).unwrap_or_else(|| "file, (content not checked)".into());
+                found.insert(path, what);
+            }
+        }
+    }
+    col.inventory.local_programs = Some(found);
+}
+
 fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     let owned = listed_paths(ctx);
     if owned.is_empty() {
         return;
     }
+    check_unowned_units(ctx, col, &owned);
+    check_unowned_programs(ctx, col, &owned);
     // Python packages and kernel modules have their own checks
     const SKIPPED: [&str; 5] = ["__pycache__", "dist-packages", "site-packages", "node_modules", "modules"];
     let walk = ctx.sys.walk(&ctx.sys.path("/usr/lib"))
@@ -341,6 +462,7 @@ pub fn check_startup(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     check_logrotate(ctx, col, has_dpkg);
     check_proxy_files(ctx, col, homes);
     check_pac_files(ctx, col, homes);
+    record_local_programs(ctx, col);
     if has_dpkg {
         check_unowned(ctx, col);
     }

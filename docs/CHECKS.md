@@ -169,13 +169,26 @@ library is compared by inode only.
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `CORR-SAME-PROGRAM` | **Critical** | One program of no package (1) is started by a file that starts things (cron, a systemd unit, autostart, a shell start file …), (2) listens on the network or is connected to another computer, and (3) removed its own file, or is tied to a program that hides: one that deleted itself or runs from a temporary or download folder (or the wastebasket) and started within a minute of it, or one that is its parent or child (then also a program loose in a home folder or with a hidden name). The report's conclusion then says that the computer is probably compromised |
+| `CORR-SAME-PROGRAM` | **Critical** | One program of no package (1) is started by a file that starts things (cron, a systemd unit, autostart, a shell start file …), (2) listens on the network or is connected to another computer, and (3) has one more sign, below. The report's conclusion then says that the computer is probably compromised |
+
+The further sign (3) is one of these:
+
+* it removed its own file;
+* it is tied to a program that hides: one that deleted itself or runs from a temporary or
+  download folder (or the wastebasket) and started within a minute of it, or one that is its
+  parent or child (then also a program loose in a home folder or with a hidden name);
+* for a program that root runs: it lies among the packages' programs (`/usr/bin`, `/usr/sbin`,
+  `/usr/libexec`, `/usr/lib`) and the unit that starts it among the packages' units, with no
+  package for either (`PERS-UNOWNED-UNIT`);
+* for a program that root runs: a file in a system folder that everyone may write to
+  (`FS-WORLD-WRITABLE`, part of `fs_perms`) was changed within a minute of its start.
 
 The parts of one application that start from its own folder, an update that replaced a running
 program's file, AppImages, Snap, Flatpak and Nix programs do not count. The check needs the
-`net_proc` and `persistence` modules. After a restart the program that deleted itself is gone,
-so only (1) and (2) remain: each is then reported on its own (High for the listener, and for an
-`@reboot` job that starts a program newer than the baseline).
+`net_proc` and `persistence` modules. After a restart a program that deleted itself is gone, and
+for a program in a home folder only (1) and (2) may remain: each is then reported on its own
+(High for the listener, and for an `@reboot` job that starts a program newer than the
+baseline). A root program and unit that pose as parts of the system are still linked.
 
 ## Network and hidden processes (`net_proc`)
 
@@ -187,7 +200,7 @@ so only (1) and (2) remain: each is then reported on its own (High for the liste
 | `NET-SUSP-PORT` | High | A connection to a typical backdoor port (4444, 1337, 31337 …) |
 | `NET-TMP-SOCKET` | Critical | A program from `/tmp`, `/var/tmp`, `/dev/shm` or `/run` holds a network socket |
 | `NET-DELETED-SOCKET` | Medium/Critical | A deleted binary holds a network socket |
-| `NET-LISTEN-UNKNOWN` | High–Info | A listening port that is not in the whitelist (grouped per program). High for a program in a home folder (no package installs there) that the network can reach. Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
+| `NET-LISTEN-UNKNOWN` | High–Info | A listening port that is not in the whitelist (grouped per program). High, when the network can reach it, for a program in a home folder (no package installs there) and for a program of no package that root runs (a whitelisted program name does not hide one among the packages' programs). Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
 | `NET-ORPHAN-LISTEN` | High/Low | A listening socket without any owner process (Low when the NFS client explains it) |
 | `NET-SS-MISMATCH` | High | `ss` sees a listening port that `/proc/net` hides, in three comparisons in a row (short-lived sockets only get a note) |
 | `NET-HIDDEN-PID` | High | A PID the scheduler knows but `/proc` does not list |
@@ -386,6 +399,8 @@ every network, to one address, or only to this computer.
 | `PERS-TRIGGER-UNIT` | Medium/Low | A path or socket unit created on the fly (`systemd-run`) |
 | `PERS-UNOWNED-LIB` | High/Medium | Programs and libraries in `/usr/lib` that no package lists or ships (copies and links of packaged files are skipped; Python packages and kernel modules have other checks). High among PAM and systemd files or with hidden names |
 | `PERS-UNOWNED-SYSTEM` | Medium/Low | Other files of no package in `/etc/systemd` (mount units, targets, scripts) |
+| `PERS-UNOWNED-UNIT` | High | A unit of no package in `/usr/lib/systemd/system` or `user`, where only packages put units, also a link there to such a file (masks and other names of packaged units are skipped). It is recorded in the baseline |
+| `PERS-UNOWNED-BIN` | High | Programs in `/usr/bin`, `/usr/sbin` and `/usr/libexec` that no package lists or ships, with their SHA-256 (links, such as those of `update-alternatives`, and copies of packaged files are skipped). Programs installed by hand belong in `/usr/local` |
 | `PERS-LOCAL-PACKAGE` | Low | Installed packages that no software source offers (a `.deb` from a file, or a removed source); old Debian kernels are only noted. Packed package lists (`.lz4`, `.gz`, `.xz` …) are read with apt's `apt-helper` |
 | `PERS-RETIRED-PACKAGE` | Info | Packages with a Debian maintainer (`debian.org` or a Debian team list) that the sources no longer carry **and that apt installed**: named in `/var/lib/apt/extended_states`, or with the same version in `/var/log/apt/history.log*` (from a command that names no `.deb` file), `/var/log/aptitude*` or the installer's `/var/log/installer/status`. One line. The maintainer is what the package says about itself, and `dpkg -i` writes in none of these. Old kernels need the same proof. A package apt installed more than a year ago, after the installation, may have no record left (logs are kept 12 months) and is then listed as local |
 | `PERS-PKG-NEWER` | Medium/Low | A version newer than anything the sources offer (Medium for central system packages) |
@@ -518,6 +533,8 @@ than Medium. `auth.log` has no such fields, and its findings say that they may b
 | `BASE-SSH-KEY-NEW` | **Critical** | A new key in an `authorized_keys` file |
 | `BASE-BLUETOOTH-NEW` | High/Medium | A new paired Bluetooth device (High for a keyboard) |
 | `BASE-ADDON-NEW` | Medium | A browser add-on that was not switched on before |
+| `BASE-UNIT-ENABLED` | High | A unit switched on since the baseline (a link in a `*.wants`, `*.requires` or `*.upholds` folder, also in home folders), or one that points elsewhere now. Not reported when the unit it points to came with an apt install or upgrade after the baseline |
+| `BASE-LOCAL-PROGRAM-NEW` / `-CHANGED` | High/Medium | A new or changed file or link in `/usr/local/bin` or `/usr/local/sbin`. High when packed with UPX |
 | `BASE-HOME-PROGRAM-NEW` / `-CHANGED` | High/Medium | A compiled program or script that may be run (execute permission) that was not there before in a home folder itself, its download folders (three levels) or `~/.local/bin`; or a compiled one that changed. High when packed with UPX. At most 30 are listed one by one. Part of `fs_perms`; a baseline from an earlier version gets the list from the next clean scan as root |
 | `BASE-EDITOR-NEW` | Low | A new editor extension |
 | `BASE-LOCAL-PACKAGE` | Medium | A package that no source offers and that was not installed in this version when the baseline was made, also one that looks like an old Debian package. Packages a release upgrade leaves behind were installed then and stay quiet |

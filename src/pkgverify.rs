@@ -12,7 +12,7 @@
 //! still reported, with the reason.
 
 use crate::sys::LARGE_READ;
-use crate::baseline::{FROM_A_SOURCE, PACKAGE_CHANGED};
+use crate::baseline::{FROM_A_SOURCE, PACKAGE_CHANGED, UNIT_ENABLED};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::persistence::packages::explained_by_apt;
@@ -365,12 +365,37 @@ fn explain_boot_files(sys: &SysRoot, findings: &mut [Finding], created: SystemTi
     }
 }
 
+/// Drop the units switched on since the baseline whose own unit file came with an apt install
+/// or upgrade: installing a package switches its services on.
+fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
+    // evidence: the link, then "-> what it points to"
+    let parts = |f: &Finding| {
+        let mut lines = f.evidence.lines();
+        Some((lines.next()?.to_string(), lines.next()?.strip_prefix("-> ")?.to_string()))
+    };
+    let targets: Vec<String> = findings.iter().filter(|f| f.rule == UNIT_ENABLED).filter_map(|f| Some(parts(f)?.1)).collect();
+    if targets.is_empty() {
+        return;
+    }
+    let verdicts = verify_paths(sys, &targets, created);
+    findings.retain(|f| {
+        let Some((link, target)) = parts(f).filter(|_| f.rule == UNIT_ENABLED) else { return true };
+        let Some(Verdict::Upgraded { package, how }) = verdicts.get(&target) else { return true };
+        applied.upgraded.push((link, package.clone()));
+        if !applied.operations.contains(how) {
+            applied.operations.push(how.clone());
+        }
+        false
+    });
+}
+
 /// Drop the baseline findings that apt explains; annotate the others with what was checked.
 pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str) -> Applied {
     let mut applied = Applied::default();
     let Some(created) = clock::parse_stamp(baseline_created).and_then(clock::system_time) else { return applied };
     explain_boot_files(sys, findings, created, &mut applied);
     explain_packages(sys, findings, created, &mut applied);
+    explain_enabled_units(sys, findings, created, &mut applied);
     let paths: Vec<String> = findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(path_of).collect();
     if paths.is_empty() {
         return applied;
@@ -428,6 +453,12 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
             }
             Some(Verdict::NotPackaged) | None if new_kind && unchanged(&path) => watched.push(path.clone()),
             Some(Verdict::NotPackaged) | None => {
+                // a unit of no package among the packages' units is not made harmless by an
+                // older baseline that did not record such files
+                if new_kind && path.starts_with("/usr/lib/systemd/") {
+                    f.severity = Severity::High;
+                    f.description = "A unit file appeared among the packages' units after the baseline.".into();
+                }
                 f.description.push_str(" Checked: no installed package owns this file, so an apt upgrade does not explain it.");
                 kept.push(f);
             }
@@ -444,6 +475,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
         );
     }
     *findings = kept;
+    ops.extend(applied.operations.drain(..));
     let mut ops: Vec<String> = ops.into_iter().collect();
     ops.sort();
     applied.operations = ops;

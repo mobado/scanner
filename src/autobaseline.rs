@@ -95,6 +95,10 @@ pub fn refresh_upgraded(report: &Report, path: &std::path::Path) -> Result<usize
             base.persistence_files.insert(file.clone(), hash.clone());
             n += 1;
         }
+        if let Some((now, known)) = report.inventory.enabled_units.as_ref().and_then(|u| u.get(file)).zip(base.enabled_units.as_mut()) {
+            known.insert(file.clone(), now.clone());
+            n += 1;
+        }
     }
     base.suid.sort_by(|a, b| a.path.cmp(&b.path));
     // packages apt installed from a source: their new version and fingerprint are protected too
@@ -167,6 +171,14 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> AutoBaseline {
     if base.home_programs.is_none() && report.inventory.home_programs.is_some() && ran("fs_perms") {
         base.home_programs = report.inventory.home_programs.clone();
         added.push("the programs in home folders".to_string());
+    }
+    if base.enabled_units.is_none() && report.inventory.enabled_units.is_some() && ran("persistence") {
+        base.enabled_units = report.inventory.enabled_units.clone();
+        added.push("the switched-on units".to_string());
+    }
+    if base.local_programs.is_none() && report.inventory.local_programs.is_some() && ran("persistence") {
+        base.local_programs = report.inventory.local_programs.clone();
+        added.push("the programs in /usr/local".to_string());
     }
     // listening ports recorded before their programs' paths were: installed programs get theirs
     if ran("net_proc") {
