@@ -1,27 +1,64 @@
 #!/bin/sh
-# Root's own alarm for the nightly scan. Copy it into place and change it to your liking:
+# Root's own alarm for the nightly scan. Copy it into place, change it to your liking, try it:
 #
 #   sudo install -m 0700 -o root -g root alert.example /etc/scanner/alert
+#   sudo scanner --test-alert
 #
 # The nightly service runs it after a run with High or Critical findings, and after one that left
 # no result (it failed, hung until it was stopped, or the computer went down during it).
 # Arguments:  VERDICT CRITICAL HIGH MEDIUM LOW INFO
-#   VERDICT is "alarm" (Critical findings), "attention" (High) or "failed" (no result).
-# $SERVICE_RESULT, from systemd, says how a failed run ended (for example "timeout").
-# It has 60 seconds, and what it starts is stopped when it ends: wait for what you send.
+#   VERDICT is "alarm" (Critical findings), "attention" (High), "failed" (no result) or "test".
+# Environment:
+#   NEW_CRITICAL, NEW_HIGH  how many of those are new since the last night that was passed on
+#                           (a night whose alarm failed is not counted as passed on)
+#   SERVICE_RESULT          from systemd, how a failed run ended (for example "timeout")
+# It has 60 seconds, and what it starts is stopped when it ends: wait for what you send. An exit
+# status other than 0 marks the service as failed, and the same findings stay "new".
 # The full report is in /var/log/scanner/ (root only).
+#
+# Silence does not mean that all is well: a switched-off timer or a removed package raises no
+# alarm here. To also run this after quiet nights (VERDICT "ok" or "notice"), for a dead man's
+# switch outside this computer, remove one "#" from the next line.
+##scanner:always
 set -u
 verdict=$1 critical=$2 high=$3
-message="scanner on $(hostname): $verdict, $critical critical and $high high findings"
+new=$(( ${NEW_CRITICAL:-0} + ${NEW_HIGH:-0} ))
 
-# the system log
-logger -p auth.crit -t scanner-alert -- "$message"
+# Becomes 1 when something could not be sent. The rest is still done, and it is the exit status.
+status=0
 
-# every open terminal
-printf '%s\n' "$message" | wall 2>/dev/null || true
+# A dead man's switch (needs the line above): a service elsewhere, such as healthchecks.io or a
+# script on another machine of yours, raises the alarm when this stops arriving. It is the one
+# alarm that still works when somebody with root has silenced everything here.
+# ping="https://hc-ping.com/YOUR-CHECK-ID"
+# [ "$verdict" = failed ] && ping="$ping/fail"
+# curl --fail --silent --show-error --max-time 20 --output /dev/null "$ping" || status=1
+
+# a quiet night: nothing more to say
+case $verdict in
+ok | notice) exit "$status" ;;
+esac
+
+# loud for what is new, for a run without a result and for a test; a short reminder otherwise
+if [ "$verdict" = failed ] || [ "$verdict" = test ] || [ "$new" -gt 0 ]; then
+    message="scanner on $(hostname): $verdict, $critical critical and $high high findings, $new new"
+    # the system log
+    logger -p auth.crit -t scanner-alert -- "$message"
+    # every open terminal
+    printf '%s\n' "$message" | wall 2>/dev/null || true
+else
+    message="scanner on $(hostname), reminder: $critical critical and $high high findings, none new"
+    logger -p auth.warning -t scanner-alert -- "$message"
+fi
 
 # e-mail (needs a program that provides sendmail, such as msmtp-mta, set up to reach you):
-# printf 'Subject: %s\n\nSee /var/log/scanner/ on that computer.\n' "$message" | /usr/sbin/sendmail root
+# printf 'Subject: %s\n\nSee /var/log/scanner/ on that computer.\n' "$message" | /usr/sbin/sendmail root || status=1
 
-# a chat's webhook (Discord takes "content"):
-# curl --fail --silent --show-error --max-time 30 --form-string "content=$message" "https://example.org/your-webhook"
+# a chat's webhook (Discord takes "content"; allowed_mentions stops any @everyone from pinging):
+# curl --fail --silent --show-error --max-time 30 --header 'Content-Type: application/json' \
+#     --data "{\"content\": \"$message\", \"allowed_mentions\": {\"parse\": []}}" "https://example.org/your-webhook" || status=1
+
+# This program is given numbers only. If you ever add titles of findings from the report, know
+# that they can hold what an attacker chose, such as a file name: take them from the text report
+# (scanner writes hidden characters out there), escape them for JSON, and keep allowed_mentions.
+exit "$status"

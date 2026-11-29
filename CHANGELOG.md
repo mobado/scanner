@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.20.2
+* The alarm is told what is new: `NEW_CRITICAL` and `NEW_HIGH` count the findings that were not
+  there on the last night that was passed on. The summary, the window's line and the
+  notification say it too, and a notification insists only for a new Critical finding. The
+  example alarm is loud for what is new and sends a short reminder otherwise.
+* An alert program with a line `#scanner:always` is run after every nightly run, also a quiet
+  one, for a dead man's switch outside the computer (example included). Silence on the computer
+  itself proves nothing, and the documentation now says so.
+* `sudo scanner --test-alert` tries the alert program with made-up numbers and shows what it
+  answered.
+* The documentation warns about sending titles of findings on: they can hold an attacker's file
+  names.
+* An alert program installed from the earlier example keeps working. Copy the new example to get
+  the new behaviour.
+
 ## 0.20.1
 * Root's own alarm, which your programs cannot silence: if `/etc/scanner/alert` exists (only
   root can change it), the nightly service runs it after a run with High or Critical findings

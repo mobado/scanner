@@ -199,8 +199,17 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
     run_limited(program, args, timeout_secs, OUTPUT_LIMIT)
 }
 
+/// [`run_capture`] with more in the program's environment.
+pub fn run_with_env(program: &Path, args: &[&str], env: &[(&str, &str)], timeout_secs: u64) -> Result<CmdOutput, ScanError> {
+    run(program, args, env, timeout_secs, OUTPUT_LIMIT)
+}
+
 /// [`run_capture`] with an output limit of its own.
 pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
+    run(program, args, &[], timeout_secs, limit)
+}
+
+fn run(program: &Path, args: &[&str], env: &[(&str, &str)], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
     let tool = program.display().to_string();
     let mut command = Command::new(program);
     command
@@ -209,6 +218,7 @@ pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usiz
         .env("PATH", system_path())
         .env("LC_ALL", "C")
         .env("LANG", "C")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

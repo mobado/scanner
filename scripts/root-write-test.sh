@@ -69,6 +69,10 @@ code=0
 run --nightly-alert "$d/home/alert" --summary-file "$d/no-summary" --nightly-mark "$d/no-mark" || code=$?
 check "an alarm program the person can change is not run as root" [ "$code" = 3 -a ! -e "$d/alarm-ran" ]
 check "... with the reason" grep -q "$d/home/alert was not run as root" "$d/out"
+code=0
+run --test-alert "$d/home/alert" || code=$?
+check "... nor when it is only tried" [ "$code" = 3 -a ! -e "$d/alarm-ran" ]
+check "... with the reason" grep -q "$d/home/alert was not run as root" "$d/out"
 
 # reading: root is not led to read for the person what they cannot read, and a file of any size
 # does not stop the scan. A made-up system with one person's home.

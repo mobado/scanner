@@ -140,6 +140,11 @@ struct Cli {
     #[arg(long, value_name = "PROGRAM", requires_all = ["summary_file", "nightly_mark"])]
     nightly_alert: Option<PathBuf>,
 
+    /// Run the alert program once as a try (verdict "test", made-up numbers), with the same
+    /// checks and time limit as at night, show what it answers, and exit
+    #[arg(long, value_name = "PROGRAM", num_args = 0..=1, default_missing_value = scanner::nightly::ALERT_PROGRAM)]
+    test_alert: Option<PathBuf>,
+
     /// Open the window with the last nightly report (needs root to read it)
     #[arg(long)]
     show_nightly: bool,
@@ -287,6 +292,9 @@ fn real_main(cli: Cli) -> Result<u8> {
     }
     if let Some(summary) = &cli.notify_nightly {
         return notify_nightly(summary);
+    }
+    if let Some(program) = &cli.test_alert {
+        return test_alert(program);
     }
     if let (Some(program), Some(summary), Some(mark)) = (&cli.nightly_alert, &cli.summary_file, &cli.nightly_mark) {
         use scanner::nightly::Alert;
@@ -441,7 +449,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
     // the report is saved: what fails from here on is said, and does not undo the run
     if let Some(path) = &cli.summary_file {
-        if let Err(e) = scanner::nightly::write_summary(path, &report) {
+        if let Err(e) = scanner::nightly::write_summary(path, &report, cli.nightly_mark.as_deref()) {
             eprintln!("scanner: the summary could not be written to {}: {}", name(path), shown(&e.to_string()));
         }
     }
@@ -454,6 +462,32 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         scanner::nightly::finish(mark).with_context(|| format!("could not remove the mark {}", mark.display()))?;
     }
     Ok(report.exit_code())
+}
+
+/// `--test-alert`: say what the alert program is told, what it answers and whether it worked.
+fn test_alert(program: &std::path::Path) -> Result<u8> {
+    // the nightly alarm runs as root, with root's program
+    if !scanner::sys::is_root() && program == std::path::Path::new(scanner::nightly::ALERT_PROGRAM) {
+        bail!("the alarm runs as root: try it with  sudo scanner --test-alert");
+    }
+    let started = std::time::Instant::now();
+    let (call, out) = scanner::nightly::test_alert(program).map_err(anyhow::Error::msg)?;
+    println!("Running {} with: {}   (NEW_CRITICAL={} NEW_HIGH={})", name(program), call.arguments.join(" "), call.new_critical, call.new_high);
+    for (stream, text) in [("It wrote", &out.stdout), ("It wrote to stderr", &out.stderr)] {
+        if !text.trim().is_empty() {
+            println!("{stream}:");
+            for line in shown(text).lines() {
+                println!("  {line}");
+            }
+        }
+    }
+    let seconds = started.elapsed().as_secs_f64();
+    if out.status != Some(0) {
+        println!("The alarm FAILED after {seconds:.1} s: {}", shown(&out.reason()));
+        return Ok(3);
+    }
+    println!("The alarm ran and reported success after {seconds:.1} s. Check that the message reached you.");
+    Ok(0)
 }
 
 /// `--notify-nightly`: for the desktop of the person who runs it. A computer without a desktop

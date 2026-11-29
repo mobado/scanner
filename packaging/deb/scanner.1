@@ -121,9 +121,14 @@ Show a desktop notification when the nightly summary has High or Critical findin
 not finish or none has finished for three days. Needs no root. See ALERTS.
 .TP
 .BI \-\-nightly\-alert " PROGRAM"
-Run PROGRAM if the run just ended has High or Critical findings or left no result (with
-\-\-summary\-file and \-\-nightly\-mark of that run). As root only a program nobody else can
-change. See ALERTS.
+Run PROGRAM if the run just ended has High or Critical findings or left no result, or after
+every run if PROGRAM asks for that (with \-\-summary\-file and \-\-nightly\-mark of that run).
+As root only a program nobody else can change. See ALERTS.
+.TP
+.BR \-\-test\-alert " [" \fIPROGRAM\fR ]
+Try the alert program: run it once with the verdict test and made\-up numbers, and print what it
+answered. The checks and the time limit are those of the nightly run. Needs root for
+/etc/scanner/alert, the default. Exit status 0 if it succeeded, else 3.
 .TP
 .B \-\-show\-nightly
 Open the window with the last nightly report (needs root to read it).
@@ -145,12 +150,36 @@ notification service.
 The alert to rely on is root's:
 .IR /etc/scanner/alert .
 Make it as an executable that only root can change (an example is in
-/usr/share/doc/scanner/examples/alert) and let it send e\-mail, post to a webhook or run wall.
+/usr/share/doc/scanner/examples/alert), let it send e\-mail, post to a webhook or run wall, and
+try it:
+.PP
+.RS
+sudo scanner \-\-test\-alert
+.RE
+.PP
 After each nightly run, also a failed or stopped one, it is run when there are High or Critical
 findings or no result, with the arguments VERDICT CRITICAL HIGH MEDIUM LOW INFO, where VERDICT
 is alarm, attention or failed. It has 60 seconds. Nothing but root can change it or stop it from
-being run. If it fails, scanner\-diff.service is marked as failed. A nightly scan that never
-starts (the timer switched off by root) raises no alert.
+being run. If it fails, scanner\-diff.service is marked as failed.
+.PP
+The environment variables NEW_CRITICAL and NEW_HIGH say how many of those findings are new since
+the last night that was passed on, so that the program can be loud for what is new and brief about
+what is known. A finding is told apart by its rule and title. A night counts as passed on when the
+program succeeded or did not need to run; without a program, when it left a result.
+.SS Silence
+A switched\-off timer, a removed program or package, or a computer that is off raises no alert.
+A program with a line that says only
+.B #scanner:always
+is run after every nightly run, with the verdict ok or notice after a quiet one. It can then tell
+a dead man's switch outside this computer (a service such as healthchecks.io, or a script on
+another machine) that the scan has run; that one raises the alarm when it stops hearing. It is the
+only alert that still works when somebody with root has silenced everything on this computer, and
+not even it can tell whether such a person sends the sign of life themselves.
+.SS Titles of findings
+The program is given numbers only. Titles in the reports can hold what an attacker chose, such as
+a file name. A program that sends them on should take them from the text report, where hidden
+characters are written out, escape them for the format it sends, and for Discord set
+allowed_mentions to {"parse": []}, so that a file named @everyone pings nobody.
 .SH EXIT STATUS
 0 no high or critical findings, 1 at least one high, 2 at least one critical, 3 error.
 .SH FILES
@@ -163,6 +192,9 @@ Automatic baseline (root only).
 .TP
 /etc/scanner/alert
 Your own program for the nightly alarm, see ALERTS. Not there until you make it.
+.TP
+/var/lib/scanner/known\-findings
+The High and Critical findings already passed on, to tell what is new (root only).
 .TP
 /var/log/scanner/
 Reports from the nightly scanner\-diff.timer, the newest 90 (root only).

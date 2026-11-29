@@ -17,7 +17,8 @@ Type=oneshot
 ExecStart=/bin/sh -c 'exec /usr/local/sbin/scanner --cli --no-sudo --deep-pid-scan --config /etc/scanner/whitelist.toml --nightly-mark /var/lib/scanner/scan-running --summary-file /var/cache/scanner/last-summary --keep-reports 90 --json --output /var/log/scanner/report-$(date +%%Y%%m%%d-%%H%%M).json'
 # The alarm nobody but root can silence: after every run, also one that failed or was stopped,
 # /etc/scanner/alert (if you make one; root's, mode 0700) is run when there are High or Critical
-# findings or the run left no result. "+": without the sandbox below, so it can send mail.
+# findings or the run left no result, or after every run if it has a line "#scanner:always".
+# Try it with: sudo scanner --test-alert. "+": without the sandbox below, so it can send mail.
 ExecStopPost=+/usr/local/sbin/scanner --nightly-alert /etc/scanner/alert --summary-file /var/cache/scanner/last-summary --nightly-mark /var/lib/scanner/scan-running
 # A scan that hangs would otherwise stay "running" for ever, and the timer starts nothing while it
 # does. A full scan takes minutes. (For a one-shot service this is the limit that applies:

@@ -126,7 +126,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.20.1-1_amd64.deb
+sudo apt install ./scanner_0.20.2-1_amd64.deb
 ```
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
@@ -404,7 +404,7 @@ The full reports in `/var/log/scanner/` can only be read as root; the newest 90 
 a summary that everyone may read, `/var/cache/scanner/last-summary`:
 
 ```json
-{"time":"2026-11-29T03:12:00+01:00","verdict":"attention","critical":0,"high":2,"medium":1,"low":5,"info":3,"previous_unfinished":false}
+{"time":"2026-11-29T03:12:00+01:00","verdict":"attention","critical":0,"high":2,"medium":1,"low":5,"info":3,"previous_unfinished":false,"new_critical":0,"new_high":1}
 ```
 
 It holds no names, paths or details. Everyone may read it, also a program that wants to know
@@ -420,12 +420,42 @@ at the time limit):
 ```sh
 sudo install -m 0700 -o root -g root /usr/share/doc/scanner/examples/alert /etc/scanner/alert
 sudo nano /etc/scanner/alert     # e-mail, webhook, wall, the system log
+sudo scanner --test-alert        # try it now, not on the night it is needed
 ```
 
 It gets the arguments `VERDICT CRITICAL HIGH MEDIUM LOW INFO` (`alarm`, `attention` or
 `failed`) and has 60 seconds. It is run without the service's sandbox. If it fails, the
 service is marked as failed; adding or changing it shows up in the next comparison with the
-baseline. A nightly scan that never starts raises no alarm.
+baseline.
+
+`--test-alert` runs the program once with the verdict `test` and made-up numbers (one Critical,
+one High, both new), under the same checks of owner and permissions and the same time limit as
+at night, prints what it answered and says whether it succeeded. It really sends whatever your
+program sends.
+
+**What is new.** The same High finding every night soon goes unread, so the program is also told
+how many are new, in `NEW_CRITICAL` and `NEW_HIGH`: findings (rule and title) that were not
+there, or less often there, in the last night that was passed on. A High finding that becomes
+Critical is new; a Critical one that becomes High is not. If the program fails, that night is
+not passed on and its findings stay new. The example is loud (system log as critical, `wall`)
+for what is new, for a run without a result and for a test, and logs a short reminder otherwise.
+The first night after an update counts everything as new. The known ones are kept in
+`/var/lib/scanner/known-findings` (root only).
+
+**Silence does not mean that all is well.** A switched-off timer, a removed alert file or
+package, or a computer that is off raises no alarm. Give the program a line that says only
+`#scanner:always` (the example has it ready: remove one `#`) and it is run after every night,
+with the verdict `ok` or `notice` after a quiet one. It can then ping a *dead man's switch*
+outside the computer, such as healthchecks.io or a small script on another machine of yours,
+which raises the alarm when the ping stays away. That is the only kind of alarm that still works
+when somebody with root has silenced everything here (somebody who reads your program could also
+send the ping themselves). The example contains the lines, commented out.
+
+**If you send titles of findings on**, know that they can hold what an attacker chose, such as
+a file name. Take them from the text report, where hidden characters are written out
+(`src/display.rs`), escape them for JSON, and for a Discord webhook keep
+`"allowed_mentions": {"parse": []}`, so that a file named `@everyone` pings nobody. The program
+itself is only given numbers.
 
 The summary is also used in two places:
 
