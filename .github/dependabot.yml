@@ -1,0 +1,11 @@
+# Proposes new commits for the actions the workflow pins. Read what changed before merging: that
+# is the point of pinning them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # a release is left a week before it is proposed, so that a hijacked one is likely found out
+    cooldown:
+      default-days: 7

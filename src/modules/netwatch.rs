@@ -174,7 +174,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(severity, MODULE, "NET-SNIFFER", "Something reads all network traffic")
                 .evidence(format!("{unowned} raw packet socket(s) for all protocols; {why}"))
-                .about((1..=unowned).map(|n| format!("raw packet socket {n} without an owner")))
+                .about((1..=unowned).map(|n| format!("raw packet socket {n} without an owner {}", crate::finding::UNKNOWN)))
                 .description("A raw packet socket sees every frame on the network card. Run the scan as root to learn which program holds it.")
                 .verify("ss -f link -a -p")
                 .verify("cat /proc/net/packet"),
@@ -288,7 +288,10 @@ fn describe(c: &Connection) -> String {
 fn whose(ctx: &ScanCtx, c: &Connection, name: &str) -> String {
     match c.pid.and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid)) {
         Some(p) => p.subject(ctx),
-        None => format!("uid {}: {}", c.uid, c.exe.as_deref().unwrap_or(name)),
+        None => match c.exe.as_deref() {
+            Some(exe) => format!("uid {}: {exe}", c.uid),
+            None => format!("uid {}: {name} {}", c.uid, crate::finding::UNKNOWN),
+        },
     }
 }
 

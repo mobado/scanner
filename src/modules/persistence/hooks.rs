@@ -753,7 +753,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
             Some((ctx.sys.metadata(&path).ok()?.modified().ok()?, path))
         })
         .collect();
-    images.sort_by(|a, b| b.0.cmp(&a.0));
+    images.sort_by_key(|i| std::cmp::Reverse(i.0));
     let log: String = ["/var/log/dpkg.log.1", "/var/log/dpkg.log"].iter().filter_map(|p| ctx.sys.read_string(p).ok()).collect::<Vec<_>>().join("\n");
     for (modified, path) in &images {
         let time = chrono::DateTime::<chrono::Local>::from(*modified).naive_local();
@@ -761,7 +761,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-INITRAMFS-REBUILT", format!("Boot image changed without any package activity: {path}"))
                     .evidence(format!("{path} was written {}; /var/log/dpkg.log shows nothing within two days of that", time.format("%Y-%m-%d %H:%M")))
-                    .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 512 * 1024 * 1024).unwrap_or_else(|| "unread".into()))])
+                    .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 512 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))])
                     .description("The boot image is normally rebuilt when a kernel or a driver package is installed. Running update-initramfs by hand also does this; if nobody did, find out what changed it.")
                     .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
                     .verify("grep -E ' (install|upgrade|trigproc) ' /var/log/dpkg.log | tail -20"),

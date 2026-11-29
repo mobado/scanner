@@ -57,14 +57,16 @@ enum Level {
 }
 
 type Order<'a> = Box<dyn FnMut(&Entry, &Entry) -> Ordering + 'a>;
+type Test<'a> = Box<dyn Fn(&Path) -> bool + 'a>;
+type Wanted<'a> = Box<dyn FnMut(&Entry) -> bool + 'a>;
 
 /// A walk, depth first, each folder before what is in it. Made by [`crate::sys::SysRoot::walk`].
 pub struct Walk<'a> {
     start: Option<PathBuf>,
     /// Paths that must not be touched at all.
-    keep_out: Box<dyn Fn(&Path) -> bool + 'a>,
+    keep_out: Test<'a>,
     /// All have to say yes for an entry to be given, and a folder to be opened.
-    wanted: Vec<Box<dyn FnMut(&Entry) -> bool + 'a>>,
+    wanted: Vec<Wanted<'a>>,
     order: Option<Order<'a>>,
     max_depth: usize,
     levels: Vec<(usize, Level)>,

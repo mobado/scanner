@@ -108,7 +108,7 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
             let about: Vec<String> = hits.iter().map(|(_, line)| format!("{path}: {line}")).collect();
             // worst first, newest first among equals
             hits.reverse();
-            hits.sort_by(|a, b| b.0.cmp(&a.0));
+            hits.sort_by_key(|h| std::cmp::Reverse(h.0));
             let lines: Vec<String> = hits.into_iter().take(SHOWN).map(|(_, l)| l).collect();
             col.push(
                 Finding::new(worst, MODULE, "PERS-HISTORY", format!("{total} suspicious command(s) in {user}'s shell history: {path}"))

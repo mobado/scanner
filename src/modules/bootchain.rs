@@ -312,5 +312,5 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
 
 /// A file's path with the fingerprint of its content.
 fn with_content(ctx: &ScanCtx, path: &str) -> String {
-    format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "unread".into()))
+    format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))
 }

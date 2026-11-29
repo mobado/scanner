@@ -163,7 +163,7 @@ impl SysRoot {
         let (data, cut) = self.read_part(abs.as_ref(), limit, false)?;
         if cut {
             let too_large = io::Error::new(io::ErrorKind::InvalidData, "larger than the scanner reads");
-            return Err(ScanError::io(&self.path(abs), too_large));
+            return Err(ScanError::io(self.path(abs), too_large));
         }
         Ok(data)
     }

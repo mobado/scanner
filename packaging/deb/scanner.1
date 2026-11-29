@@ -212,6 +212,13 @@ says: a program can rewrite it and claim to run a script that it does not run, a
 script loads are not looked at. So an approval never hides a High or Critical finding whose
 subject holds [command line ...]: it is listed as Low, marked
 .IR "approved; rests on what the process says about itself" .
+.PP
+What cannot be identified cannot be approved: a program read from a pipe or a socket, a file
+that could not be read, is gone or has changed since the start, a program that ended too soon.
+Such subjects say (cannot be identified), (content not checked), (file not found) or (changed
+after the process started). No approval, nor a line in ignore_findings, hides a finding with
+one, and it counts as new every night. ignore_rules and ignore_evidence_containing still hide
+it.
 .SH EXIT STATUS
 0 no high or critical findings, 1 at least one high, 2 at least one critical, 3 error.
 .SH FILES

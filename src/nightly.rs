@@ -203,7 +203,8 @@ fn new_since(before: &[Seen], report: &Report) -> (usize, usize) {
     let mut count = |severity: Severity| {
         let mut new = 0;
         for f in report.findings.iter().filter(|f| f.severity == severity) {
-            let mut unknown = false;
+            // what cannot be told from other things is new every time
+            let mut unknown = f.cannot_be_approved();
             for identity in identities(f) {
                 let known = if severity == Severity::Critical { take(true, &identity) } else { take(false, &identity) || take(true, &identity) };
                 unknown |= !known;

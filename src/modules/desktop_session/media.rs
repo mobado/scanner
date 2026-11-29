@@ -203,7 +203,7 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
                 normal.insert(format!("{} ({}{})", r.app, r.kind, if r.of_speakers { ", of the speakers" } else { "" }));
                 continue;
             }
-            let program = process.as_ref().map(|p| p.subject(ctx)).unwrap_or_else(|| format!("application {}", r.app));
+            let program = process.as_ref().map(|p| p.subject(ctx)).unwrap_or_else(|| format!("application {} {}", r.app, crate::finding::UNKNOWN));
             let about = format!("{program} records {}", r.kind);
             let who = process.as_ref().map(|p| format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300))).unwrap_or_else(|| format!("application {}", r.app));
             finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-RECORDING", format!("{name} is recording {} right now", r.kind),

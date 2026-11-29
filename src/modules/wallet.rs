@@ -252,7 +252,7 @@ pub(crate) fn watch(ctx: &ScanCtx, col: &mut Collector) {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "PROC-SECRET-CALL", "A program that ended at once asked the password wallet")
                         .evidence(format!("session of user {uid}: {asked}"))
-                        .about([format!("session of user {uid}: {asked}")])
+                        .about([format!("session of user {uid}: {asked} {}", crate::finding::UNKNOWN)])
                         .description("The program was gone before it could be identified. Command line tools do this; run the full scan again and watch whether it repeats.")
                         .verify("dbus-monitor --session --profile \"interface='org.freedesktop.Secret.Service'\""),
                 );

@@ -1,58 +1,100 @@
 name: CI
 
+# The program runs as root on other people's computers, so how it is built matters as much as
+# what it says:
+#   * every action is pinned to a commit (a tag can be moved by whoever takes over its
+#     repository); Dependabot proposes updates (.github/dependabot.yml)
+#   * the jobs that run the project's and its dependencies' code may only read
+#   * only the last job may publish; it builds nothing
+#   * a release carries SHA256SUMS and a signed record of which workflow and commit built it:
+#     gh attestation verify scanner_*.deb --repo mobado/scanner
+
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  # the dependencies are checked every week, also when nothing is pushed: an advisory about one
+  # makes this run fail
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+env:
+  # the Rust version everything is built and checked with; raise it on purpose
+  RUST_VERSION: "1.100.0"
 
 jobs:
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      # from crates.io, with the exact versions its own lock file names
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.1 --locked
+      - name: Known vulnerabilities, licences and sources of the dependencies (deny.toml)
+        run: cargo deny --all-features check
+
   test:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Which version is this?
         id: version
         run: echo "tag=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
       - name: Install window libraries
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Build (window + CLI)
         run: cargo build --locked
+      - name: Clippy, with every warning an error (window + CLI)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Clippy (CLI only)
+        run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - name: Tests (mocked /proc and systemd files, sandbox self-test)
         run: cargo test --locked
       - name: Build the static CLI-only binary
         run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --no-default-features --target x86_64-unknown-linux-gnu
       - name: Self-test
         run: ./target/x86_64-unknown-linux-gnu/release/scanner --self-test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scanner-static-x86_64
           path: target/x86_64-unknown-linux-gnu/release/scanner
 
   # The .deb is built inside Debian 13 itself, so its dependencies match Debian's libraries.
-  # A release is made when a version tag arrives, or when main carries a version (Cargo.toml)
-  # that has no release yet, so a plain "git push" of a new version publishes it too.
+  # No cache: what is released is built from the sources alone.
   deb:
-    needs: test
+    needs: [test, deny]
     runs-on: ubuntu-latest
     container: debian:trixie
-    permissions:
-      contents: write
-    # the push of main and of its tag arrive together: one at a time per version
-    concurrency:
-      group: release-${{ github.event_name == 'pull_request' && github.ref || needs.test.outputs.version }}
-      cancel-in-progress: false
     steps:
       - name: Install build tools
         run: |
           apt-get update
           apt-get install -y --no-install-recommends build-essential ca-certificates curl dpkg-dev git pkg-config
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
       - name: Build the .deb
         run: sh scripts/build-deb.sh
       - name: Check the package
@@ -61,17 +103,41 @@ jobs:
           apt-get install -y ./dist/*.deb
           scanner --version
           scanner --self-test
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scanner-deb
           path: dist/*.deb
+          if-no-files-found: error
+
+  # A release is made when a version tag arrives, or when main carries a version (Cargo.toml)
+  # that has no release yet, so a plain "git push" of a new version publishes it too. A version
+  # that is released is left as it is: its files never change under someone's feet.
+  release:
+    needs: [test, deb]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # for the signed record of where the files came from
+      id-token: write
+      attestations: write
+    # the push of main and of its tag arrive together: one at a time per version
+    concurrency:
+      group: release-${{ needs.test.outputs.version }}
+      cancel-in-progress: false
+    steps:
       - name: Is this version on the Releases page already?
         id: release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           TOKEN: ${{ github.token }}
           VERSION: ${{ needs.test.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
+          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "$VERSION" ]; then
+            echo "The tag $REF_NAME does not match the version in Cargo.toml ($VERSION)"
+            exit 1
+          fi
           code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
             "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/$VERSION")
           case "$code" in
@@ -79,13 +145,31 @@ jobs:
             404) echo "missing=true" >> "$GITHUB_OUTPUT" ;;
             *) echo "GitHub answered $code"; exit 1 ;;
           esac
-      - name: Put the .deb on the Releases page
-        if: startsWith(github.ref, 'refs/tags/v') || steps.release.outputs.missing == 'true'
-        uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.release.outputs.missing == 'true'
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || needs.test.outputs.version }}
+          name: scanner-deb
+          path: dist
+      - name: Checksums
+        if: steps.release.outputs.missing == 'true'
+        run: cd dist && sha256sum -- *.deb > SHA256SUMS && cat SHA256SUMS
+      - name: Sign a record of which workflow and commit built the files
+        if: steps.release.outputs.missing == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.deb
+            dist/SHA256SUMS
+      - name: Put the .deb and its checksums on the Releases page
+        if: steps.release.outputs.missing == 'true'
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.test.outputs.version }}
           target_commitish: ${{ github.sha }}
-          files: dist/*.deb
+          files: |
+            dist/*.deb
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
           generate_release_notes: true
           # an older version published late must not become "Latest"
           make_latest: legacy

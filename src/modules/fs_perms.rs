@@ -229,7 +229,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         e.sha256.as_deref().unwrap_or("?")
     );
     // the file as it is now: other content, owner or mode is something else than what was approved
-    let about = format!("{} sha256 {} mode {} owner {}:{}", e.path, e.sha256.as_deref().unwrap_or("unread"), e.mode, e.uid, e.gid);
+    let about = format!("{} sha256 {} mode {} owner {}:{}", e.path, e.sha256.as_deref().unwrap_or("(content not checked)"), e.mode, e.uid, e.gid);
     let verify = vec![
         format!("stat {}", shq(&e.path)),
         format!("dpkg -S {}", shq(&e.path)),

@@ -304,7 +304,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
             let live = crate::sys::SysRoot::live();
             for f in &mut found {
                 if let Some(path) = f.title.strip_prefix("Changed package file: ").map(str::to_string) {
-                    let hash = live.sha256_real(std::path::Path::new(&path), 256 * 1024 * 1024).unwrap_or_else(|| "unread".into());
+                    let hash = live.sha256_real(std::path::Path::new(&path), 256 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into());
                     f.add_subjects([format!("{path} sha256 {hash}")]);
                 }
             }

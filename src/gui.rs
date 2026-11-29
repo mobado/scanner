@@ -1172,8 +1172,10 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
     ui.separator();
     ui.label(RichText::new("Checked it and it is fine on this machine?").strong().color(MUTED));
     ui.horizontal_wrapped(|ui| {
+        if f.cannot_be_approved() {
+            ui.label("This one cannot be approved: part of what it is about cannot be identified.");
         // approved already, and listed all the same: there is nothing more to approve
-        if f.lowered_from.is_some() {
+        } else if f.lowered_from.is_some() {
             ui.label("Approved. It stays listed because it rests on what the process says about itself.");
         } else if ui
             .button("Hide this finding")

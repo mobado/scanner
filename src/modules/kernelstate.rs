@@ -67,7 +67,10 @@ fn holder_name(p: &ProcInfo) -> String {
     let installed = p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/snap/", "/lib/"].iter().any(|d| e.starts_with(d)));
     match p.program_name().filter(|_| installed) {
         Some(name) => name.to_string(),
-        None => format!("{} ({})", p.comm, p.exe_path().unwrap_or("program file unknown")),
+        None => match p.exe_path() {
+            Some(exe) => format!("{} ({exe})", p.comm),
+            None => format!("{} (program file unknown) {}", p.comm, crate::finding::UNKNOWN),
+        },
     }
 }
 
@@ -138,7 +141,10 @@ pub fn judge_bpf(programs: &[BpfProgram], network: &[String], col: &mut Collecto
     // what each program is and who holds it; its number is new at every load
     let about: Vec<String> = listed
         .iter()
-        .map(|p| format!("{} {} held by {}", p.kind, p.name, if p.holders.is_empty() { "no process".to_string() } else { p.holders.join(", ") }))
+        .map(|p| match p.holders.is_empty() {
+            true => format!("{} {} held by no process {}", p.kind, p.name, crate::finding::UNKNOWN),
+            false => format!("{} {} held by {}", p.kind, p.name, p.holders.join(", ")),
+        })
         .chain(network.iter().map(|n| format!("attached to the network: {}", without_ids(n))))
         .collect();
     let mut lines: Vec<String> = listed
@@ -268,7 +274,7 @@ const EFI_GLOBAL: &str = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
 fn utf16_until_nul(data: &[u8]) -> (String, usize) {
     let mut units = Vec::new();
     let mut used = 0;
-    for pair in data.chunks_exact(2) {
+    for pair in data.as_chunks::<2>().0 {
         used += 2;
         let unit = u16::from_le_bytes([pair[0], pair[1]]);
         if unit == 0 {
@@ -337,7 +343,7 @@ fn check_boot(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if let Some(order) = efi_variable(ctx, "BootOrder") {
-        let list: Vec<String> = order.get(4..).unwrap_or_default().chunks_exact(2).map(|c| format!("{:04X}", u16::from_le_bytes([c[0], c[1]]))).collect();
+        let list: Vec<String> = order.get(4..).unwrap_or_default().as_chunks::<2>().0.iter().map(|c| format!("{:04X}", u16::from_le_bytes([c[0], c[1]]))).collect();
         col.inventory.boot.insert("boot_order".into(), list.join(","));
     }
     let mut unfamiliar = Vec::new();

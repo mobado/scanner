@@ -27,6 +27,12 @@ Low instead of hiding it (`Config::judge`). A new check that puts anything a pro
 itself into a subject must mark it with `CLAIM`. Listening ports add who can reach them
 (`exposure`).
 
+A subject that does not tell one thing from another (a program read from a pipe or socket, an
+unread or missing file, a program that has ended) must hold `finding::UNKNOWN` or one of the
+other marks in `finding.rs`. Such a finding cannot be approved, no approval hides it and it is
+new every night. Never write one text for every case that could not be looked at without such a
+mark.
+
 ## Which program is it?
 
 A process chooses its short name (`comm`, with `prctl`) and its `argv[0]` (with `exec -a`)

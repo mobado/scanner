@@ -245,7 +245,7 @@ pub fn parse_acl(data: &[u8]) -> Option<Vec<AclEntry>> {
     if u32::from_le_bytes(*version) != 2 || entries.len() % 8 != 0 {
         return None;
     }
-    Some(entries.chunks_exact(8).map(|e| (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]), u32::from_le_bytes([e[4], e[5], e[6], e[7]]))).collect())
+    Some(entries.as_chunks::<8>().0.iter().map(|e| (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]), u32::from_le_bytes([e[4], e[5], e[6], e[7]]))).collect())
 }
 
 /// The access list set on a file or folder (`setfacl`), if it has one.
@@ -462,7 +462,7 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let odd = through.is_some_and(|t| t.1);
         let dangers: Vec<String> = code.iter().filter_map(|l| python_danger(l).map(|why| format!("{}  ← {why}", clip_id(l, 220)))).collect();
         // the lines that matter and all the file holds: a compiled one can only be compared whole
-        let about: Vec<String> = dangers.iter().map(|d| format!("{path}: {d}")).chain([format!("{path} content {}", ctx.sys.sha256_real(&ctx.sys.path(&path), 64 * 1024 * 1024).unwrap_or_else(|| "unread".into()))]).collect();
+        let about: Vec<String> = dangers.iter().map(|d| format!("{path}: {d}")).chain([format!("{path} content {}", ctx.sys.sha256_real(&ctx.sys.path(&path), 64 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))]).collect();
         let severity = if !dangers.is_empty() || odd {
             Severity::High
         } else if packaged.is_some() || has_dpkg {

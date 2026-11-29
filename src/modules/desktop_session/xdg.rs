@@ -350,7 +350,7 @@ pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(
             }
         }
         let Some(severity) = found.iter().map(|f| f.0).max() else { continue };
-        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
         found.dedup();
         let lines: Vec<String> = found.into_iter().map(|f| f.1).collect();
         col.push(

@@ -1,6 +1,7 @@
 //! Reads processes from /proc. Processes can disappear at any time, so every
 //! read is tolerant: missing files give empty fields, never a panic.
 
+use crate::finding::UNKNOWN;
 use crate::modules::persistence::keys::in_writable_place;
 use crate::modules::ScanCtx;
 use crate::mounts::{self, executable_mappings, Mounts};
@@ -119,7 +120,7 @@ impl ProcInfo {
     /// [`CLAIM`], and approving it never hides a High or Critical finding
     /// ([`crate::config::Config::judge`]).
     pub fn subject(&self, ctx: &ScanCtx) -> String {
-        let program = self.exe_path().map(str::to_string).unwrap_or_else(|| format!("{} (program file unknown)", self.display_name()));
+        let program = self.exe_path().map(str::to_string).unwrap_or_else(|| format!("{} (program file unknown) {UNKNOWN}", self.display_name()));
         let acting = self.euid.filter(|euid| *euid != self.uid).map(|euid| format!(" (acting as uid {euid})")).unwrap_or_default();
         let who = format!("uid {}{acting}: {program}", self.uid);
         match self.task(ctx) {
@@ -215,27 +216,28 @@ impl ProcInfo {
 
     /// What an open descriptor of the process (0 is its input) gives it to run.
     fn input(&self, ctx: &ScanCtx, fd: u32) -> String {
-        let Some(link) = ctx.sys.read_link(format!("/proc/{}/fd/{fd}", self.pid)) else { return "its input could not be seen".into() };
+        // what came through a pipe or a socket is gone, whoever wrote it
+        let Some(link) = ctx.sys.read_link(format!("/proc/{}/fd/{fd}", self.pid)) else { return format!("its input could not be seen {UNKNOWN}") };
         let piped = || {
             let writers = self.writers(ctx, &link);
             let by = if writers.is_empty() { "a program that was not found".to_string() } else { writers.join(", ") };
-            format!("reads its program from a pipe, written by {by}")
+            format!("reads its program from a pipe, written by {by} {UNKNOWN}")
         };
         if link.starts_with("pipe:[") {
             return piped();
         }
         if link.starts_with("socket:[") {
-            return "reads its program from a socket".into();
+            return format!("reads its program from a socket {UNKNOWN}");
         }
         if ["/dev/pts/", "/dev/tty", "/dev/console"].iter().any(|t| link.starts_with(t)) {
             return "interactive".into();
         }
         if link == "/dev/null" {
-            return "its input is empty (/dev/null)".into();
+            return format!("its input is empty (/dev/null) {UNKNOWN}");
         }
         let path = link.strip_suffix(" (deleted)").unwrap_or(&link);
         if !path.starts_with('/') || ["/dev/null", "/proc/", "/sys/"].iter().any(|d| path.starts_with(d)) || path.starts_with("/dev/") && !path.starts_with("/dev/shm/") {
-            return format!("reads from {}", crate::modules::common::clip_id(&link, 200));
+            return format!("reads from {} {UNKNOWN}", crate::modules::common::clip_id(&link, 200));
         }
         let shown = format!("reads its program from {}", crate::modules::common::clip_id(&link, 200));
         // a file in a person's FUSE file system might never answer
@@ -327,6 +329,14 @@ impl ProcInfo {
 
     /// When the process started, in nanoseconds since 1970: the time now, less how long the
     /// computer has been up, plus the process's start after that.
+    ///
+    /// The kernel counts a start from the boot, and the clock may have been set since: NTP
+    /// usually steps it some seconds after boot. For a process that started before such a step
+    /// this is off by the step, while a file's change time is in the clock of its own moment.
+    /// A clock that was ahead and set back makes files changed shortly before such a start seem
+    /// changed after it (a false "changed after the process started"); a clock that was behind
+    /// and set forward hides a change made within that long after it. (`btime` in /proc/stat is
+    /// worked out from the present clock too, so it would be no better.)
     fn started_ns(&self, sys: &SysRoot) -> Option<i128> {
         let ticks = self.start_ticks?;
         let uptime: f64 = sys.read_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;

@@ -126,8 +126,32 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.21.2-1_amd64.deb
+sudo apt install ./scanner_0.21.3-1_amd64.deb
 ```
+
+### Check what you downloaded
+
+This program runs as root, so check that the file is the one GitHub built from this source.
+From version 0.21.3 each release carries a signed record of the workflow and commit that built
+it (needs the GitHub command line tool, `gh`, logged in):
+
+```sh
+gh attestation verify scanner_0.21.3-1_amd64.deb --repo mobado/scanner
+```
+
+It succeeds only for a file that this repository's workflow built, and with `--format json`
+names the commit. `SHA256SUMS` beside it tells a damaged or swapped download, though whoever can
+replace the files on the release page can replace it too:
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+How the releases are built: every GitHub action is pinned to a commit and updated through
+Dependabot; the jobs that run the program's and its dependencies' code may only read; only the
+last job may publish, and it builds nothing; `cargo deny` checks the dependencies for known
+vulnerabilities, unmaintained crates, licences and unknown sources (also every week); `cargo
+clippy` runs with every warning an error. A released version's files are not replaced.
 
 You then find **Scanner** in the application menu, `scanner` works in the terminal and
 `man scanner` explains the options.
@@ -148,14 +172,17 @@ sh scripts/build-deb.sh          # → dist/scanner_<version>-1_amd64.deb
 ```
 
 GitHub builds the package inside Debian 13, installs it, runs the self-test and puts it on
-the Releases page – when a version tag (`v0.11.1` …) is pushed, or when `main` is pushed with
-a version in `Cargo.toml` that has no release yet.
+the Releases page with its checksums – when a version tag (`v0.11.1` …) is pushed, or when
+`main` is pushed with a version in `Cargo.toml` that has no release yet. A release is made only
+when the tests, clippy and the dependency check pass. The Rust version is set in
+`.github/workflows/ci.yml` (`RUST_VERSION`) and the `cargo-deny` version beside its install step;
+raise them on purpose. The signed record needs the repository to be public.
 
 ### Releasing a new version
 
 ```sh
 # 1. bump `version` in Cargo.toml and add a section to CHANGELOG.md
-cargo test && git commit -am "Release 0.12.0"
+cargo test && cargo clippy --all-targets -- -D warnings && git commit -am "Release 0.12.0"
 sh scripts/publish-to-github.sh        # tags the version, pushes it; CI builds the .deb
 ```
 
@@ -316,12 +343,24 @@ The file is read as the process's user could read it, never more, and at most it
   written over, run and put back. The subject then ends in *(changed after the process
   started)* and no earlier approval covers it. Only turning the clock back could forge a change
   time. Swapping a whole folder out and back is not seen. A script you edit while it runs shows
-  up this way too.
+  up this way too. The start is worked out with the present clock: for a program started before
+  the clock was set (NTP does that shortly after boot), a change made close to its start can be
+  judged wrongly by as much as the clock moved.
 * **No script named** (`python3`, `python3 -`, `curl … | python3`, `bash < x`): the subject says
   where the program comes from: *reads its program from a pipe, written by uid 1000:
   /usr/bin/curl* (the writer's arguments are left out, they may hold passwords), *from a socket*,
   a file with its fingerprint, or *interactive* for a terminal. Your approved Python prompt does
-  not cover a program piped into Python.
+  not cover a program piped into Python. (A program typed or fed into a terminal looks like any
+  prompt.)
+
+**What cannot be identified cannot be approved.** What came through a pipe or a socket is gone,
+whether or not the writer is still there, so `curl … | python3` always looks like this: *(cannot
+be identified)*. The same goes for a script or file that could not be read *(content not
+checked)*, is no longer there *(file not found)* or has changed since the start, an input that
+could not be seen, and a program that ended before it could be looked at. No approval, also none
+by name, hides a finding about such a thing, however mild it is; it counts as new every night,
+and the window offers no *Hide this finding* for it. Only switching a whole rule off
+(`ignore_rules`, `ignore_evidence_containing`) hides it.
 
 **An approval cannot hide what rests on the process's own word.** The user and the program file
 are the kernel's word. **The command line is only what the process says**: it can be rewritten

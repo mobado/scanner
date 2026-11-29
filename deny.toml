@@ -1,0 +1,46 @@
+# What the build checks about the dependencies (cargo deny, https://embarkstudios.github.io/cargo-deny/).
+# Run it here with:  cargo deny --all-features check
+
+[graph]
+# only what is built for the computers the scanner runs on
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+all-features = true
+
+# Known vulnerabilities and unmaintained crates, from the RustSec advisory database. Every
+# exception needs a reason, and is to be removed when it no longer applies.
+[advisories]
+yanked = "deny"
+ignore = [
+    # chrono was declared unmaintained in September 2026. No vulnerability is known; it reads and
+    # writes the dates in logs and reports. To be replaced (by jiff or time), and this line removed.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no known vulnerability; to be replaced" },
+]
+
+# The program is GPL-3.0-only: only licences that can be combined with it.
+[licenses]
+confidence-threshold = 0.9
+allow = [
+    "GPL-3.0-only",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+]
+# the fonts the window draws with, which are data under font licences
+exceptions = [{ crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]
+
+[bans]
+# several versions of one crate are common and harmless: shown, not refused
+multiple-versions = "warn"
+wildcards = "deny"
+
+# Nothing but crates.io: no git repositories and no other registries.
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -57,7 +57,7 @@ pub(crate) fn check_tracing(ctx: &ScanCtx, col: &mut Collector) {
                     p.exe.as_deref().unwrap_or("?"),
                     if tracer_exe.is_empty() { "?" } else { tracer_exe }
                 ))
-                .about([format!("{} traced by {}", p.subject(ctx), tracer.map_or_else(|| name.clone(), |t| t.subject(ctx)))])
+                .about([format!("{} traced by {}", p.subject(ctx), tracer.map_or_else(|| format!("{name} {}", crate::finding::UNKNOWN), |t| t.subject(ctx)))])
                 .description("A tracing process can read everything the other one handles (passwords, keys) and change what it does. Developers do this with debuggers; attackers inject code into sshd, sudo or browsers this way.")
                 .verify(format!("grep TracerPid /proc/{}/status", p.pid))
                 .verify(format!("ps -o pid,user,etime,cmd -p {tracer_pid}"))
@@ -83,9 +83,7 @@ pub fn judge_spawn(app: &str, tool: &str, command: &str) -> Option<Severity> {
     let stem = tool.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     let fetcher = FETCHERS.contains(&tool);
     let script = SCRIPTING.contains(&tool) || stem == "python";
-    if VIEWERS.contains(&app) && (fetcher || script) {
-        Some(Severity::High)
-    } else if BROWSERS.contains(&app) && fetcher {
+    if VIEWERS.contains(&app) && (fetcher || script) || BROWSERS.contains(&app) && fetcher {
         Some(Severity::High)
     } else if BROWSERS.contains(&app) && script {
         Some(Severity::Medium)

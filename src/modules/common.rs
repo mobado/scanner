@@ -410,7 +410,7 @@ pub fn log_line_time(line: &str, reference: NaiveDateTime) -> Option<NaiveDateTi
 /// Keep only the log lines from the last `days` days. On the running system "now" is the end
 /// of that window; for a mounted disk or test folder it is the newest line in the log. Lines
 /// without a readable time are kept.
-pub fn recent_lines<'a>(lines: Vec<&'a str>, days: u32, live: bool) -> Vec<&'a str> {
+pub fn recent_lines(lines: Vec<&str>, days: u32, live: bool) -> Vec<&str> {
     let now = chrono::Local::now().naive_local();
     let reference = if live { now } else { lines.iter().filter_map(|l| log_line_time(l, now)).max().unwrap_or(now) };
     let oldest = reference - chrono::Duration::days(i64::from(days.max(1)));

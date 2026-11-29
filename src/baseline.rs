@@ -541,7 +541,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         let old: BTreeMap<&str, &SuidEntry> = base.suid.iter().map(|e| (e.path.as_str(), e)).collect();
         let new: BTreeMap<&str, &SuidEntry> = inv.suid.iter().map(|e| (e.path.as_str(), e)).collect();
         for (path, e) in &new {
-            let ev = format!("{path} mode {} owner {}:{} sha256 {}", e.mode, e.uid, e.gid, e.sha256.as_deref().unwrap_or("?"));
+            let ev = format!("{path} mode {} owner {}:{} sha256 {}", e.mode, e.uid, e.gid, e.sha256.as_deref().unwrap_or("(content not checked)"));
             let verify = vec![
                 format!("stat {}", shq(path)),
                 format!("dpkg -S {}", shq(path)),
@@ -622,7 +622,8 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 )
                 .about(list.iter().map(|l| {
                     // who runs it, and who can reach it, as the scan saw the port
-                    let program = if exe.is_empty() { &process } else { &exe };
+                    // (a name alone is whatever the program chose)
+                    let program = if exe.is_empty() { format!("{process} {}", crate::finding::UNKNOWN) } else { exe.clone() };
                     let seen: BTreeSet<String> = inv
                         .connections
                         .iter()

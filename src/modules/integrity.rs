@@ -75,8 +75,8 @@ fn check_empty_logs(ctx: &ScanCtx, col: &mut Collector) {
 
 /// (damaged size, number of completely empty records)
 pub fn utmp_damage(data: &[u8]) -> (bool, usize) {
-    let torn = data.len() % UTMP_RECORD != 0;
-    let zero = data.chunks_exact(UTMP_RECORD).filter(|r| r.iter().all(|b| *b == 0)).count();
+    let torn = !data.len().is_multiple_of(UTMP_RECORD);
+    let zero = data.as_chunks::<UTMP_RECORD>().0.iter().filter(|r| r.iter().all(|b| *b == 0)).count();
     (torn, zero)
 }
 

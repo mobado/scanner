@@ -130,6 +130,19 @@ pub struct Finding {
     pub lowered_from: Option<Severity>,
 }
 
+/// Marks a subject that does not tell one thing from another: a program that has already ended,
+/// what came through a pipe, a file that could not be read. Such a subject cannot be approved,
+/// its finding is never hidden by an approval and counts as new every night.
+pub const UNKNOWN: &str = "(cannot be identified)";
+
+/// What a subject holds when it says too little to approve (see [`UNKNOWN`]).
+const UNIDENTIFIED: [&str; 4] = [UNKNOWN, "(content not checked)", "(file not found)", "(changed after the process started)"];
+
+/// Is this a subject that cannot be approved?
+pub fn is_unidentified(subject: &str) -> bool {
+    UNIDENTIFIED.iter().any(|mark| subject.contains(mark))
+}
+
 /// A subject longer than this is cut, and told apart by a fingerprint of all of it.
 const SUBJECT_CHARS: usize = 400;
 
@@ -200,9 +213,13 @@ impl Finding {
             if subject.chars().count() > SUBJECT_CHARS {
                 let print = fingerprint(subject);
                 let start: String = subject.chars().take(SUBJECT_CHARS - 80).collect();
-                // that it rests on the process's own word must survive the cut
+                // that it rests on the process's own word, or cannot be identified, must survive
+                // the cut
                 let claim = crate::procinfo::CLAIM;
-                let mark = if subject.contains(claim) && !start.contains(claim) { format!(" {claim}: cut]") } else { String::new() };
+                let mut mark = if subject.contains(claim) && !start.contains(claim) { format!(" {claim}: cut]") } else { String::new() };
+                if is_unidentified(subject) && !is_unidentified(&start) {
+                    mark.push_str(&format!(" {UNKNOWN}"));
+                }
                 *subject = format!("{start}…{mark} ({print})");
             }
         }
@@ -210,7 +227,8 @@ impl Finding {
         self.subjects.dedup();
         if self.subjects.len() > SUBJECTS {
             let rest = self.subjects.split_off(SUBJECTS - 1);
-            self.subjects.push(format!("{} more ({})", rest.len(), fingerprint(&rest.join("\n"))));
+            let unknown = if rest.iter().any(|s| is_unidentified(s)) { format!(" {UNKNOWN}") } else { String::new() };
+            self.subjects.push(format!("{} more ({}){unknown}", rest.len(), fingerprint(&rest.join("\n"))));
         }
     }
 
@@ -218,6 +236,12 @@ impl Finding {
     /// runs a program can say anything there.
     pub fn rests_on_claim(&self) -> bool {
         self.subjects.iter().any(|subject| subject.contains(crate::procinfo::CLAIM))
+    }
+
+    /// Is something it is about impossible to tell from other things? Then no approval hides it
+    /// (see [`UNKNOWN`]).
+    pub fn cannot_be_approved(&self) -> bool {
+        self.subjects.iter().any(|subject| is_unidentified(subject))
     }
 
     /// "now High, approved as Medium" and "1 new since you approved it", for an approved

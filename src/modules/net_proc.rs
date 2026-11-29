@@ -608,7 +608,7 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
     };
     col.push(
         Finding::new(sev, MODULE, "NET-ORPHAN-LISTEN", format!("Listening socket without a visible owner process: {}/{}", s.proto.family(), s.local.port()))
-            .about([format!("uid {}: {} port {} without an owner process, reachable from {}", s.uid, s.proto.family(), s.local.port(), exposure(&s.local.ip()))])
+            .about([format!("uid {}: {} port {} without an owner process, reachable from {} {}", s.uid, s.proto.family(), s.local.port(), exposure(&s.local.ip()), crate::finding::UNKNOWN)])
             .evidence(format!(
                 "{} uid {} inode {}{}",
                 sock_desc(s),
@@ -854,7 +854,7 @@ fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::High, MODULE, "NET-HIDDEN-PID", format!("Dold process: PID {pid}"))
                 .evidence(evidence)
-                .about([info.as_ref().map_or_else(|| "a process that cannot be read".to_string(), |p| p.subject(ctx))])
+                .about([info.as_ref().map_or_else(|| format!("a process that cannot be read {}", crate::finding::UNKNOWN), |p| p.subject(ctx))])
                 .description("The process is visible to the kernel scheduler but not in the /proc listing. That is a typical sign of a rootkit filtering readdir() on /proc.")
                 .verify(format!("cat /proc/{pid}/status"))
                 .verify(format!("ls -l /proc/{pid}/exe"))
@@ -890,7 +890,7 @@ fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
     for (pids, what) in [(from_ps, "ps does not show it although /proc lists it"), (from_proc, "ps shows it although the /proc listing does not")] {
         for pid in pids.into_iter().take(20) {
             let info = crate::procinfo::read_proc(ctx.sys, pid);
-            let about = format!("{}: {what}", info.as_ref().map_or_else(|| "a process that cannot be read".to_string(), |p| p.subject(ctx)));
+            let about = format!("{}: {what}", info.as_ref().map_or_else(|| format!("a process that cannot be read {}", crate::finding::UNKNOWN), |p| p.subject(ctx)));
             let command = info.map(|p| format!("exe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300))).unwrap_or_default();
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-HIDDEN-PS", format!("Process lists disagree about PID {pid}"))

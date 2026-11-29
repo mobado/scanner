@@ -151,7 +151,7 @@ pub fn check_keys_and_certificates(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-CA-ADDED", format!("Added certificate authority: {name}"))
                     .evidence(path.clone())
-                    .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(&path), 16 * 1024 * 1024).unwrap_or_else(|| "unread".into()))])
+                    .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(&path), 16 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))])
                     .description("A locally added certificate authority is trusted for every HTTPS connection. Companies add their own; an attacker's would let them read encrypted traffic.")
                     .verify(format!("openssl x509 -in {} -noout -subject -issuer -dates", shq(&path))),
             );

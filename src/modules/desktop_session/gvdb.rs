@@ -79,7 +79,7 @@ pub fn read_database(data: &[u8]) -> Option<BTreeMap<String, Setting>> {
     let bloom = (u32_at(table, 0)? & 0x07ff_ffff) as usize;
     let buckets = u32_at(table, 4)? as usize;
     let first = 8usize.checked_add(bloom.checked_mul(4)?)?.checked_add(buckets.checked_mul(4)?)?;
-    let items: Vec<&[u8]> = table.get(first..)?.chunks_exact(ITEM).take(LIMIT).collect();
+    let items: Vec<&[u8]> = table.get(first..)?.as_chunks::<ITEM>().0.iter().take(LIMIT).map(|item| item.as_slice()).collect();
     // an item holds only the last part of its key; its parents hold the rest
     let part = |item: &[u8]| -> Option<String> {
         let at = u32_at(item, 8)? as usize;

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.21.3
+* What cannot be identified cannot be approved: a program read from a pipe or socket (also with
+  its writer still running), a file that could not be read, is gone or changed after the start,
+  and a program that ended too soon. No approval hides such a finding, and it is new every night.
+* The limit of start times when the clock is set after boot is explained in the code and README.
+* Releases carry `SHA256SUMS` and a signed record of where they were built
+  (`gh attestation verify`).
+* Build: actions pinned to commits (Dependabot proposes updates), only a separate release job
+  may publish, `cargo deny` checks the dependencies (also weekly), `cargo clippy` with warnings
+  as errors, one stated Rust version. A released version's files are no longer replaced.
+* `chrono` is declared unmaintained (RUSTSEC-2026-0543); no vulnerability is known. Excepted in
+  `deny.toml` until it is replaced.
+
 ## 0.21.2
 * A script changed after its process started (written over, run and put back) is no longer
   taken for what was read: the subject says *(changed after the process started)*.

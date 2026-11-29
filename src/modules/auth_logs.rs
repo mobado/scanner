@@ -298,7 +298,7 @@ pub fn unconfirmed_lines(lines: &[(String, String)], col: &mut Collector) {
     let shown: Vec<String> = lines.iter().rev().take(10).rev().map(|(line, exe)| format!("{}\n   sent by: {}", clip(line, 220), if exe.is_empty() { "a program that had already exited" } else { exe })).collect();
     col.push(
         Finding::new(Severity::Low, MODULE, "AUTH-LOG-UNCONFIRMED", format!("{} login message(s) in the journal are not from the program that writes them", lines.len()))
-            .about(lines.iter().map(|(_, exe)| if exe.is_empty() { "a program that had already exited" } else { exe.as_str() }))
+            .about(lines.iter().map(|(_, exe)| if exe.is_empty() { format!("a program that had already exited {}", crate::finding::UNKNOWN) } else { exe.clone() }))
             .evidence(shown.join("\n"))
             .description("They look like logins or refused passwords, but the journal does not show that the right program sent them, so they are not counted in any other finding. Any program can write such lines (for example with logger) to raise false alarms; a real program that exits at once can also end up here.")
             .verify("sudo journalctl --since=-28days -o verbose SYSLOG_FACILITY=4 SYSLOG_FACILITY=10 | less   # compare _EXE and _UID"),
@@ -413,7 +413,7 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
     }
     let total = done.len();
     // what was done, without when and how often
-    let about: Vec<String> = done.iter().map(|line| line.splitn(2, ' ').nth(1).unwrap_or(line).to_string()).collect();
+    let about: Vec<String> = done.iter().map(|line| line.split_once(' ').map_or(line.as_str(), |(_, what)| what).to_string()).collect();
     // the odd ones first, then the newest
     done.reverse();
     done.sort_by_key(|l| !l.ends_with("unusual place"));
@@ -513,7 +513,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
             few.push((attempts, source, failures));
         }
     }
-    many.sort_by(|a, b| b.0.cmp(&a.0));
+    many.sort_by_key(|m| std::cmp::Reverse(m.0));
     let hidden = many.len().saturating_sub(20);
     for (attempts, source, list) in many.iter().take(20) {
         col.push(

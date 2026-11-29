@@ -284,7 +284,7 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
         })
         .collect();
     // the worst first: many harmless-looking spaces must not push one out of the list
-    judged.sort_by(|a, b| b.0.cmp(&a.0));
+    judged.sort_by_key(|j| std::cmp::Reverse(j.0));
     if judged.len() > 10 {
         col.note(format!("Programs in spaces of their own: {} more spaces were found than the 10 listed", judged.len() - 10));
     }

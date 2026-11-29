@@ -143,7 +143,7 @@ pub fn save_picture(
     let mapped = buffer.slice(..).get_mapped_range().map_err(|e| e.to_string())?;
     let mut pixels = Vec::with_capacity((row * height) as usize);
     for line in mapped.chunks(padded as usize) {
-        for pixel in line.get(..row as usize).unwrap_or_default().chunks_exact(4) {
+        for pixel in line.get(..row as usize).unwrap_or_default().as_chunks::<4>().0 {
             pixels.extend_from_slice(&[pixel[0], pixel[1], pixel[2], 255]);
         }
     }

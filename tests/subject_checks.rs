@@ -137,10 +137,18 @@ fn a_library_added_to_ld_so_preload_cannot_hide_behind_an_approval() {
     assert!(one(&scan(root, ModuleId::Persistence, &cfg), "PERS-LDPRELOAD").is_none());
 
     write(root, "/etc/ld.so.preload", "/usr/lib/known.so /usr/lib/evil.so\n");
+    write(root, "/usr/lib/evil.so", "evil");
     let added = scan(root, ModuleId::Persistence, &cfg);
     let finding = one(&added, "PERS-LDPRELOAD").expect("shows again");
-    assert_eq!(finding.new_since_approval, ["/usr/lib/evil.so"]);
+    assert!(finding.new_since_approval.len() == 1 && finding.new_since_approval[0].starts_with("/usr/lib/evil.so (sha256 "), "{finding:?}");
     assert_eq!(finding.severity, Severity::Critical);
+    // a library whose content cannot be read can never be approved
+    fs::remove_file(root.join("usr/lib/evil.so")).expect("remove");
+    let unread = scan(root, ModuleId::Persistence, &cfg);
+    let finding = one(&unread, "PERS-LDPRELOAD").expect("shows");
+    let mut tried = cfg.clone();
+    tried.approve(finding);
+    assert!(finding.cannot_be_approved() && !tried.suppresses(finding), "{finding:?}");
 
     // another file in the approved library's place
     write(root, "/etc/ld.so.preload", "/usr/lib/known.so\n");
@@ -189,21 +197,21 @@ fn every_connection_of_a_process_is_a_subject_and_its_number_is_not() {
     };
     let before = process(100, &[900]);
     let shell = one(&before, "NET-REVSHELL").expect("reverse shell").clone();
-    let bash = "uid 1000: /usr/bin/bash [command line names no script: its input could not be seen]";
+    let bash = "uid 1000: /usr/bin/bash [command line names no script: its input could not be seen (cannot be identified)]";
     assert_eq!(shell.subjects, [format!("{bash} connects to 203.0.113.7:4444")]);
     let mut cfg = Config::default();
     cfg.approve(&shell);
     // the same again under another number
     let again = process(4321, &[900]);
     assert_eq!(one(&again, "NET-REVSHELL").expect("shell").subjects, shell.subjects);
-    // approved, but it rests on the command line: listed, as Low
+    // what it runs could not be seen: the approval does nothing
     let mut approved = one(&again, "NET-REVSHELL").expect("shell").clone();
-    assert!(cfg.unapproved(&approved).expect("related").nothing() && cfg.judge(&mut approved));
-    assert!(approved.severity == Severity::Low && approved.lowered_from == Some(shell.severity));
+    assert!(approved.cannot_be_approved() && cfg.judge(&mut approved));
+    assert!(approved.severity == shell.severity && approved.lowered_from.is_none());
     // a second connection of the same process
     let both = process(4321, &[900, 901]);
     let finding = one(&both, "NET-REVSHELL").expect("shell");
-    assert_eq!(cfg.unapproved(finding).expect("related").new, [format!("{bash} connects to 203.0.113.7:5555")]);
+    assert!(finding.subjects.contains(&format!("{bash} connects to 203.0.113.7:5555")));
 }
 
 fn about(severity: Severity, title: &str, subjects: &[&str]) -> Finding {
@@ -406,7 +414,7 @@ fn a_changed_script_another_user_and_a_wider_reach_are_new() {
     let mut cfg = Config::default();
     cfg.approve(&local);
     let open = made.listener(uid, &run, EVERYWHERE);
-    assert!(!cfg.unapproved(&open).map_or(false, |left| left.nothing()), "{:?}", open.subjects);
+    assert!(!cfg.unapproved(&open).is_some_and(|left| left.nothing()), "{:?}", open.subjects);
 }
 
 #[test]
@@ -473,7 +481,7 @@ fn an_interpreter_without_a_script_says_where_its_program_comes_from() {
     };
     let said = |command: &[&str], input: &str| from(command, &[(0, input)]);
     assert!(said(&["python3"], "/dev/pts/3").contains("[command line names no script: interactive]"));
-    let piped = format!("[command line names no script: reads its program from a pipe, written by uid {uid}: /usr/bin/curl]");
+    let piped = format!("[command line names no script: reads its program from a pipe, written by uid {uid}: /usr/bin/curl (cannot be identified)]");
     for command in [&["python3"][..], &["python3", "-"], &["python3", "-", "server.py"], &["python3", "-u"]] {
         let got = said(command, "pipe:[900]");
         assert!(got.contains(&piped), "{command:?}: {got}");
@@ -486,13 +494,21 @@ fn an_interpreter_without_a_script_says_where_its_program_comes_from() {
     assert!(from(&["python3"], &[]).contains("its input could not be seen"));
     // the output of another program, as bash writes "<(curl …)"
     let got = from(&["python3", "/dev/fd/63"], &[(0, "/dev/pts/3"), (63, "pipe:[900]")]);
-    assert!(got.contains(&format!("[command line: reads its program from a pipe, written by uid {uid}: /usr/bin/curl]")), "{got}");
+    assert!(got.contains(&format!("[command line: reads its program from a pipe, written by uid {uid}: /usr/bin/curl (cannot be identified)]")), "{got}");
     // a REPL approved does not cover what is piped in
     *made.descriptors.borrow_mut() = vec![(0, "/dev/pts/3".into())];
     let mut cfg = Config::default();
     cfg.approve(&made.listener(uid, &["python3"], EVERYWHERE));
     *made.descriptors.borrow_mut() = vec![(0, "pipe:[900]".into())];
-    assert!(!cfg.suppresses(&made.listener(uid, &["python3"], EVERYWHERE)));
+    let fed = made.listener(uid, &["python3"], EVERYWHERE);
+    assert!(!cfg.suppresses(&fed) && fed.cannot_be_approved());
+    cfg.approve(&fed);
+    assert!(!cfg.suppresses(&fed), "nor once it is tried");
+    // a prompt, a script and a file on its input are known
+    for (command, input) in [(&["python3"][..], "/dev/pts/3"), (&["python3", "server.py"], "pipe:[900]"), (&["python3"], "/home/anna/dev/fed.py")] {
+        *made.descriptors.borrow_mut() = vec![(0, input.to_string())];
+        assert!(!made.listener(uid, command, EVERYWHERE).cannot_be_approved(), "{command:?} {input}");
+    }
 }
 
 #[test]
@@ -575,4 +591,51 @@ fn start_times_pipes_and_input_files_hold_on_the_running_system() {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+#[test]
+fn what_cannot_be_identified_is_never_approved_and_new_every_night() {
+    use Severity::{Critical, High, Info, Low, Medium};
+    let unknown = [
+        "uid 1000: /usr/bin/python3 [command line names no script: reads its program from a pipe, written by a program that was not found (cannot be identified)]",
+        "uid 1000: /usr/bin/python3 [command line: /home/anna/gone.py (file not found)]",
+        "/usr/lib/x.so (content not checked)",
+        "uid 1000: /usr/bin/python3 [command line: /home/anna/s.py (sha256 00) (changed after the process started)]",
+    ];
+    for subject in unknown {
+        for severity in [Info, Low, Medium, High, Critical] {
+            let f = about(severity, "t", &[subject, "known"]);
+            assert!(f.cannot_be_approved(), "{subject}");
+            // not by approving it, by name, or by a whitelist written by hand
+            let mut cfg = Config::default();
+            cfg.approve(&f);
+            assert!(cfg.approved_findings.is_empty() && cfg.ignore_findings.is_empty());
+            let by_hand: Config = toml::from_str(&format!("ignore_findings = [\"PERS-X|t\"]\n[[approved_findings]]\nrule = \"PERS-X\"\ntitle = \"t\"\nsubjects = [\"{}\", \"known\"]\n", approval_mark(subject))).expect("toml");
+            let mut shown = f.clone();
+            assert!(!by_hand.suppresses(&f) && by_hand.judge(&mut shown), "{subject}");
+            assert_eq!((shown.severity, shown.lowered_from), (severity, None));
+            assert_eq!(shown.new_since_approval, [subject]);
+            // switching the whole rule off is another matter
+            let off = Config { ignore_rules: vec!["PERS-X".into()], ..Config::default() };
+            assert!(off.suppresses(&f));
+        }
+    }
+    // new every night
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (summary, mark) = (dir.path().join("last-summary"), dir.path().join("state/mark"));
+    for _ in 0..3 {
+        let mut report = Report { findings: vec![about(High, "x", &[unknown[0]]), about(High, "y", &["known"])], ..Report::default() };
+        report.finalize();
+        let first = !mark.with_file_name("known-findings").exists();
+        write_summary(&summary, &report, Some(&mark)).expect("summary");
+        run_alert(&dir.path().join("no-alert"), &summary, &mark).expect("alarm");
+        assert_eq!(read_summary(&summary).expect("summary").new_high, if first { 2 } else { 1 });
+    }
+    // the mark survives a cut and a summing up
+    let mut long = Finding::new(High, "persistence", "PERS-X", "t").about([format!("/{} (content not checked)", "d/".repeat(400))]);
+    long.make_visible();
+    assert!(long.cannot_be_approved() && long.subjects[0].chars().count() <= 420, "{}", long.subjects[0]);
+    let mut many = Finding::new(High, "persistence", "PERS-X", "t").about((0..3000).map(|n| format!("{n:05}")).chain(["zz (file not found)".to_string()]));
+    many.make_visible();
+    assert!(many.cannot_be_approved());
 }

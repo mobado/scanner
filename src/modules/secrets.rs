@@ -95,7 +95,7 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
             // many processes map the same file: read it once
             let hash = hashes
                 .entry((m.path.to_string(), m.inode, m.device))
-                .or_insert_with(|| loaded_hash(ctx, p, &m).map(|h| format!("sha256 {h}")).unwrap_or_else(|| "the loaded file can no longer be read".into()));
+                .or_insert_with(|| loaded_hash(ctx, p, &m).map(|h| format!("sha256 {h}")).unwrap_or_else(|| "the loaded file can no longer be read (content not checked)".into()));
             found.entry((m.path.to_string(), hash.clone())).or_default().insert(format!("{} (PID {})", p.display_name(), p.pid));
         }
     }

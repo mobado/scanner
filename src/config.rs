@@ -502,15 +502,17 @@ impl Config {
         true
     }
 
-    /// Is the finding hidden by the whitelist?
+    /// Is the finding hidden by the whitelist? Switching off a whole rule, or everything with
+    /// some text in its evidence, hides it; an approval of the single finding (also one by name)
+    /// never hides one that is about something that cannot be identified.
     pub fn suppresses(&self, f: &crate::finding::Finding) -> bool {
         self.ignore_rules.iter().any(|r| r == &f.rule)
-            || self.ignores_by_name(f)
             || self
                 .ignore_evidence_containing
                 .iter()
                 .any(|needle| !needle.is_empty() && f.evidence.contains(needle.as_str()))
-            || self.unapproved(f).is_some_and(|left| left.nothing()) && !(f.severity >= Severity::High && f.rests_on_claim())
+            || !f.cannot_be_approved()
+                && (self.ignores_by_name(f) || self.unapproved(f).is_some_and(|left| left.nothing()) && !(f.severity >= Severity::High && f.rests_on_claim()))
     }
 
     /// Is it hidden by its name alone, with `ignore_findings`?
@@ -537,7 +539,8 @@ impl Config {
         for subject in &f.subjects {
             let mark = approval_mark(subject);
             let held: Vec<&&Approval> = same_rule.iter().filter(|a| a.subjects.iter().any(|s| s == subject || *s == mark)).collect();
-            if held.is_empty() {
+            // what cannot be identified is never approved, whatever the whitelist says
+            if held.is_empty() || crate::finding::is_unidentified(subject) {
                 left.new.push(subject.clone());
             } else if !held.iter().any(|a| covers(a)) {
                 left.approved_as = left.approved_as.max(held.iter().filter_map(|a| a.severity).max());
@@ -562,6 +565,9 @@ impl Config {
     /// Approve a finding as it is now: what it is about, and how serious it is. It shows again
     /// when it gains a subject or grows more serious.
     pub fn approve(&mut self, f: &crate::finding::Finding) {
+        if f.cannot_be_approved() {
+            return;
+        }
         // an entry by name would go on hiding whatever comes
         let (key, unlabelled) = (Config::finding_key(f), Config::unlabelled_key(f));
         self.ignore_findings.retain(|k| *k != key && Some(k) != unlabelled.as_ref());

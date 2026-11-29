@@ -686,7 +686,7 @@ fn check_ld_preload(ctx: &ScanCtx, col: &mut Collector) {
         .flat_map(|line| line.split([' ', '\t', ':']).filter(|l| !l.is_empty()))
         .map(|lib| match lib.starts_with('/').then(|| ctx.sys.sha256_real(&ctx.sys.path(lib), 64 * 1024 * 1024)).flatten() {
             Some(hash) => format!("{lib} (sha256 {hash})"),
-            None => lib.to_string(),
+            None => format!("{lib} (content not checked)"),
         })
         .collect();
     col.push(
