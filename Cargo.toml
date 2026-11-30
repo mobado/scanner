@@ -41,6 +41,12 @@ egui_system_font_provider = { version = "0.37", optional = true, default-feature
 [dev-dependencies]
 tempfile = "3"
 
+# Keeps the build folder (target/) from growing by many gigabytes: test and debug builds carry
+# only line numbers, and no copies are kept for faster rebuilds.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
 [profile.release]
 opt-level = 3
 lto = "thin"
