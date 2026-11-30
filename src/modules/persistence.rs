@@ -558,7 +558,9 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         let about: Vec<String> = entries.iter().map(|e| format!("{path}: {e}")).collect();
         if !system && !entries.is_empty() && !allowed {
             col.push(
-                Finding::new(Severity::Medium, MODULE, "PERS-CRON-USER", format!("User crontab for {fname}"))
+                // root's jobs change what runs as root; a person's own are worth a look. What a
+                // job runs is judged by itself (and a program of no package raises this)
+                Finding::new(if fname == "root" { Severity::Medium } else { Severity::Low }, MODULE, "PERS-CRON-USER", format!("User crontab for {fname}"))
                     .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
                     .about(&about)
                     .description("The user has their own scheduled jobs. Check that they are known and otherwise add \"crontabs/<user>\" to allowed_cron_files.")

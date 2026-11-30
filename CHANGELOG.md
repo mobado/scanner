@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.25.1
+* Programs of no package in the system folders (`PERS-UNOWNED-BIN`, and the High ones of
+  `PERS-UNOWNED-LIB`) are one finding each, with the path in the title (past 20, the rest share
+  one). Approvals of the earlier grouped finding no longer apply, so they show once more.
+* A person's own crontab is Low (was Medium; root's stays Medium).
+* An `@reboot` job is raised for being newer than the baseline only when it starts a compiled
+  program, not one of your own scripts.
+
 ## 0.25.0
 After a test run of Mirai in a virtual machine:
 * Root running a program of no package from a place users can write to, which talks to the

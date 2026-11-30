@@ -583,8 +583,8 @@ fn reboot_programs(ctx: &ScanCtx, file: &str, line: &str) -> Vec<String> {
     program_words(&command).iter().filter_map(|word| written_out(word, home.as_deref(), file)).collect()
 }
 
-/// An `@reboot` job that starts a program of no package, in a place where users can write, that
-/// came or changed after the baseline was made, is High.
+/// An `@reboot` job that starts a compiled program of no package, in a place where users can
+/// write, that came or changed after the baseline was made, says so (and is High).
 pub fn raise_new_reboot_jobs(ctx: &ScanCtx, col: &mut Collector, baseline_made: SystemTime) {
     let since = baseline_made.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(i64::MAX);
     for at in 0..col.findings.len() {
@@ -598,6 +598,10 @@ pub fn raise_new_reboot_jobs(ctx: &ScanCtx, col: &mut Collector, baseline_made: 
             // without setting the clock back
             let Ok(meta) = ctx.sys.metadata(&program) else { continue };
             if !meta.is_file() || meta.ctime() <= since {
+                continue;
+            }
+            // compiled programs only: people write and change their own scripts
+            if !ctx.sys.open(&program).is_ok_and(|file| programs::starts_as(&file).0) {
                 continue;
             }
             let changed = u64::try_from(meta.ctime()).map(|secs| clock::stamp(UNIX_EPOCH + std::time::Duration::from_secs(secs))).unwrap_or_default();

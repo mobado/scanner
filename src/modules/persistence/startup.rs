@@ -288,20 +288,59 @@ fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<St
     if found.is_empty() {
         return;
     }
-    let told: Vec<(String, Option<programs::Facts>)> = found.into_iter().map(|path| (path.clone(), programs::at(ctx.sys, &path))).collect();
-    let about: Vec<String> = told.iter().map(|(path, facts)| format!("{path} {}", facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into()))).collect();
-    let mut lines: Vec<String> = told.iter().take(30).map(|(path, facts)| format!("{path} ({})", facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "content not checked".into()))).collect();
-    if told.len() > 30 {
-        lines.push(format!("… and {} more", told.len() - 30));
+    let each = EachProgram {
+        rule: "PERS-UNOWNED-BIN",
+        title: "Program in a system folder that no package installed",
+        rest: "More programs in /usr/bin, /usr/sbin or /usr/libexec that no package installed",
+        description: "/usr/bin, /usr/sbin and /usr/libexec hold the programs that packages install, and apt knows nothing of this file. What you or an administrator install by hand belongs in /usr/local; malware that gains root puts itself here to look like part of the system. Look the hash up on VirusTotal or MalwareBazaar.",
+    };
+    each.report(ctx, col, found);
+}
+
+/// Most programs of no package that get a finding of their own; the others share one.
+const ONE_BY_ONE: usize = 20;
+
+/// How to report programs of no package that are serious one by one, so that each is named in
+/// its title.
+struct EachProgram {
+    rule: &'static str,
+    /// Followed by ": " and the program's path.
+    title: &'static str,
+    /// The title of the finding about those beyond [`ONE_BY_ONE`].
+    rest: &'static str,
+    description: &'static str,
+}
+
+impl EachProgram {
+    /// A High finding for each of these files, in order.
+    fn report(&self, ctx: &ScanCtx, col: &mut Collector, mut files: Vec<String>) {
+        let others = files.split_off(files.len().min(ONE_BY_ONE));
+        let finding = |title: String, told: &[(String, Option<programs::Facts>)]| {
+            let about = told.iter().map(|(path, facts)| format!("{path} {}", facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into())));
+            let mut lines: Vec<String> = told.iter().take(30).map(|(path, facts)| format!("{path} ({})", facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "content not checked".into()))).collect();
+            if told.len() > 30 {
+                lines.push(format!("… and {} more", told.len() - 30));
+            }
+            Finding::new(Severity::High, MODULE, self.rule, title)
+                .about(about)
+                .evidence(lines.join("\n"))
+                .description(self.description)
+                .verify(format!("ls -l --time-style=full-iso {}", shq(&told[0].0)))
+                .verify(format!("dpkg -S {}", shq(&told[0].0)))
+        };
+        let facts = |path: String| {
+            let facts = programs::at(ctx.sys, &path);
+            (path, facts)
+        };
+        for path in files {
+            let title = format!("{}: {path}", self.title);
+            col.push(finding(title, &[facts(path)]));
+        }
+        if !others.is_empty() {
+            let told: Vec<_> = others.into_iter().map(facts).collect();
+            col.push(finding(self.rest.to_string(), &told));
+        }
     }
-    col.push(
-        Finding::new(Severity::High, MODULE, "PERS-UNOWNED-BIN", "Programs in /usr/bin, /usr/sbin or /usr/libexec that no package installed")
-            .evidence(lines.join("\n"))
-            .about(about)
-            .description("These folders hold the programs that packages install, and apt knows nothing of these files. What you or an administrator install by hand belongs in /usr/local; malware that gains root puts itself here to look like part of the system. Look the hash up on VirusTotal or MalwareBazaar.")
-            .verify(format!("ls -l --time-style=full-iso {}", shq(&told[0].0)))
-            .verify(format!("dpkg -S {}", shq(&told[0].0))),
-    );
 }
 
 /// Units of no package where only packages put units. A unit there looks like part of the
@@ -403,30 +442,32 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = without_copies(ctx, candidates);
     found.sort();
     let serious = |p: &String| ["/security/", "/systemd/"].iter().any(|d| p.contains(d)) || p.split('/').any(|part| part.starts_with('.'));
-    for (severity, files, title) in [
-        (Severity::High, found.iter().filter(|p| serious(p)).cloned().collect::<Vec<_>>(), "Programs of no package among the login and system service files"),
-        (Severity::Medium, found.iter().filter(|p| !serious(p)).cloned().collect::<Vec<_>>(), "Programs and libraries in /usr/lib that no package installed"),
-    ] {
-        if files.is_empty() {
-            continue;
-        }
-        let first = files[0].clone();
-        // all of them, also those the evidence only counts
-        let about = files.clone();
-        let more = files.len().saturating_sub(30);
-        let mut lines: Vec<String> = files.into_iter().take(30).collect();
+    let (serious, others): (Vec<String>, Vec<String>) = found.into_iter().partition(serious);
+    const NOT_FROM_APT: &str = "apt did not put this file in the system's library folder, and apt never checks or updates it. Software installed by hand does this; so does a planted program.";
+    // many libraries installed by hand are one thing to look at
+    if let Some(first) = others.first().cloned() {
+        let more = others.len().saturating_sub(30);
+        let mut lines: Vec<String> = others.iter().take(30).cloned().collect();
         if more > 0 {
             lines.push(format!("… and {more} more"));
         }
         col.push(
-            Finding::new(severity, MODULE, "PERS-UNOWNED-LIB", title)
+            Finding::new(Severity::Medium, MODULE, "PERS-UNOWNED-LIB", "Programs and libraries in /usr/lib that no package installed")
                 .evidence(lines.join("\n"))
-                .about(about)
+                // all of them, also those the evidence only counts
+                .about(others)
                 .description("apt did not put these files in the system's library folder, and apt never checks or updates them. Software installed by hand does this; so does a planted program.")
                 .verify(format!("ls -l --time-style=full-iso {}", shq(&first)))
                 .verify(format!("dpkg -S {}", shq(&first))),
         );
     }
+    let each = EachProgram {
+        rule: "PERS-UNOWNED-LIB",
+        title: "Program of no package among the login and system service files",
+        rest: "More programs of no package among the login and system service files",
+        description: NOT_FROM_APT,
+    };
+    each.report(ctx, col, serious);
     // other files an administrator, or someone else, added to systemd's folders
     let mut added = Vec::new();
     for dir in ["/etc/systemd/system", "/etc/systemd/user"] {
