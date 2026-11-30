@@ -4,6 +4,7 @@ use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 use crate::modules::secrets::foreign_note;
 use crate::modules::{Collector, ScanCtx};
+use crate::pkgverify::owned_paths;
 use std::collections::BTreeSet;
 
 /// Programs that read the keyboard and mouse devices as part of their job.
@@ -60,21 +61,72 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Say which kind of desktop session each user runs (from XDG_SESSION_TYPE of their programs).
-pub(super) fn note_sessions(ctx: &ScanCtx, col: &mut Collector) {
-    let mut sessions = BTreeSet::new();
+/// A user's desktop session, from `XDG_SESSION_TYPE` of their programs.
+pub(super) struct Session {
+    pub uid: u32,
+    pub x11: bool,
+    pub desktop: String,
+}
+
+pub(super) fn sessions(ctx: &ScanCtx) -> Vec<Session> {
+    let mut found = BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.uid >= 1000) {
         let Ok(env) = ctx.sys.read_bytes(format!("/proc/{}/environ", p.pid)) else { continue };
         let value = |key: &str| env.split(|b| *b == 0).find_map(|v| String::from_utf8_lossy(v).strip_prefix(key).map(String::from));
         if let Some(kind) = value("XDG_SESSION_TYPE=").filter(|k| k == "x11" || k == "wayland") {
-            sessions.insert((p.uid, kind, value("XDG_CURRENT_DESKTOP=").unwrap_or_else(|| "unknown desktop".into())));
+            found.insert((p.uid, kind == "x11", value("XDG_CURRENT_DESKTOP=").unwrap_or_else(|| "unknown desktop".into())));
         }
     }
-    for (uid, kind, desktop) in sessions {
-        col.note(if kind == "x11" {
-            format!("Desktop session of user {uid}: X11 ({desktop}). In X11 every program in the session can read what is typed and take pictures of the screen, so an unknown program matters more")
-        } else {
-            format!("Desktop session of user {uid}: Wayland ({desktop}). Programs cannot read each other's keyboard input; only the input devices themselves would give that away")
-        });
+    // programs of one session may name the desktop differently ("X-Cinnamon", "Cinnamon"):
+    // one entry for each person and kind of session
+    let mut one: Vec<Session> = Vec::new();
+    for (uid, x11, desktop) in found {
+        match one.iter_mut().find(|s| s.uid == uid && s.x11 == x11) {
+            Some(session) if session.desktop == "unknown desktop" => session.desktop = desktop,
+            Some(_) => {}
+            None => one.push(Session { uid, x11, desktop }),
+        }
+    }
+    one
+}
+
+/// Say which kind of session each user runs, and for X11 what that means.
+pub(super) fn report_sessions(ctx: &ScanCtx, col: &mut Collector, sessions: &[Session]) {
+    for session in sessions {
+        let Session { uid, desktop, .. } = session;
+        if !session.x11 {
+            col.note(format!("Desktop session of user {uid}: Wayland ({desktop}). Programs cannot read each other's keyboard input; only the input devices themselves would give that away"));
+            continue;
+        }
+        col.note(format!("Desktop session of user {uid}: X11 ({desktop}). In X11 every program in the session can read what is typed and take pictures of the screen, so an unknown program matters more"));
+        let user = ctx.accounts.iter().find(|a| a.uid == *uid).map_or_else(|| format!("user {uid}"), |a| a.name.clone());
+        let wayland = ["GNOME", "KDE"].iter().any(|name| desktop.to_ascii_uppercase().contains(name));
+        let advice = if wayland { "Choose the Wayland session at the login screen to close this." } else { "Cinnamon, MATE, Xfce and LXQt with Openbox use X11 on Debian 13; GNOME and KDE offer a Wayland session at the login screen, which closes this." };
+        col.push(
+            Finding::new(Severity::Info, super::MODULE, "DESK-X11-SESSION", format!("{user}'s session is X11: programs can read each other's typing and screen"))
+                .evidence(format!("user {uid}: X11 ({desktop})"))
+                .about([format!("user {uid}: X11")])
+                .description(format!("In an X11 session every program you run can read everything you type, passwords included, take pictures of the screen and send key presses to other windows, without asking. That makes a program you do not know more dangerous. {advice}"))
+                .verify("echo $XDG_SESSION_TYPE"),
+        );
+    }
+}
+
+/// Findings about reading the keyboard or typing into windows weigh more where X11 lets such a
+/// program reach every window: Low becomes Medium, and Medium High for a program that no
+/// package installed.
+pub(super) fn weigh_for_x11(ctx: &ScanCtx, findings: &mut [Finding]) {
+    const RULES: [&str; 3] = ["PROC-INPUT-READER", "DESK-INPUT-INJECT", "PERS-X11-OPEN"];
+    for f in findings.iter_mut().filter(|f| RULES.contains(&f.rule.as_str())) {
+        let process = f.evidence.strip_prefix("PID ").and_then(|rest| rest.split_whitespace().next()?.parse::<u32>().ok());
+        let exe = process.and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid)).and_then(|p| p.exe_path().map(str::to_string));
+        let packaged = exe.is_some_and(|exe| owned_paths(ctx.sys, std::slice::from_ref(&exe)).contains(&exe));
+        let raised = match f.severity {
+            Severity::Low => Severity::Medium,
+            Severity::Medium if !packaged => Severity::High,
+            _ => continue,
+        };
+        f.severity = raised;
+        f.evidence.push_str("\nweighs more here: an X11 session is running, where such a program reaches every window");
     }
 }

@@ -1019,6 +1019,10 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         if p.exe_deleted() {
             continue;
         }
+        // names that systemd's own programs give the processes they start for a task
+        if ["(udev-worker)", "(sd-pam)"].contains(&argv0) && p.is_program(&["udevadm", "systemd-udevd", "systemd"]) && p.exe_path().is_some_and(|e| e.starts_with("/usr/")) {
+            continue;
+        }
         let a0_clean = argv0.trim_start_matches('-');
         // The whole argv[0] is the exe path (even with spaces in directory names) – nothing disguised.
         if Some(a0_clean) == p.exe_path() || basename(a0_clean) == exe_b {

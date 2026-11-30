@@ -14,6 +14,7 @@ use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, Connection};
 use super::netwatch::{is_public, SENDING};
 use super::persistence::keys::in_writable_place;
 use super::persistence::{is_any_unit, parse_cron_line, parse_unit, EXEC_KEYS};
+use super::desktop_session::{desktops, environments, files};
 use super::{desktop_session, persistence, sandboxes, Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
@@ -86,8 +87,9 @@ fn home_for(ctx: &ScanCtx, file: &str, user: Option<&str>) -> Option<String> {
 
 /// Does this line name the program as a word of its own?
 fn names(line: &str, program: &str) -> bool {
-    const BEFORE: &str = " \t=\"';&|(:-@+!`";
-    const AFTER: &str = " \t\"';&|)<>`";
+    // (a finding's evidence holds several lines)
+    const BEFORE: &str = " \t\n=\"';&|(:-@+!`";
+    const AFTER: &str = " \t\n\"';&|)<>`";
     line.match_indices(program).any(|(at, _)| {
         line[..at].chars().next_back().is_none_or(|c| BEFORE.contains(c)) && line[at + program.len()..].chars().next().is_none_or(|c| AFTER.contains(c))
     })
@@ -527,7 +529,8 @@ const OWN_SCRIPTS: [&str; 11] = [".bashrc", ".profile", ".bash_profile", ".bash_
 /// Does the file start things without anyone asking? A menu entry, or the list of programs that
 /// open files and links, starts something only when a person chooses it.
 fn starts_by_itself(file: &str) -> bool {
-    !(file.ends_with("mimeapps.list") || file.ends_with(".desktop") && !file.contains("/autostart/"))
+    let on_request = files::runs_only_on_request(file) || file.ends_with("/globalkeyshortcuts.conf");
+    !(on_request || file.ends_with("mimeapps.list") || file.ends_with(".desktop") && !file.contains("/autostart/"))
 }
 
 /// What a file that starts things runs: (the line, the command in it).
@@ -543,6 +546,13 @@ fn commands(file: &str, text: &str) -> Vec<(String, String)> {
             .filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str()))
             .map(|(_, key, value)| (format!("{key}={value}"), value.trim_start_matches(['-', '@', ':', '+', '!', '|']).to_string()))
             .collect()
+    } else if files::is_extension(file) {
+        // a Python extension names what it starts in quotes
+        files::quoted_strings(text)
+    } else if file.ends_with("/lxqt/session.conf") {
+        desktops::lxqt_window_manager(text).map(|program| (format!("window_manager={program}"), program)).into_iter().collect()
+    } else if environments::is_window_manager_file(file) {
+        environments::window_manager_commands(file, text).into_iter().map(|command| (command.clone(), command)).collect()
     } else if name.ends_with(".desktop") {
         lines().filter_map(|l| Some((l.to_string(), l.strip_prefix("Exec=")?.to_string()))).collect()
     } else if name.ends_with(".rules") && file.contains("udev") {

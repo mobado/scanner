@@ -4,7 +4,7 @@
 //! the screen to others or switch the screen lock off.
 
 use super::gvdb::{self, Setting};
-use super::MODULE;
+use super::{addons, desktops, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip_id, analyze_user_command, clip, shq};
 use crate::modules::persistence::{parse_unit, record};
@@ -25,7 +25,7 @@ pub fn judge_desktop_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, 
 }
 
 /// One finding for the commands of one file that deserve a look.
-fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, kind: &str, commands: &[String]) {
+pub(super) fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, kind: &str, commands: &[String]) {
     let mut worst = None;
     let mut lines = Vec::new();
     for command in commands {
@@ -41,13 +41,13 @@ fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, kind: &str, c
         Finding::new(severity, MODULE, "PERS-DESKTOP-COMMAND", format!("{kind} runs a suspicious command: {path}"))
             .evidence(format!("{path}\n{}", lines.join("\n")))
             .about(about)
-            .description(format!("{kind} starts this without asking. Check that you set it up; remove it in the desktop's settings if not."))
+            .description(format!("{kind} runs this as you, without asking first. Check that you set it up; remove it if not."))
             .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
             .verify(format!("less {}", shq(path))),
     );
 }
 
-fn setting_finding(col: &mut Collector, severity: Severity, rule: &str, title: String, path: &str, evidence: Vec<String>, description: &str) {
+pub(super) fn setting_finding(col: &mut Collector, severity: Severity, rule: &str, title: String, path: &str, evidence: Vec<String>, description: &str) {
     col.push(
         Finding::new(severity, MODULE, rule, title)
             .about(evidence.iter().map(|line| format!("{path}: {line}")))
@@ -272,7 +272,7 @@ fn judge_gnome(ctx: &ScanCtx, col: &mut Collector, path: &str, settings: &BTreeM
     let flag = |key: &str, value: bool| settings.get(key) == Some(&Setting::Flag(value));
     let commands: Vec<String> = settings
         .iter()
-        .filter(|(k, _)| (k.contains("/custom-keybindings/") && k.ends_with("/command")) || k.ends_with("/default-applications/terminal/exec"))
+        .filter(|(k, _)| k.starts_with("/org/gnome/") && (k.contains("/custom-keybindings/") && k.ends_with("/command") || k.ends_with("/default-applications/terminal/exec")))
         .filter_map(|(_, v)| v.text().map(str::to_string))
         .collect();
     report_commands(ctx, col, path, "A GNOME keyboard shortcut or default program", &commands);
@@ -300,12 +300,8 @@ fn check_gnome(ctx: &ScanCtx, col: &mut Collector, home: &str) {
         match gvdb::read_database(&bytes) {
             Some(settings) => {
                 judge_gnome(ctx, col, &database, &settings);
-                if let Some(Setting::List(enabled)) = settings.get("/org/gnome/shell/enabled-extensions") {
-                    let own: Vec<String> = enabled.iter().filter(|e| !e.contains('/') && ctx.sys.exists(format!("{home}/.local/share/gnome-shell/extensions/{e}"))).cloned().collect();
-                    if !own.is_empty() {
-                        setting_finding(col, Severity::Low, "PERS-GNOME-EXTENSION", format!("Own GNOME Shell extensions are switched on for {home}"), &database, own, "Extensions run inside the desktop shell and see everything on screen. Check that you installed each of them.");
-                    }
-                }
+                desktops::judge_settings(ctx, col, &database, &settings);
+                addons::check_own(ctx, col, home, &database, &settings);
             }
             None => col.note(format!("{database} is not a settings database that can be read")),
         }
@@ -384,6 +380,13 @@ fn quoted(line: &str) -> impl Iterator<Item = &str> {
     line.split(['\'', '"']).skip(1).step_by(2)
 }
 
+/// Is it a window manager's file whose commands run by themselves?
+pub fn is_window_manager_file(path: &str) -> bool {
+    HOME_MANAGERS.iter().any(|f| path.ends_with(&format!("/{f}")))
+        || path.starts_with("/etc/sway/")
+        || path.ends_with("/autostart") && (path.contains("/openbox/") || path.contains("/lxsession/"))
+}
+
 /// The commands that a window manager or idle daemon configuration starts. Shell-like files
 /// (openbox, LXDE, labwc, fluxbox autostart) are commands line by line.
 pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
@@ -441,7 +444,11 @@ fn check_window_managers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        record(ctx, col, &path);
+        // a session's copy of the system's own list, made at the first login, starts nothing new
+        let copied = path.split_once("/.config/lxsession/").is_some_and(|(_, rest)| ctx.sys.read_string(format!("/etc/xdg/lxsession/{rest}")).is_ok_and(|usual| usual == text));
+        if !copied {
+            record(ctx, col, &path);
+        }
         report_commands(ctx, col, &path, "The window manager or screen lock", &window_manager_commands(&path, &text));
     }
 }
@@ -476,7 +483,9 @@ pub fn check_environments(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         check_kde(ctx, col, home);
         check_gnome(ctx, col, home);
         check_xfce(ctx, col, home);
+        desktops::check_home(ctx, col, home);
     }
+    desktops::check_system(ctx, col);
     // settings an administrator (or someone with root) imposes on every GNOME user
     for database in ctx.sys.dir_names("/etc/dconf/db") {
         if !database.ends_with(".d") {
@@ -487,7 +496,9 @@ pub fn check_environments(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             let path = format!("{dir}/{name}");
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);
-            judge_gnome(ctx, col, &path, &gvdb::read_keyfile(&text));
+            let settings = gvdb::read_keyfile(&text);
+            judge_gnome(ctx, col, &path, &settings);
+            desktops::judge_settings(ctx, col, &path, &settings);
         }
     }
     check_window_managers(ctx, col, homes);

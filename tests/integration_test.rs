@@ -228,6 +228,7 @@ fn baseline_compare_skips_modules_not_scanned() {
         home_programs: None,
         enabled_units: None,
         local_programs: None,
+        shell_addons: None,
     };
     let (f, notes) = baseline::compare(&b, &Default::default(), &["fs_perms".to_string()]);
     assert!(f.is_empty());
@@ -626,6 +627,7 @@ fn random_ports_of_a_known_program_are_not_new_listeners() {
         home_programs: None,
         enabled_units: None,
         local_programs: None,
+        shell_addons: None,
     };
     let mut inv = scanner::modules::Inventory::default();
     for p in [35622, 37707, 45314] {

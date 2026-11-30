@@ -163,6 +163,8 @@ impl Default for Config {
                 "syncthing", "nextcloud", "dropbox", "insync", "megasync", "spotify", "Discord", "discord", "zoom",
                 // Bluetooth and printing
                 "bluetoothd", "obexd", "ipp-usb",
+                // LXQt's clipboard manager
+                "qlipper",
             ]),
             report_loopback_listeners: false,
             suspicious_remote_ports: vec![
@@ -260,6 +262,8 @@ impl Default for Config {
                 "/usr/libexec/qemu-bridge-helper", "/usr/lib/opera/opera_sandbox",
                 "/usr/share/code/chrome-sandbox", "/opt/google/chrome/chrome-sandbox",
                 "/usr/bin/traceroute6.iputils", "/usr/bin/ping", "/usr/bin/fping", "/usr/bin/xiterm+thai",
+                // the password check of xscreensaver, which LXQt's installation brings
+                "/usr/libexec/xscreensaver/xscreensaver-auth",
                 // Electron/Chromium apps ship their own SUID sandbox ('*' matches one directory level)
                 "/usr/lib/*/chrome-sandbox", "/opt/*/chrome-sandbox", "/usr/share/*/chrome-sandbox",
             ]),

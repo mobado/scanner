@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub enum Setting {
     Text(String),
     Flag(bool),
+    Number(u64),
     List(Vec<String>),
     Other,
 }
@@ -63,6 +64,7 @@ fn decode(variant: &[u8]) -> Setting {
         b"s" => Setting::Text(text_of(data)),
         b"b" => Setting::Flag(data.first().map(|b| *b != 0).unwrap_or(false)),
         b"as" => string_list(data).map(Setting::List).unwrap_or(Setting::Other),
+        b"u" => data.try_into().map(|bytes| Setting::Number(u32::from_le_bytes(bytes).into())).unwrap_or(Setting::Other),
         _ => Setting::Other,
     }
 }
@@ -124,7 +126,11 @@ pub fn read_keyfile(text: &str) -> BTreeMap<String, Setting> {
                 "false" => Setting::Flag(false),
                 _ => match value.strip_prefix('[') {
                     Some(list) => Setting::List(list.trim_end_matches(']').split(',').map(unquote).filter(|v| !v.is_empty()).collect()),
-                    None => Setting::Text(unquote(value)),
+                    // "uint32 0", or a bare number
+                    None => match value.strip_prefix("uint32 ").unwrap_or(value).parse() {
+                        Ok(number) => Setting::Number(number),
+                        Err(_) => Setting::Text(unquote(value)),
+                    },
                 },
             };
             out.insert(format!("{folder}{}", key.trim()), setting);

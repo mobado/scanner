@@ -73,6 +73,22 @@ fn read_capabilities(real: &Path) -> Vec<&'static str> {
     }
 }
 
+/// Rights that Debian's own packages give their programs: (program, package, the rights). They
+/// are expected only while the file is exactly what that package ships.
+const PACKAGE_CAPS: [(&str, &str, &[&str]); 1] = [
+    // the screen locker of suckless-tools guards itself against being killed
+    ("/usr/bin/slock", "suckless-tools", &["cap_dac_override", "cap_sys_resource"]),
+];
+
+/// Does the file carry only the rights its own, unchanged package gives it?
+fn from_its_package(ctx: &ScanCtx, path: &str, caps: &[&str]) -> bool {
+    let Some((_, package, _)) = PACKAGE_CAPS.iter().find(|(program, _, expected)| *program == path && caps.iter().all(|c| expected.contains(c))) else { return false };
+    matches!(
+        pkgverify::verify_paths(ctx.sys, &[path.to_string()], SystemTime::UNIX_EPOCH).remove(path),
+        Some(pkgverify::Verdict::Upgraded { package: owner, .. } | pkgverify::Verdict::MatchesButNoUpgrade { package: owner }) if owner.split(':').next() == Some(*package)
+    )
+}
+
 /// Assess one file that has capabilities.
 pub fn judge_capabilities(ctx: &ScanCtx, path: &str, caps: &[&str], detail: &str, col: &mut Collector) {
     if caps.is_empty() {
@@ -85,7 +101,7 @@ pub fn judge_capabilities(ctx: &ScanCtx, path: &str, caps: &[&str], detail: &str
         Severity::Critical
     } else if risky_place {
         Severity::High
-    } else if ctx.cfg.is_capability_allowed(path) {
+    } else if ctx.cfg.is_capability_allowed(path) || from_its_package(ctx, path, caps) {
         return;
     } else if root_power {
         Severity::High

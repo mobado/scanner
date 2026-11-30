@@ -260,6 +260,9 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
                 // not news
                 let trusted = |name: &str, exe: &str| cfg.is_listen_process_allowed(name, Some(exe));
                 let (mut f, notes) = baseline::compare_with(&b, &col.inventory, &modules_run, &trusted);
+                if let Some(known) = &b.shell_addons {
+                    crate::modules::desktop_session::addons::raise_new(&mut col.findings, known);
+                }
                 // Changes that apt explains (verified against the package) are not reported.
                 progress("Checking changed files against dpkg …");
                 let apt = crate::pkgverify::apply(sys, &mut f, &b.created_at);

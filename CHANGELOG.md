@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.30.0
+Every desktop that Debian's installer offers:
+* File managers' right-click actions and scripts (Dolphin, Nautilus, Nemo, Caja, Thunar,
+  PCManFM-Qt) are checked and recorded for the baseline. Python extensions of Nautilus, Nemo
+  and Caja count as autostart (`PERS-FM-EXTENSION`, and the linked Critical finding).
+* Cinnamon and MATE shortcuts, screen locks and panel buttons; Cinnamon applets, desklets and
+  extensions; LXQt shortcuts and window manager (`PERS-WINDOW-MANAGER`).
+* Screen locks also of xfce4-screensaver and light-locker.
+* Own GNOME and Cinnamon add-ons that are new since the baseline are Medium; unpackaged ones in
+  system folders are High (`PERS-UNOWNED-EXTENSION`).
+* X11 sessions are explained (`DESK-X11-SESSION`), and keyboard findings weigh more there.
+* What a window manager's configuration or LXQt's session file starts is judged like other
+  autostart, also without a baseline.
+* The self-test covers every desktop.
+* Found in test machines and fixed: the rights Debian's own `slock` has (`suckless-tools`,
+  unchanged) are no finding, and systemd's `(udev-worker)` and `(sd-pam)` process names are not
+  called disguised. LXQt's `qlipper` port and `xscreensaver-auth` are known. A desktop session
+  whose programs name it differently is explained once.
+
 ## 0.29.1
 * A program that removed its whole folder is linked into the Critical finding too. It counts as
   an update only when another version lies beside the removed folder (`app-1.2` → `app-1.3`),

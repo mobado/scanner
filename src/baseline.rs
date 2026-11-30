@@ -89,6 +89,8 @@ pub struct Baseline {
     pub enabled_units: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub local_programs: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub shell_addons: Option<Vec<String>>,
 }
 
 /// The parts of a recorded key that identify it: the file and the fingerprint.
@@ -429,6 +431,8 @@ pub fn newly_tracked(path: &str) -> bool {
     NEWLY_TRACKED.iter().any(|p| if p.starts_with("/.") { path.contains(p) } else { path.starts_with(p) })
         // folders and files that live under different parents
         || ["/pkcs11/modules/", "/p11-kit/modules/", "/pipewire/", "/wireplumber/", "/systemd/linger/", "/EFI/Linux/", "/containers/systemd/", "/kwin/effects/"].iter().any(|p| path.contains(p))
+        // watched since 0.30: file managers' menus and extensions, MATE, LXQt, shell add-ons
+        || ["/kio/servicemenus/", "/kservices5/ServiceMenus/", "/share/nautilus/", "/nautilus-python/", "/share/nemo/", "/nemo-python/", "/.config/caja/", "/caja-python/", "/.config/Thunar/", "/file-manager/actions/", "/.config/mate/", "/lxqt/", "/share/gnome-shell/extensions/", "/share/cinnamon/"].iter().any(|p| path.contains(p))
         || path.ends_with("/pkcs11.txt")
         // watched since 0.13: Python startup files, editors, handlers, login and rotation
         // scripts, firewall and proxy settings
@@ -583,6 +587,7 @@ impl Baseline {
             home_programs: r.inventory.home_programs.clone(),
             enabled_units: r.inventory.enabled_units.clone(),
             local_programs: r.inventory.local_programs.clone(),
+            shell_addons: r.inventory.shell_addons.clone(),
         }
     }
 

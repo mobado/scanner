@@ -176,6 +176,10 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> AutoBaseline {
         base.enabled_units = report.inventory.enabled_units.clone();
         added.push("the switched-on units".to_string());
     }
+    if base.shell_addons.is_none() && report.inventory.shell_addons.is_some() && ran("desktop_session") {
+        base.shell_addons = report.inventory.shell_addons.clone();
+        added.push("the desktop's own add-ons".to_string());
+    }
     if base.local_programs.is_none() && report.inventory.local_programs.is_some() && ran("persistence") {
         base.local_programs = report.inventory.local_programs.clone();
         added.push("the programs in /usr/local".to_string());

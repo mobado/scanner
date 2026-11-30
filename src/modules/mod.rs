@@ -96,6 +96,9 @@ pub struct Inventory {
     /// persistence did not run.
     #[serde(default)]
     pub local_programs: Option<BTreeMap<String, String>>,
+    /// Own add-ons of the desktop shells that are switched on ("home: kind id").
+    #[serde(default)]
+    pub shell_addons: Option<Vec<String>>,
     /// Names of packages no software source offers; `None` when they could not be compared.
     #[serde(default)]
     pub local_packages: Option<Vec<String>>,

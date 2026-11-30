@@ -270,7 +270,7 @@ is hidden.
 | `NET-HIDDEN-PID` | High | A PID the scheduler knows but `/proc` does not list |
 | `NET-KTHREAD-FAKE` | Critical | A normal process disguised as a kernel thread (`[kworker/…]`) |
 | `NET-KTHREAD-NAME` | Low | A kernel thread with an unknown name (NVIDIA's `vidmem lazy free` is known while its driver is loaded) |
-| `NET-ARGV0-MASK` | High/Medium | `argv[0]` does not match the real binary in `/proc/<pid>/exe`. `/proc/self/exe` (how Chromium, Electron and Steam start helpers) is accepted when the process shows `exe` or the program's own name, or runs from `/usr`, `/opt` or `/app` |
+| `NET-ARGV0-MASK` | High/Medium | `argv[0]` does not match the real binary in `/proc/<pid>/exe`. `/proc/self/exe` (how Chromium, Electron and Steam start helpers) is accepted when the process shows `exe` or the program's own name, or runs from `/usr`, `/opt` or `/app`; so are `(udev-worker)` and `(sd-pam)` from systemd's own programs |
 | `NET-OUTBOUND-UNUSUAL` | High–Low | An outgoing internet connection on a port that is not in `common_remote_ports`. High for a program of no package that root runs (a whitelisted program name does not hide it), and for one that removed its own file from a place users can write to or runs from memory; Medium for other programs outside the system folders or run by root; Low for Steam's client on Steam's ports |
 | `NET-DNS-DIRECT` | Medium | A program talks DNS to a server that is not the system resolver (possible tunnelling) |
 | `NET-RESOLVER` | High/Medium | `resolv.conf` writable or linked oddly, or an unknown public DNS server (`trusted_resolvers`) |
@@ -396,7 +396,7 @@ every network, to one address, or only to this computer.
 | `FS-SENSITIVE-PERMS` | Critical/High | Wrong permissions on `passwd`, `shadow`, `sudoers` … |
 | `FS-SUID-SHELL` | Critical | A shell, interpreter, `find`, `vim` … with SUID root |
 | `FS-TMP-EXEC` | High–Low | Executable programs or scripts in `temp_dirs`, grouped per folder (High in `/dev/shm` or hidden); also when `/tmp` is held in memory |
-| `FS-CAPABILITY` | Critical–Low | A file with capabilities that is not in `allowed_capability_files`; Critical for root-level rights on a shell/interpreter or in a temporary or home folder |
+| `FS-CAPABILITY` | Critical–Low | A file with capabilities that is not in `allowed_capability_files`; Critical for root-level rights on a shell/interpreter or in a temporary or home folder. The rights Debian's own packages give (such as `slock` of `suckless-tools`) are expected while the file is exactly what the package ships |
 | `FS-IMMUTABLE` | High/Low | A locked (`chattr +i`) file in `/etc`, system program folders, `/root`, cron or `.ssh` (Low for `resolv.conf`) |
 | `FS-LINK-UNREADABLE` | Medium | A link where a person chooses leads to a file they cannot read; it was not read (see *Files that could trap the scanner*) |
 | `FS-READ-CUT` | Medium | A settings file or script of a person's too large to be read whole (more than 16 MB) |
@@ -490,7 +490,7 @@ every network, to one address, or only to this computer.
 ## Desktop session (`desktop_session`)
 
 Everything tied to a graphical session. Each title starts with a label: `[xdg]` (shared
-standards), `[kde]`, `[gnome]`, `[xfce]`, `[wm]` (sway, i3 and other window managers),
+standards), `[kde]`, `[gnome]`, `[cinnamon]`, `[mate]`, `[xfce]`, `[lxqt]`, `[wm]` (sway, i3 and other window managers, LXDE),
 `[login]` (login screen), `[x11]`, `[input]`, `[remote]`, `[media]` (sound, camera, screen),
 `[portal]`, `[flatpak]`, `[snap]` and `[appimage]`.
 
@@ -504,7 +504,7 @@ made then reports `BASE-DESKTOP-NEW` (High) when a desktop appears.
 |-------|---------|----------|
 | Critical / High | What runs is itself suspicious | download-and-run, reverse shell, program in `/tmp`, unknown keyboard reader outside the system folders |
 | Medium | It works, but changes what runs or who sees your data | program no package installed, entry replacing a system one, proxy, remote desktop, `xhost +`, own portal |
-| Low (information) | Your own ordinary things, worth knowing | own session scripts, installed programs in autostart, extensions, screen lock off |
+| Low (information) | Your own ordinary things, worth knowing | own session scripts, installed programs in autostart, extensions already there at the baseline, screen lock off |
 | Baseline difference | A startup file is new or changed | Medium in a home folder, High for system files; state that changes at every logout is not recorded |
 
 | Rule | Usual level | Meaning |
@@ -514,15 +514,19 @@ made then reports `BASE-DESKTOP-NEW` (High) when a desktop appears.
 | `PERS-DM-SCRIPT` | Critical–Medium | `[login]` LightDM, SDDM or GDM settings that run an unusual command |
 | `PERS-DBUS-SERVICE` | Critical–Low | Session D-Bus services in home folders or `/usr/local` (Medium when they replace a system service, such as a portal) |
 | `PERS-PORTAL` | Medium | A desktop portal that no package installed |
-| `PERS-DESKTOP-COMMAND` | Critical–Medium | A command from a desktop's own settings that is suspicious or runs from an odd place: KDE saved session, notification actions and shortcuts; GNOME shortcuts and saved session; XFCE session, shortcuts, saved session and panel; sway, i3, Hyprland, swayidle, openbox, LXDE, labwc, wayfire, fluxbox, xscreensaver |
+| `PERS-DESKTOP-COMMAND` | Critical–Medium | A command from a desktop's own settings that is suspicious or runs from an odd place: KDE saved session, notification actions and shortcuts; GNOME shortcuts and saved session; XFCE session, shortcuts, saved session and panel; Cinnamon and MATE shortcuts and MATE panel buttons; LXQt shortcuts; sway, i3, Hyprland, swayidle, openbox, LXDE, labwc, wayfire, fluxbox, xscreensaver. Also what file managers offer in their right-click menu: Dolphin (`kio/servicemenus`), Nautilus, Nemo and Caja scripts, Nemo actions, Thunar's `uca.xml` and `file-manager/actions` (PCManFM). These files are recorded for the baseline; they run only when chosen, so they do not count as starting by themselves. The copies of the system's own defaults that Thunar, LXQt and LXDE make at the first login are not recorded until they hold something of their own |
+| `PERS-FM-EXTENSION` | Low | A Python extension of your own for Nautilus, Nemo or Caja, which the file manager loads every time it starts (suspicious ones are `PERS-DESKTOP-COMMAND`). It counts as autostart: a program of no package that it starts is High (`PERS-STARTS-UNOWNED`) and part of the linked Critical finding |
+| `PERS-WINDOW-MANAGER` | Critical–Medium | LXQt's `session.conf` names as window manager something that no package installed |
 | `PERS-KWIN-SCRIPT` / `-RULE` | Medium/Low | `[kde]` an own KWin script is on (Medium when it can start programs); window rules that make windows invisible |
 | `PERS-DESKTOP-PROXY` | Medium | KDE or GNOME settings send traffic through a proxy (passwords are not shown) |
-| `PERS-REMOTE-DESKTOP` / `PERS-SCREEN-LOCK` | Medium / Low | GNOME remote desktop is on / the screen lock is off (GNOME or KDE) |
+| `PERS-REMOTE-DESKTOP` / `PERS-SCREEN-LOCK` | Medium / Low | GNOME remote desktop is on / the screen lock is off or weakened (KDE, GNOME, Cinnamon, MATE, xfce4-screensaver, light-locker, or one of these switched off in your autostart folder) |
 | `DESK-REMOTE-SCREEN` | High/Medium | A remote desktop program from `remote_desktop_programs` is running (also on servers), or KDE screen sharing allows unattended access |
 | `DESK-FLATPAK-OVERRIDE` / `-REMOTE` / `-ACCESS` | High–Low | Extra permissions added to Flatpak apps; sources outside Flathub or without signature check; apps with wide access |
 | `DESK-SNAP` | Medium/Low | Snaps installed from a local file or in developer mode; classic snaps |
 | `DESK-APPIMAGE` | Low | AppImage programs in home folders (nothing verifies or updates them) |
-| `PERS-GNOME-EXTENSION` | Low | Own GNOME Shell extensions that are switched on (read from the dconf database) |
+| `PERS-GNOME-EXTENSION` / `PERS-CINNAMON-ADDON` | Medium/Low | Own GNOME Shell extensions, and Cinnamon applets, desklets and extensions, that are switched on (read from the dconf database). JavaScript that runs inside the shell. Medium when added since the baseline |
+| `PERS-UNOWNED-EXTENSION` | High | A GNOME Shell extension or Cinnamon add-on in `/usr/share` whose code no package installed, or changed |
+| `DESK-X11-SESSION` | Info | For each user whose session is X11: what that means (any program there can read typing and the screen and type into windows), with the advice to choose Wayland where the login screen offers it |
 | `PERS-X11-OPEN` | Medium | `xhost +` opens the X11 display to others |
 | `PERS-MIME-HANDLER` | High–Info | `mimeapps.list` sends links or files to a menu entry of one's own (Medium for web, mail, folders, text and PDF; Info for app sign-in links) or to one with a suspicious command |
 | `PERS-LAUNCHER` | Critical–Medium | A menu entry in a home folder with a suspicious command, one that starts something from a hidden, cache or download folder, or one that replaces an installed program's entry |
@@ -537,7 +541,7 @@ made then reports `BASE-DESKTOP-NEW` (High) when a desktop appears.
 | `DESK-RECORDING` | High–Info | A program is recording sound or video right now (`pw-dump`); High from an odd place, Medium for recording tools |
 | `DESK-DEVICE-OPEN` | High–Info | A program holds the camera or microphone device itself |
 | `DESK-PORTAL-GRANT` | Low/Info | Apps with a remembered permission to control or record the screen (Low), or to use camera, microphone, location or the background |
-| `PROC-INPUT-READER` | High/Medium | A program that reads `/dev/input` directly and is not a known compositor, key or mouse tool (High from outside the system folders, and when a known one runs foreign code), known keyloggers, or `xinput test`. The report's notes also say whether each session is Wayland or X11 |
+| `PROC-INPUT-READER` | High/Medium | A program that reads `/dev/input` directly and is not a known compositor, key or mouse tool (High from outside the system folders, and when a known one runs foreign code), known keyloggers, or `xinput test`. The report's notes also say whether each session is Wayland or X11. While an X11 session runs, this, `DESK-INPUT-INJECT` and `PERS-X11-OPEN` weigh one step more: Low becomes Medium, and Medium High for a program that no package installed |
 
 ## Pending updates (`updates`)
 

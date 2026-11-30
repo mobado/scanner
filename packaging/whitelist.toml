@@ -65,6 +65,7 @@ allowed_listen_processes = [
     "bluetoothd",
     "obexd",
     "ipp-usb",
+    "qlipper",
 ]
 report_loopback_listeners = false
 suspicious_remote_ports = [
@@ -509,6 +510,7 @@ allowed_suid = [
     "/usr/bin/ping",
     "/usr/bin/fping",
     "/usr/bin/xiterm+thai",
+    "/usr/libexec/xscreensaver/xscreensaver-auth",
     "/usr/lib/*/chrome-sandbox",
     "/opt/*/chrome-sandbox",
     "/usr/share/*/chrome-sandbox",
