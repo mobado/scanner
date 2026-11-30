@@ -1,0 +1,132 @@
+# Publishes a signed apt repository on GitHub Pages from the .deb files on the Releases page.
+#
+# Runs after CI has finished on main (a release made by CI's own token does not start other
+# workflows, so "on: release" would never fire), by hand, and weekly so that the signature is
+# renewed. Every .deb is checked with "gh attestation verify" before it goes into the repository:
+# only files that this project's CI built can be published.
+#
+# Setup, once:
+#   1. Settings → Pages → Source: "GitHub Actions".
+#   2. Settings → Environments → github-pages: add the secret APT_SIGNING_KEY (the armoured
+#      private key), the secret APT_SIGNING_PASSPHRASE if the key has a passphrase, and the
+#      variable APT_KEY_FINGERPRINT (its full fingerprint).
+#      Limit the environment to the main branch.
+
+name: apt repository
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * 3"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apt-repository
+  cancel-in-progress: false
+
+env:
+  # how many released versions the repository keeps
+  KEEP: "5"
+
+jobs:
+  publish:
+    # after CI: only when it succeeded
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    environment: github-pages
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+      attestations: read
+    steps:
+      - name: Tools
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
+
+      - name: Fetch and check the released .deb files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          mkdir -p repo/pool/main repo/dists/stable/main/binary-amd64
+          gh release list --repo "$REPO" --limit "$KEEP" --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName' > tags
+          test -s tags || { echo "no releases"; exit 1; }
+          while read -r tag; do
+            gh release download "$tag" --repo "$REPO" --pattern '*.deb' --dir repo/pool/main
+          done < tags
+          for deb in repo/pool/main/*.deb; do
+            # fails for any file that this repository's CI did not build
+            gh attestation verify "$deb" --repo "$REPO" > /dev/null
+            echo "verified: $deb"
+          done
+
+      - name: Package lists and Release
+        working-directory: repo
+        run: |
+          set -eu
+          apt-ftparchive packages pool > dists/stable/main/binary-amd64/Packages
+          gzip -9kn dists/stable/main/binary-amd64/Packages
+          # written beside, not into, dists/stable: the Release file must not list itself
+          apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin=scanner \
+            -o APT::FTPArchive::Release::Label=scanner \
+            -o APT::FTPArchive::Release::Suite=stable \
+            -o APT::FTPArchive::Release::Codename=stable \
+            -o APT::FTPArchive::Release::Architectures=amd64 \
+            -o APT::FTPArchive::Release::Components=main \
+            -o APT::FTPArchive::Release::Description="scanner – read-only intrusion scanner for Debian 13" \
+            release dists/stable > ../Release
+          mv ../Release dists/stable/Release
+
+      - name: Sign
+        working-directory: repo
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+          # optional: the key's passphrase, if it has one
+          APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
+          FPR: ${{ vars.APT_KEY_FINGERPRINT }}
+        run: |
+          set -eu
+          test -n "$FPR" || { echo "APT_KEY_FINGERPRINT is not set"; exit 1; }
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
+          sign() {
+            if [ -n "${APT_SIGNING_PASSPHRASE:-}" ]; then
+              printf '%s' "$APT_SIGNING_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
+                --passphrase-fd 0 --local-user "$FPR" --digest-algo SHA512 "$@"
+            else
+              gpg --batch --yes --local-user "$FPR" --digest-algo SHA512 "$@"
+            fi
+          }
+          sign --clearsign --output dists/stable/InRelease dists/stable/Release
+          sign --armor --detach-sign --output dists/stable/Release.gpg dists/stable/Release
+          gpg --batch --export "$FPR" > scanner-archive-keyring.gpg
+          gpg --batch --armor --export "$FPR" > scanner-archive-keyring.asc
+          cat > scanner.sources <<EOF
+          Types: deb
+          URIs: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}
+          Suites: stable
+          Components: main
+          Architectures: amd64
+          Signed-By: /etc/apt/keyrings/scanner.gpg
+          EOF
+          sed -i 's/^ *//' scanner.sources
+          # check what apt will check
+          gpgv --keyring ./scanner-archive-keyring.gpg dists/stable/InRelease
+
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: repo
+      - name: Publish
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
