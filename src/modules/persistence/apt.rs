@@ -5,8 +5,9 @@ use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, clip, max_severity, reasons, shq, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
-use crate::pkgverify::owned_paths;
+use crate::pkgverify::{owned_paths, verify_paths, Verdict};
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 /// One software source from a `.list` or `.sources` file.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,10 +19,35 @@ pub struct AptSource {
     pub unsigned: bool,
     /// Where it was found: "file:line".
     pub origin: String,
+    /// The key or keys that may sign it (`Signed-By`), as written.
+    pub signed_by: Option<String>,
+    /// It says only what to fetch and which key signs it: no option that changes the checks.
+    pub plain: bool,
 }
 
 fn yes(value: &str) -> bool {
     matches!(value.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "on" | "enable")
+}
+
+/// Where scanner's own package fetches new versions from, and the key it brings for that.
+const OWN_URI: &str = "https://mobado.github.io/scanner";
+const OWN_KEY: &str = "/usr/share/keyrings/scanner-archive-keyring.gpg";
+const OWN_PACKAGE: &str = "scanner";
+
+/// Is this the source that scanner's package sets up, trusting exactly the key that the
+/// installed package ships? Anyone can have a page under github.io, so the host alone is not
+/// enough: the signature has to be checked against the package's own, unchanged key.
+fn is_own_source(ctx: &ScanCtx, source: &AptSource) -> bool {
+    source.plain
+        && !source.unsigned
+        && source.uri.strip_suffix('/').unwrap_or(&source.uri) == OWN_URI
+        && source.signed_by.as_deref() == Some(OWN_KEY)
+        // a link could lead to any key
+        && ctx.sys.symlink_metadata(OWN_KEY).is_ok_and(|m| m.is_file())
+        && matches!(
+            verify_paths(ctx.sys, &[OWN_KEY.to_string()], SystemTime::UNIX_EPOCH).get(OWN_KEY),
+            Some(Verdict::Upgraded { package, .. } | Verdict::MatchesButNoUpgrade { package }) if package.split(':').next() == Some(OWN_PACKAGE)
+        )
 }
 
 /// The one-line format: `deb [trusted=yes] http://host/debian trixie main`.
@@ -34,16 +60,23 @@ pub fn parse_list(path: &str, text: &str) -> Vec<AptSource> {
             continue;
         }
         rest = rest.trim_start();
-        let mut unsigned = false;
+        let (mut unsigned, mut signed_by, mut plain) = (false, None, true);
         if let Some(options) = rest.strip_prefix('[') {
             let Some((options, tail)) = options.split_once(']') else { continue };
             unsigned = options.split_whitespace().any(|o| o.split_once('=').map(|(k, v)| (k == "trusted" || k == "allow-insecure") && yes(v)).unwrap_or(false));
+            for option in options.split_whitespace() {
+                match option.split_once('=') {
+                    Some(("signed-by", key)) if signed_by.is_none() => signed_by = Some(key.to_string()),
+                    Some(("arch", _)) => {}
+                    _ => plain = false,
+                }
+            }
             rest = tail.trim_start();
         }
         let mut words = rest.split_whitespace();
         let Some(uri) = words.next() else { continue };
         let suites = words.next().unwrap_or("").to_string();
-        out.push(AptSource { uri: uri.to_string(), suites, unsigned, origin: format!("{path}:{}", i + 1) });
+        out.push(AptSource { uri: uri.to_string(), suites, unsigned, origin: format!("{path}:{}", i + 1), signed_by, plain });
     }
     out
 }
@@ -62,9 +95,12 @@ pub fn parse_deb822(path: &str, text: &str) -> Vec<AptSource> {
             let enabled = fields.get("enabled").map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "no" | "false" | "0" | "off")).unwrap_or(true);
             if enabled {
                 let unsigned = ["trusted", "allow-insecure"].iter().any(|k| fields.get(*k).map(|v| yes(v)).unwrap_or(false));
+                const PLAIN: [&str; 7] = ["types", "uris", "suites", "components", "architectures", "signed-by", "enabled"];
+                let plain = fields.keys().all(|k| PLAIN.contains(&k.as_str()));
                 for uri in fields.get("uris").map(|u| u.as_str()).unwrap_or("").split_whitespace() {
                     let suites = fields.get("suites").cloned().unwrap_or_default();
-                    out.push(AptSource { uri: uri.to_string(), suites, unsigned, origin: format!("{path}:{}", start + 1) });
+                    let signed_by = fields.get("signed-by").cloned();
+                    out.push(AptSource { uri: uri.to_string(), suites, unsigned, origin: format!("{path}:{}", start + 1), signed_by, plain });
                 }
             }
             fields.clear();
@@ -159,7 +195,7 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
                 third_party.entry(path).or_default().push(line);
             }
         } else if let Some(host) = host_of(&s.uri) {
-            if !trusted_host(&host, &ctx.cfg.trusted_apt_hosts) {
+            if !trusted_host(&host, &ctx.cfg.trusted_apt_hosts) && !is_own_source(ctx, s) {
                 third_party.entry(host).or_default().push(line);
             }
         }

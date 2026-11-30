@@ -5,6 +5,12 @@
 # renewed. Every .deb is checked with "gh attestation verify" before it goes into the repository:
 # only files that this project's CI built can be published.
 #
+# The Release file is valid for VALID_DAYS days. Without that date apt would accept an old, rightly
+# signed copy for ever, and whoever stands between a computer and the server could hold it back
+# on an old version without a word. GitHub switches off scheduled runs in a public repository
+# without activity for 60 days (and sends a mail): apt update then fails, a month after the last
+# run, until it is run again:  gh workflow run apt-repo.yml --repo mobado/scanner
+#
 # Setup, once:
 #   1. Settings → Pages → Source: "GitHub Actions".
 #   2. Settings → Environments → github-pages: add the secret APT_SIGNING_KEY (the armoured
@@ -33,6 +39,8 @@ concurrency:
 env:
   # how many released versions the repository keeps
   KEEP: "5"
+  # how long a signed Release file is valid; the weekly run renews it well before that
+  VALID_DAYS: "30"
 
 jobs:
   build:
@@ -54,7 +62,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
         run: |
-          set -eu
+          set -euo pipefail
           mkdir -p repo/pool/main repo/dists/stable/main/binary-amd64
           gh release list --repo "$REPO" --limit "$KEEP" --exclude-drafts --exclude-pre-releases \
             --json tagName --jq '.[].tagName' > tags
@@ -71,7 +79,7 @@ jobs:
       - name: Package lists and Release
         working-directory: repo
         run: |
-          set -eu
+          set -euo pipefail
           apt-ftparchive packages pool > dists/stable/main/binary-amd64/Packages
           gzip -9kn dists/stable/main/binary-amd64/Packages
           # written beside, not into, dists/stable: the Release file must not list itself
@@ -83,8 +91,11 @@ jobs:
             -o APT::FTPArchive::Release::Architectures=amd64 \
             -o APT::FTPArchive::Release::Components=main \
             -o APT::FTPArchive::Release::Description="scanner – read-only intrusion scanner for Debian 13" \
+            -o APT::FTPArchive::Release::ValidTime="$((VALID_DAYS * 86400))" \
             release dists/stable > ../Release
           mv ../Release dists/stable/Release
+          # never publish a Release file that stays valid for ever
+          grep -q '^Valid-Until: ' dists/stable/Release
 
       - name: Sign
         working-directory: repo
@@ -95,7 +106,7 @@ jobs:
           # the repository's signing key; public, and also listed in the README
           FPR: 66F2096FE2230C40254A5A4AAAEFE49F16B8644A
         run: |
-          set -eu
+          set -euo pipefail
           export GNUPGHOME="$(mktemp -d)"
           trap 'rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
@@ -117,11 +128,48 @@ jobs:
           Suites: stable
           Components: main
           Architectures: amd64
-          Signed-By: /etc/apt/keyrings/scanner.gpg
+          Signed-By: /usr/share/keyrings/scanner-archive-keyring.gpg
           EOF
           sed -i 's/^ *//' scanner.sources
           # check what apt will check
           gpgv --keyring ./scanner-archive-keyring.gpg dists/stable/InRelease
+          # installed computers check with the key the package brought: the newest package's
+          # key (from 0.27.0 on) must accept this signature too
+          newest="$(printf '%s\n' pool/main/*.deb | sort -V | tail -n 1)"
+          if dpkg-deb --fsys-tarfile "$newest" | tar -xO ./usr/share/keyrings/scanner-archive-keyring.gpg > "$GNUPGHOME/packaged.gpg" 2>/dev/null; then
+            gpgv --keyring "$GNUPGHOME/packaged.gpg" dists/stable/InRelease
+            # and its source file must be the one offered here
+            dpkg-deb --fsys-tarfile "$newest" | tar -xO ./etc/apt/sources.list.d/scanner.sources | cmp - scanner.sources
+          fi
+          # a start page, so that a visitor sees how to use the repository
+          shown="$(printf '%s' "$FPR" | sed 's/.\{4\}/& /g; s/ $//')"
+          url="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          cat > index.html <<EOF
+          <!doctype html>
+          <html lang="en">
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>scanner: apt repository</title>
+          <style>body { font-family: system-ui, sans-serif; max-width: 50rem; margin: 2rem auto; padding: 0 1rem; } pre { background: #8882; padding: 1rem; overflow-x: auto; }</style>
+          <h1>scanner: apt repository</h1>
+          <p>A read-only intrusion and backdoor scanner for Debian 13.
+          <a href="https://github.com/${GITHUB_REPOSITORY}">Source and description</a>.</p>
+          <p>Fetch the key and the source into an empty folder:</p>
+          <pre>mkdir scanner-key &amp;&amp; cd scanner-key
+          wget $url/scanner-archive-keyring.gpg $url/scanner.sources
+          gpg --show-keys scanner-archive-keyring.gpg</pre>
+          <p>Go on only if the fingerprint shown is this one:</p>
+          <pre>$shown</pre>
+          <pre>sudo install -m 0644 scanner-archive-keyring.gpg /usr/share/keyrings/
+          sudo install -m 0644 scanner.sources /etc/apt/sources.list.d/
+          sudo apt update
+          sudo apt install scanner</pre>
+          <p>Files: <a href="scanner.sources">scanner.sources</a>,
+          <a href="scanner-archive-keyring.gpg">scanner-archive-keyring.gpg</a>,
+          <a href="scanner-archive-keyring.asc">scanner-archive-keyring.asc</a>.</p>
+          </html>
+          EOF
+          sed -i 's/^ *//' index.html
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

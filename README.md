@@ -139,11 +139,58 @@ and unreadable files become notes in the report, never a crash.
 
 ## Install on Debian 13 (.deb)
 
+### With apt, so that updates arrive by themselves
+
+The project has its own signed apt repository on its GitHub Pages. Fetch its public key and
+source file into an empty folder, and look at the key:
+
+```sh
+mkdir scanner-key && cd scanner-key
+wget https://mobado.github.io/scanner/scanner-archive-keyring.gpg \
+     https://mobado.github.io/scanner/scanner.sources
+gpg --show-keys scanner-archive-keyring.gpg
+```
+
+Go on only if the fingerprint it shows is this one (spaces make no difference):
+
+```
+66F2 096F E223 0C40 254A 5A4A AAEF E49F 16B8 644A
+```
+
+```sh
+sudo install -m 0644 scanner-archive-keyring.gpg /usr/share/keyrings/
+sudo install -m 0644 scanner.sources /etc/apt/sources.list.d/
+sudo apt update
+sudo apt install scanner
+```
+
+`sudo apt upgrade` then brings new versions. The files are also at
+[scanner.sources](https://mobado.github.io/scanner/scanner.sources) and
+[scanner-archive-keyring.asc](https://mobado.github.io/scanner/scanner-archive-keyring.asc).
+
+* From 0.27.0 the package itself installs both files (the key in `/usr/share/keyrings`, the
+  source in `/etc/apt/sources.list.d`), so installing a `.deb` from the Releases page once gives
+  updates too, and a new key can arrive as an ordinary update. To take no updates from it, add
+  the line `Enabled: no` to `scanner.sources`; upgrades keep it. `apt remove` sets the source
+  aside, so that apt does not complain about the missing key.
+* The scanner does not report this source as outside Debian, as long as it is exactly this
+  address, signed by the unchanged key of the installed package. Any other use of `github.io` is
+  reported as before.
+* The repository's signed list of packages is valid for 30 days and is signed again every week,
+  so nobody between you and the server can hold your computer on an old version unnoticed. If
+  `apt update` says that the `Release` file has expired, the weekly run has stopped.
+* If you added this repository by hand before, with a key in `/etc/apt/keyrings/scanner.gpg`,
+  remove that source file and that key first: two entries for one repository that name different
+  keys make `apt update` fail.
+* The key expires on 29 November 2029; a version with a renewed key has to be out before then.
+
+### From the Releases page
+
 Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.26.0-1_amd64.deb
+sudo apt install ./scanner_0.27.0-1_amd64.deb
 ```
 
 ### Check what you downloaded
@@ -153,7 +200,7 @@ From version 0.21.3 each release carries a signed record of the workflow and com
 it (needs the GitHub command line tool, `gh`, logged in):
 
 ```sh
-gh attestation verify scanner_0.26.0-1_amd64.deb --repo mobado/scanner
+gh attestation verify scanner_0.27.0-1_amd64.deb --repo mobado/scanner
 ```
 
 It succeeds only for a file that this repository's workflow built, and with `--format json`
@@ -171,7 +218,7 @@ byte, so you need not trust GitHub or whoever published it. With Docker (about t
 
 ```sh
 git clone https://github.com/mobado/scanner && cd scanner
-git checkout v0.26.0                     # the version you downloaded
+git checkout v0.27.0                     # the version you downloaded
 docker build -t scanner-builder packaging/builder
 docker run --rm -v "$PWD:/src" -w /src scanner-builder sh scripts/build-deb.sh
 sha256sum dist/*.deb                     # the same as in the release's SHA256SUMS

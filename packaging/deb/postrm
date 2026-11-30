@@ -3,11 +3,18 @@ set -e
 
 case "$1" in
     remove)
+        # The signing key left with the package, and apt fails on a source whose key is missing:
+        # the source is set aside (apt ignores names ending in .disabled) until a new install.
+        sources=/etc/apt/sources.list.d/scanner.sources
+        if [ -f "$sources" ]; then
+            mv -f "$sources" "$sources.removed.disabled"
+        fi
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload >/dev/null 2>&1 || true
         fi
         ;;
     purge)
+        rm -f /etc/apt/sources.list.d/scanner.sources.removed.disabled
         # Baselines and reports are only removed on purge (apt purge scanner).
         rm -rf /var/lib/scanner /var/log/scanner /var/cache/scanner
         rm -f /etc/scanner/whitelist.toml /etc/scanner/whitelist.toml.bak /etc/scanner/whitelist.defaults.json /etc/scanner/alert

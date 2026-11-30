@@ -3,6 +3,11 @@ set -e
 
 case "$1" in
     configure)
+        # a software source that was set aside when the package was removed comes back with it
+        sources=/etc/apt/sources.list.d/scanner.sources
+        if [ -f "$sources.removed.disabled" ]; then
+            mv -f "$sources.removed.disabled" "$sources"
+        fi
         install -d -m 0700 /var/lib/scanner /var/log/scanner
         # Create the whitelist, or add this version's new default entries to it. Your own
         # entries and comments are kept (the previous file is saved as whitelist.toml.bak).

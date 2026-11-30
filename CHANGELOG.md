@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.27.0
+* The package installs its own apt source and signing key (`scanner.sources`,
+  `/usr/share/keyrings/scanner-archive-keyring.gpg`), so updates arrive with `apt upgrade`. The
+  scanner does not report that source while it uses the package's unchanged key.
+* The package carries checksums of its files (`md5sums`).
+* The apt repository's `Release` file now expires after 30 days (it is signed again weekly), a
+  failure in the middle of a pipeline stops the run, the signature is also checked with the key
+  the newest package ships, and the Pages site has a start page.
+
 ## 0.26.0
 * A line in a package's file list no longer makes a file the package's. Code and settings also
   need the package's checksum (and matching content), and the package has to be installed. A

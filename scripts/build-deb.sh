@@ -15,6 +15,8 @@
 #   /usr/lib/systemd/system/scanner-diff.{service,timer} nightly check (enabled on install; saves the baseline itself)
 #   /usr/lib/systemd/user/scanner-notify.{service,path,timer} notification about its result (enabled for all users)
 #   /usr/share/man/man1/scanner.1.gz                   manual page (man scanner)
+#   /etc/apt/sources.list.d/scanner.sources            where apt finds new versions (a settings file)
+#   /usr/share/keyrings/scanner-archive-keyring.gpg    the public key those versions are signed with
 #   /usr/share/doc/scanner/                            README, copyright, changelog, VM test script
 #
 # The same commit built in the same image (packaging/builder/Dockerfile) gives the same file,
@@ -72,6 +74,8 @@ echo "» Putting the files in place …"
 install -D -m 0755 "$TARGET/release/scanner"                  "$PKG/usr/bin/scanner"
 install -D -m 0644 packaging/deb/scanner.desktop              "$PKG/usr/share/applications/scanner.desktop"
 install -D -m 0644 packaging/deb/scanner.svg                  "$PKG/usr/share/icons/hicolor/scalable/apps/scanner.svg"
+install -D -m 0644 packaging/deb/scanner.sources              "$PKG/etc/apt/sources.list.d/scanner.sources"
+install -D -m 0644 packaging/deb/scanner-archive-keyring.gpg  "$PKG/usr/share/keyrings/scanner-archive-keyring.gpg"
 # The whitelist in /etc is created and kept up to date by postinst (scanner --update-config),
 # so it is not shipped as a package file; an example goes with the documentation.
 install -D -m 0644 packaging/whitelist.toml                   "$PKG/usr/share/doc/scanner/examples/whitelist.toml"
@@ -137,10 +141,14 @@ Description: read-only intrusion and backdoor scanner for Debian 13
  a nightly systemd timer that compares the system against a saved baseline.
 EOF
 install -m 0755 packaging/deb/postinst packaging/deb/prerm packaging/deb/postrm "$PKG/DEBIAN/"
+# a settings file: your changes to it (such as "Enabled: no") survive upgrades
+echo /etc/apt/sources.list.d/scanner.sources > "$PKG/DEBIAN/conffiles"
+# the checksum of every file outside /etc, which dpkg --verify, debsums and scanner compare with
+( cd "$PKG" && find usr -type f | sort | tr '\n' '\0' | xargs -0 md5sum ) > "$PKG/DEBIAN/md5sums"
 
 # the same rights and dates on everything, whoever builds and whenever
 find "$PKG" -type d -exec chmod 0755 {} +
-chmod 0644 "$PKG/DEBIAN/control"
+chmod 0644 "$PKG/DEBIAN/control" "$PKG/DEBIAN/conffiles" "$PKG/DEBIAN/md5sums"
 find "$PKG" -exec touch --no-dereference --date="@$SOURCE_DATE_EPOCH" {} +
 
 mkdir -p dist
