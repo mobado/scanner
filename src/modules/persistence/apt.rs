@@ -32,7 +32,14 @@ fn yes(value: &str) -> bool {
 /// Where scanner's own package fetches new versions from, and the key it brings for that.
 const OWN_URI: &str = "https://mobado.github.io/scanner";
 const OWN_KEY: &str = "/usr/share/keyrings/scanner-archive-keyring.gpg";
-const OWN_PACKAGE: &str = "scanner";
+pub(crate) const OWN_PACKAGE: &str = "scanner";
+/// How apt names the lists it fetches from that source, in `/var/lib/apt/lists`.
+const OWN_LISTS: &str = "mobado.github.io_scanner_dists_";
+
+/// Is scanner's own source set up, while apt has fetched nothing from it yet?
+pub(crate) fn own_source_not_fetched(ctx: &ScanCtx) -> bool {
+    read_sources(ctx).0.iter().any(|s| is_own_source(ctx, s)) && !ctx.sys.dir_names("/var/lib/apt/lists").iter().any(|n| n.starts_with(OWN_LISTS))
+}
 
 /// Is this the source that scanner's package sets up, trusting exactly the key that the
 /// installed package ships? Anyone can have a page under github.io, so the host alone is not

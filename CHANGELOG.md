@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.29.0
+No more false alarms about scanner's own package:
+* The package switches the notification units on before the first nightly scan makes the
+  baseline, so they cannot show up later as switched on since then.
+* A package that apt is still setting up counts as installed, so a baseline made during the
+  installation does not report scanner as new afterwards.
+* scanner installed from its `.deb` is not listed as a package from outside the sources while
+  apt has not yet fetched the list of the source the package set up (a note says so).
+
 ## 0.28.0
 After a test of a downloaded program that removed itself, took another name and called home:
 * A program of no package that removed its own file from a place users can write to and is on

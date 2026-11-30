@@ -2,7 +2,7 @@
 //! version newer than anything the sources have. Compared with apt's package lists.
 
 use crate::sys::LARGE_READ;
-use super::MODULE;
+use super::{apt, MODULE};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, shq};
@@ -37,13 +37,21 @@ pub struct Installed {
     pub maintainer: String,
 }
 
+/// The states in which a package's files are in place. All but the first are passing ones while
+/// apt works: the first nightly scan starts while apt is still setting scanner up, and a
+/// baseline that left such a package out would report it as new ever after.
+const IN_PLACE: [&str; 5] = ["installed", "unpacked", "half-configured", "triggers-awaited", "triggers-pending"];
+
 /// The installed packages in `/var/lib/dpkg/status`.
 pub fn installed_packages(status: &str) -> Vec<Installed> {
     status
         .split("\n\n")
         .filter_map(|block| {
             let field = |key: &str| block.lines().find_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string());
-            if !field("Status:")?.ends_with(" ok installed") {
+            // "what is wanted, whether it is in order, the state"
+            let state = field("Status:")?;
+            let mut words = state.split(' ').skip(1);
+            if words.next() != Some("ok") || !words.next().is_some_and(|w| IN_PLACE.contains(&w)) {
                 return None;
             }
             Some(Installed { name: field("Package:")?, version: field("Version:")?, maintainer: field("Maintainer:").unwrap_or_default() })
@@ -588,7 +596,13 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
     }
     // only packages that claim to be Debian's and that no source offers need apt's records
     let claiming: Vec<&Installed> = installed.iter().filter(|p| !offered.contains_key(&p.name) && (from_debian(&p.maintainer) || p.maintainer.contains("Debian Kernel"))).collect();
-    let Local { unknown, newer, kernels, retired } = local_packages(&installed, &offered, &apt_records(ctx, col, &claiming));
+    let Local { mut unknown, newer, kernels, retired } = local_packages(&installed, &offered, &apt_records(ctx, col, &claiming));
+    // scanner installed from its .deb brings its own source, which apt has not read yet: until
+    // it has, nothing says that no source offers it
+    if unknown.iter().any(|p| p.name == apt::OWN_PACKAGE) && apt::own_source_not_fetched(ctx) {
+        unknown.retain(|p| p.name != apt::OWN_PACKAGE);
+        col.note("scanner's own software source is set up, but apt has not fetched its package list yet (sudo apt update), so scanner is not listed as a package from outside the sources");
+    }
     let line = |p: &Installed| format!("{} {} (maintainer: {})", p.name, p.version, if p.maintainer.is_empty() { "not stated" } else { &p.maintainer });
     // the baseline remembers Debian's retired packages too, marked as such
     col.inventory.local_packages = Some(

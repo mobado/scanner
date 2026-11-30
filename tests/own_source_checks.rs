@@ -3,6 +3,7 @@
 
 use md5::{Digest, Md5};
 use scanner::config::Config;
+use scanner::modules::persistence::packages::installed_packages;
 use scanner::{run_scan, ModuleId, ScanOptions, SysRoot};
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -107,4 +108,43 @@ fn installed_by_hand(root: &Path) {
     }
     write(root, "/var/lib/dpkg/info/dpkg.list", "/usr/bin/dpkg\n");
     write(root, "/var/lib/dpkg/status", "Package: dpkg\nStatus: install ok installed\nVersion: 1\n\n");
+}
+
+/// The titles of the findings about packages from outside the sources, and the notes.
+fn about_packages(root: &Path) -> (Vec<String>, Vec<String>) {
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    let found = report.findings.iter().filter(|f| f.rule == "PERS-LOCAL-PACKAGE").map(|f| f.evidence.clone()).collect();
+    (found, report.notes)
+}
+
+#[test]
+fn scanner_from_its_deb_is_not_called_local_before_apt_has_read_its_source() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    installed(root);
+    write(root, "/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages", "Package: dpkg\nVersion: 1\n\n");
+    let (found, notes) = about_packages(root);
+    assert!(found.is_empty() && notes.iter().any(|n| n.contains("apt has not fetched its package list yet")), "{found:?} {notes:?}");
+    // once apt has read the source, a version it does not offer is said
+    let own = "/var/lib/apt/lists/mobado.github.io_scanner_dists_stable_main_binary-amd64_Packages";
+    write(root, own, "Package: something-else\nVersion: 1\n\n");
+    assert!(about_packages(root).0.iter().any(|e| e.starts_with("scanner 0.27.0-1")), "{:?}", about_packages(root));
+    write(root, own, "Package: scanner\nVersion: 0.27.0-1\n\n");
+    assert!(about_packages(root).0.is_empty());
+    // without the source of its own there is nothing to wait for
+    fs::remove_file(root.join(&own[1..])).expect("remove");
+    fs::remove_file(root.join(&SOURCES[1..])).expect("remove");
+    assert!(!about_packages(root).0.is_empty());
+}
+
+#[test]
+fn a_package_that_apt_is_still_setting_up_is_installed() {
+    let status = |state: &str| format!("Package: scanner\nStatus: {state}\nVersion: 1\n\n");
+    for state in ["install ok installed", "install ok half-configured", "install ok unpacked", "install ok triggers-pending", "install ok triggers-awaited", "hold ok installed"] {
+        assert_eq!(installed_packages(&status(state)).len(), 1, "{state}");
+    }
+    for state in ["deinstall ok config-files", "install reinstreq half-installed", "install ok half-installed", "purge ok not-installed"] {
+        assert!(installed_packages(&status(state)).is_empty(), "{state}");
+    }
 }

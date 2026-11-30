@@ -13,6 +13,15 @@ case "$1" in
         # entries and comments are kept (the previous file is saved as whitelist.toml.bak).
         /usr/bin/scanner --update-config /etc/scanner/whitelist.toml \
             || echo "scanner: the whitelist could not be updated; it was left as it is" >&2
+        # The desktop notification about the nightly result, for every user: new installations,
+        # and upgrades from before there was one. It starts at each user's next login. A user
+        # switches it off with: systemctl --user mask scanner-notify.path scanner-notify.timer
+        # (Switched on before the first scan below, so that its baseline has these units.)
+        if command -v systemctl >/dev/null 2>&1; then
+            if [ -z "${2:-}" ] || dpkg --compare-versions "$2" lt 0.20.0; then
+                systemctl --global enable scanner-notify.path scanner-notify.timer >/dev/null 2>&1 || true
+            fi
+        fi
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload >/dev/null 2>&1 || true
             # First installation only: switch the nightly check on and let it run once now.
@@ -22,14 +31,6 @@ case "$1" in
                 systemctl enable scanner-diff.timer >/dev/null 2>&1 || true
                 systemctl start scanner-diff.timer >/dev/null 2>&1 || true
                 systemctl start --no-block scanner-diff.service >/dev/null 2>&1 || true
-            fi
-        fi
-        # The desktop notification about the nightly result, for every user: new installations,
-        # and upgrades from before there was one. It starts at each user's next login. A user
-        # switches it off with: systemctl --user mask scanner-notify.path scanner-notify.timer
-        if command -v systemctl >/dev/null 2>&1; then
-            if [ -z "${2:-}" ] || dpkg --compare-versions "$2" lt 0.20.0; then
-                systemctl --global enable scanner-notify.path scanner-notify.timer >/dev/null 2>&1 || true
             fi
         fi
         ;;

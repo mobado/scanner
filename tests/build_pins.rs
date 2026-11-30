@@ -41,6 +41,18 @@ fn the_apt_repository_offers_what_the_package_installs() {
     }
 }
 
+/// The first nightly scan makes the baseline: what the package switches on has to be on by then,
+/// or the next scan reports scanner's own units as switched on since.
+#[test]
+fn the_package_switches_its_units_on_before_the_first_scan() {
+    let script = read("packaging/deb/postinst");
+    let at = |text: &str| script.find(text).unwrap_or_else(|| panic!("no {text}"));
+    let first_scan = at("systemctl start --no-block scanner-diff.service");
+    for enable in ["systemctl --global enable scanner-notify.path", "systemctl enable scanner-diff.timer"] {
+        assert!(at(enable) < first_scan, "{enable}");
+    }
+}
+
 #[test]
 fn the_package_is_built_with_the_rust_that_checks_it_in_a_pinned_image() {
     let builder = read("packaging/builder/Dockerfile");
