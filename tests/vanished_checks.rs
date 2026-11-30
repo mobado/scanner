@@ -121,15 +121,35 @@ fn updates_and_programs_that_stay_on_this_computer_are_not_linked() {
     let report = scan_with(root, None);
     assert!(about(&report, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", report.findings);
     assert_eq!(about(&report, "NET-OUTBOUND-UNUSUAL")[0].severity, Severity::Medium);
-    // a program that updates itself: the old version is removed, another one lies beside it, or
-    // the old version's whole folder is gone
+    // a program that updates itself leaves another version beside what is gone: beside the old
+    // file, or beside the folder that went with it
     fs::remove_dir_all(root.join("proc/4656")).expect("remove");
-    fs::create_dir_all(root.join("home/anna/.local/share/tool/versions")).expect("mkdir");
     write(root, "/home/anna/.local/share/tool/versions/2.1.10", "\x7fELF");
-    for old in ["/home/anna/.local/share/tool/versions/2.1.9", "/home/anna/.local/share/app/app-1.0.1/app"] {
+    write(root, "/home/anna/.local/share/app/app-1.3/tool", "\x7fELF");
+    for old in ["/home/anna/.local/share/tool/versions/2.1.9", "/home/anna/.local/share/app/app-1.2/tool", "/home/anna/.local/share/app/app-1.2/bin/tool"] {
         process(root, 4656, &format!("{old} (deleted)"), "tool", &[901, 902]);
         sockets(root, &[("0A0200C0:9C40", HOME, "01", 902)]);
         assert!(about(&scan_with(root, None), "CORR-SAME-PROGRAM").is_empty(), "{old}");
+        fs::remove_dir_all(root.join("proc/4656")).expect("remove");
+    }
+}
+
+#[test]
+fn a_program_that_removed_its_whole_folder_is_linked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    // beside them: a folder of another name, one that differs in more than numbers, and a
+    // file (not a folder) that differs only in them
+    write(root, "/home/anna/.cache/thumbnails/x", "x");
+    write(root, "/home/anna/apps/other-1.3/tool", "x");
+    write(root, "/home/anna/apps/app-1.3", "a file");
+    for old in ["/home/anna/.cache/.x/bot", "/home/anna/.cache/.x1/bot", "/home/anna/apps/app-1.2/tool", "/home/anna/gone/1/bot"] {
+        process(root, 4656, &format!("{old} (deleted)"), "bot", &[901, 902]);
+        sockets(root, &[("0A0200C0:9C40", HOME, "01", 902)]);
+        let report = scan_with(root, None);
+        let linked = about(&report, "CORR-SAME-PROGRAM");
+        assert!(linked.len() == 1 && linked[0].severity == Severity::Critical, "{old}: {:#?}", report.findings);
         fs::remove_dir_all(root.join("proc/4656")).expect("remove");
     }
 }

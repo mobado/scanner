@@ -171,14 +171,32 @@ fn versioned(name: &str) -> bool {
     name.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
 }
 
-/// Did an update most likely take the file away: its whole folder is gone with it (a new one has
-/// another name), or another version of it lies beside it?
+/// Did an update most likely take the file away? That leaves another version beside what is
+/// gone: beside the file ("versions/2.1.9" → "2.1.10"), or beside the folder that went with it
+/// ("app-1.2/" → "app-1.3/"). That something is missing proves nothing: a program can remove its
+/// whole folder.
 fn updated_away(ctx: &ScanCtx, program: &str) -> bool {
     if ctx.cfg.is_temp_path(program) || program.starts_with("/memfd:") {
         return false;
     }
-    let Some((folder, name)) = program.rsplit_once('/') else { return false };
-    ctx.sys.symlink_metadata(folder).is_err() || versioned(name) && ctx.sys.dir_names(folder).iter().any(|other| without_numbers(other) == without_numbers(name))
+    // the first part of the path that is gone
+    let mut there = String::new();
+    for name in program.split('/').filter(|part| !part.is_empty()) {
+        let path = format!("{there}/{name}");
+        if ctx.sys.symlink_metadata(&path).is_ok() {
+            there = path;
+            continue;
+        }
+        let file = path == program;
+        // a file's name needs a version number; a folder's a number among other characters
+        let numbered = if file { versioned(name) } else { name.bytes().any(|b| b.is_ascii_digit()) };
+        let same = without_numbers(name);
+        let parent = if there.is_empty() { "/" } else { there.as_str() };
+        return numbered
+            && same != "#"
+            && ctx.sys.dir_names(parent).iter().any(|other| without_numbers(other) == same && (file || ctx.sys.symlink_metadata(format!("{there}/{other}")).is_ok_and(|m| m.is_dir())));
+    }
+    false
 }
 
 /// The folder of a home that a path lies directly in, if it does.

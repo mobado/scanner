@@ -206,8 +206,9 @@ The other three are for programs of no package.
 (or runs from memory), nothing was put in its place, and it listens on the network or is
 connected to another computer. Nothing needs to start it: malware that arrives as a download
 does this and lives until the next restart. Not counted: an update, which leaves a new file at
-the path, another version beside a versioned name (`versions/2.1.9` → `2.1.10`) or takes the
-whole folder away. A port that only this computer reaches does not count as the network, but the
+the path, or another version beside what is gone: beside a versioned file name
+(`versions/2.1.9` → `2.1.10`) or beside the folder that went with it (`app-1.2/` → `app-1.3/`).
+A whole folder that is just gone counts: a program can remove its own. A port that only this computer reaches does not count as the network, but the
 finding shows it: such a port often keeps a second copy from starting.
 
 **Without anything that starts it** — all four at once, which hardly ever happens except after

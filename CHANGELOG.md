@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.29.1
+* A program that removed its whole folder is linked into the Critical finding too. It counts as
+  an update only when another version lies beside the removed folder (`app-1.2` → `app-1.3`),
+  not merely because the folder is gone.
+
 ## 0.29.0
 No more false alarms about scanner's own package:
 * The package switches the notification units on before the first nightly scan makes the
