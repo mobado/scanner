@@ -35,15 +35,15 @@ env:
   KEEP: "5"
 
 jobs:
-  publish:
+  build:
     # after CI: only when it succeeded
     if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
+    # the signing key lives in this environment's secrets
     environment: github-pages
     permissions:
       contents: read
-      pages: write
-      id-token: write
+      pages: read
       attestations: read
     steps:
       - name: Tools
@@ -127,6 +127,18 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: repo
+
+  # deploy-pages only finds the artifact once the job that uploaded it has finished
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
       - name: Publish
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
