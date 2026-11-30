@@ -212,18 +212,18 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> AutoBaseline {
             base.installed_packages = Some(now.iter().filter(|p| !p.split(' ').next().is_some_and(reported)).cloned().collect());
             added.push("the installed packages".to_string());
         }
-        // fingerprints from before the debconf script and triggers were included get them, when
-        // the part that was recorded still matches
+        // fingerprints from before the debconf script, triggers and file list were included get
+        // them, when the parts that were recorded still match
         if let (Some(sums), Some(now)) = (&mut base.package_sums, &report.inventory.package_sums) {
             let mut upgraded = 0;
-            for (key, before) in sums.iter_mut().filter(|(_, v)| !v.contains('+')) {
-                if let Some(current) = now.get(key).filter(|c| c.split('+').next() == Some(before.as_str())) {
+            for (key, before) in sums.iter_mut().filter(|(_, v)| v.matches('+').count() < 2) {
+                if let Some(current) = now.get(key).filter(|c| c.starts_with(&format!("{before}+"))) {
                     *before = current.clone();
                     upgraded += 1;
                 }
             }
             if upgraded > 0 {
-                added.push("the debconf scripts and triggers to the package fingerprints".to_string());
+                added.push("the file lists, debconf scripts and triggers to the package fingerprints".to_string());
             }
         }
         if let (None, Some(now)) = (&base.package_sums, &report.inventory.package_sums) {

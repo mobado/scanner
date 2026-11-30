@@ -31,6 +31,17 @@ pub struct SysRoot {
     shared: Arc<Shared>,
 }
 
+/// Why a package's list is all that says a file is the package's.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unproven {
+    /// The package records no checksum for it.
+    NoChecksum,
+    /// It is a link to a program for which the same holds, or that no package lists.
+    LinksTo(String),
+    /// dpkg knows no package of that name.
+    NoSuchPackage,
+}
+
 /// What every copy of a [`SysRoot`] shares.
 #[derive(Debug, Default)]
 struct Shared {
@@ -45,6 +56,11 @@ struct Shared {
     fuse: Mutex<Option<(Instant, Arc<UserMounts>)>>,
     /// Hashes made by [`SysRoot::sha256_once`], by what tells one state of a file from another.
     hashes: Mutex<BTreeMap<FileState, String>>,
+    /// The same for [`SysRoot::md5_once`], the checksum dpkg records.
+    md5s: Mutex<BTreeMap<FileState, String>>,
+    /// Files that only a list says are a package's, as noticed during the scan: path → (the
+    /// list's package, why the list is all there is).
+    false_listings: Mutex<BTreeMap<String, (String, Unproven)>>,
 }
 
 /// (device, inode, size, change time in seconds and nanoseconds)
@@ -248,6 +264,48 @@ impl SysRoot {
         let hash = sha256_reader(file, max_bytes)?;
         self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).insert(key, hash.clone());
         Some((hash, whole))
+    }
+
+    /// The MD5 of what the file at this path holds, as dpkg records it, made once for each state
+    /// of a file. `None` if it cannot be read, or is larger than any packaged file (4 GiB).
+    pub fn md5_once(&self, abs: &str) -> Option<String> {
+        use md5::{Digest, Md5};
+        const MOST: u64 = 4 << 30;
+        let file = self.open(abs).ok()?;
+        let m = file.metadata().ok()?;
+        let key = (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+        if let Some(known) = self.shared.md5s.lock().unwrap_or_else(|broken| broken.into_inner()).get(&key) {
+            return Some(known.clone());
+        }
+        let mut reader = file.take(MOST + 1);
+        let mut hasher = Md5::new();
+        let (mut buf, mut total) = (vec![0u8; 64 * 1024], 0u64);
+        loop {
+            let n = reader.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            hasher.update(&buf[..n]);
+        }
+        let sum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        let sum = (total <= MOST).then_some(sum)?;
+        self.shared.md5s.lock().unwrap_or_else(|broken| broken.into_inner()).insert(key, sum.clone());
+        Some(sum)
+    }
+
+    /// Note that only the list of `package` says the file at `path` is its own.
+    pub fn note_false_listing(&self, path: &str, package: &str, why: Unproven) {
+        self.shared.false_listings.lock().unwrap_or_else(|broken| broken.into_inner()).insert(path.to_string(), (package.to_string(), why));
+    }
+
+    /// The files noted by [`Self::note_false_listing`] since the last [`Self::take_false_listings`].
+    pub fn false_listings(&self) -> BTreeMap<String, (String, Unproven)> {
+        self.shared.false_listings.lock().unwrap_or_else(|broken| broken.into_inner()).clone()
+    }
+
+    pub fn take_false_listings(&self) -> BTreeMap<String, (String, Unproven)> {
+        std::mem::take(&mut *self.shared.false_listings.lock().unwrap_or_else(|broken| broken.into_inner()))
     }
 
     /// SHA-256 of a plain file (up to `max_bytes`), as hex. `None` if it cannot be read.

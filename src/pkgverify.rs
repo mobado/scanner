@@ -11,16 +11,20 @@
 //! Only a file that passes all three is accepted as "changed by an upgrade". Everything else is
 //! still reported, with the reason.
 
-use crate::sys::LARGE_READ;
-use crate::baseline::{FROM_A_SOURCE, PACKAGE_CHANGED, UNIT_ENABLED};
+use crate::sys::{Unproven, LARGE_READ};
+use crate::baseline::{FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REPLACED, UNIT_ENABLED};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::persistence::packages::explained_by_apt;
+use crate::modules::debianfs;
+use crate::modules::persistence::packages::{explained_by_apt, written_during_apt};
 use crate::sys::SysRoot;
 use md5::{Digest, Md5};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
+
+/// A file that a package lists without a checksum for it.
+pub const FALSE_LISTING: &str = "PERS-FALSE-LISTING";
 
 /// The rules this module checks.
 const CHECKED: [&str; 4] = ["BASE-SUID-CHANGED", "BASE-SUID-NEW", "BASE-PERSIST-CHANGED", "BASE-PERSIST-NEW"];
@@ -216,56 +220,247 @@ fn verify_files(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) -> H
         .collect()
 }
 
-/// The package that owns each path (from the file lists and the recorded checksums).
-pub fn packages_of(sys: &SysRoot, paths: &[String]) -> HashMap<String, String> {
+/// How closely a file is held against dpkg's records.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Check {
+    /// The content has to match the recorded checksum.
+    Content,
+    /// A checksum has to be recorded; the content is not read.
+    Recorded,
+}
+
+/// Where code and settings lie. A file here counts as a package's only with its checksum.
+const CHECKED_PLACES: [&str; 10] = ["/etc/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/lib/", "/usr/lib64/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
+
+/// Names of systemd units, which start things although they are not programs.
+const UNITS: [&str; 4] = [".service", ".timer", ".socket", ".path"];
+
+/// Is this a program: something that can be run, compiled code or a script?
+fn is_code(sys: &SysRoot, path: &str, mode: u32) -> bool {
+    mode & 0o111 != 0
+        || sys.open(path).is_ok_and(|file| {
+            let (elf, script) = crate::programs::starts_as(&file);
+            elf || script
+        })
+}
+
+/// The package that each of these files belongs to. A file belongs to a package that lists it,
+/// and a plain file that holds code or settings only when that package also records its checksum
+/// (in its `md5sums`, or as one of its settings files in /etc) or records no checksums at all.
+/// A listed link belongs to the package unless it leads to a program or a unit that is no
+/// package's. The
+/// list alone says nothing: someone with root can add a line to it. Files that are listed
+/// without a checksum are noted for the report ([`SysRoot::note_false_listing`]).
+///
+/// Packages write some data files elsewhere themselves (spelling dictionaries, keyrings): those
+/// are known by the list.
+pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, String> {
     if paths.is_empty() {
         return HashMap::new();
     }
-    let mut owners: HashMap<String, String> = package_records(sys, paths).into_iter().filter_map(|(path, list)| Some((path, list.first()?.0.clone()))).collect();
-    let mut wanted: HashMap<String, &String> = HashMap::new(); // dpkg name → path
+    let mut wanted: HashMap<String, Vec<&String>> = HashMap::new(); // dpkg name → paths
+    let diverted = sys.read_string("/var/lib/dpkg/diversions").map(|t| debianfs::diversions(&t)).unwrap_or_default();
     for p in paths {
-        for n in dpkg_names(p) {
-            wanted.insert(n, p);
+        // a diverted file lies under another name than its package knows
+        let names = dpkg_names(p);
+        let known = diverted.iter().filter(|(_, to, _)| dpkg_names(to).iter().any(|n| names.contains(n))).map(|(from, _, _)| from.as_str());
+        for name in names.iter().cloned().chain(known.flat_map(dpkg_names)) {
+            let entry = wanted.entry(name).or_default();
+            if !entry.contains(&p) {
+                entry.push(p);
+            }
         }
     }
-    for file in sys.dir_names("/var/lib/dpkg/info") {
+    let files = sys.dir_names("/var/lib/dpkg/info");
+    let (known, settings) = status(sys);
+    // path → the packages that list it, and the lists of what dpkg does not know as a package
+    let mut listed: HashMap<&String, Vec<String>> = HashMap::new();
+    let mut unknown: HashMap<&String, String> = HashMap::new();
+    for file in &files {
         let Some(pkg) = file.strip_suffix(".list") else { continue };
         let Ok(text) = sys.read_string(format!("/var/lib/dpkg/info/{file}")) else { continue };
+        // without a status file there is nothing to hold a list against
+        let installed = known.is_empty() || known.contains(bare(pkg));
         for line in text.lines() {
-            if let Some(path) = wanted.get(line.trim_start_matches('/')) {
-                // folders are in many lists; the first owner is enough
-                owners.entry((*path).clone()).or_insert_with(|| pkg.to_string());
+            for path in wanted.get(line.trim_start_matches('/')).into_iter().flatten() {
+                if !installed {
+                    unknown.insert(path, pkg.to_string());
+                    continue;
+                }
+                let by = listed.entry(path).or_default();
+                if !by.iter().any(|p| p == pkg) {
+                    by.push(pkg.to_string());
+                }
             }
         }
     }
-    owners
-}
-
-/// Which of these paths does an installed package own (listed in its file list, shipped
-/// with a checksum, or registered as a configuration file)?
-pub fn owned_paths(sys: &SysRoot, paths: &[String]) -> HashSet<String> {
-    if paths.is_empty() {
-        return HashSet::new();
-    }
-    let mut owned: HashSet<String> = package_records(sys, paths).into_keys().collect();
-    let mut wanted: HashMap<String, &String> = HashMap::new(); // dpkg name → path
-    for p in paths {
-        for n in dpkg_names(p) {
-            wanted.insert(n, p);
+    // the checksums the listing packages record for these files
+    let listing: BTreeSet<&String> = listed.values().flatten().collect();
+    let with_sums: HashSet<&str> = files.iter().filter_map(|f| f.strip_suffix(".md5sums")).collect();
+    let mut recorded: HashMap<&String, Vec<(String, String)>> = HashMap::new();
+    for pkg in listing.iter().filter(|p| with_sums.contains(p.as_str())) {
+        let Ok(text) = sys.read_string(format!("/var/lib/dpkg/info/{pkg}.md5sums")) else { continue };
+        for line in text.lines() {
+            let Some((sum, name)) = line.split_once("  ") else { continue };
+            for path in wanted.get(name.trim_start_matches("./")).into_iter().flatten() {
+                if listed.get(path).is_some_and(|by| by.contains(pkg)) {
+                    recorded.entry(path).or_default().push(((*pkg).clone(), sum.to_string()));
+                }
+            }
         }
     }
-    for file in sys.dir_names("/var/lib/dpkg/info") {
-        if !file.ends_with(".list") {
+    for (path, package) in unknown.into_iter().filter(|(path, _)| !listed.contains_key(path)) {
+        if sys.symlink_metadata(path).is_ok_and(|m| !m.is_dir() && (CHECKED_PLACES.iter().any(|d| path.starts_with(d)) || is_code(sys, path, m.mode()))) {
+            sys.note_false_listing(path, bare(&package), Unproven::NoSuchPackage);
+        }
+    }
+    let mut out = HashMap::new();
+    // listed links that lead to a program: (link, program, package)
+    let mut links: Vec<(String, String, String)> = Vec::new();
+    for (path, by) in listed {
+        let Some(first) = by.first().cloned() else { continue };
+        // folders hold nothing of their own, and a missing file nothing at all
+        let Ok(meta) = sys.symlink_metadata(path) else {
+            out.insert(path.clone(), first);
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            let runs = |to: &String| sys.symlink_metadata(to).is_ok_and(|m| m.is_file() && (is_code(sys, to, m.mode()) || UNITS.iter().any(|u| to.ends_with(u))));
+            match leads_to(sys, path).filter(runs) {
+                Some(target) => links.push((path.clone(), target, first)),
+                None => drop(out.insert(path.clone(), first)),
+            }
             continue;
         }
-        let Ok(text) = sys.read_string(format!("/var/lib/dpkg/info/{file}")) else { continue };
-        for line in text.lines() {
-            if let Some(path) = wanted.get(line.trim_start_matches('/')) {
-                owned.insert((*path).clone());
+        if !meta.is_file() || !(CHECKED_PLACES.iter().any(|d| path.starts_with(d)) || is_code(sys, path, meta.mode())) {
+            out.insert(path.clone(), first);
+            continue;
+        }
+        if let Some(package) = by.iter().find(|p| settings.contains(&(bare(p).to_string(), path.clone())) || !with_sums.contains(p.as_str())) {
+            out.insert(path.clone(), package.clone());
+            continue;
+        }
+        let sums = recorded.get(path).map(Vec::as_slice).unwrap_or_default();
+        let Some((package, _)) = sums.first() else {
+            sys.note_false_listing(path, bare(&first), Unproven::NoChecksum);
+            continue;
+        };
+        let owner = match check {
+            Check::Recorded => Some(package),
+            // what cannot be read cannot be held against the record
+            Check::Content => match sys.md5_once(path) {
+                None => Some(package),
+                Some(actual) => sums.iter().find(|(_, sum)| *sum == actual).map(|(package, _)| package),
+            },
+        };
+        if let Some(package) = owner {
+            out.insert(path.clone(), package.clone());
+        }
+    }
+    if !links.is_empty() {
+        let targets: Vec<String> = links.iter().map(|l| l.1.clone()).collect();
+        let owned = owners(sys, &targets, check);
+        for (link, target, package) in links {
+            if owned.contains_key(&target) {
+                out.insert(link, package);
+            } else {
+                sys.note_false_listing(&link, bare(&package), Unproven::LinksTo(target));
             }
         }
     }
-    owned
+    out
+}
+
+/// Where a link ends up.
+fn leads_to(sys: &SysRoot, path: &str) -> Option<String> {
+    let mut at = path.to_string();
+    for _ in 0..8 {
+        let Some(target) = sys.read_link(&at) else { break };
+        at = tidy(&sys.resolve_link_target(&at, &target));
+    }
+    (at != path).then_some(at)
+}
+
+/// What dpkg's status file says: the packages it knows, and their settings files as
+/// (package, path).
+fn status(sys: &SysRoot) -> (HashSet<String>, HashSet<(String, String)>) {
+    let (mut known, mut settings) = (HashSet::new(), HashSet::new());
+    let Ok(text) = sys.read_string_max("/var/lib/dpkg/status", LARGE_READ) else { return (known, settings) };
+    let (mut package, mut inside) = (String::new(), false);
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix("Package: ") {
+            package = name.trim().to_string();
+            known.insert(package.clone());
+            inside = false;
+        } else if line.starts_with("Conffiles:") {
+            inside = true;
+        } else if inside && line.starts_with(' ') {
+            // only in /etc: a "settings file" among the programs would excuse its content
+            if let Some(path) = line.split_whitespace().next().filter(|p| p.starts_with("/etc/")) {
+                settings.insert((package.clone(), path.to_string()));
+            }
+        } else {
+            inside = false;
+        }
+    }
+    // while dpkg is at work, the newest entries wait in a journal before they reach that file
+    if !known.is_empty() {
+        for name in sys.dir_names("/var/lib/dpkg/updates") {
+            let Ok(text) = sys.read_string(format!("/var/lib/dpkg/updates/{name}")) else { continue };
+            known.extend(text.lines().filter_map(|l| l.strip_prefix("Package: ")).map(|n| n.trim().to_string()));
+        }
+    }
+    (known, settings)
+}
+
+/// The package that owns each path, by its content (see [`owners`]).
+pub fn packages_of(sys: &SysRoot, paths: &[String]) -> HashMap<String, String> {
+    owners(sys, paths, Check::Content)
+}
+
+/// Which of these paths does an installed package own (see [`owners`])?
+pub fn owned_paths(sys: &SysRoot, paths: &[String]) -> HashSet<String> {
+    packages_of(sys, paths).into_keys().collect()
+}
+
+/// Most files listed without a matching checksum that get a finding of their own.
+const FALSE_ONE_BY_ONE: usize = 20;
+
+/// A High finding for each file that a package lists without a checksum for it.
+pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
+    let mut noted: Vec<(String, (String, Unproven))> = sys.take_false_listings().into_iter().collect();
+    let rest = noted.split_off(noted.len().min(FALSE_ONE_BY_ONE));
+    for (path, (package, why)) in noted {
+        let read = match &why {
+            Unproven::LinksTo(target) => target,
+            _ => &path,
+        };
+        let content = crate::programs::at(sys, read).map(|f| f.line()).unwrap_or_else(|| "(content not checked)".into());
+        let (title, what) = match &why {
+            Unproven::NoChecksum => (format!("{package} has no checksum for it"), format!("{package} has no checksum for it")),
+            Unproven::LinksTo(target) => ("links to a program of no package".into(), format!("it links to {target}, which is no package's")),
+            Unproven::NoSuchPackage => (format!("no package {package} is installed"), format!("dpkg knows no package {package}")),
+        };
+        let (title, what) = (format!("Listed as part of {package}, but {title}: {path}"), format!("listed as part of {package}, but {what}"));
+        findings.push(
+            Finding::new(Severity::High, crate::modules::persistence::MODULE, FALSE_LISTING, title)
+                .evidence(format!("{path}\n{what}\n{content}"))
+                .about([format!("{path} {content}")])
+                .description("One of dpkg's lists of files says this file came with a package, but nothing else bears that out: apt writes a package's list, checksums and entry together. Someone who has root can write such a list to make a planted file look installed. The scanner treats it as a file of no package.")
+                .verify(format!("grep -x -l -F {} /var/lib/dpkg/info/*.list", crate::modules::common::shq(&path)))
+                .verify(format!("dpkg --verify {}", crate::modules::common::shq(&package)))
+                .verify(format!("sha256sum {}", crate::modules::common::shq(&path))),
+        );
+    }
+    if let Some((first, _)) = rest.first() {
+        findings.push(
+            Finding::new(Severity::High, crate::modules::persistence::MODULE, FALSE_LISTING, "More files that packages list without a checksum for them")
+                .evidence(rest.iter().take(30).map(|(path, (package, _))| format!("{path} (listed by {package})")).collect::<Vec<_>>().join("\n"))
+                .about(rest.iter().map(|(path, (package, _))| format!("{path} listed by {package}")))
+                .description("Many files that packages list have no checksum. Check a few of them.")
+                .verify(format!("sha256sum {}", crate::modules::common::shq(first))),
+        );
+    }
 }
 
 /// The path a baseline finding is about (it starts the evidence).
@@ -402,6 +597,27 @@ fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: Sy
     });
 }
 
+/// A package's list of files is written again when another package takes a file over from it.
+/// Drop the changes of a list alone that were written while apt was installing.
+fn explain_file_lists(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
+    // evidence: the key dpkg names the package's files by, ..., ONLY_THE_LIST
+    let key = |f: &Finding| (f.rule == PACKAGE_REPLACED && f.evidence.contains(ONLY_THE_LIST)).then(|| f.evidence.lines().next().unwrap_or("").to_string());
+    let keys: Vec<String> = findings.iter().filter_map(key).collect();
+    if keys.is_empty() {
+        return;
+    }
+    let files: Vec<String> = keys.iter().map(|k| format!("/var/lib/dpkg/info/{k}.list")).collect();
+    let during = written_during_apt(sys, created, &files);
+    findings.retain(|f| {
+        let Some(key) = key(f) else { return true };
+        if !during.contains(&format!("/var/lib/dpkg/info/{key}.list")) {
+            return true;
+        }
+        applied.packages.push(bare(&key).to_string());
+        false
+    });
+}
+
 /// Drop the baseline findings that apt explains; annotate the others with what was checked.
 pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str) -> Applied {
     let mut applied = Applied::default();
@@ -409,6 +625,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     explain_boot_files(sys, findings, created, &mut applied);
     explain_packages(sys, findings, created, &mut applied);
     explain_enabled_units(sys, findings, created, &mut applied);
+    explain_file_lists(sys, findings, created, &mut applied);
     let paths: Vec<String> = findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(path_of).collect();
     if paths.is_empty() {
         return applied;

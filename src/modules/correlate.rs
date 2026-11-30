@@ -14,7 +14,7 @@ use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, Connection};
 use super::netwatch::{is_public, SENDING};
 use super::persistence::keys::in_writable_place;
 use super::persistence::{is_any_unit, parse_cron_line, parse_unit, EXEC_KEYS};
-use super::{desktop_session, persistence, Collector, ScanCtx};
+use super::{desktop_session, persistence, sandboxes, Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::pkgverify::packages_of;
@@ -226,7 +226,9 @@ fn system_signs(ctx: &ScanCtx, col: &Collector, program: &str, group: &[&ProcInf
     let found = |rule: &'static str| col.findings.iter().filter(move |f| f.rule == rule);
     if among_packaged_programs(program) {
         let units: BTreeSet<&str> = found("PERS-UNOWNED-UNIT").filter_map(|f| f.evidence.lines().next()).collect();
-        if let Some((unit, _)) = starts.iter().find(|(file, _)| units.contains(file.as_str())) {
+        // a unit that only a package's list claims is no package's either
+        let listed = ctx.sys.false_listings();
+        if let Some((unit, _)) = starts.iter().find(|(file, _)| units.contains(file.as_str()) || is_any_unit(basename(file)) && listed.contains_key(file)) {
             out.push((format!("{program} and {unit}, which starts it, both lie among the packages' files, and no package installed either"), unit.clone()));
         }
     }
@@ -299,13 +301,30 @@ pub fn fold(findings: &mut [Finding], linked: &[Linked]) {
     }
 }
 
-/// A Critical finding for each program of no package that shows one of two sets of signs:
+/// The processes that run a file posing as another, with nothing to explain it, keyed by that
+/// file as it can be reached from here: key → (the path it shows, the processes).
+fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcInfo>)> {
+    sandboxes::posing(ctx)
+        .into_iter()
+        .filter(|posing| posing.unexplained)
+        .filter_map(|posing| {
+            let exe = posing.processes[0].exe_path()?;
+            let real = if exe.starts_with("/proc/") { exe.to_string() } else { format!("/proc/{}/root{exe}", posing.processes[0].pid) };
+            let processes: Vec<&ProcInfo> = posing.processes.into_iter().filter(|p| p.state != 'Z').collect();
+            (!processes.is_empty()).then(|| (real, (posing.claimed.to_string(), processes)))
+        })
+        .collect()
+}
+
+/// A Critical finding for each program of no package that shows one of three sets of signs:
 ///
 /// * it starts by itself, is on the network, and removed its own file, is linked to a program
 ///   that hides (see [`linked`]), or is root's and tied to other findings (see
 ///   [`system_signs`]);
 /// * root runs it from a place users can write to, and it talks to the internet. Nothing needs
-///   to start it: Mirai and much else that comes after a break-in lives only until a restart.
+///   to start it: Mirai and much else that comes after a break-in lives only until a restart;
+/// * its file pretends to be another program (see [`sandboxes::posing`]), and it is on the
+///   network.
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
@@ -317,6 +336,12 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let paths: Vec<String> = processes.keys().cloned().collect();
     let free = of_no_package(ctx, &paths);
     processes.retain(|path, _| free.contains(path));
+    // a path made up in a namespace is not trusted: these are told by the file that really runs
+    let mut pretends: BTreeMap<String, String> = BTreeMap::new();
+    for (real, (claimed, group)) in pretenders(ctx) {
+        pretends.insert(real.clone(), claimed);
+        processes.insert(real, group);
+    }
     if processes.is_empty() {
         return;
     }
@@ -348,8 +373,21 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                 tie_files.push(file);
             }
         }
+        // a package's list claims it, or what starts it, without a checksum
+        let listed = ctx.sys.false_listings();
+        for file in std::iter::once(program).chain(starts.iter().map(|(file, _)| file).collect::<BTreeSet<_>>()) {
+            if let Some((package, _)) = listed.get(file.as_str()) {
+                ties.push((format!("{file} is listed as part of {package}, but nothing else bears that out"), None));
+                tie_files.push(file.clone());
+            }
+        }
+        let claimed = pretends.get(program);
+        let disguised = claimed.filter(|_| !network.is_empty());
+        if let Some(claimed) = claimed {
+            ties.insert(0, (format!("PID {}'s program file pretends to be {claimed}", group[0].pid), None));
+        }
         let persisted = !starts.is_empty() && !network.is_empty() && !ties.is_empty();
-        if !persisted && loose_root.is_none() {
+        if !persisted && loose_root.is_none() && disguised.is_none() {
             continue;
         }
         network.extend(internet);
@@ -367,10 +405,13 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         for socket in network.iter().take(8) {
             evidence.push_str(&format!("\non the network: {socket}"));
         }
-        let title = format!("Several signs point to the same program: {program}");
+        // the number of a process is another one next time, so it is not part of the name
+        let named = claimed.map_or_else(|| program.clone(), |claimed| format!("a program that pretends to be {claimed}"));
+        let title = format!("Several signs point to the same program: {named}");
         let mut belongs = Linked {
             title: title.clone(),
-            programs: vec![program.clone()],
+            // each process of a posing program is reached by a path of its own
+            programs: std::iter::once(program.clone()).chain(group.iter().filter(|_| claimed.is_some()).filter_map(|p| p.exe_path().map(str::to_string))).collect(),
             hashes: facts.iter().map(|f| f.sha256.clone()).collect(),
             pids: group.iter().map(|p| p.pid).collect(),
             entries: starts.iter().map(|(file, line)| format!("{file}: {line}")).collect(),
@@ -393,10 +434,12 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         found.push(
             Finding::new(Severity::Critical, MODULE, SAME_PROGRAM, title)
                 .evidence(evidence)
-                .about([format!("{program} {content}")])
-                .about(starts.iter().map(|(file, line)| format!("{program} starts from {file}: {line}")))
-                .description(if persisted {
-                    "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
+                .about([format!("{named} {content}")])
+                .about(starts.iter().map(|(file, line)| format!("{named} starts from {file}: {line}")))
+                .description(if disguised.is_some() {
+                    "The file this program runs is not the one its path names: it arranged a view of the file system of its own, so that it looks like another program, and it is on the network. Containers, Steam and Flatpak bring files of their own and are not counted here. Disconnect the computer from the network. Before you delete or restart anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar."
+                } else if persisted {
+                    "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
                 } else {
                     "Root runs this program from a place users can write to, no package installed it, and it talks to the internet. Each of these happens; all four at once hardly ever do, except after a break-in. Malware such as Mirai sets up nothing to start it again and lives only until the next restart. Disconnect the computer from the network. Before you restart or delete anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you built or fetched and run as root yourself, approve this finding."
                 })

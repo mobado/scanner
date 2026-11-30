@@ -7,8 +7,11 @@ use crate::modules::common::{clip, risky_home_place, shq};
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::secrets::foreign_note;
 use crate::modules::{Collector, ScanCtx};
+use crate::pkgverify::{verify_paths, Verdict};
+use crate::procinfo::ProcInfo;
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
+use std::time::SystemTime;
 
 type Homes = [(String, u32, String)];
 
@@ -148,6 +151,34 @@ pub(crate) const UINPUT_USERS: [&str; 16] = [
     "kwin_wayland", "gnome-shell", "Xwayland", "solaar", "logid", "sunshine", "bluetoothd", "interception", "udevmon",
 ];
 
+/// The helpers that let the computer running a virtual machine share its mouse, clipboard and
+/// screen with it: where Debian's packages (and VirtualBox's) put them, and which package.
+const GUEST_AGENTS: [(&str, &[&str]); 9] = [
+    ("/usr/sbin/spice-vdagentd", &["spice-vdagent"]),
+    ("/usr/bin/spice-vdagent", &["spice-vdagent"]),
+    ("/usr/bin/vmtoolsd", &["open-vm-tools", "open-vm-tools-desktop"]),
+    ("/usr/bin/VGAuthService", &["open-vm-tools"]),
+    ("/usr/sbin/VBoxService", &["virtualbox-guest-utils"]),
+    ("/usr/bin/VBoxClient", &["virtualbox-guest-x11", "virtualbox-guest-utils"]),
+    ("/usr/bin/VBoxDRMClient", &["virtualbox-guest-x11", "virtualbox-guest-utils"]),
+    ("/usr/sbin/qemu-ga", &["qemu-guest-agent"]),
+    ("/usr/bin/qemu-ga", &["qemu-guest-agent"]),
+];
+
+/// The package of a virtual machine's guest agent that runs as that package ships it, with no
+/// code from places users can write to.
+fn guest_agent(ctx: &ScanCtx, p: &ProcInfo) -> Option<String> {
+    let exe = p.exe.as_deref()?;
+    let (_, packages) = GUEST_AGENTS.iter().find(|(path, _)| *path == exe)?;
+    if p.claimed().is_some() || !p.foreign_code(ctx).is_some_and(|code| code.is_empty()) {
+        return None;
+    }
+    match verify_paths(ctx.sys, &[exe.to_string()], SystemTime::UNIX_EPOCH).remove(exe)? {
+        Verdict::Upgraded { package, .. } | Verdict::MatchesButNoUpgrade { package } => packages.contains(&package.split(':').next().unwrap_or("")).then_some(package),
+        _ => None,
+    }
+}
+
 /// udev rules that open the keyboard devices or the virtual keyboard to everybody.
 pub fn open_input_rules(text: &str) -> Vec<String> {
     text.lines()
@@ -168,6 +199,14 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         let uinput = ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some("/dev/uinput"));
         let expected = uinput && !typing && system && p.is_clean_program(ctx, &UINPUT_USERS);
         if !typing && !uinput || expected {
+            continue;
+        }
+        if let Some(package) = guest_agent(ctx, p) {
+            finding(col, Severity::Info, "DESK-INPUT-INJECT", format!("A virtual machine's guest agent can type and click for you: {name}"),
+                format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"\n{exe} is exactly what package {package} ships", p.pid, p.uid, clip(&p.cmdline_str(), 300)),
+                "This helper lets the computer that runs a virtual machine share its mouse, clipboard and screen size with it, and that includes typing and clicking. Virtual machine programs such as virt-manager, GNOME Boxes, VMware and VirtualBox expect it. If this computer is not a virtual machine, remove the package.",
+                &format!("dpkg --verify {}", shq(package.split(':').next().unwrap_or(""))))
+                .subjects = vec![p.subject(ctx)];
             continue;
         }
         // an expected user of the virtual keyboard that runs foreign code is no longer excused;

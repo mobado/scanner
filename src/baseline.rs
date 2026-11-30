@@ -9,7 +9,7 @@ use crate::modules::desktop_session::is_desktop_path;
 use crate::modules::firewall::comparable_rule;
 use crate::modules::fs_perms::SuidEntry;
 use crate::modules::persistence::extra::{is_login_shell, AccountEntry};
-use crate::modules::persistence::packages::{sums_differ, RETIRED};
+use crate::modules::persistence::packages::{only_the_list_differs, sums_differ, RETIRED};
 use crate::modules::Inventory;
 use crate::report::Report;
 use serde::{Deserialize, Serialize};
@@ -243,6 +243,12 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
     }
 }
 
+/// The rule for packages whose records changed although their version did not.
+pub const PACKAGE_REPLACED: &str = "BASE-PACKAGE-REPLACED";
+
+/// How the evidence of such a finding says that only the list of the package's files changed.
+pub const ONLY_THE_LIST: &str = "only the list of its files changed";
+
 /// Packages whose checksums or scripts changed although their version did not: apt only does that
 /// when a source rebuilds a package under the same version. High for packages no source offers.
 fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
@@ -255,12 +261,18 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
     for (key, sum) in new {
         let package = key.split(':').next().unwrap_or(key);
         let Some(before) = old.get(key).filter(|b| sums_differ(b, sum) && same.contains(package)) else { continue };
-        let severity = if local.contains(package) { Severity::High } else { Severity::Medium };
+        let only_list = only_the_list_differs(before, sum);
+        let severity = if local.contains(package) || only_list { Severity::High } else { Severity::Medium };
+        let which = if only_list { format!("\n{ONLY_THE_LIST}") } else { String::new() };
         out.push(
-            Finding::new(severity, MODULE, "BASE-PACKAGE-REPLACED", format!("A package changed without a new version since the baseline: {package}"))
-                .evidence(format!("{key}\nfingerprint now {sum}\nbefore {before}\n(compared with {src})"))
+            Finding::new(severity, MODULE, PACKAGE_REPLACED, format!("A package changed without a new version since the baseline: {package}"))
+                .evidence(format!("{key}\nfingerprint now {sum}\nbefore {before}{which}\n(compared with {src})"))
                 .about([format!("{key} fingerprint {sum}")])
-                .description("The list of files or the install scripts that dpkg keeps for this package are different, but the version is the same. Installing another build of the package does this, and so does editing dpkg's records to hide a changed file.")
+                .description(if only_list {
+                    "The list of files that dpkg keeps for this package is different, but nothing else, and apt did not write it. A line added to such a list makes a planted file look as if the package had installed it."
+                } else {
+                    "The list of files, the checksums or the install scripts that dpkg keeps for this package are different, but the version is the same. Installing another build of the package does this, and so does editing dpkg's records to hide a changed file."
+                })
                 .verify(format!("dpkg -V {}", shq(package)))
                 .verify(format!("grep -E ' (install|upgrade) {}:' /var/log/dpkg.log", package))
                 .verify(format!("sudo apt install --reinstall {}   # restores the source's build, if a source offers it", shq(package))),

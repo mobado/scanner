@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.26.0
+* A line in a package's file list no longer makes a file the package's. Code and settings also
+  need the package's checksum (and matching content), and the package has to be installed. A
+  file that only a list claims is High (`PERS-FALSE-LISTING`), counts as no package's, and is a
+  sign for the linked Critical finding.
+* The package fingerprints include the file lists, so the baseline sees a list that changed
+  without apt (`BASE-PACKAGE-REPLACED`). Older baselines get them from the next clean scan as
+  root.
+* A program whose file pretends to be another one and that is on the network is the linked
+  Critical finding.
+* The unchanged guest agents of virtual machines (SPICE, VMware, VirtualBox, QEMU) at their
+  usual paths are Info instead of Medium.
+
 ## 0.25.1
 * Programs of no package in the system folders (`PERS-UNOWNED-BIN`, and the High ones of
   `PERS-UNOWNED-LIB`) are one finding each, with the path in the title (past 20, the rest share

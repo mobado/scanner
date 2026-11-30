@@ -362,11 +362,20 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
         if !SCRIPTS.iter().chain(&SETTINGS).any(|k| *k == kind) {
             continue;
         }
-        let Ok(meta) = sys.symlink_metadata(format!("/var/lib/dpkg/info/{file}")) else { continue };
-        let changed = SystemTime::UNIX_EPOCH + Duration::new(meta.ctime().max(0) as u64, meta.ctime_nsec() as u32);
+        let Some(changed) = changed_at(sys, &format!("/var/lib/dpkg/info/{file}")) else { continue };
         let latest = written.entry(name).or_insert(changed);
         *latest = (*latest).max(changed);
     }
+    // a list of files is also written when a later run moves a file to another package
+    let lists: Vec<(String, String)> = sys
+        .dir_names("/var/lib/dpkg/info")
+        .into_iter()
+        .filter_map(|file| {
+            let package = file.strip_suffix(".list")?;
+            let name = package.split(':').next().unwrap_or(package);
+            names.contains(name).then(|| (name.to_string(), format!("/var/lib/dpkg/info/{file}")))
+        })
+        .collect();
     let mut accounts_for = |runs: Vec<Run>| {
         for run in runs {
             // aptitude states no end; an interrupted apt run has none either
@@ -396,6 +405,14 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
         let reaches_back = runs.iter().any(|r| r.began.is_some_and(|b| b < since));
         if accounts_for(runs) || reaches_back {
             break;
+        }
+    }
+    let files: Vec<String> = lists.iter().map(|(_, file)| file.clone()).collect();
+    let by_apt = written_during_apt(sys, since, &files);
+    for (name, file) in lists {
+        // one from before `since` is as it was then
+        if changed_at(sys, &file).is_some_and(|t| t >= since) && !by_apt.contains(&file) {
+            explained.remove(&name);
         }
     }
     explained
@@ -441,16 +458,18 @@ fn apt_records(ctx: &ScanCtx, col: &mut Collector, wanted: &[&Installed]) -> Apt
 const SCRIPTS: [&str; 5] = ["md5sums", "preinst", "postinst", "prerm", "postrm"];
 /// The debconf script, also run as root, and the triggers that start `postinst` again.
 const SETTINGS: [&str; 2] = ["config", "triggers"];
+/// The list of the package's files, which decides what counts as the package's.
+const LIST: [&str; 1] = ["list"];
 
 /// A fingerprint of what dpkg keeps about each installed package, keyed as dpkg names the files
-/// ("name" or "name:arch"): "checksums and scripts+debconf script and triggers". The first part
-/// is what older versions recorded.
+/// ("name" or "name:arch"): "checksums and scripts+debconf script and triggers+file list". Older
+/// versions recorded the first part, or the first two.
 pub fn package_sums(ctx: &ScanCtx, installed: &[Installed]) -> BTreeMap<String, String> {
     let names: HashSet<&str> = installed.iter().map(|p| p.name.as_str()).collect();
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in ctx.sys.dir_names("/var/lib/dpkg/info") {
         let Some((package, kind)) = file.rsplit_once('.') else { continue };
-        if SCRIPTS.iter().chain(&SETTINGS).any(|k| *k == kind) && names.contains(package.split(':').next().unwrap_or(package)) {
+        if SCRIPTS.iter().chain(&SETTINGS).chain(&LIST).any(|k| *k == kind) && names.contains(package.split(':').next().unwrap_or(package)) {
             files.entry(package.to_string()).or_default().push(kind.to_string());
         }
     }
@@ -468,19 +487,58 @@ pub fn package_sums(ctx: &ScanCtx, installed: &[Installed]) -> BTreeMap<String, 
                 }
                 sum.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>()
             };
-            let sum = format!("{}+{}", part(&SCRIPTS), part(&SETTINGS));
+            let sum = format!("{}+{}+{}", part(&SCRIPTS), part(&SETTINGS), part(&LIST));
             (package, sum)
         })
         .collect()
 }
 
-/// Do two fingerprints differ? An older one without the second part only compares the first.
+/// Do two fingerprints differ? Only the parts both have are compared: an older one has fewer.
 pub fn sums_differ(before: &str, now: &str) -> bool {
-    let (b, n) = (before.split_once('+'), now.split_once('+'));
-    match (b, n) {
-        (Some(b), Some(n)) => b != n,
-        _ => before.split('+').next() != now.split('+').next(),
+    before.split('+').zip(now.split('+')).any(|(b, n)| b != n)
+}
+
+/// Do two fingerprints differ in the list of files and in nothing else?
+pub fn only_the_list_differs(before: &str, now: &str) -> bool {
+    let (b, n): (Vec<&str>, Vec<&str>) = (before.split('+').collect(), now.split('+').collect());
+    b.len() == 3 && n.len() == 3 && b[..2] == n[..2] && b[2] != n[2]
+}
+
+/// When a file was last changed or written (the change time can't be set back).
+fn changed_at(sys: &SysRoot, file: &str) -> Option<SystemTime> {
+    let meta = sys.symlink_metadata(file).ok()?;
+    Some(SystemTime::UNIX_EPOCH + Duration::new(meta.ctime().max(0) as u64, meta.ctime_nsec() as u32))
+}
+
+/// Was a file written while this run of apt or aptitude went on?
+fn during(run: &Run, time: SystemTime) -> bool {
+    let Some(began) = run.began else { return false };
+    // aptitude states no end; an interrupted apt run has none either
+    let ended = run.ended.unwrap_or(began + Duration::from_secs(6 * 3600));
+    !run.installed.is_empty() && time + Duration::from_secs(60) >= began && time <= ended + Duration::from_secs(60)
+}
+
+/// Which of these files were last written while apt or aptitude was installing, after `since`?
+pub fn written_during_apt(sys: &SysRoot, since: SystemTime, files: &[String]) -> HashSet<String> {
+    let times: Vec<(&String, SystemTime)> = files.iter().filter_map(|f| Some((f, changed_at(sys, f)?))).filter(|(_, t)| *t >= since).collect();
+    let mut found = HashSet::new();
+    let mut unread = Vec::new();
+    let mut runs: Vec<Run> = aptitude_logs(sys).iter().filter_map(|path| read_log(sys, &mut unread, path)).flat_map(|text| aptitude_runs(&text)).collect();
+    for path in std::iter::once("/var/log/apt/history.log".to_string()).chain(older_histories(sys)) {
+        let Some(text) = read_log(sys, &mut unread, &path) else { continue };
+        let more = history_runs(&text);
+        let reaches_back = more.iter().any(|r| r.began.is_some_and(|b| b < since));
+        runs.extend(more);
+        if reaches_back {
+            break;
+        }
     }
+    for (file, time) in times {
+        if runs.iter().any(|run| during(run, time)) {
+            found.insert(file.clone());
+        }
+    }
+    found
 }
 
 /// Sort the installed packages against what the sources offer. A package counts as Debian's own

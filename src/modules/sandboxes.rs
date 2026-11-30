@@ -49,8 +49,20 @@ fn poses(p: &ProcInfo) -> bool {
     p.forged() && (earns_exceptions(crate::procinfo::basename(claimed)) || mounts.installed_here && !mounts.own_flatpak)
 }
 
-/// Programs whose file is not the one their path names, one finding for each namespace and path.
-pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
+/// The processes that pose (see [`poses`]) in one namespace, by one path.
+pub(crate) struct Posing<'a> {
+    pub claimed: &'a str,
+    pub namespace: &'a str,
+    pub processes: Vec<&'a ProcInfo>,
+    /// Nothing explains it: not a Flatpak of the person's own, and not a container or Steam
+    /// running its copy of an ordinary program.
+    pub unexplained: bool,
+    severity: Severity,
+    title: String,
+}
+
+/// The programs whose file is not the one their path names, by path and namespace.
+pub(crate) fn posing<'a>(ctx: &ScanCtx<'a>) -> Vec<Posing<'a>> {
     let by_pid: HashMap<u32, &ProcInfo> = ctx.processes.iter().map(|p| (p.pid, p)).collect();
     let steam = steam_roots(ctx.processes);
     let mut found: BTreeMap<(&str, &str), Vec<&ProcInfo>> = BTreeMap::new();
@@ -58,6 +70,7 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
         let (Some(claimed), Some(mounts)) = (p.claimed(), &p.mounts) else { continue };
         found.entry((claimed, mounts.namespace.as_str())).or_default().push(p);
     }
+    let mut out = Vec::new();
     for ((claimed, namespace), processes) in found {
         let first = processes[0];
         let sensitive = earns_exceptions(crate::procinfo::basename(claimed));
@@ -76,6 +89,15 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
         } else {
             (Severity::High, format!("A program file pretends to be {claimed}"))
         };
+        out.push(Posing { claimed, namespace, processes, unexplained: severity == Severity::High, severity, title });
+    }
+    out
+}
+
+/// Programs whose file is not the one their path names, one finding for each namespace and path.
+pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
+    for Posing { claimed, namespace, processes, severity, title, .. } in posing(ctx) {
+        let first = processes[0];
         let lines: Vec<String> = processes
             .iter()
             .take(6)

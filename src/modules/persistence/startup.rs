@@ -8,7 +8,7 @@ use crate::finding::{Finding, Severity};
 use crate::modules::common::{capped, clip, cut_short, max_severity, reasons, shq};
 use crate::modules::secrets::{hide_secrets, judge_proxy};
 use crate::modules::{debianfs, homeindex, Collector, ScanCtx};
-use crate::pkgverify::{tidy, verify_paths, Verdict};
+use crate::pkgverify::{owners, tidy, verify_paths, Check, Verdict};
 use crate::programs;
 use md5::{Digest, Md5};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -265,16 +265,29 @@ fn is_program(ctx: &ScanCtx, path: &str, mode: u32) -> bool {
     mode & 0o111 != 0 || name.ends_with(".so") || name.contains(".so.") || ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x7fELF"
 }
 
+/// Notes the files here that a package lists but records no checksum for: the list is all that
+/// says they are the package's, and anyone with root can write to it.
+fn note_false_listings(ctx: &ScanCtx, listed: Vec<String>) {
+    owners(ctx.sys, &listed, Check::Recorded);
+}
+
 /// Programs of no package in /usr/bin, /usr/sbin and /usr/libexec. Links (those of
 /// update-alternatives among them) and copies of packaged files are left out.
 fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<String>) {
-    let mut candidates = Vec::new();
+    let (mut candidates, mut listed) = (Vec::new(), Vec::new());
     for dir in PROGRAM_FOLDERS {
         let walk = ctx.sys.walk(&ctx.sys.path(dir)).filter_map(|e| e.ok());
-        for entry in capped(walk, 100_000, dir).filter(|e| e.file_type().is_file()) {
+        for entry in capped(walk, 100_000, dir).filter(|e| !e.file_type().is_dir()) {
             let path = ctx.sys.display(entry.path());
+            if owned.contains(&path) {
+                listed.push(path);
+                continue;
+            }
+            if !entry.file_type().is_file() {
+                continue;
+            }
             let mode = entry.metadata().map(|m| m.mode()).unwrap_or(0);
-            if !owned.contains(&path) && is_program(ctx, &path, mode) {
+            if is_program(ctx, &path, mode) {
                 candidates.push(path);
                 if candidates.len() >= 2000 {
                     cut_short("the program folders for programs of no package (unlisted programs)", 2000);
@@ -283,6 +296,7 @@ fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<St
             }
         }
     }
+    note_false_listings(ctx, listed);
     let mut found = without_copies(ctx, candidates);
     found.sort();
     if found.is_empty() {
@@ -346,6 +360,13 @@ impl EachProgram {
 /// Units of no package where only packages put units. A unit there looks like part of the
 /// system.
 fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<String>) {
+    let units: Vec<String> = PACKAGE_UNITS.iter().flat_map(|dir| ctx.sys.dir_names(dir).into_iter().filter(|n| is_any_unit(n)).map(move |n| format!("{dir}/{n}"))).collect();
+    let listed: Vec<String> = units.iter().filter(|u| owned.contains(*u)).cloned().collect();
+    let packaged = owners(ctx.sys, &listed, Check::Content);
+    // a unit that only a list calls a package's is watched like one that nothing does
+    for path in listed.iter().filter(|u| !packaged.contains_key(*u)) {
+        record(ctx, col, path);
+    }
     for dir in PACKAGE_UNITS {
         for name in ctx.sys.dir_names(dir).into_iter().filter(|n| is_any_unit(n)) {
             let path = format!("{dir}/{name}");
@@ -356,7 +377,7 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
             let read_from = if meta.file_type().is_symlink() {
                 let Some(target) = ctx.sys.read_link(&path).map(|t| tidy(&ctx.sys.resolve_link_target(&path, &t))) else { continue };
                 // a masked unit, or another name for a package's unit
-                if target == "/dev/null" || owned.contains(&merged(&target)) {
+                if target == "/dev/null" || owned.contains(&merged(&target)) && !owners(ctx.sys, std::slice::from_ref(&target), Check::Content).is_empty() {
                     continue;
                 }
                 target
@@ -424,14 +445,18 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         .filter_entry(|e| !(e.file_type().is_dir() && SKIPPED.iter().any(|s| e.file_name() == *s) && (e.file_name() != "modules" || e.depth() == 1)))
         .filter_map(|e| e.ok());
     let walk = capped(walk, 600_000, "/usr/lib for programs of no package (files and folders)");
-    let mut candidates = Vec::new();
-    for entry in walk.filter(|e| e.file_type().is_file()) {
+    let (mut candidates, mut listed) = (Vec::new(), Vec::new());
+    for entry in walk.filter(|e| !e.file_type().is_dir()) {
         let path = ctx.sys.display(entry.path());
+        let mode = entry.metadata().map(|m| m.mode()).unwrap_or(0);
         if owned.contains(&path) {
+            let name = crate::procinfo::basename(&path);
+            if entry.path_is_symlink() || mode & 0o111 != 0 || name.ends_with(".so") || name.contains(".so.") {
+                listed.push(path);
+            }
             continue;
         }
-        let mode = entry.metadata().map(|m| m.mode()).unwrap_or(0);
-        if is_program(ctx, &path, mode) {
+        if entry.file_type().is_file() && is_program(ctx, &path, mode) {
             candidates.push(path);
             if candidates.len() >= 2000 {
                 cut_short("/usr/lib for programs of no package (unlisted programs)", 2000);
@@ -439,6 +464,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
             }
         }
     }
+    note_false_listings(ctx, listed);
     let mut found = without_copies(ctx, candidates);
     found.sort();
     let serious = |p: &String| ["/security/", "/systemd/"].iter().any(|d| p.contains(d)) || p.split('/').any(|part| part.starts_with('.'));

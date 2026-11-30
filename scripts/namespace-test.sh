@@ -34,23 +34,24 @@ echo secret >"$d/home/.mozilla/firefox/x.default/cookies.sqlite"
 cookies="$d/home/.mozilla/firefox/x.default/cookies.sqlite"
 cp /usr/bin/tail "$d/impostor"
 
+# (--die-with-parent: ending bwrap then also ends the program it runs)
 # 1. another program at ssh-agent's path
-bwrap --dev-bind / / --bind "$d/impostor" /usr/bin/ssh-agent -- /usr/bin/ssh-agent -f "$cookies" >/dev/null 2>&1 &
+bwrap --die-with-parent --dev-bind / / --bind "$d/impostor" /usr/bin/ssh-agent -- /usr/bin/ssh-agent -f "$cookies" >/dev/null 2>&1 &
 started="$started $!"
 # 2. the same at a Flatpak browser's path, in a root of its own
-bwrap --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
+bwrap --die-with-parent --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib64 /lib64 --symlink usr/bin /bin \
     --proc /proc --dev /dev --ro-bind "$d/home" "$d/home" --bind "$d/impostor" /app/extra/chrome \
     -- /app/extra/chrome -f "$cookies" >/dev/null 2>&1 &
 started="$started $!"
 # 2b. a hidden program in a temporary folder that only its namespace has
-bwrap --dev-bind / / --tmpfs /var/tmp --ro-bind "$d/impostor" /var/tmp/.helper -- /var/tmp/.helper -f "$cookies" >/dev/null 2>&1 &
+bwrap --die-with-parent --dev-bind / / --tmpfs /var/tmp --ro-bind "$d/impostor" /var/tmp/.helper -- /var/tmp/.helper -f "$cookies" >/dev/null 2>&1 &
 started="$started $!"
 # 3. the real ssh, with another file mounted over one of its libraries; ssh stays running while
 # the command that should connect it sleeps
 waiting_ssh() { # host name to tell it apart; extra bwrap options
     name=$1
     shift
-    bwrap --dev-bind / / "$@" -- /usr/bin/ssh -F /dev/null -o BatchMode=yes -o "ProxyCommand=sleep 60" -N "$name.invalid" >/dev/null 2>&1 &
+    bwrap --die-with-parent --dev-bind / / "$@" -- /usr/bin/ssh -F /dev/null -o BatchMode=yes -o "ProxyCommand=sleep 60" -N "$name.invalid" >/dev/null 2>&1 &
     started="$started $!"
 }
 library=$(ldd /usr/bin/ssh 2>/dev/null | sed -n 's/.*libcrypto[^ ]* => \([^ ]*\) .*/\1/p')

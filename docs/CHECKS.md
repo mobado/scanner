@@ -142,6 +142,27 @@ program path without its namespace, so login lines from the few programs that lo
 can be forged this way; they never lead to more than a Medium finding. Without root on btrfs, a
 library is compared by inode only.
 
+## Which package a file belongs to
+
+Many checks ask whether a package installed a file. dpkg's lists (`/var/lib/dpkg/info/*.list`)
+say so, but anyone with root can add a line to one, so a list alone is not enough:
+
+* the package has to be one that dpkg's status file knows;
+* a file under `/etc`, `/usr/bin`, `/usr/sbin`, `/usr/libexec` or `/usr/lib`, and a program or
+  script anywhere, also needs the package's checksum (`*.md5sums`), and its content has to match
+  it. A settings file (conffile, only in `/etc`) is known by the status file, and a package that
+  ships no checksums at all by its list;
+* a link belongs to its package unless it leads to a program or unit that belongs to none;
+* other data files (spelling dictionaries and keyrings that packages write themselves) are known
+  by the list.
+
+A file that is listed without a checksum, or by a package that is not installed, is reported as
+`PERS-FALSE-LISTING` and counts as no package's. The sweep of the system folders only asks
+whether a checksum is recorded; the content is compared for the files that checks ask about
+(running programs, what starts by itself, units) and by the checks of changed system files. The
+checksums are dpkg's own, like the lists: an attacker who writes a matching checksum too is
+caught by the baseline's package fingerprints (`BASE-PACKAGE-REPLACED`), not by a first scan.
+
 ## Levels and context
 
 | Level | Meaning |
@@ -169,7 +190,14 @@ library is compared by inode only.
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `CORR-SAME-PROGRAM` | **Critical** | One program of no package shows one of the two sets of signs below. The report's conclusion then says that the computer is probably compromised |
+| `CORR-SAME-PROGRAM` | **Critical** | One program shows one of the three sets of signs below. The report's conclusion then says that the computer is probably compromised |
+
+**Pretending to be another program** — a process whose program file is not the one at the path it
+shows (`PROC-FAKE-PROGRAM` at High: Flatpaks of your own, containers and Steam's runtime are not
+counted), and which listens on the network or is connected to another computer. The finding names
+the file that really runs (`/proc/<pid>/root/…`) and needs nothing that starts it.
+
+The other two are for programs of no package.
 
 **Without anything that starts it** — all four at once, which hardly ever happens except after
 a break-in (Mirai and much else lives only until a restart):
@@ -189,12 +217,13 @@ start file …) runs it, (2) it listens on the network or is connected to anothe
 (3) one more sign:
 
 * it removed its own file;
+* a package's list claims it, or what starts it, without a checksum (`PERS-FALSE-LISTING`);
 * it is tied to a program that hides: one that deleted itself or runs from a temporary or
   download folder (or the wastebasket) and started within a minute of it, or one that is its
   parent or child (then also a program loose in a home folder or with a hidden name);
 * for a program that root runs: it lies among the packages' programs (`/usr/bin`, `/usr/sbin`,
   `/usr/libexec`, `/usr/lib`) and the unit that starts it among the packages' units, with no
-  package for either (`PERS-UNOWNED-UNIT`);
+  package for either (`PERS-UNOWNED-UNIT`, `PERS-FALSE-LISTING`);
 * for a program that root runs: a file in a system folder that everyone may write to
   (`FS-WORLD-WRITABLE`, part of `fs_perms`) was changed within a minute of its start.
 
@@ -422,6 +451,7 @@ every network, to one address, or only to this computer.
 | `PERS-SSH-RC` | Critical–Medium | `/etc/ssh/sshrc` or a user's `~/.ssh/rc` runs at every SSH login |
 | `PERS-SYSTEMD-LOCAL` (triggers) | Medium/Low | Local `.path` and `.socket` units show what they wait for; Medium when enabled path triggers or sockets open to the network |
 | `PERS-TRIGGER-UNIT` | Medium/Low | A path or socket unit created on the fly (`systemd-run`) |
+| `PERS-FALSE-LISTING` | High | A package's list names a file that nothing else shows to be its own: no checksum for it, no such package installed, or a link to a program of no package (see *Which package a file belongs to*). One finding for each file (past 20, the rest share one) |
 | `PERS-UNOWNED-LIB` | High/Medium | Programs and libraries in `/usr/lib` that no package lists or ships (copies and links of packaged files are skipped; Python packages and kernel modules have other checks). High among PAM and systemd files or with hidden names: one finding for each of those, named in its title (past 20, the rest share one) |
 | `PERS-UNOWNED-SYSTEM` | Medium/Low | Other files of no package in `/etc/systemd` (mount units, targets, scripts) |
 | `PERS-UNOWNED-UNIT` | High | A unit of no package in `/usr/lib/systemd/system` or `user`, where only packages put units, also a link there to such a file (masks and other names of packaged units are skipped). It is recorded in the baseline |
@@ -489,7 +519,7 @@ made then reports `BASE-DESKTOP-NEW` (High) when a desktop appears.
 | `DESK-SESSION-REMOTE` / `-ROOT` | Medium/Info | A graphical session from another computer, or a desktop running as root |
 | `DESK-XSERVER-OPEN` | High | Xorg or Xwayland runs without access control or accepts network connections |
 | `DESK-XWAYLAND-KEYS` | Medium/Low | KDE lets X11 programs see all typing, or the mouse, under Wayland |
-| `DESK-INPUT-INJECT` | High–Low | A program that can type and click for you (`ydotool`, `wtype`, `xdotool`, holders of `/dev/uinput`); High when an accepted holder runs foreign code |
+| `DESK-INPUT-INJECT` | High–Low | A program that can type and click for you (`ydotool`, `wtype`, `xdotool`, holders of `/dev/uinput`); High when an accepted holder runs foreign code. Info for the guest agents of virtual machines (`spice-vdagent`, `open-vm-tools`, VirtualBox's and QEMU's) at their usual paths, exactly as their packages ship them and running no foreign code; copies installed by hand, such as from VirtualBox's disc image in `/opt`, stay Medium |
 | `DESK-INPUT-GROUP` / `-OPEN` | Medium / High | Users in the `input` group; keyboard devices open to everyone |
 | `DESK-AUDIO-EXEC` / `-NETWORK` / `-SCRIPT` / `-VIRTUAL` | High–Info | PipeWire/WirePlumber settings from no package that start programs, send audio over the network, run own scripts or add virtual devices |
 | `DESK-RECORDING` | High–Info | A program is recording sound or video right now (`pw-dump`); High from an odd place, Medium for recording tools |
@@ -563,7 +593,7 @@ than Medium. `auth.log` has no such fields, and its findings say that they may b
 | `BASE-HOME-PROGRAM-NEW` / `-CHANGED` | High/Medium | A compiled program or script that may be run (execute permission) that was not there before in a home folder itself, its download folders (three levels) or `~/.local/bin`; or a compiled one that changed. High when packed with UPX. At most 30 are listed one by one. Part of `fs_perms`; a baseline from an earlier version gets the list from the next clean scan as root |
 | `BASE-EDITOR-NEW` | Low | A new editor extension |
 | `BASE-LOCAL-PACKAGE` | Medium | A package that no source offers and that was not installed in this version when the baseline was made, also one that looks like an old Debian package. Packages a release upgrade leaves behind were installed then and stay quiet |
-| `BASE-PACKAGE-REPLACED` | High/Medium | A package's checksum list, install scripts, debconf script (`config`) or triggers (`/var/lib/dpkg/info`) changed while its version stayed the same. High when no source offers the package |
+| `BASE-PACKAGE-REPLACED` | High/Medium | A package's file list, checksum list, install scripts, debconf script (`config`) or triggers (`/var/lib/dpkg/info`) changed while its version stayed the same. High when no source offers the package, and when only the file list changed. A list that apt wrote while installing (another package taking a file over) is not reported. A baseline from an earlier version gets the lists from the next clean scan as root |
 | `BASE-PACKAGE-CHANGED` | Medium | Packages installed in another version, newly installed or with new files for another architecture, that apt's history does not explain (see below); one finding with the list. After moving the system to a new disk or restoring a backup every package can show here: check a few and save a new baseline. A new version of scanner itself installed from a `.deb` is listed too, with the `gh attestation verify` command to check the file |
 | `BASE-FIREWALL-OFF` | High | A firewall that was on is off |
 | `BASE-FIREWALL-RULE` | Medium/Low | A new accept rule since the baseline (root; compared without counters, with the members of named sets). Medium for incoming chains, Low for forwarded and other traffic. In Docker's and libvirt's own chains (not `DOCKER-USER`) private addresses and `veth*`/`br-*` names are ignored, so a new container is not a new rule |
@@ -595,8 +625,8 @@ fool it, so run `debsums` or scan from trusted media when in doubt.
 A changed or new **package** is accepted, and written into the automatic baseline with its new
 version and fingerprint, only when **all** hold: apt or aptitude's history shows that exactly this
 version was installed after the baseline, by a command that was not handed a `.deb` file; none of
-dpkg's files for the package (`/var/lib/dpkg/info`) has been written since that run ended; and a
-software source offers the package. Everything else is gathered in `BASE-PACKAGE-CHANGED`, so
+dpkg's files for the package (`/var/lib/dpkg/info`) has been written since that run ended (its
+file list may have been written by a later run of apt); and a software source offers the package. Everything else is gathered in `BASE-PACKAGE-CHANGED`, so
 packages stay protected as updates arrive. A root scan is needed to update the baseline.
 
 ## External tools (`external:*`)

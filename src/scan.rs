@@ -192,6 +192,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     let ctx = ScanCtx { sys, cfg, deep_pid_scan: opts.deep_pid_scan, wallet_watch_secs, privileged, processes: &processes, accounts: procinfo::read_accounts(sys) };
 
     // left over from an earlier scan in this thread
+    sys.take_false_listings();
     crate::modules::common::take_cut_short();
     crate::modules::homeindex::forget();
     let mut modules_run = Vec::new();
@@ -305,6 +306,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         correlate::raise_new_reboot_jobs(&ctx, &mut col, made);
     }
     correlate::link(&ctx, &mut col);
+    // files that only a package's list claims, as any of the checks above came across them
+    crate::pkgverify::report_false_listings(sys, &mut col.findings);
 
     progress("Adding context to the findings …");
     crate::context::add(sys, &processes, &mut col);
