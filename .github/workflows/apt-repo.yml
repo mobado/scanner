@@ -8,9 +8,9 @@
 # Setup, once:
 #   1. Settings → Pages → Source: "GitHub Actions".
 #   2. Settings → Environments → github-pages: add the secret APT_SIGNING_KEY (the armoured
-#      private key), the secret APT_SIGNING_PASSPHRASE if the key has a passphrase, and the
-#      variable APT_KEY_FINGERPRINT (its full fingerprint).
-#      Limit the environment to the main branch.
+#      private key) and the secret APT_SIGNING_PASSPHRASE if the key has a passphrase.
+#      Limit the environment to the main branch. The key's fingerprint is written below (FPR):
+#      signing fails if the imported key is not that one.
 
 name: apt repository
 
@@ -92,10 +92,10 @@ jobs:
           APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
           # optional: the key's passphrase, if it has one
           APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
-          FPR: ${{ vars.APT_KEY_FINGERPRINT }}
+          # the repository's signing key; public, and also listed in the README
+          FPR: 66F2096FE2230C40254A5A4AAAEFE49F16B8644A
         run: |
           set -eu
-          test -n "$FPR" || { echo "APT_KEY_FINGERPRINT is not set"; exit 1; }
           export GNUPGHOME="$(mktemp -d)"
           trap 'rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
