@@ -303,7 +303,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let first_finding = col.findings.len();
     // which of the programs that hold sockets belong to no package
     let programs: BTreeSet<String> = ctx.processes.iter().filter(|p| !p.socket_fds.is_empty()).filter_map(|p| p.exe_path().map(str::to_string)).collect();
-    let of_no_package = correlate::unpackaged(ctx, &programs.into_iter().collect::<Vec<_>>());
+    let of_no_package = correlate::of_no_package(ctx, &programs.into_iter().collect::<Vec<_>>());
 
     for s in &sockets {
         let pids = owners.get(&s.inode).cloned().unwrap_or_default();
@@ -339,7 +339,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     }
     col.inventory.connections = connections;
     super::net_group::group_listener_findings(col, first_finding);
-    super::netwatch::run(ctx, col);
+    super::netwatch::run(ctx, col, &of_no_package);
     super::tunnels::run(ctx, col);
     super::netlocal::run(ctx, col);
     note_exposure(col);

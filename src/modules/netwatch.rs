@@ -5,6 +5,7 @@ use super::net_proc::{Connection, MODULE};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, is_steam_port, shq};
+use crate::procinfo::ProcInfo;
 use crate::modules::sandboxes::is_steam_client;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
@@ -34,9 +35,10 @@ pub fn is_public(ip: &IpAddr) -> bool {
     }
 }
 
-pub fn run(ctx: &ScanCtx, col: &mut Collector) {
+pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSet<String>) {
     let resolvers = check_resolv_conf(ctx, col);
-    check_outbound(ctx, col, &resolvers);
+    check_outbound(ctx, col, &resolvers, of_no_package);
+    check_raw_sockets(ctx, col, of_no_package);
     check_hosts(ctx, col);
     check_arp_and_routes(ctx, col);
     check_promiscuous(ctx, col);
@@ -116,6 +118,131 @@ fn check_route_tables(ctx: &ScanCtx, col: &mut Collector) {
                 .about(&other)
                 .description("Routing rules can send chosen traffic a different way than the ordinary routes show, for example through a tunnel. VPNs and containers do this; check that you know each one.")
                 .verify("ip rule show; ip route show table all"),
+        );
+    }
+}
+
+/// The protocols with which a raw socket sends packets that look like connections of any kind:
+/// TCP, UDP and "anything" (IPPROTO_RAW).
+pub const SENDING: [u16; 3] = [6, 17, 255];
+
+/// A raw socket's protocol, by name.
+pub(crate) fn protocol_name(number: u16) -> String {
+    match number {
+        1 => "ICMP".into(),
+        2 => "IGMP".into(),
+        6 => "TCP".into(),
+        17 => "UDP".into(),
+        58 => "ICMPv6".into(),
+        255 => "any protocol".into(),
+        other => format!("protocol {other}"),
+    }
+}
+
+/// The raw sockets in /proc/net/raw or raw6, as (protocol, local address, user id, inode). The
+/// kernel writes the protocol where other tables have the local port.
+pub fn raw_sockets(text: &str, v6: bool) -> Vec<(u16, IpAddr, u32, u64)> {
+    text.lines()
+        .skip(1)
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let local = super::net_proc::parse_hex_addr(f.get(1)?, v6).ok()?;
+            Some((local.port(), local.ip(), f.get(7)?.parse().ok()?, f.get(9)?.parse().ok()?))
+        })
+        .collect()
+}
+
+/// The raw sockets one program holds.
+#[derive(Default)]
+struct Holding<'a> {
+    processes: Vec<&'a ProcInfo>,
+    protocols: BTreeSet<u16>,
+    sockets: BTreeSet<u64>,
+}
+
+/// Raw sockets: a program that has one builds its own packets, which the lists of connections do
+/// not show. That is how Mirai and its kind look for new victims.
+fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSet<String>) {
+    let mut found: BTreeMap<String, Holding> = BTreeMap::new();
+    let mut unowned: BTreeSet<(u16, u64)> = BTreeSet::new();
+    for (file, v6) in [("/proc/net/raw", false), ("/proc/net/raw6", true)] {
+        let Ok(text) = ctx.sys.read_string(file) else { continue };
+        for (protocol, address, uid, inode) in raw_sockets(&text, v6) {
+            let owners: Vec<&ProcInfo> = ctx.processes.iter().filter(|p| p.socket_fds.iter().any(|(_, i)| *i == inode)).collect();
+            let first = owners.first().copied();
+            col.inventory.connections.push(Connection {
+                proto: if v6 { "raw6".into() } else { "raw".into() },
+                local_addr: address.to_string(),
+                local_port: 0,
+                remote_addr: if v6 { "::".into() } else { "0.0.0.0".into() },
+                remote_port: 0,
+                state: protocol_name(protocol),
+                listening: false,
+                uid,
+                inode,
+                pid: first.map(|p| p.pid),
+                process: first.map(|p| p.display_name()),
+                cmdline: first.map(|p| p.cmdline_str()),
+                exe: first.and_then(|p| p.exe.clone()),
+            });
+            if owners.is_empty() && SENDING.contains(&protocol) {
+                unowned.insert((protocol, inode));
+            }
+            for p in owners {
+                let program = p.exe_path().map(str::to_string).unwrap_or_else(|| p.display_name());
+                let entry = found.entry(program).or_default();
+                if !entry.processes.iter().any(|known| known.pid == p.pid) {
+                    entry.processes.push(p);
+                }
+                entry.protocols.insert(protocol);
+                entry.sockets.insert(inode);
+            }
+        }
+    }
+    for (program, Holding { processes, protocols, sockets }) in found {
+        let Some(first) = processes.first() else { continue };
+        let sends = protocols.iter().any(|p| SENDING.contains(p));
+        // a container's own files are not the host's
+        let foreign = of_no_package.contains(&program) && first.claimed().is_none();
+        let interpreter = first.candidate_names().iter().any(|n| ctx.cfg.is_interpreter(n));
+        let severity = match (foreign, sends) {
+            (true, true) => Severity::High,
+            (true, false) => Severity::Low,
+            (false, true) if interpreter => Severity::Medium,
+            // installed programs that run the network
+            _ => continue,
+        };
+        let names: Vec<String> = protocols.iter().map(|p| protocol_name(*p)).collect();
+        let pids: Vec<String> = processes.iter().take(10).map(|p| p.pid.to_string()).collect();
+        col.push(
+            Finding::new(severity, MODULE, "NET-RAW-SOCKET", format!("Program sends network packets it builds itself: {program}"))
+                .evidence(format!(
+                    "PID {} UID {} exe={}\ncmdline=\"{}\"\nraw socket(s) for {}: {}, held by PID {}",
+                    first.pid,
+                    first.uid,
+                    first.exe.as_deref().unwrap_or("?"),
+                    clip(&first.cmdline_str(), 300),
+                    names.join(", "),
+                    sockets.len(),
+                    pids.join(", ")
+                ))
+                .about(processes.iter().map(|p| format!("{} raw socket for {}", p.subject(ctx), names.join(", "))))
+                .description("With a raw socket a program writes packets itself, and the connections it makes that way appear in no list of connections. Botnets such as Mirai scan for new victims like this; ping, network tools and VPNs use raw sockets too. Check the program.")
+                .verify("ss -w -a -p")
+                .verify("cat /proc/net/raw /proc/net/raw6")
+                .verify(format!("ls -l /proc/{}/exe", first.pid)),
+        );
+    }
+    if !unowned.is_empty() {
+        let (severity, why) = if ctx.privileged { (Severity::High, "no process owns them, although the scan runs as root") } else { (Severity::Low, "their owners can only be seen as root") };
+        let names: BTreeSet<String> = unowned.iter().map(|(p, _)| protocol_name(*p)).collect();
+        col.push(
+            Finding::new(severity, MODULE, "NET-RAW-SOCKET", "Something sends network packets it builds itself")
+                .evidence(format!("{} raw socket(s) for {}; {why}", unowned.len(), names.into_iter().collect::<Vec<_>>().join(", ")))
+                .about((1..=unowned.len()).map(|n| format!("raw socket {n} without an owner {}", crate::finding::UNKNOWN)))
+                .description("With a raw socket a program writes packets itself, and the connections it makes that way appear in no list of connections. Run the scan as root to learn which program holds it.")
+                .verify("ss -w -a -p")
+                .verify("cat /proc/net/raw /proc/net/raw6"),
         );
     }
 }
@@ -295,7 +422,19 @@ fn whose(ctx: &ScanCtx, c: &Connection, name: &str) -> String {
     }
 }
 
-fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<String>) {
+/// Does root run this connection's program, and did no package install it? (Not so for a
+/// program in a container, whose files are not the host's.)
+fn of_root_and_no_package(ctx: &ScanCtx, c: &Connection, of_no_package: &BTreeSet<String>) -> bool {
+    let Some(exe) = c.exe.as_deref().map(|e| e.trim_end_matches(" (deleted)")) else { return false };
+    let root = match c.pid.and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid)) {
+        Some(p) => (p.uid == 0 || p.euid == Some(0)) && p.claimed().is_none(),
+        // who made the socket
+        None => c.uid == 0,
+    };
+    root && of_no_package.contains(exe)
+}
+
+fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<String>, of_no_package: &BTreeSet<String>) {
     let conns = col.inventory.connections.clone();
     let listening: BTreeSet<u16> = conns.iter().filter(|c| c.listening).map(|c| c.local_port).collect();
     let mut unusual: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
@@ -316,7 +455,8 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         if !is_public(&remote) || ctx.cfg.common_remote_ports.contains(&c.remote_port) {
             continue;
         }
-        if ctx.cfg.is_listen_process_allowed(&name, c.exe.as_deref()) {
+        // a trusted name says nothing about a program of no package that root runs
+        if ctx.cfg.is_listen_process_allowed(&name, c.exe.as_deref()) && !of_root_and_no_package(ctx, c, of_no_package) {
             continue;
         }
         unusual.entry(name).or_default().push(c);
@@ -327,13 +467,16 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         let ports: BTreeSet<u16> = list.iter().map(|c| c.remote_port).collect();
         // the Steam client talking to Steam's game ports; its folder is the user's, so Low
         let steam = list.iter().all(|c| is_steam_port(c.remote_port) && c.pid.is_some_and(|pid| ctx.processes.iter().any(|p| p.pid == pid && is_steam_client(p, ctx.processes))));
-        let severity = if !steam && (odd_place || root) { Severity::Medium } else { Severity::Low };
+        let root_unpackaged = list.iter().any(|c| of_root_and_no_package(ctx, c, of_no_package));
+        let severity = if root_unpackaged { Severity::High } else if !steam && (odd_place || root) { Severity::Medium } else { Severity::Low };
         let ports: Vec<String> = ports.iter().take(8).map(|p| p.to_string()).collect();
         col.push(
             Finding::new(severity, MODULE, "NET-OUTBOUND-UNUSUAL", format!("Outgoing connections to unusual ports: {name}"))
                 .evidence(format!("remote port(s) {}\n{}", ports.join(", "), list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
                 .about(list.iter().map(|c| format!("{} port {}", whose(ctx, c, &name), c.remote_port)))
-                .description(if steam {
+                .description(if root_unpackaged {
+                    "A program that no package installed runs as root and is connected to computers on the internet, on ports that normal web, mail, SSH and time services don't use. Software installed by hand does this; so do botnets and remote-control back doors that gained root. Check the program and the address."
+                } else if steam {
                     "Steam connects to its game servers on these ports."
                 } else {
                     "The program is connected to computers on the internet on ports that normal web, mail, SSH and time services don't use. Games and chat programs do this; so do botnets and remote-control backdoors. Check the program and the address."

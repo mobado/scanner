@@ -305,8 +305,8 @@ impl Finding {
 }
 
 /// Commands that only work (or only show everything) as root.
-const ROOT_COMMANDS: [&str; 23] = [
-    "lynis", "sshd ", "visudo", "passwd ", "dmesg", "debsums", "unhide",
+const ROOT_COMMANDS: [&str; 24] = [
+    "ss -w", "lynis", "sshd ", "visudo", "passwd ", "dmesg", "debsums", "unhide",
     "cat /proc/", "ls -l /proc/", "sha256sum /proc/", "cp /proc/", "find /proc/", "ss -tulp", "ss -tunap",
     "crontab -l -u", "cat /var/spool", "cat /root", "ssh-keygen -lf /root", "stat /root",
     "grep suggestion /var/log/lynis-report.dat", "grep -c warning /var/log/lynis",

@@ -1,0 +1,206 @@
+//! What a run of Mirai looks like, made up in a temporary folder: root runs a program of no
+//! package from a download folder, it talks to a command server on the internet and scans for
+//! new victims through a raw socket, in several processes. Nothing starts it again: it lives until
+//! the computer restarts.
+
+use scanner::config::Config;
+use scanner::finding::Finding;
+use scanner::modules::netwatch::raw_sockets;
+use scanner::report::{Report, VerdictLevel};
+use scanner::{run_scan, ModuleId, ScanOptions, Severity, SysRoot};
+use std::fs;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::Path;
+
+const MODULES: [ModuleId; 3] = [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Persistence];
+const MIRAI: &str = "/home/anna/Downloads/mirai.x86";
+/// 198.51.100.7, an address on the internet, as the kernel writes it.
+const SERVER: &str = "076433C6";
+/// 10.0.0.5, on the local network.
+const NEIGHBOUR: &str = "0500000A";
+
+fn write(root: &Path, abs: &str, content: impl AsRef<[u8]>) {
+    let p = root.join(abs.trim_start_matches('/'));
+    fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    fs::write(&p, content).expect("write");
+    fs::set_permissions(p, fs::Permissions::from_mode(0o644)).expect("chmod");
+}
+
+fn program(root: &Path, abs: &str, fill: u8) {
+    let mut bytes = b"\x7fELF".to_vec();
+    bytes.resize(20_000, fill);
+    write(root, abs, bytes);
+    fs::set_permissions(root.join(abs.trim_start_matches('/')), fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
+fn process(root: &Path, pid: u32, uid: u32, exe: &str, cmdline: &str, sockets: &[u64]) {
+    let base = format!("/proc/{pid}");
+    let name = exe.trim_end_matches(" (deleted)").rsplit('/').next().expect("name");
+    write(root, &format!("{base}/stat"), format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"));
+    write(root, &format!("{base}/status"), format!("Name:\t{name}\nPPid:\t1\nUid:\t{uid} {uid} {uid} {uid}\n"));
+    write(root, &format!("{base}/cmdline"), format!("{cmdline}\0"));
+    fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
+    symlink(exe, root.join(format!("proc/{pid}/exe"))).expect("exe");
+    for (n, inode) in sockets.iter().enumerate() {
+        symlink(format!("socket:[{inode}]"), root.join(format!("proc/{pid}/fd/{}", n + 3))).expect("socket");
+    }
+}
+
+/// An established TCP connection from this computer to `address` port `port`.
+fn connection(n: usize, address: &str, port: u16, inode: u64) -> String {
+    format!("   {n}: 1400000A:{:04X} {address}:{port:04X} 01 00000000:00000000 00:00000000 00000000     0        0 {inode} 1 0 100 0 0 10 0\n", 40_000 + n)
+}
+
+fn tcp(root: &Path, lines: &[String]) {
+    write(root, "/proc/net/tcp", format!("header\n{}", lines.concat()));
+}
+
+/// Raw sockets, as (protocol, inode).
+fn raw(root: &Path, sockets: &[(u16, u64)]) {
+    let lines: String = sockets.iter().enumerate().map(|(n, (protocol, inode))| format!("   {n}: 00000000:{protocol:04X} 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 {inode} 2 0000000000000000 0\n")).collect();
+    write(root, "/proc/net/raw", format!("  sl  local_address rem_address   st\n{lines}"));
+}
+
+fn machine(root: &Path) {
+    write(root, "/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/var/lib/dpkg/info/base.list", "/usr/bin/ping\n/usr/bin/python3.13\n/usr/lib/systemd/systemd\n");
+    program(root, "/usr/bin/ping", 9);
+    program(root, "/usr/bin/python3.13", 8);
+    process(root, 1, 0, "/usr/lib/systemd/systemd", "init", &[]);
+}
+
+fn scan(root: &Path) -> Report {
+    let opts = ScanOptions { modules: MODULES.to_vec(), ..ScanOptions::default() };
+    let mut report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    // the made-up system files belong to whoever runs the test, not to root
+    report.findings.retain(|f| f.rule != "FS-SENSITIVE-PERMS");
+    report.finalize();
+    report
+}
+
+fn of<'a>(report: &'a Report, rule: &str) -> Vec<&'a Finding> {
+    report.findings.iter().filter(|f| f.rule == rule).collect()
+}
+
+fn one<'a>(report: &'a Report, rule: &str) -> &'a Finding {
+    let found = of(report, rule);
+    assert_eq!(found.len(), 1, "{rule}: {:#?}", report.findings);
+    found[0]
+}
+
+#[test]
+fn raw_sockets_are_read_with_their_protocol() {
+    let text = "  sl  local_address rem_address   st\n   6: 00000000:0006 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 951 2 0 0\n 255: 00000000:00FF 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 952 2 0 0\nbroken\n";
+    let found: Vec<(u16, u32, u64)> = raw_sockets(text, false).into_iter().map(|(protocol, _, uid, inode)| (protocol, uid, inode)).collect();
+    assert_eq!(found, [(6, 0, 951), (255, 1000, 952)]);
+}
+
+#[test]
+fn mirai_without_persistence_is_called_an_intrusion() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    program(root, MIRAI, 1);
+    // one process talks to its server, two more scan through the raw socket
+    process(root, 700, 0, MIRAI, "/bin/busybox", &[901]);
+    process(root, 701, 0, MIRAI, "/bin/busybox", &[950]);
+    process(root, 702, 0, MIRAI, "/bin/busybox", &[950]);
+    tcp(root, &[connection(0, SERVER, 1312, 901)]);
+    raw(root, &[(6, 950)]);
+    let report = scan(root);
+    let hash = scanner::sys::sha256_bytes(&fs::read(root.join(MIRAI.trim_start_matches('/'))).expect("read"));
+
+    let linked = one(&report, "CORR-SAME-PROGRAM");
+    assert_eq!(linked.severity, Severity::Critical);
+    for part in [
+        "root runs it (PID 700) from a place users can write to, no package installed it, and it talks to the internet",
+        "on the network: connects to 198.51.100.7 port 1312",
+        "on the network: sends packets it builds itself through a raw socket (TCP)",
+        &hash,
+    ] {
+        assert!(linked.evidence.contains(part), "{part}\n{}", linked.evidence);
+    }
+    assert!(linked.description.contains("until the next restart"), "{}", linked.description);
+    assert!(!linked.evidence.contains("starts by itself"));
+    let verdict = report.verdict();
+    assert!(verdict.level == VerdictLevel::Alarm && verdict.headline.contains("probably compromised"), "{}", verdict.headline);
+
+    let outbound = one(&report, "NET-OUTBOUND-UNUSUAL");
+    assert!(outbound.severity == Severity::High && outbound.evidence.contains("1312"), "{outbound:?}");
+    let sends = one(&report, "NET-RAW-SOCKET");
+    assert!(sends.severity == Severity::High && sends.evidence.contains("raw socket(s) for TCP: 1, held by PID 701, 702"), "{sends:?}");
+    assert!(sends.verify.iter().any(|c| c.contains("ss -w -a -p")));
+    // one finding for the program, whatever the number of its processes
+    let odd = one(&report, "PROC-ROOT-ODD-PATH");
+    assert!(odd.evidence.contains("3 processes run it, also PID 701, 702") && odd.subjects.len() == 1, "{odd:?}");
+    // all of it listed under the Critical one
+    let under: Vec<&str> = report.under(linked).iter().map(|f| f.rule.as_str()).collect();
+    for rule in ["NET-OUTBOUND-UNUSUAL", "NET-RAW-SOCKET", "PROC-ROOT-ODD-PATH", "PROC-HOME-EXE"] {
+        assert!(under.contains(&rule), "{rule} not under it: {under:?}");
+    }
+    assert!(report.inventory.connections.iter().any(|c| c.proto == "raw" && c.state == "TCP" && c.pid == Some(701)));
+}
+
+#[test]
+fn a_raw_socket_alone_ties_a_program_in_a_temporary_folder_to_the_internet() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    // it removed itself, as such programs do
+    process(root, 800, 0, "/tmp/.x/bot (deleted)", "bot", &[950]);
+    raw(root, &[(255, 950)]);
+    let report = scan(root);
+    let linked = one(&report, "CORR-SAME-PROGRAM");
+    assert!(linked.evidence.contains("through a raw socket (any protocol)") && linked.evidence.contains("removed the file"), "{}", linked.evidence);
+    let deleted = one(&report, "PROC-DELETED");
+    assert_eq!(deleted.severity, Severity::Critical);
+}
+
+#[test]
+fn each_sign_missing_leaves_it_short_of_an_intrusion() {
+    let scan_with = |uid: u32, exe: &str, address: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        machine(root);
+        program(root, exe, 2);
+        process(root, 700, uid, exe, "tool", &[901]);
+        tcp(root, &[connection(0, address, 1312, 901)]);
+        scan(root)
+    };
+    // all four: linked
+    assert_eq!(of(&scan_with(0, MIRAI, SERVER), "CORR-SAME-PROGRAM").len(), 1);
+    // not root: your own game or tool
+    let own = scan_with(1000, MIRAI, SERVER);
+    assert!(of(&own, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", own.findings);
+    assert_eq!(one(&own, "NET-OUTBOUND-UNUSUAL").severity, Severity::Medium);
+    // not where users can write: installed by hand; its connection is High
+    let local = scan_with(0, "/usr/local/bin/agent", SERVER);
+    assert!(of(&local, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", local.findings);
+    assert_eq!(one(&local, "NET-OUTBOUND-UNUSUAL").severity, Severity::High);
+    // only the local network
+    let near = scan_with(0, MIRAI, NEIGHBOUR);
+    assert!(of(&near, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", near.findings);
+    // installed by a package
+    let packaged = scan_with(0, "/usr/bin/ping", SERVER);
+    assert!(of(&packaged, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", packaged.findings);
+    assert_eq!(one(&packaged, "NET-OUTBOUND-UNUSUAL").severity, Severity::Medium);
+}
+
+#[test]
+fn installed_programs_may_hold_raw_sockets_and_an_unseen_owner_may_not() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    // ping with ICMP, and a script that builds TCP packets
+    process(root, 600, 0, "/usr/bin/ping", "ping", &[960]);
+    process(root, 601, 0, "/usr/bin/python3.13", "python3", &[961]);
+    raw(root, &[(1, 960), (6, 961)]);
+    let report = scan(root);
+    let script = one(&report, "NET-RAW-SOCKET");
+    assert!(script.severity == Severity::Medium && script.title.ends_with("/usr/bin/python3.13"), "{script:?}");
+    // nobody holds this one, and this scan could see every process
+    raw(root, &[(6, 970)]);
+    let report = scan(root);
+    let unseen = one(&report, "NET-RAW-SOCKET");
+    assert!(unseen.severity == Severity::High && unseen.title.starts_with("Something sends"), "{unseen:?}");
+}

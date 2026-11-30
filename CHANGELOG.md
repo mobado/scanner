@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.25.0
+After a test run of Mirai in a virtual machine:
+* Root running a program of no package from a place users can write to, which talks to the
+  internet, is the linked Critical finding even when nothing starts it again.
+* Raw IP sockets are read (`/proc/net/raw`, `raw6`) and mapped to their programs
+  (`NET-RAW-SOCKET`): High for a program of no package sending TCP, UDP or any protocol, as
+  Mirai does to look for victims.
+* An unusual outgoing connection of a program of no package that root runs is High.
+* `PROC-ROOT-ODD-PATH`, `PROC-TMP-EXE` and `PROC-DELETED` give one finding for each program,
+  naming all its processes.
+
 ## 0.24.0
 After a test run of Catstorm in a virtual machine:
 * What starts a compiled program of no package by itself is High without any baseline: the

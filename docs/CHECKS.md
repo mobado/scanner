@@ -169,9 +169,24 @@ library is compared by inode only.
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `CORR-SAME-PROGRAM` | **Critical** | One program of no package (1) is started by a file that starts things (cron, a systemd unit, autostart, a shell start file …), (2) listens on the network or is connected to another computer, and (3) has one more sign, below. The report's conclusion then says that the computer is probably compromised |
+| `CORR-SAME-PROGRAM` | **Critical** | One program of no package shows one of the two sets of signs below. The report's conclusion then says that the computer is probably compromised |
 
-The further sign (3) is one of these:
+**Without anything that starts it** — all four at once, which hardly ever happens except after
+a break-in (Mirai and much else lives only until a restart):
+
+1. root runs it (not inside a container);
+2. no package installed it;
+3. it runs from a place users can write to: a home folder, `/tmp`, `/var/tmp`, `/dev/shm`,
+   `/run/user` or memory;
+4. it talks to the internet: a connection to a public address, one being made, or a raw socket
+   for TCP, UDP or any protocol.
+
+A program you build or fetch yourself and run with `sudo` meets these too, if it contacts the
+internet: approve the finding then.
+
+**Started by itself** — (1) a file that starts things (cron, a systemd unit, autostart, a shell
+start file …) runs it, (2) it listens on the network or is connected to another computer, and
+(3) one more sign:
 
 * it removed its own file;
 * it is tied to a program that hides: one that deleted itself or runs from a temporary or
@@ -183,12 +198,13 @@ The further sign (3) is one of these:
 * for a program that root runs: a file in a system folder that everyone may write to
   (`FS-WORLD-WRITABLE`, part of `fs_perms`) was changed within a minute of its start.
 
-The parts of one application that start from its own folder, an update that replaced a running
-program's file, AppImages, Snap, Flatpak and Nix programs do not count. The check needs the
-`net_proc` and `persistence` modules, and no baseline. After a restart a program that deleted
-itself is gone, and for a program in a home folder only (1) and (2) may remain: each is then
-reported on its own (High for the listener and for what starts it). A root program and unit that
-pose as parts of the system are still linked.
+For the further sign, the parts of one application that start from its own folder, an update
+that replaced a running program's file and AppImages do not count; Snap, Flatpak and Nix
+programs never do. The checks need the `net_proc` module (the second also `persistence`), and no
+baseline. After a restart a program that deleted itself is gone, and for a program in a home
+folder only (1) and (2) may remain: each is then reported on its own (High for the listener and
+for what starts it). A root program and unit that pose as parts of the system are still
+linked.
 
 The findings that are about nothing but the program, the programs linked to it and the files
 that start it are listed under the Critical one, in one line each in the text report
@@ -214,7 +230,7 @@ is hidden.
 | `NET-KTHREAD-FAKE` | Critical | A normal process disguised as a kernel thread (`[kworker/…]`) |
 | `NET-KTHREAD-NAME` | Low | A kernel thread with an unknown name (NVIDIA's `vidmem lazy free` is known while its driver is loaded) |
 | `NET-ARGV0-MASK` | High/Medium | `argv[0]` does not match the real binary in `/proc/<pid>/exe`. `/proc/self/exe` (how Chromium, Electron and Steam start helpers) is accepted when the process shows `exe` or the program's own name, or runs from `/usr`, `/opt` or `/app` |
-| `NET-OUTBOUND-UNUSUAL` | Medium/Low | An outgoing internet connection on a port that is not in `common_remote_ports`; Low for Steam's client on Steam's ports |
+| `NET-OUTBOUND-UNUSUAL` | High–Low | An outgoing internet connection on a port that is not in `common_remote_ports`. High for a program of no package that root runs (a whitelisted program name does not hide it); Medium for other programs outside the system folders or run by root; Low for Steam's client on Steam's ports |
 | `NET-DNS-DIRECT` | Medium | A program talks DNS to a server that is not the system resolver (possible tunnelling) |
 | `NET-RESOLVER` | High/Medium | `resolv.conf` writable or linked oddly, or an unknown public DNS server (`trusted_resolvers`) |
 | `NET-HOSTS-OVERRIDE` | High | `/etc/hosts` redirects Debian, GitHub or security sites |
@@ -239,6 +255,7 @@ is hidden.
 | `NET-LLMNR` | Info | Names are looked up by asking the local network (LLMNR, or mDNS by systemd-resolved) |
 | `NET-ROUTE-TABLE` | Low | Routes in separate tables, which the ordinary route list does not show (Tailscale's and wg-quick's are only noted) |
 | `NET-SNIFFER` | High–Low | A raw packet socket for all protocols (`/proc/net/packet`), mapped to its program; network services such as NetworkManager are skipped, tcpdump and Wireshark are Medium |
+| `NET-RAW-SOCKET` | High–Low | A raw IP socket (`/proc/net/raw`, `raw6`), whose packets and connections appear in no connection list, mapped to its program. For TCP, UDP or any protocol: High for a program of no package, Medium for a script interpreter (other installed programs are not reported). Low for a program of no package with another protocol (ICMP …). A socket no process holds is High as root (its owner is hidden), else Low. All raw sockets are in the network list |
 | `NET-NAT-REDIRECT` | Low/Medium | Firewall rules (`nft`; Medium for old `iptables-legacy`) that redirect or forward traffic; Docker/libvirt rules are skipped (needs root; `nft` not in the timer service) |
 
 `NET-LISTEN-UNKNOWN` says who can reach the port, and the notes count how many ports are open to
@@ -304,7 +321,7 @@ every network, to one address, or only to this computer.
 | `PROC-LD-PRELOAD` | Medium–Critical | A process with `LD_PRELOAD` set (Firefox's sandbox, Flatpak etc. are whitelisted) |
 | `PROC-MALWARE-NAME` | Critical | A known malware name (miners …) |
 | `PROC-SHM-CWD` | Medium | A process works in `/dev/shm` |
-| `PROC-ROOT-ODD-PATH` | Medium/Low | A root process from outside the package folders |
+| `PROC-ROOT-ODD-PATH` | Medium/Low | A root process from outside the package folders. Like `PROC-TMP-EXE` and `PROC-DELETED`, one finding for each program, naming all its processes |
 | `PROC-HIGH-CPU` | Medium/Low | At least `high_cpu_percent` (70) CPU on average (a miner sign): after 10 minutes for programs outside the system folders, after `high_cpu_minutes` (60) for installed ones; `cpu_heavy_programs` (browsers, compilers, players, indexers) are skipped |
 | `PROC-HOME-EXE` | Medium–Info | Every program that runs from a home folder, one finding for each, with its SHA-256. Medium from the folder itself, the download folder, the wastebasket or as a hidden file; Low from a cache, a hidden folder or another folder; Info for Steam and Rust's toolchains |
 | `PROC-PACKED` | High | A running program packed with UPX, from a home or temporary folder or another place users can write to |

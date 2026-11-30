@@ -189,6 +189,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(sev, MODULE, "PROC-ROOT-ODD-PATH", format!("Root process from an unusual path: {exe}"))
                     .evidence(evidence(p))
+                    .about([p.subject(ctx)])
                     .description("The process runs as root from a place outside /usr, /opt and similar package directories. Check that the program is known.")
                     .verify_all(verify(p))
                     .verify(format!("dpkg -S {}", shq(exe))),
@@ -219,7 +220,41 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 .verify(format!("ls -la {}", shq(&dir))),
         );
     }
+    one_for_each_program(col, first_finding);
     group_restart_needed(col, first_finding);
+}
+
+/// Rules that say something about a program: one finding, however many processes run it.
+const ABOUT_PROGRAMS: [&str; 3] = ["PROC-ROOT-ODD-PATH", "PROC-TMP-EXE", "PROC-DELETED"];
+
+/// The findings of those rules about the same program become one, which names every process.
+fn one_for_each_program(col: &mut Collector, from: usize) {
+    let tail: Vec<Finding> = col.findings.split_off(from);
+    // where each (rule, title) went, and how many processes it stands for
+    let mut known: BTreeMap<(String, String), (usize, Vec<String>)> = BTreeMap::new();
+    for f in tail {
+        if !ABOUT_PROGRAMS.contains(&f.rule.as_str()) {
+            col.findings.push(f);
+            continue;
+        }
+        let pid = f.evidence.strip_prefix("PID ").and_then(|rest| rest.split_whitespace().next()).unwrap_or("?").to_string();
+        match known.get_mut(&(f.rule.clone(), f.title.clone())) {
+            Some((at, pids)) => {
+                let kept = &mut col.findings[*at];
+                kept.severity = kept.severity.max(f.severity);
+                kept.add_subjects(&f.subjects);
+                pids.push(pid);
+            }
+            None => {
+                known.insert((f.rule.clone(), f.title.clone()), (col.findings.len(), vec![pid]));
+                col.findings.push(f);
+            }
+        }
+    }
+    for (at, pids) in known.into_values().filter(|(_, pids)| pids.len() > 1) {
+        let others: Vec<&str> = pids.iter().skip(1).take(20).map(String::as_str).collect();
+        col.findings[at].evidence.push_str(&format!("\n{} processes run it, also PID {}", pids.len(), others.join(", ")));
+    }
 }
 
 /// Where in a home folder a program runs from, and how unexpected that is. Programs in the

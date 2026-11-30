@@ -11,6 +11,7 @@
 
 use super::common::{clip, is_appimage_mount, program_words, risky_home_place, shq, split_quoted};
 use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, Connection};
+use super::netwatch::{is_public, SENDING};
 use super::persistence::keys::in_writable_place;
 use super::persistence::{is_any_unit, parse_cron_line, parse_unit, EXEC_KEYS};
 use super::{desktop_session, persistence, Collector, ScanCtx};
@@ -48,6 +49,13 @@ const CRONTABS: &str = "/var/spool/cron/crontabs/";
 /// Does a path lie where packages put programs (and not in /usr/local)?
 pub(crate) fn among_packaged_programs(path: &str) -> bool {
     ["/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/lib/", "/bin/", "/sbin/", "/lib/"].iter().any(|d| path.starts_with(d))
+}
+
+/// [`unpackaged`], and the programs that run from memory, which no package can own.
+pub(crate) fn of_no_package(ctx: &ScanCtx, paths: &[String]) -> BTreeSet<String> {
+    let mut found = unpackaged(ctx, paths);
+    found.extend(paths.iter().filter(|p| p.starts_with("/memfd:")).cloned());
+    found
 }
 
 /// Which of these programs belong to no package?
@@ -112,8 +120,26 @@ fn starters(program: &str, files: &[(String, String, Option<String>)]) -> Vec<(S
     found
 }
 
+/// Is it a raw socket that sends packets of the program's own making?
+fn sends_its_own(c: &Connection) -> bool {
+    c.proto.starts_with("raw") && SENDING.iter().any(|&p| c.state == super::netwatch::protocol_name(p))
+}
+
+/// What ties the program to the internet: a connection to an address there, one being made, or
+/// a raw socket that sends there.
+fn to_the_internet(c: &Connection) -> Option<String> {
+    if sends_its_own(c) {
+        return Some(format!("sends packets it builds itself through a raw socket ({})", c.state));
+    }
+    let remote: IpAddr = c.remote_addr.parse().ok()?;
+    (!c.listening && ["ESTABLISHED", "SYN_SENT"].contains(&c.state.as_str()) && c.remote_port != 0 && is_public(&remote)).then(|| format!("connects to {} port {}", c.remote_addr, c.remote_port))
+}
+
 /// What a socket of the program says: whom it talks to, or who can reach it.
 fn on_network(c: &Connection) -> Option<String> {
+    if sends_its_own(c) {
+        return to_the_internet(c);
+    }
     let local: IpAddr = c.local_addr.parse().ok()?;
     if c.listening {
         return (!ip_is_loopback(&local) && !ip_is_link_local(&local)).then(|| format!("listens on {} port {}, reachable from {}", c.proto, c.local_port, exposure(&local)));
@@ -273,9 +299,13 @@ pub fn fold(findings: &mut [Finding], linked: &[Linked]) {
     }
 }
 
-/// A Critical finding for each program of no package that starts by itself, is on the network
-/// and either removed its own file, is linked to a program that hides (see [`linked`]), or is
-/// root's and tied to other findings (see [`system_signs`]).
+/// A Critical finding for each program of no package that shows one of two sets of signs:
+///
+/// * it starts by itself, is on the network, and removed its own file, is linked to a program
+///   that hides (see [`linked`]), or is root's and tied to other findings (see
+///   [`system_signs`]);
+/// * root runs it from a place users can write to, and it talks to the internet. Nothing needs
+///   to start it: Mirai and much else that comes after a break-in lives only until a restart.
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
@@ -285,7 +315,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     let paths: Vec<String> = processes.keys().cloned().collect();
-    let free = unpackaged(ctx, &paths);
+    let free = of_no_package(ctx, &paths);
     processes.retain(|path, _| free.contains(path));
     if processes.is_empty() {
         return;
@@ -300,40 +330,37 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = Vec::new();
     let mut folds = Vec::new();
     for (program, group) in &processes {
-        // (a) something starts it by itself
+        // something starts it by itself
         let starts = starters(program, &files);
-        if starts.is_empty() {
-            continue;
-        }
-        // (b) it is on the network
         let sockets: BTreeSet<u64> = group.iter().flat_map(|p| p.socket_fds.iter().map(|(_, inode)| *inode)).collect();
-        let network: BTreeSet<String> = col
-            .inventory
-            .connections
-            .iter()
-            .filter(|c| sockets.contains(&c.inode) || c.pid.is_some_and(|pid| group.iter().any(|p| p.pid == pid)))
-            .filter_map(on_network)
-            .collect();
-        if network.is_empty() {
-            continue;
-        }
-        // (c) something hides
+        let its: Vec<&Connection> = col.inventory.connections.iter().filter(|c| sockets.contains(&c.inode) || c.pid.is_some_and(|pid| group.iter().any(|p| p.pid == pid))).collect();
+        let mut network: BTreeSet<String> = its.iter().filter_map(|c| on_network(c)).collect();
+        // root runs it (a program in a container runs the container's files)
+        let as_root = group.iter().find(|p| (p.uid == 0 || p.euid == Some(0)) && p.claimed().is_none());
+        let internet: BTreeSet<String> = its.iter().filter_map(|c| to_the_internet(c)).collect();
+        let loose_root = as_root.filter(|_| in_writable_place(program) && !internet.is_empty());
+        // what hides, or ties it to the system's files
         let mut ties = linked(ctx, program, group, &processes);
         let mut tie_files = Vec::new();
-        if group.iter().any(|p| p.uid == 0 && p.claimed().is_none()) {
+        if as_root.is_some() {
             for (what, file) in system_signs(ctx, col, program, group, &starts) {
                 ties.push((what, None));
                 tie_files.push(file);
             }
         }
-        if ties.is_empty() {
+        let persisted = !starts.is_empty() && !network.is_empty() && !ties.is_empty();
+        if !persisted && loose_root.is_none() {
             continue;
         }
+        network.extend(internet);
         let first = group[0];
         let facts = group.iter().find_map(|p| programs::of_process(ctx.sys, p));
         let pids: Vec<String> = group.iter().take(8).map(|p| p.pid.to_string()).collect();
         let mut evidence = format!("PID {} runs {program}  (processes: {})\ncmdline=\"{}\"", first.pid, pids.join(", "), clip(&first.cmdline_str(), 300));
         evidence.push_str(&format!("\nthe program: {}", facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into())));
+        if let Some(p) = loose_root {
+            evidence.push_str(&format!("\nroot runs it (PID {}) from a place users can write to, no package installed it, and it talks to the internet", p.pid));
+        }
         for (file, line) in starts.iter().take(8) {
             evidence.push_str(&format!("\nstarts by itself: {file}: {line}"));
         }
@@ -368,9 +395,14 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(evidence)
                 .about([format!("{program} {content}")])
                 .about(starts.iter().map(|(file, line)| format!("{program} starts from {file}: {line}")))
-                .description("This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence.")
+                .description(if persisted {
+                    "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
+                } else {
+                    "Root runs this program from a place users can write to, no package installed it, and it talks to the internet. Each of these happens; all four at once hardly ever do, except after a break-in. Malware such as Mirai sets up nothing to start it again and lives only until the next restart. Disconnect the computer from the network. Before you restart or delete anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you built or fetched and run as root yourself, approve this finding."
+                })
                 .verify(format!("ls -l --time-style=full-iso {}", shq(program)))
                 .verify(format!("sha256sum /proc/{}/exe", first.pid))
+                .verify(format!("cp /proc/{0}/exe /root/pid{0}-exe.bin   # keep a copy for analysis", first.pid))
                 .verify(format!("grep -rnF {} /var/spool/cron /etc/cron* /etc/systemd /home/*/.config 2>/dev/null", shq(basename(program))))
                 .verify(format!("ss -tunap | grep 'pid={},'", first.pid)),
         );

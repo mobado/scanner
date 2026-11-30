@@ -12,7 +12,7 @@ export buttons).
 
 | Module | Looks for |
 |--------|-----------|
-| `net_proc` | Reverse/bind shells, unknown listening ports (mapped to PID, UID and command line), unusual outgoing connections, direct DNS, resolvers and `/etc/hosts`, ARP/routing anomalies, sniffing (promiscuous cards and raw packet sockets), port forwarding, undeclared tunnels, tunnel tools and reverse SSH, hidden processes, disguised process names, Bluetooth, shared folders, DNS settings and VPN leaks, local-only services open to the network, LLMNR, separate routing tables, whether a firewall (nftables or iptables-legacy) refuses incoming connections and which addresses it lets in |
+| `net_proc` | Reverse/bind shells, unknown listening ports (mapped to PID, UID and command line), unusual outgoing connections, direct DNS, resolvers and `/etc/hosts`, ARP/routing anomalies, sniffing (promiscuous cards and raw packet sockets), raw sockets that send packets of a program's own making, port forwarding, undeclared tunnels, tunnel tools and reverse SSH, hidden processes, disguised process names, Bluetooth, shared folders, DNS settings and VPN leaks, local-only services open to the network, LLMNR, separate routing tables, whether a firewall (nftables or iptables-legacy) refuses incoming connections and which addresses it lets in |
 | `kernel` | Hidden, rootkit or out-of-tree modules, dangerous kernel settings (`core_pattern`, `modprobe`), modprobe commands, eBPF programs, taint marks, Secure Boot, lockdown and UEFI boot entries, AppArmor and SELinux, USB devices that are both keyboard and drive, Thunderbolt devices |
 | `services` | Web shells in web folders, container socket and Docker API exposure, privileged containers, rootless sockets and the Podman API |
 | `integrity` | Cleared or silenced logs, damaged login records, journal verification, clock and time jumps, kernel start options, GRUB scripts, the kernel file against its package, disk errors, shim and GRUB on the EFI partition |
@@ -24,10 +24,12 @@ export buttons).
 | `auth_logs` | Failed logins in the journal (only lines from the programs that write them) / `auth.log`: SSH guessing, unknown users, a success after many failures, logins from the internet, wrong sudo/su/desktop passwords, pkexec and polkit approvals, forged-looking lines |
 | external tools | `debsums` and `lynis` (if installed) |
 
-When one program of no package starts by itself, is on the network and has one more sign (it
-deleted itself, it is tied to a program that did or that runs from a temporary or download
-folder, or, run by root, it poses as part of the system or came with a file everyone may write
-to), the report says **this computer is probably compromised**, in one Critical finding. High and
+When root runs a program of no package from a place users can write to and it talks to the
+internet (what Mirai looks like, which starts nothing by itself), or when a program of no
+package starts by itself, is on the network and has one more sign (it deleted itself, it is tied
+to a program that did or that runs from a temporary or download folder, or, run by root, it
+poses as part of the system or came with a file everyone may write to), the report says **this
+computer is probably compromised**, in one Critical finding. High and
 Critical findings about programs give their SHA-256, also for deleted ones, to look up on
 VirusTotal or MalwareBazaar. The findings that Critical one builds on are listed under it,
 folded, instead of once more among the others.
@@ -140,7 +142,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.24.0-1_amd64.deb
+sudo apt install ./scanner_0.25.0-1_amd64.deb
 ```
 
 ### Check what you downloaded
@@ -150,7 +152,7 @@ From version 0.21.3 each release carries a signed record of the workflow and com
 it (needs the GitHub command line tool, `gh`, logged in):
 
 ```sh
-gh attestation verify scanner_0.24.0-1_amd64.deb --repo mobado/scanner
+gh attestation verify scanner_0.25.0-1_amd64.deb --repo mobado/scanner
 ```
 
 It succeeds only for a file that this repository's workflow built, and with `--format json`
@@ -168,7 +170,7 @@ byte, so you need not trust GitHub or whoever published it. With Docker (about t
 
 ```sh
 git clone https://github.com/mobado/scanner && cd scanner
-git checkout v0.24.0                     # the version you downloaded
+git checkout v0.25.0                     # the version you downloaded
 docker build -t scanner-builder packaging/builder
 docker run --rm -v "$PWD:/src" -w /src scanner-builder sh scripts/build-deb.sh
 sha256sum dist/*.deb                     # the same as in the release's SHA256SUMS
