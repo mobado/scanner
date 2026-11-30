@@ -5,6 +5,8 @@ use super::net_proc::{Connection, MODULE};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, is_steam_port, shq};
+use crate::modules::correlate::removed_itself;
+use crate::modules::persistence::keys::in_writable_place;
 use crate::procinfo::ProcInfo;
 use crate::modules::sandboxes::is_steam_client;
 use std::collections::{BTreeMap, BTreeSet};
@@ -468,13 +470,19 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         // the Steam client talking to Steam's game ports; its folder is the user's, so Low
         let steam = list.iter().all(|c| is_steam_port(c.remote_port) && c.pid.is_some_and(|pid| ctx.processes.iter().any(|p| p.pid == pid && is_steam_client(p, ctx.processes))));
         let root_unpackaged = list.iter().any(|c| of_root_and_no_package(ctx, c, of_no_package));
-        let severity = if root_unpackaged { Severity::High } else if !steam && (odd_place || root) { Severity::Medium } else { Severity::Low };
+        // the program removed its own file (from a place users can write to), or never had one
+        let no_file = list.iter().filter_map(|c| ctx.processes.iter().find(|p| Some(p.pid) == c.pid)).any(|p| {
+            p.exe_path().is_some_and(|e| in_writable_place(e) || e.starts_with("/memfd:")) && removed_itself(ctx, p)
+        });
+        let severity = if root_unpackaged || no_file { Severity::High } else if !steam && (odd_place || root) { Severity::Medium } else { Severity::Low };
         let ports: Vec<String> = ports.iter().take(8).map(|p| p.to_string()).collect();
         col.push(
             Finding::new(severity, MODULE, "NET-OUTBOUND-UNUSUAL", format!("Outgoing connections to unusual ports: {name}"))
                 .evidence(format!("remote port(s) {}\n{}", ports.join(", "), list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
                 .about(list.iter().map(|c| format!("{} port {}", whose(ctx, c, &name), c.remote_port)))
-                .description(if root_unpackaged {
+                .description(if no_file {
+                    "A program whose file is gone from the disk is connected to computers on the internet. Malware removes its file after it starts so that there is nothing to find; then it calls home. Check the program and the address."
+                } else if root_unpackaged {
                     "A program that no package installed runs as root and is connected to computers on the internet, on ports that normal web, mail, SSH and time services don't use. Software installed by hand does this; so do botnets and remote-control back doors that gained root. Check the program and the address."
                 } else if steam {
                     "Steam connects to its game servers on these ports."

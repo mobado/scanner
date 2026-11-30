@@ -29,8 +29,9 @@ internet (what Mirai looks like, which starts nothing by itself), or when a prog
 package starts by itself, is on the network and has one more sign (it deleted itself, it is tied
 to a program that did or that runs from a temporary or download folder, a package's list claims
 it with no checksum for it, or, run by root, it poses as part of the system or came with a file
-everyone may write to), or when a program on the network pretends to be another one, the report
-says **this computer is probably compromised**, in one Critical finding. High and
+everyone may write to), or when a program on the network pretends to be another one or has
+removed its own file after it started, the report says **this computer is probably
+compromised**, in one Critical finding. High and
 Critical findings about programs give their SHA-256, also for deleted ones, to look up on
 VirusTotal or MalwareBazaar. The findings that Critical one builds on are listed under it,
 folded, instead of once more among the others.
@@ -190,7 +191,7 @@ Download `scanner_<version>-1_amd64.deb` from the
 [Releases page](https://github.com/mobado/scanner/releases) and install it:
 
 ```sh
-sudo apt install ./scanner_0.27.0-1_amd64.deb
+sudo apt install ./scanner_0.28.0-1_amd64.deb
 ```
 
 ### Check what you downloaded
@@ -200,7 +201,7 @@ From version 0.21.3 each release carries a signed record of the workflow and com
 it (needs the GitHub command line tool, `gh`, logged in):
 
 ```sh
-gh attestation verify scanner_0.27.0-1_amd64.deb --repo mobado/scanner
+gh attestation verify scanner_0.28.0-1_amd64.deb --repo mobado/scanner
 ```
 
 It succeeds only for a file that this repository's workflow built, and with `--format json`
@@ -218,7 +219,7 @@ byte, so you need not trust GitHub or whoever published it. With Docker (about t
 
 ```sh
 git clone https://github.com/mobado/scanner && cd scanner
-git checkout v0.27.0                     # the version you downloaded
+git checkout v0.28.0                     # the version you downloaded
 docker build -t scanner-builder packaging/builder
 docker run --rm -v "$PWD:/src" -w /src scanner-builder sh scripts/build-deb.sh
 sha256sum dist/*.deb                     # the same as in the release's SHA256SUMS

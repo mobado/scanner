@@ -338,6 +338,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     col.inventory.connections = connections;
+    show_all_sockets(&mut col.findings[first_finding..], &sockets, &by_pid);
     super::net_group::group_listener_findings(col, first_finding);
     super::netwatch::run(ctx, col, &of_no_package);
     super::tunnels::run(ctx, col);
@@ -368,6 +369,30 @@ fn proc_evidence(p: &ProcInfo, s: &SocketEntry) -> String {
         sock_desc(s),
         s.inode
     )
+}
+
+/// Most sockets of one process that its finding lists.
+const SOCKETS_SHOWN: usize = 12;
+
+/// A finding about a program that is gone from disk, or runs from a temporary folder, is made at
+/// the first of its sockets. It is to show all of them, and first those that lead to another
+/// computer: that is the line that matters most.
+fn show_all_sockets(findings: &mut [Finding], sockets: &[SocketEntry], by_pid: &HashMap<u32, &ProcInfo>) {
+    for f in findings.iter_mut().filter(|f| ["NET-DELETED-SOCKET", "NET-TMP-SOCKET"].contains(&f.rule.as_str())) {
+        let Some(p) = f.evidence.strip_prefix("PID ").and_then(|rest| by_pid.get(&rest.split(' ').next()?.parse().ok()?)) else { continue };
+        let inodes: HashSet<u64> = p.socket_fds.iter().map(|(_, inode)| *inode).collect();
+        let mut its: Vec<&SocketEntry> = sockets.iter().filter(|s| inodes.contains(&s.inode)).collect();
+        its.sort_by_key(|s| (s.is_listening(), ip_is_loopback(&s.remote.ip())));
+        let Some(first_line) = f.evidence.lines().next() else { continue };
+        let mut evidence = first_line.to_string();
+        for s in its.iter().take(SOCKETS_SHOWN) {
+            evidence.push_str(&format!("\nsocket: {} inode {}", sock_desc(s), s.inode));
+        }
+        if its.len() > SOCKETS_SHOWN {
+            evidence.push_str(&format!("\n… and {} more sockets", its.len() - SOCKETS_SHOWN));
+        }
+        f.evidence = evidence;
+    }
 }
 
 fn proc_verify(p: &ProcInfo) -> Vec<String> {
@@ -927,7 +952,7 @@ fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-fn names_match(a0: &str, exe_b: &str) -> bool {
+pub(crate) fn names_match(a0: &str, exe_b: &str) -> bool {
     if a0.is_empty() || exe_b.is_empty() {
         return true;
     }

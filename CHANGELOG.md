@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.28.0
+After a test of a downloaded program that removed itself, took another name and called home:
+* A program of no package that removed its own file from a place users can write to and is on
+  the network is the linked Critical finding, with the other findings about it listed under it,
+  although nothing starts it. Updates that remove an old version do not count.
+* `NET-DELETED-SOCKET` and `NET-TMP-SOCKET` show all of the process's sockets, connections to
+  other computers first, and the linked finding also shows ports only this computer reaches.
+* An unusual outgoing connection of a program that is gone from disk is High.
+* A program from a home or temporary folder that calls itself something unlike its file gets a
+  line in the evidence saying so.
+
 ## 0.27.0
 * The package installs its own apt source and signing key (`scanner.sources`,
   `/usr/share/keyrings/scanner-archive-keyring.gpg`), so updates arrive with `apt upgrade`. The

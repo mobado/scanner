@@ -4,9 +4,12 @@
 
 use crate::clock;
 use crate::finding::{Finding, Severity};
+use crate::modules::common::{clip, is_appimage_mount};
+use crate::modules::net_proc::names_match;
+use crate::modules::persistence::keys::in_writable_place;
 use crate::modules::Collector;
 use crate::pkgverify::packages_of;
-use crate::procinfo::ProcInfo;
+use crate::procinfo::{basename, ProcInfo};
 use crate::programs;
 use crate::sys::SysRoot;
 use std::collections::HashMap;
@@ -61,6 +64,26 @@ fn program(p: &ProcInfo) -> Option<String> {
     p.exe_path().filter(|e| e.starts_with('/')).map(str::to_string)
 }
 
+/// The name a program from a home or temporary folder (or from memory) gives itself in its
+/// command line, when that is nothing like the name of its file.
+fn other_name(sys: &SysRoot, p: &ProcInfo) -> Option<String> {
+    let exe = program(p)?;
+    if !(in_writable_place(&exe) || exe.starts_with("/memfd:")) || p.claimed().is_some() || is_appimage_mount(sys, &exe) {
+        return None;
+    }
+    let said = p.cmdline.first()?.trim_start_matches('-');
+    // the whole path (spaces and all), or how browsers start their helpers
+    if said == exe || said == "/proc/self/exe" {
+        return None;
+    }
+    let name = basename(said.split([':', ' ']).next().unwrap_or(said));
+    let file = basename(&exe).to_ascii_lowercase();
+    let lower = name.to_ascii_lowercase();
+    // "~/.local/share/<name>/versions/1.2.3" is how some programs are installed
+    let alike = names_match(&lower, &file) || exe.to_ascii_lowercase().contains(&format!("/{lower}/"));
+    (!name.is_empty() && !alike).then(|| clip(name, 60))
+}
+
 /// Mark levels and add the context lines. `processes` is the snapshot the modules used.
 pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
     let by_pid: HashMap<u32, &ProcInfo> = processes.iter().map(|p| (p.pid, p)).collect();
@@ -93,6 +116,10 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                 line.push_str(&format!(", started {time}"));
             }
             lines.push(line);
+            // not a rule of its own (programs may rename themselves), but telling beside others
+            if !packaged {
+                lines.extend(other_name(sys, p).map(|name| format!("context: PID {} calls itself \"{name}\", which is not the name of its program file", p.pid)));
+            }
             // what to look the program up by, also when it has been deleted
             if f.severity >= Severity::High {
                 if let Some(facts) = programs::of_process(sys, p).filter(|facts| !f.evidence.contains(&facts.sha256)) {

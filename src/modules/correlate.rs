@@ -149,8 +149,36 @@ fn on_network(c: &Connection) -> Option<String> {
 }
 
 /// Has the program been removed, and nothing put in its place? (An update replaces the file.)
-fn removed_itself(ctx: &ScanCtx, p: &ProcInfo) -> bool {
+pub(crate) fn removed_itself(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     p.exe_deleted() && p.exe_path().is_some_and(|path| ctx.sys.symlink_metadata(path).is_err())
+}
+
+/// "app-1.2.3" and "app-1.10.0" are the same name with other numbers: "app-#.#.#".
+fn without_numbers(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        match c.is_ascii_digit() {
+            false => out.push(c),
+            true if !out.ends_with('#') => out.push('#'),
+            true => {}
+        }
+    }
+    out
+}
+
+/// A version number in the name ("2.1.0", "tool-1.4").
+fn versioned(name: &str) -> bool {
+    name.as_bytes().windows(3).any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit())
+}
+
+/// Did an update most likely take the file away: its whole folder is gone with it (a new one has
+/// another name), or another version of it lies beside it?
+fn updated_away(ctx: &ScanCtx, program: &str) -> bool {
+    if ctx.cfg.is_temp_path(program) || program.starts_with("/memfd:") {
+        return false;
+    }
+    let Some((folder, name)) = program.rsplit_once('/') else { return false };
+    ctx.sys.symlink_metadata(folder).is_err() || versioned(name) && ctx.sys.dir_names(folder).iter().any(|other| without_numbers(other) == without_numbers(name))
 }
 
 /// The folder of a home that a path lies directly in, if it does.
@@ -316,7 +344,7 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
         .collect()
 }
 
-/// A Critical finding for each program of no package that shows one of three sets of signs:
+/// A Critical finding for each program of no package that shows one of four sets of signs:
 ///
 /// * it starts by itself, is on the network, and removed its own file, is linked to a program
 ///   that hides (see [`linked`]), or is root's and tied to other findings (see
@@ -324,7 +352,9 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
 /// * root runs it from a place users can write to, and it talks to the internet. Nothing needs
 ///   to start it: Mirai and much else that comes after a break-in lives only until a restart;
 /// * its file pretends to be another program (see [`sandboxes::posing`]), and it is on the
-///   network.
+///   network;
+/// * it removed its own file from a place users can write to (or runs from memory), and it is on
+///   the network. Nothing needs to start it either.
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
@@ -387,7 +417,11 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             ties.insert(0, (format!("PID {}'s program file pretends to be {claimed}", group[0].pid), None));
         }
         let persisted = !starts.is_empty() && !network.is_empty() && !ties.is_empty();
-        if !persisted && loose_root.is_none() && disguised.is_none() {
+        let vanished = !network.is_empty()
+            && group.iter().any(|p| p.claimed().is_none() && removed_itself(ctx, p))
+            && (in_writable_place(program) || program.starts_with("/memfd:"))
+            && !updated_away(ctx, program);
+        if !persisted && loose_root.is_none() && disguised.is_none() && !vanished {
             continue;
         }
         network.extend(internet);
@@ -404,6 +438,11 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         }
         for socket in network.iter().take(8) {
             evidence.push_str(&format!("\non the network: {socket}"));
+        }
+        // a port that only this computer reaches often keeps a second copy from starting
+        let local: BTreeSet<String> = its.iter().filter(|c| c.listening && c.local_addr.parse().is_ok_and(|a: IpAddr| ip_is_loopback(&a))).map(|c| format!("listens on {} port {}", c.proto, c.local_port)).collect();
+        for socket in local.iter().take(4) {
+            evidence.push_str(&format!("\non this computer only: {socket}"));
         }
         // the number of a process is another one next time, so it is not part of the name
         let named = claimed.map_or_else(|| program.clone(), |claimed| format!("a program that pretends to be {claimed}"));
@@ -440,6 +479,8 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                     "The file this program runs is not the one its path names: it arranged a view of the file system of its own, so that it looks like another program, and it is on the network. Containers, Steam and Flatpak bring files of their own and are not counted here. Disconnect the computer from the network. Before you delete or restart anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar."
                 } else if persisted {
                     "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
+                } else if loose_root.is_none() {
+                    "This program belongs to no package, removed its own file after it started, and is on the network. Malware that arrives as a download does this so that there is nothing to find on the disk; it needs nothing to start it again. Disconnect the computer from the network. The program still runs from memory: before you stop it or restart, copy it (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If you removed the file yourself, of a program you know, approve this finding."
                 } else {
                     "Root runs this program from a place users can write to, no package installed it, and it talks to the internet. Each of these happens; all four at once hardly ever do, except after a break-in. Malware such as Mirai sets up nothing to start it again and lives only until the next restart. Disconnect the computer from the network. Before you restart or delete anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you built or fetched and run as root yourself, approve this finding."
                 })

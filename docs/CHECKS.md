@@ -181,6 +181,9 @@ caught by the baseline's package fingerprints (`BASE-PACKAGE-REPLACED`), not by 
   comes from a package.
 * A finding about a process ends with a `context:` line: PID, parent, user, package and start
   time. A finding about a file says its package (for system folders) and when it changed.
+* A program of no package from a home or temporary folder (or from memory) that calls itself
+  something unlike its file's name gets a `context:` line saying so. It is no rule of its own,
+  since programs may rename themselves, but it tells beside a removed file and the network.
 * A High or Critical finding about a process or a program file gives the program's SHA-256, also
   for a program that has been deleted (read through `/proc/<pid>/exe`), and says when it is
   packed with UPX. Look the hash up on VirusTotal or MalwareBazaar. Nothing in a report masks
@@ -190,14 +193,22 @@ caught by the baseline's package fingerprints (`BASE-PACKAGE-REPLACED`), not by 
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `CORR-SAME-PROGRAM` | **Critical** | One program shows one of the three sets of signs below. The report's conclusion then says that the computer is probably compromised |
+| `CORR-SAME-PROGRAM` | **Critical** | One program shows one of the four sets of signs below. The report's conclusion then says that the computer is probably compromised |
 
 **Pretending to be another program** — a process whose program file is not the one at the path it
 shows (`PROC-FAKE-PROGRAM` at High: Flatpaks of your own, containers and Steam's runtime are not
 counted), and which listens on the network or is connected to another computer. The finding names
 the file that really runs (`/proc/<pid>/root/…`) and needs nothing that starts it.
 
-The other two are for programs of no package.
+The other three are for programs of no package.
+
+**Removed itself and on the network** — it deleted its own file from a place users can write to
+(or runs from memory), nothing was put in its place, and it listens on the network or is
+connected to another computer. Nothing needs to start it: malware that arrives as a download
+does this and lives until the next restart. Not counted: an update, which leaves a new file at
+the path, another version beside a versioned name (`versions/2.1.9` → `2.1.10`) or takes the
+whole folder away. A port that only this computer reaches does not count as the network, but the
+finding shows it: such a port often keeps a second copy from starting.
 
 **Without anything that starts it** — all four at once, which hardly ever happens except after
 a break-in (Mirai and much else lives only until a restart):
@@ -251,7 +262,7 @@ is hidden.
 | `NET-INTERP-CONN` | Medium/Low | A script interpreter with an outgoing connection |
 | `NET-SUSP-PORT` | High | A connection to a typical backdoor port (4444, 1337, 31337 …) |
 | `NET-TMP-SOCKET` | Critical | A program from `/tmp`, `/var/tmp`, `/dev/shm` or `/run` holds a network socket |
-| `NET-DELETED-SOCKET` | Medium/Critical | A deleted binary holds a network socket |
+| `NET-DELETED-SOCKET` | Medium/Critical | A deleted binary holds a network socket. The evidence lists its sockets, connections to other computers first (as does `NET-TMP-SOCKET`) |
 | `NET-LISTEN-UNKNOWN` | High–Info | A listening port that is not in the whitelist (one finding for each program file, however many processes run it). High, when the network can reach it, for a program in a home folder (no package installs there) and for a program of no package that root runs (a whitelisted program name does not hide one among the packages' programs). Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
 | `NET-ORPHAN-LISTEN` | High/Low | A listening socket without any owner process (Low when the NFS client explains it) |
 | `NET-SS-MISMATCH` | High | `ss` sees a listening port that `/proc/net` hides, in three comparisons in a row (short-lived sockets only get a note) |
@@ -259,7 +270,7 @@ is hidden.
 | `NET-KTHREAD-FAKE` | Critical | A normal process disguised as a kernel thread (`[kworker/…]`) |
 | `NET-KTHREAD-NAME` | Low | A kernel thread with an unknown name (NVIDIA's `vidmem lazy free` is known while its driver is loaded) |
 | `NET-ARGV0-MASK` | High/Medium | `argv[0]` does not match the real binary in `/proc/<pid>/exe`. `/proc/self/exe` (how Chromium, Electron and Steam start helpers) is accepted when the process shows `exe` or the program's own name, or runs from `/usr`, `/opt` or `/app` |
-| `NET-OUTBOUND-UNUSUAL` | High–Low | An outgoing internet connection on a port that is not in `common_remote_ports`. High for a program of no package that root runs (a whitelisted program name does not hide it); Medium for other programs outside the system folders or run by root; Low for Steam's client on Steam's ports |
+| `NET-OUTBOUND-UNUSUAL` | High–Low | An outgoing internet connection on a port that is not in `common_remote_ports`. High for a program of no package that root runs (a whitelisted program name does not hide it), and for one that removed its own file from a place users can write to or runs from memory; Medium for other programs outside the system folders or run by root; Low for Steam's client on Steam's ports |
 | `NET-DNS-DIRECT` | Medium | A program talks DNS to a server that is not the system resolver (possible tunnelling) |
 | `NET-RESOLVER` | High/Medium | `resolv.conf` writable or linked oddly, or an unknown public DNS server (`trusted_resolvers`) |
 | `NET-HOSTS-OVERRIDE` | High | `/etc/hosts` redirects Debian, GitHub or security sites |

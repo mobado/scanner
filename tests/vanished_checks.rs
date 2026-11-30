@@ -1,0 +1,149 @@
+//! A downloaded program that was run as a normal user, removed its own file, took another name,
+//! holds a port on this computer so that only one copy runs, and calls home on that port. Nothing
+//! starts it again. Made up in a temporary folder, with addresses kept for examples.
+
+use scanner::baseline::Baseline;
+use scanner::config::Config;
+use scanner::finding::Finding;
+use scanner::report::{Report, VerdictLevel};
+use scanner::{run_scan, ModuleId, ScanOptions, Severity, SysRoot};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
+
+const PROGRAM: &str = "/home/anna/Downloads/0f1e2d3c4b5a.elf";
+/// 203.0.113.7 port 18129, as /proc/net/tcp writes it.
+const HOME: &str = "077100CB:46D1";
+
+fn write(root: &Path, abs: &str, content: impl AsRef<[u8]>) {
+    let p = root.join(abs.trim_start_matches('/'));
+    fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    fs::write(p, content).expect("write");
+}
+
+fn link(root: &Path, abs: &str, target: &str) {
+    let p = root.join(abs.trim_start_matches('/'));
+    fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+    symlink(target, p).expect("link");
+}
+
+fn process(root: &Path, pid: u32, exe: &str, cmdline: &str, sockets: &[u64]) {
+    let base = format!("/proc/{pid}");
+    write(root, &format!("{base}/stat"), format!("{pid} (x) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(root, &format!("{base}/status"), "Name:\tx\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
+    write(root, &format!("{base}/cmdline"), format!("{}\0", cmdline.replace(' ', "\0")));
+    link(root, &format!("{base}/exe"), exe);
+    for (n, inode) in sockets.iter().enumerate() {
+        link(root, &format!("{base}/fd/{}", n + 3), &format!("socket:[{inode}]"));
+    }
+}
+
+/// /proc/net/tcp with lines of (local, remote, state, inode).
+fn sockets(root: &Path, lines: &[(&str, &str, &str, u64)]) {
+    let table: String = lines.iter().enumerate().map(|(n, (local, remote, state, inode))| format!("   {n}: {local} {remote} {state} 00000000:00000000 00:00000000 00000000  1000        0 {inode} 2 0 0\n")).collect();
+    write(root, "/proc/net/tcp", format!("header\n{table}"));
+}
+
+fn machine(root: &Path) {
+    write(root, "/etc/passwd", "root:x:0:0:root:/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/var/lib/dpkg/info/coreutils.list", "/usr/bin/ls\n");
+    fs::create_dir_all(root.join("home/anna/Downloads")).expect("downloads");
+    sockets(root, &[]);
+}
+
+/// The program as it runs: the lock port first, then the connection home.
+fn infect(root: &Path) {
+    process(root, 4656, &format!("{PROGRAM} (deleted)"), "scanbot --quiet", &[901, 902]);
+    // 127.0.0.1:18129 waiting, and 192.0.2.10:40000 connected to the other computer
+    sockets(root, &[("0100007F:46D1", "00000000:0000", "0A", 901), ("0A0200C0:9C40", HOME, "01", 902)]);
+}
+
+fn scan_with(root: &Path, baseline: Option<PathBuf>) -> Report {
+    let modules = vec![ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Persistence];
+    let opts = ScanOptions { modules, baseline_compare: baseline, ..ScanOptions::default() };
+    run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {})
+}
+
+fn about<'a>(report: &'a Report, rule: &str) -> Vec<&'a Finding> {
+    report.findings.iter().filter(|f| f.rule == rule).collect()
+}
+
+#[test]
+fn a_program_that_removed_itself_and_calls_home_is_one_critical_finding() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    machine(&root);
+    let baseline = dir.path().join("baseline.json");
+    Baseline::from_report(&scan_with(&root, None)).save(&baseline).expect("save");
+    infect(&root);
+    let report = scan_with(&root, Some(baseline));
+
+    let linked = about(&report, "CORR-SAME-PROGRAM");
+    assert_eq!(linked.len(), 1, "{:#?}", report.findings);
+    let linked = linked[0];
+    assert_eq!(linked.severity, Severity::Critical);
+    assert_eq!(linked.title, format!("Several signs point to the same program: {PROGRAM}"));
+    for part in [
+        "cmdline=\"scanbot --quiet\"",
+        "on the network: connects to 203.0.113.7 port 18129",
+        "on this computer only: listens on tcp port 18129",
+        &format!("linked: PID 4656 removed the file it was started from: {PROGRAM}"),
+        "context: PID 4656 calls itself \"scanbot\", which is not the name of its program file",
+    ] {
+        assert!(linked.evidence.contains(part), "{part}\n{}", linked.evidence);
+    }
+    // everything else about the program is listed under it, nothing beside it
+    let beside: Vec<&Finding> = report.findings.iter().filter(|f| f.rule != "CORR-SAME-PROGRAM" && f.part_of.is_none() && f.severity > Severity::Info && f.rule != "NET-NO-FIREWALL").collect();
+    assert!(beside.is_empty(), "{beside:#?}");
+    for rule in ["NET-DELETED-SOCKET", "PROC-DELETED", "BASE-LISTEN-NEW", "NET-OUTBOUND-UNUSUAL", "PROC-HOME-EXE"] {
+        assert!(about(&report, rule).iter().any(|f| f.part_of.as_deref() == Some(linked.title.as_str())), "{rule}: {:#?}", report.findings);
+    }
+    // the connection home is in the Critical finding about the sockets, before the lock port
+    let socket = about(&report, "NET-DELETED-SOCKET")[0];
+    let home = socket.evidence.find("→ 203.0.113.7:18129").unwrap_or_else(|| panic!("{}", socket.evidence));
+    assert!(home < socket.evidence.find("listening on 127.0.0.1:18129").expect("lock"), "{}", socket.evidence);
+    assert_eq!(about(&report, "NET-OUTBOUND-UNUSUAL")[0].severity, Severity::High);
+    assert_eq!(report.verdict().level, VerdictLevel::Alarm);
+}
+
+#[test]
+fn updates_and_programs_that_stay_on_this_computer_are_not_linked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    // only a port on this computer
+    process(root, 10, &format!("{PROGRAM} (deleted)"), PROGRAM, &[911]);
+    sockets(root, &[("0100007F:46D1", "00000000:0000", "0A", 911)]);
+    assert!(about(&scan_with(root, None), "CORR-SAME-PROGRAM").is_empty());
+    // replaced by a newer build at the same path
+    write(root, PROGRAM, "\x7fELF new");
+    infect(root);
+    let report = scan_with(root, None);
+    assert!(about(&report, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", report.findings);
+    assert_eq!(about(&report, "NET-OUTBOUND-UNUSUAL")[0].severity, Severity::Medium);
+    // a program that updates itself: the old version is removed, another one lies beside it, or
+    // the old version's whole folder is gone
+    fs::remove_dir_all(root.join("proc/4656")).expect("remove");
+    fs::create_dir_all(root.join("home/anna/.local/share/tool/versions")).expect("mkdir");
+    write(root, "/home/anna/.local/share/tool/versions/2.1.10", "\x7fELF");
+    for old in ["/home/anna/.local/share/tool/versions/2.1.9", "/home/anna/.local/share/app/app-1.0.1/app"] {
+        process(root, 4656, &format!("{old} (deleted)"), "tool", &[901, 902]);
+        sockets(root, &[("0A0200C0:9C40", HOME, "01", 902)]);
+        assert!(about(&scan_with(root, None), "CORR-SAME-PROGRAM").is_empty(), "{old}");
+        fs::remove_dir_all(root.join("proc/4656")).expect("remove");
+    }
+}
+
+#[test]
+fn another_name_is_only_said_of_programs_from_home_or_temporary_folders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    write(root, "/home/anna/.local/share/tool/versions/2.1.10", "\x7fELF");
+    write(root, "/home/anna/apps/editor-linux-x64", "\x7fELF");
+    process(root, 20, "/home/anna/.local/share/tool/versions/2.1.10", "tool", &[]);
+    process(root, 21, "/home/anna/apps/editor-linux-x64", "editor", &[]);
+    process(root, 22, "/home/anna/apps/editor-linux-x64", "/home/anna/apps/editor-linux-x64 --new-window", &[]);
+    let report = scan_with(root, None);
+    assert!(report.findings.iter().all(|f| !f.evidence.contains("calls itself")), "{:#?}", report.findings);
+}
