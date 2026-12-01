@@ -171,6 +171,52 @@ fn merge_issues(into: &mut Vec<CmdIssue>, found: Vec<CmdIssue>) {
     }
 }
 
+/// A script that keeps a software source's signing key in place carries the key as base64 text
+/// and decodes it: Google Chrome's daily script does, and those of browsers built like it. The
+/// script without those lines: the text of an OpenPGP public key held in a here-document, the
+/// line that decodes just that key into a file, and apt's folders read with
+/// `eval $(apt-config shell …)`. Everything else is judged as it stands.
+pub fn without_key_installation(script: &str) -> String {
+    let lines: Vec<&str> = script.lines().collect();
+    let mut keep: Vec<&str> = lines.clone();
+    let mut keys: Vec<&str> = Vec::new();
+    let base64 = |l: &str| l.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
+    for (start, line) in lines.iter().enumerate() {
+        // NAME=$(cat <<TAG … TAG
+        let Some((name, tag)) = line.trim().split_once("=$(cat <<") else { continue };
+        let tag = tag.trim_start_matches('-').trim().trim_matches(['\'', '"']);
+        let Some(length) = lines[start + 1..].iter().position(|l| l.trim() == tag) else { continue };
+        let body = &lines[start + 1..start + 1 + length];
+        let text: Vec<&str> = body.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("-----") && !l.starts_with("Version:")).collect();
+        // how a public key begins, in base64
+        let key = text.first().is_some_and(|first| ["mQ", "mD", "xs", "xj"].iter().any(|start| first.starts_with(start))) && text.iter().all(|l| base64(l));
+        if key {
+            keys.push(name);
+            keep[start + 1..start + 1 + length].fill("");
+        }
+    }
+    for line in keep.iter_mut() {
+        let t = line.trim();
+        let decodes_a_key = keys.iter().any(|name| {
+            [format!("echo \"${name}\" | base64 "), format!("echo \"${{{name}}}\" | base64 ")].iter().any(|start| {
+                t.strip_prefix(start.as_str())
+                    .and_then(|rest| rest.strip_prefix("-d >").or_else(|| rest.strip_prefix("--decode >")))
+                    // into one file and nothing more
+                    .is_some_and(|target| !target.contains(['|', ';', '&', '`', '(', '<']) && target.split_whitespace().count() == 1)
+            })
+        });
+        let asks_apt = t
+            .strip_prefix("eval $(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .and_then(|inner| inner.strip_prefix("apt-config shell ").or_else(|| inner.strip_prefix("\"$APT_CONFIG\" shell ")))
+            .is_some_and(|asked| !asked.contains(['|', ';', '&', '`', '$', '(', ')', '<', '>']));
+        if decodes_a_key || asks_apt {
+            *line = "";
+        }
+    }
+    keep.join("\n")
+}
+
 // ---------------------------------------------------------------- systemd
 
 /// Parse a unit file into (section, key, value). Handles line continuation with '\'.
@@ -588,7 +634,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             let text = ctx.sys.read_string(&path).unwrap_or_default();
             let mut issues: Vec<CmdIssue> = Vec::new();
             let mut lines = Vec::new();
-            for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            let judged = without_key_installation(&text);
+            for line in judged.lines().filter(|l| !l.trim_start().starts_with('#')) {
                 let found = analyze_command(line, ctx.cfg);
                 if !found.is_empty() {
                     lines.push(line.trim().to_string());

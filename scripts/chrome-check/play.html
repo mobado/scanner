@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Protected video</title>
+<video id="video" muted autoplay></video>
+<!-- Shaka Player and its public Widevine test video and test licence server -->
+<script src="https://cdn.jsdelivr.net/npm/shaka-player@4/dist/shaka-player.compiled.js"></script>
+<script>
+const say = message => fetch('/say?' + encodeURIComponent(message));
+async function run() {
+  const access = await navigator.requestMediaKeySystemAccess('com.widevine.alpha',
+    [{initDataTypes: ['cenc'], videoCapabilities: [{contentType: 'video/mp4; codecs="avc1.42E01E"'}]}]);
+  await access.createMediaKeys();
+  await say('the Widevine module is loaded');
+  shaka.polyfill.installAll();
+  const video = document.getElementById('video');
+  const player = new shaka.Player();
+  await player.attach(video);
+  player.configure({drm: {servers: {'com.widevine.alpha': 'https://cwip-shaka-proxy.appspot.com/no_auth'}}});
+  player.addEventListener('error', event => say('player error ' + event.detail.code));
+  await player.load('https://storage.googleapis.com/shaka-demo-assets/angel-one-widevine/dash.mpd');
+  video.loop = true;
+  await video.play();
+  setInterval(() => say('protected video at ' + video.currentTime.toFixed(0) + ' s, picture ' +
+    video.videoWidth + ' wide, keys ' + (video.mediaKeys ? 'in use' : 'missing')), 10000);
+}
+run().catch(error => say('failed: ' + (error && (error.code || error.message || error))));
+</script>

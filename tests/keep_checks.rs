@@ -141,6 +141,37 @@ fn what_apt_does_not_explain_stays_reported() {
     assert!(report.updated_packages.is_empty());
 }
 
+/// "apt install ./google-chrome.deb": the file was handed over, its dependencies came from the
+/// sources.
+#[test]
+fn what_came_along_with_a_handed_file_is_explained() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    install(root, &[("dpkg", "1")]);
+    files_of(root, "dpkg", "1");
+    write(root, LISTS, "Package: dpkg\nVersion: 1\n\nPackage: libx\nVersion: 1\n\nPackage: asked\nVersion: 1\n");
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let mut base = Baseline::from_report(&run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {}));
+    base.created_at = "1999-01-01 00:00:00 +0000".into();
+    let path = root.join("baseline.json");
+    base.save(&path).expect("save");
+    install(root, &[("dpkg", "1"), ("browser", "1"), ("libx", "1"), ("asked", "1")]);
+    for name in ["browser", "libx", "asked"] {
+        files_of(root, name, "1");
+    }
+    history(root, "2099-01-01", "apt-get install /root/browser.deb", "Install: libx:amd64 (1, automatic), browser:amd64 (1), asked:amd64 (1)");
+    let opts = ScanOptions { baseline_compare: Some(path), ..opts };
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    assert_eq!(report.updated_packages, vec!["libx"]);
+    let open = of(&report, "BASE-PACKAGE-CHANGED");
+    assert_eq!(open.len(), 1);
+    // the package asked for by name stays, whatever offers it ("browser" is no source's and is
+    // reported as such by a rule of its own)
+    let evidence = &open[0].evidence;
+    assert!(evidence.contains("asked: ") && !evidence.contains("libx"), "{evidence}");
+    assert!(of(&report, "BASE-LOCAL-PACKAGE").iter().any(|f| f.title.ends_with("browser")));
+}
+
 #[test]
 fn history_and_aptitude_runs_carry_their_times() {
     let runs = history_runs("Start-Date: 2026-01-02  10:00:00\nInstall: a:amd64 (1)\nEnd-Date: 2026-01-02  10:00:05\n");

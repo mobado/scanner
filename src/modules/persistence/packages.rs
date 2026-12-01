@@ -253,6 +253,8 @@ pub struct Run {
     pub ended: Option<SystemTime>,
     /// (name, version) of what it installed or upgraded from the sources.
     pub installed: Vec<(String, String)>,
+    /// It was handed a `.deb` file: `installed` holds only what came along from a source.
+    pub from_file: bool,
 }
 
 fn local_time(text: &str) -> Option<SystemTime> {
@@ -260,25 +262,27 @@ fn local_time(text: &str) -> Option<SystemTime> {
     clock::latest(clock::parse_wall(&text)?)
 }
 
-/// The runs in `/var/log/apt/history.log`. Commands that were handed a `.deb` file don't count:
-/// apt installed that file because someone gave it, not because a source offered it.
+/// The runs in `/var/log/apt/history.log`. Of a command that was handed a `.deb` file, only what
+/// apt installed "automatic" counts: apt took those from a source to satisfy the file, while the
+/// file itself, which someone gave it, is marked as asked for.
 pub fn history_runs(text: &str) -> Vec<Run> {
     text.split("\n\n")
-        .filter_map(|block| {
+        .map(|block| {
             let from_file = block.lines().filter_map(|l| l.strip_prefix("Commandline: ")).any(|c| {
                 // the software centre says "install-files" instead of naming the file
                 c.contains("install-files") || c.split_whitespace().any(|w| w.trim_matches(['"', '\'']).ends_with(".deb"))
             });
-            if from_file {
-                return None;
-            }
             let time = |key: &str| block.lines().find_map(|l| l.strip_prefix(key)).and_then(local_time);
-            let mut run = Run { began: time("Start-Date: "), ended: time("End-Date: "), installed: Vec::new() };
+            let mut run = Run { began: time("Start-Date: "), ended: time("End-Date: "), installed: Vec::new(), from_file };
             for line in block.lines() {
                 // "Upgrade: name:amd64 (old, new), …" names the new version second
                 let Some((list, second)) = ["Install: ", "Reinstall: "].iter().find_map(|k| line.strip_prefix(k).map(|l| (l, false))).or_else(|| ["Upgrade: ", "Downgrade: "].iter().find_map(|k| line.strip_prefix(k).map(|l| (l, true)))) else { continue };
+                let new = line.starts_with("Install: ");
                 for entry in list.split("), ") {
                     let Some((name, versions)) = entry.split_once(" (") else { continue };
+                    if from_file && !(new && versions.trim_end_matches(')').ends_with(", automatic")) {
+                        continue;
+                    }
                     let name = name.split(':').next().unwrap_or(name);
                     let mut versions = versions.trim_end_matches(')').split(", ");
                     let first = versions.next();
@@ -286,7 +290,7 @@ pub fn history_runs(text: &str) -> Vec<Run> {
                     run.installed.push((name.to_string(), version.to_string()));
                 }
             }
-            Some(run)
+            run
         })
         .collect()
 }
@@ -384,6 +388,8 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
             names.contains(name).then(|| (name.to_string(), format!("/var/lib/dpkg/info/{file}")))
         })
         .collect();
+    // taken from a source to satisfy a handed file, with the list of files written in that run
+    let mut pulled: HashSet<String> = HashSet::new();
     let mut accounts_for = |runs: Vec<Run>| {
         for run in runs {
             // aptitude states no end; an interrupted apt run has none either
@@ -395,6 +401,9 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
                 let in_time = written.get(name.as_str()).is_some_and(|w| *w <= ended + Duration::from_secs(60));
                 if in_time && wanted.iter().any(|w| w.0 == *name && w.1 == *version) {
                     explained.insert(name.clone());
+                    if run.from_file && lists.iter().filter(|(n, _)| n == name).all(|(_, file)| changed_at(sys, file).is_some_and(|t| during(&run, t))) {
+                        pulled.insert(name.clone());
+                    }
                 }
             }
         }
@@ -419,7 +428,7 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
     let by_apt = written_during_apt(sys, since, &files);
     for (name, file) in lists {
         // one from before `since` is as it was then
-        if changed_at(sys, &file).is_some_and(|t| t >= since) && !by_apt.contains(&file) {
+        if changed_at(sys, &file).is_some_and(|t| t >= since) && !by_apt.contains(&file) && !pulled.contains(&name) {
             explained.remove(&name);
         }
     }
@@ -531,12 +540,14 @@ pub fn written_during_apt(sys: &SysRoot, since: SystemTime, files: &[String]) ->
     let times: Vec<(&String, SystemTime)> = files.iter().filter_map(|f| Some((f, changed_at(sys, f)?))).filter(|(_, t)| *t >= since).collect();
     let mut found = HashSet::new();
     let mut unread = Vec::new();
+    // a run that was handed a file explains no file: what that file's own scripts wrote
+    // happened during it too
     let mut runs: Vec<Run> = aptitude_logs(sys).iter().filter_map(|path| read_log(sys, &mut unread, path)).flat_map(|text| aptitude_runs(&text)).collect();
     for path in std::iter::once("/var/log/apt/history.log".to_string()).chain(older_histories(sys)) {
         let Some(text) = read_log(sys, &mut unread, &path) else { continue };
         let more = history_runs(&text);
         let reaches_back = more.iter().any(|r| r.began.is_some_and(|b| b < since));
-        runs.extend(more);
+        runs.extend(more.into_iter().filter(|r| !r.from_file));
         if reaches_back {
             break;
         }

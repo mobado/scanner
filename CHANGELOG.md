@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.30.5
+Two false alarms found by installing Google Chrome in a virtual machine and scanning it:
+* Chrome's own daily script (`/etc/cron.daily/google-chrome`) was **Critical**: it keeps the
+  signing key of Google's software source as text and decodes it. A public key held in a
+  script, decoding just that key into a file, and asking `apt-config` for apt's folders are no
+  longer judged. Decoding anything else, or running what is decoded, is as before.
+* Dependencies that apt took from a software source while installing a `.deb` file (as with
+  `apt install ./google-chrome…deb`) were all listed as installed without a source. Those apt
+  marked as installed automatically count as from a source; the file you handed over does not.
+
+The same machine settled how Chrome treats the Widevine module for protected video: loaded
+from the profile, it is in several of Chrome's processes but not in the one holding the
+cookies, and the scanner shows only `PROC-BROWSER-MODULE` (Info). `scripts/chrome-check`
+repeats the check.
+
 ## 0.30.4
 * A program on the network that lies loose in a home folder (or in a temporary or download
   folder, or has a hidden name) and was started by a program that removed its own file, also
