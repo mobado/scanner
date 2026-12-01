@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.30.2
+* The offline lab can list and fetch Linux samples from MalwareBazaar with your own Auth-Key
+  (`lab.py samples`, `lab.py fetch`). A sample stays in its password-protected zip until it is
+  inside the lab machine, and the run says whether the program with the asked-for hash started.
+
 ## 0.30.1
 * The `-c` of `sh -c '… | nc -U …'` is no longer taken for netcat's own: the units of
   `cloud-init` on cloud servers are no longer Critical. Netcat's `-e`/`-c`/`--sh-exec`

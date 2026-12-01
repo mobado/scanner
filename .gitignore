@@ -9,3 +9,7 @@ scanner-report*.json
 scanner-report*.txt
 baseline*.json
 /dist/
+
+# Compiled Python (holds the folders of this computer) and sample work folders
+__pycache__/
+*.pyc

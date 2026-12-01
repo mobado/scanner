@@ -3,6 +3,8 @@
 
   python3 -I lab.py --work DIR prepare [--desktop xfce] [--deb scanner_*.deb]
   python3 -I lab.py --work DIR run SAMPLE [--as-root] [--seconds 180]
+  python3 -I lab.py --work DIR samples [--tag mirai]     (MalwareBazaar, needs your Auth-Key)
+  python3 -I lab.py --work DIR fetch SHA256
 
 "prepare" builds a clean Debian 13 machine with the scanner. It uses the network and must be
 done before any sample is near. "run" starts a copy of that machine with no network card, no
@@ -16,14 +18,22 @@ import base64
 import gzip
 import hashlib
 import json
+import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
+BAZAAR = "https://mb-api.abuse.ch/api/v1/"
+HASH = re.compile(r"[0-9a-f]{64}")
+MOST_SAMPLE = 100 * 1024 * 1024
 IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
 BASE = "debian-13-generic-amd64.qcow2"
 DESKTOPS = ["none", "gnome", "kde", "xfce", "cinnamon", "mate", "lxde", "lxqt"]
@@ -156,6 +166,80 @@ def plain(text):
     return "".join(c if c.isprintable() else "?" for c in str(text))
 
 
+def read_key(key_file):
+    """The person's own MalwareBazaar key, from the environment or a file only they can read.
+    It is never shown, and sent only to the service."""
+    key = os.environ.get("MALWAREBAZAAR_AUTH_KEY", "").strip()
+    if key:
+        return key
+    if not key_file.is_file():
+        stop(f"MalwareBazaar needs your own free Auth-Key (https://auth.abuse.ch/): save it in {key_file}, see README.md")
+    if key_file.stat().st_mode & 0o077:
+        stop(f"others can read your key file: chmod 600 {key_file}")
+    return key_file.read_text().strip() or stop(f"{key_file} is empty")
+
+
+class NoRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect would send the key on to wherever it points."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def ask(key, fields, most):
+    """One question to MalwareBazaar: the answer's bytes."""
+    request = urllib.request.Request(BAZAAR, data=urllib.parse.urlencode(fields).encode(),
+                                     headers={"Auth-Key": key, "User-Agent": "scanner-offline-lab"})
+    try:
+        with urllib.request.build_opener(NoRedirects).open(request, timeout=120) as reply:
+            data = reply.read(most + 1)
+    except urllib.error.HTTPError as error:
+        stop("MalwareBazaar refused the Auth-Key" if error.code in (401, 403) else f"MalwareBazaar answered {error.code}")
+    except (urllib.error.URLError, OSError) as error:
+        stop(f"MalwareBazaar could not be reached: {plain(error)}")
+    if len(data) > most:
+        stop("the answer is larger than expected")
+    return data
+
+
+def answer(data):
+    try:
+        parsed = json.loads(data)
+        return parsed if isinstance(parsed, dict) else {}
+    except ValueError:
+        return {}
+
+
+def list_samples(key, tag, limit):
+    """Recent Linux programs (ELF) in MalwareBazaar, newest first."""
+    fields = {"query": "get_taginfo", "tag": tag} if tag else {"query": "get_file_type", "file_type": "elf"}
+    reply = answer(ask(key, {**fields, "limit": limit}, MOST_REPORT))
+    if reply.get("query_status") != "ok":
+        stop(f"no list: {plain(reply.get('query_status', 'unreadable answer'))}")
+    for entry in reply.get("data", []):
+        if isinstance(entry, dict) and entry.get("file_type") == "elf" and HASH.fullmatch(str(entry.get("sha256_hash"))):
+            print(f"{entry['sha256_hash']}  {plain(entry.get('first_seen'))[:19]}  {plain(entry.get('signature') or 'unnamed')[:20]:20}  {plain(entry.get('file_size'))} bytes")
+
+
+def fetch(work, key, sample_hash):
+    """Download one sample as the password-protected zip the service gives, and keep it so: it
+    is only ever unpacked inside the lab machine."""
+    sample_hash = sample_hash.lower()
+    if not HASH.fullmatch(sample_hash):
+        stop("give the sample's SHA-256 (64 hexadecimal characters)")
+    data = ask(key, {"query": "get_file", "sha256_hash": sample_hash}, MOST_SAMPLE)
+    if not data.startswith(b"PK\x03\x04"):
+        stop(f"no sample: {plain(answer(data).get('query_status', 'the answer is not a zip file'))}")
+    folder = work / "samples"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    target = folder / f"{sample_hash}.zip"
+    target.unlink(missing_ok=True)
+    with os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
+        out.write(data)
+    print(f"Saved, still locked with its password: {target}")
+    print("Do not unpack it here. Run it with:  lab.py --work DIR run " + str(target))
+
+
 def detonate(work, sample, as_root, seconds):
     images = work / "images"
     if not (images / "golden.qcow2").exists():
@@ -185,6 +269,11 @@ def detonate(work, sample, as_root, seconds):
         if report is None:
             stop(f"the machine sent no readable report, see {result / 'console.log'}")
         (result / "report.json").write_text(json.dumps(report, indent=2))
+        # a fetched sample is named after its hash: did that very program start?
+        wanted = sample.stem.lower()
+        if HASH.fullmatch(wanted):
+            started = f"LAB: starting {wanted}".encode() in (result / "console.log").read_bytes()
+            print("The program started in the machine has the hash you asked for." if started else "WARNING: the log does not show that the program with this hash was started.")
     finally:
         # the infected disk and the disc with the sample are thrown away
         shutil.rmtree(run, ignore_errors=True)
@@ -206,11 +295,22 @@ def main():
     go.add_argument("sample", type=pathlib.Path)
     go.add_argument("--as-root", action="store_true")
     go.add_argument("--seconds", type=int, default=180)
+    listing = commands.add_parser("samples", help="list recent Linux samples in MalwareBazaar")
+    listing.add_argument("--tag", help="only those with this tag, such as mirai")
+    listing.add_argument("--limit", type=int, default=20)
+    get = commands.add_parser("fetch", help="download one sample from MalwareBazaar, kept locked")
+    get.add_argument("sha256")
+    for command in (listing, get):
+        command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
     args = parser.parse_args()
-    if sys.platform != "linux" or any(shutil.which(t) is None for t in ["qemu-system-x86_64", "qemu-img", "genisoimage", "bwrap", "curl"]):
-        stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap and curl")
     args.work.mkdir(parents=True, exist_ok=True)
     work = args.work.resolve()
+    if args.command == "samples":
+        return list_samples(read_key(args.key_file), args.tag, max(1, min(args.limit, 1000)))
+    if args.command == "fetch":
+        return fetch(work, read_key(args.key_file), args.sha256)
+    if sys.platform != "linux" or any(shutil.which(t) is None for t in ["qemu-system-x86_64", "qemu-img", "genisoimage", "bwrap", "curl"]):
+        stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap and curl")
     if args.command == "prepare":
         prepare(work, args.desktop, args.deb)
     else:

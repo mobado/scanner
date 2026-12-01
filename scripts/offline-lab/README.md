@@ -22,6 +22,27 @@ beside it. Every run starts from the clean prepared machine; its disk and the di
 sample are deleted afterwards. Get samples yourself (for example from MalwareBazaar) and keep
 them zipped: the lab only unpacks them inside the machine.
 
+## Samples from MalwareBazaar
+
+[MalwareBazaar](https://bazaar.abuse.ch/) (abuse.ch) shares real samples with researchers. It
+needs your own free Auth-Key from <https://auth.abuse.ch/>. Keep it in a file only you can
+read, never in this project and never in a chat:
+
+```sh
+install -m 600 /dev/null ~/.config/malwarebazaar.key
+nano ~/.config/malwarebazaar.key      # paste the key, save
+python3 -I lab.py --work ~/scanner-lab samples                 # recent Linux programs
+python3 -I lab.py --work ~/scanner-lab samples --tag mirai
+python3 -I lab.py --work ~/scanner-lab fetch <sha256>
+python3 -I lab.py --work ~/scanner-lab run ~/scanner-lab/samples/<sha256>.zip
+```
+
+The download is the service's password-protected zip. It stays locked on your computer and is
+only unpacked inside the lab machine; the run says whether the program that started there has
+the hash you asked for. Only Linux programs are listed: Windows samples do nothing here. The
+free service is for fair, non-commercial use and has a daily download limit; abuse.ch sees your
+address and key.
+
 ## How a run is closed off
 
 * **No network card** (`-nic none`). Inside the machine a pretend network leads nowhere, so a
