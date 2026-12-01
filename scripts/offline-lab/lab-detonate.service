@@ -1,0 +1,12 @@
+[Unit]
+Description=Offline lab: scan, run the sample from the read-only disc, scan again
+ConditionPathExists=/dev/disk/by-label/SAMPLE
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/lab-detonate
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=graphical.target

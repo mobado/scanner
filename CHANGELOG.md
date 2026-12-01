@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.30.1
+* The `-c` of `sh -c '… | nc -U …'` is no longer taken for netcat's own: the units of
+  `cloud-init` on cloud servers are no longer Critical. Netcat's `-e`/`-c`/`--sh-exec`
+  (also bundled, as in `-lvpe /bin/sh`) are still Critical.
+* `scripts/offline-lab` runs a sample in a throwaway virtual machine without a network and
+  reads back the report.
+
 ## 0.30.0
 Every desktop that Debian's installer offers:
 * File managers' right-click actions and scripts (Dolphin, Nautilus, Nemo, Caja, Thunar,

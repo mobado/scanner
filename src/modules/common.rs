@@ -255,9 +255,19 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
             .iter()
             .any(|t| names.contains(&crate::procinfo::basename(t)))
     };
-    if has_tool(&["nc", "ncat", "netcat", "nc.traditional", "nc.openbsd"])
-        && (tokens.contains(&"-e") || tokens.contains(&"-c") || lower.contains("-e /bin") || tokens.contains(&"--exec"))
-    {
+    // the options have to be netcat's own: "sh -c 'echo x | nc -U socket | sh'" gives -c to the
+    // shell (cloud-init's units are written like that)
+    let netcat_runs_a_program = tokens.iter().enumerate().any(|(i, t)| {
+        ["nc", "ncat", "netcat", "nc.traditional", "nc.openbsd"].contains(&crate::procinfo::basename(t)) && {
+            let own: Vec<&&str> = tokens[i + 1..].iter().take_while(|a| !["|", "||", "&&", ";", "&"].contains(a)).collect();
+            own.iter().enumerate().any(|(n, a)| {
+                // "-e", "-c", "--exec", "--sh-exec", and bundled as in "-lvpe /bin/sh"
+                ["-e", "-c", "--exec", "--sh-exec", "--lua-exec"].contains(*a)
+                    || a.starts_with('-') && !a.starts_with("--") && a.ends_with('e') && own.get(n + 1).is_some_and(|next| next.starts_with("/bin") || next.starts_with("/usr/bin"))
+            })
+        }
+    });
+    if netcat_runs_a_program {
         add(Severity::Critical, "netcat with -e/-c (starts a shell over the network)");
     }
     if has_tool(&["socat"]) && (lower.contains("exec:") || lower.contains("system:")) {
