@@ -419,5 +419,155 @@ class Closing(unittest.TestCase):
         self.assertEqual(asked[0][asked[0].index("--proto-redir") + 1], "=https")
 
 
+class AsTheLabUser(unittest.TestCase):
+    """as-scanlab.sh and setup-scanlab.sh, with a stand-in for the program that switches user:
+    nothing is elevated, nothing of the lab is run, and everything happens in a temporary
+    folder."""
+
+    STAND_IN = """#!/bin/sh
+printf '%s\\n' "$*" >>"$STAND_IN_LOG"
+quiet=
+while :; do
+    case "$1" in
+    -k) exit 0 ;;
+    -n) quiet=yes; shift ;;
+    -u) shift 2 ;;
+    -H) shift ;;
+    *) break ;;
+    esac
+done
+# "would ask for a password"
+[ -z "$quiet" ] || [ ! -e "$STAND_IN_ASKS" ] || exit 1
+case "$1" in
+python3)
+    case " $* " in
+    *" prepare "*) mkdir -p "$LAB_HOME/lab/images" && : >"$LAB_HOME/lab/images/golden.qcow2" ;;
+    *" series "*) mkdir -p "$LAB_HOME/lab/results/one" && echo report >"$LAB_HOME/lab/results/one/report.json" ;;
+    esac ;;
+adduser) mkdir -p "$LAB_HOME" ;;
+visudo) [ ! -e "$STAND_IN_REFUSES" ] ;;
+# install -m MODE -o root -g root FROM TO
+install) mode=$3; shift 7; cp "$1" "$2" && chmod "$mode" "$2" ;;
+*) HOME=$LAB_HOME exec "$@" ;;
+esac
+"""
+
+    def setUp(self):
+        if os.geteuid() == 0:
+            self.skipTest("the scripts refuse root")
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.app = self.root / "app"
+        here = pathlib.Path(lab.__file__).parent
+        scripts = self.app / "scripts" / "offline-lab"
+        scripts.mkdir(parents=True)
+        for name in ["as-scanlab.sh", "setup-scanlab.sh", "lab.py", "guest-prepare.sh", "guest-detonate.sh", "lab-detonate.service"]:
+            lab.shutil.copy(here / name, scripts / name)
+        (self.app / "dist").mkdir()
+        (self.app / "dist" / "scanner_1.0-1_amd64.deb").write_text("a package")
+        results = self.app / "target" / "lab" / "results"
+        results.mkdir(parents=True)
+        (results / "series-1.txt").write_text(f"1 of 1 wanted samples ran (1 downloaded).\nOld Family  {HASH}\n  as a normal user: x\n")
+        for folder in ["home/.config", "labhome", "rules"]:
+            (self.root / folder).mkdir(parents=True)
+        (self.root / "home" / ".config" / "malwarebazaar.key").write_text("secret\n")
+        stand_in = self.root / "stand-in"
+        stand_in.write_text(self.STAND_IN)
+        stand_in.chmod(0o755)
+        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.root / "home"), "SUDO": str(stand_in),
+                    "LAB_HOME": str(self.root / "labhome"), "SUDOERS_DIR": str(self.root / "rules"),
+                    "STAND_IN_LOG": str(self.root / "log"), "STAND_IN_ASKS": str(self.root / "asks"),
+                    "STAND_IN_REFUSES": str(self.root / "refuses")}
+
+    def tearDown(self):
+        lab.shutil.rmtree(self.root)
+
+    def script(self, name, *words, answer=""):
+        (self.root / "log").write_text("")
+        done = lab.subprocess.run(["sh", str(self.app / "scripts" / "offline-lab" / name), *words], env=self.env,
+                                  input=answer, capture_output=True, text=True)
+        return done, (self.root / "log").read_text()
+
+    def give_the_key(self):
+        (self.root / "labhome" / ".config").mkdir()
+        (self.root / "labhome" / ".config" / "malwarebazaar.key").write_text("secret\n")
+
+    def test_a_run_needs_no_root_and_brings_the_reports_back(self):
+        self.give_the_key()
+        done, asked = self.script("as-scanlab.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        # everything is done as scanlab: nothing is asked of root
+        for line in asked.splitlines():
+            self.assertRegex(line, r"^(-u scanlab -H |-n -u scanlab true$)")
+        code = self.root / "labhome" / "lab-code"
+        self.assertEqual((code / "lab.py").read_bytes(), pathlib.Path(lab.__file__).read_bytes())
+        work = self.root / "labhome" / "lab"
+        self.assertIn(f"--work {work} prepare --desktop none --deb {code}/scanner_1.0-1_amd64.deb\n", asked)
+        self.assertIn(f"series --count 1 --not Old Family --not {HASH}\n", asked)
+        self.assertNotIn("--own-account", asked)
+        self.assertNotIn("secret", asked + done.stdout)
+        self.assertEqual([p.read_text() for p in self.app.glob("target/scanlab-results/*/results/one/report.json")], ["report\n"])
+        # the second time nothing is prepared again
+        done, asked = self.script("as-scanlab.sh", "3")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(" prepare ", asked)
+        self.assertIn("series --count 3 ", asked)
+        # another scanner: prepared again
+        (self.app / "dist" / "scanner_1.0-1_amd64.deb").write_text("a newer package")
+        _, asked = self.script("as-scanlab.sh")
+        self.assertIn(" prepare ", asked)
+
+    def test_without_the_permission_a_run_stops_before_touching_anything(self):
+        (self.root / "asks").touch()
+        done, asked = self.script("as-scanlab.sh")
+        self.assertEqual((done.returncode, asked), (2, "-n -u scanlab true\n"))
+        self.assertIn("setup-scanlab.sh", done.stderr)
+
+    def test_without_a_key_a_run_says_where_to_get_one(self):
+        done, asked = self.script("as-scanlab.sh")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("no MalwareBazaar key: run setup-scanlab.sh", done.stderr)
+        self.assertNotIn("series", asked)
+
+    def test_nonsense_is_refused_before_anything_happens(self):
+        for name in ["as-scanlab.sh", "setup-scanlab.sh"]:
+            done, asked = self.script(name, "all")
+            self.assertEqual((done.returncode, asked), (2, ""), name)
+
+    def test_setup_checks_its_one_rule_and_takes_it_back(self):
+        (self.root / "labhome").rmdir()
+        done, asked = self.script("setup-scanlab.sh", answer="y\n")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rule = self.root / "rules" / "scanner-lab"
+        user = lab.pwd.getpwuid(os.getuid()).pw_name
+        lines = [line for line in rule.read_text().splitlines() if not line.startswith("#")]
+        # to scanlab only, never to root
+        self.assertEqual(lines, [f"{user} ALL=(scanlab) NOPASSWD: ALL"])
+        self.assertEqual(rule.stat().st_mode & 0o777, 0o440)
+        self.assertIn("adduser scanlab kvm\n", asked)
+        self.assertLess(asked.index("visudo -cf"), asked.index("install -m 0440 -o root -g root"))
+        self.assertTrue(asked.endswith("-n -u scanlab true\n"), asked)
+        key = self.root / "labhome" / ".config" / "malwarebazaar.key"
+        self.assertEqual((key.read_text(), key.stat().st_mode & 0o777), ("secret\n", 0o600))
+        self.assertNotIn("secret", asked + done.stdout)
+        done, _ = self.script("setup-scanlab.sh", "remove")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(rule.exists())
+
+    def test_setup_without_a_yes_lets_you_type_the_key(self):
+        done, asked = self.script("setup-scanlab.sh", answer="\n")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertRegex(asked, r"python3 -I \S+/lab-code/lab\.py key\n")
+        self.assertNotIn("adduser", asked)
+        self.assertFalse((self.root / "labhome" / ".config").exists())
+
+    def test_a_rule_that_fails_the_check_is_not_installed(self):
+        (self.root / "refuses").touch()
+        done, asked = self.script("setup-scanlab.sh", answer="y\n")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("nothing was changed", done.stderr)
+        self.assertEqual(list((self.root / "rules").iterdir()), [])
+        self.assertNotIn("install", asked)
+
+
 if __name__ == "__main__":
     unittest.main()

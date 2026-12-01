@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.8
+The offline lab can be run as its own user with one command. The scanner is unchanged.
+
+* `sh scripts/offline-lab/setup-scanlab.sh`, once, in your own terminal: creates the user
+  `scanlab` if needed, gives it a MalwareBazaar key and lets your account act as `scanlab`
+  without a password (one rule, checked with `visudo`; `remove` takes it back).
+* `sh scripts/offline-lab/as-scanlab.sh` then needs no password and no root: it prepares the
+  test machine when needed, runs a sample not run before and copies the reports back.
+
 ## 0.30.7
 * Offline lab: a report nested deeper than any report is counts as none, with every Python.
   Python 3.14 with a large stack, as on GitHub's machines, read one that 0.30.6's tests expected

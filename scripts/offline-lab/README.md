@@ -14,30 +14,47 @@ account running the lab has: with yours, the browser, the keys and the documents
 lab's own has none of that, and its samples stay out of your home folder, where file indexers
 such as Baloo would open them.
 
-From the project folder (once, and again for a new version of the scanner or the lab):
+From the project folder, in your own terminal, **once**:
 
 ```sh
 sudo apt install qemu-system-x86 qemu-utils genisoimage bubblewrap curl
-sudo adduser --disabled-password --comment "Scanner lab" scanlab
-sudo adduser scanlab kvm            # and no other group: never sudo
-# root's copy, which the lab's user can read but not change
-sudo install -d /opt/scanner-lab
-sudo cp scripts/offline-lab/lab.py scripts/offline-lab/guest-prepare.sh scripts/offline-lab/guest-detonate.sh scripts/offline-lab/lab-detonate.service /opt/scanner-lab/
-sudo cp "$(ls -t dist/scanner_*_amd64.deb | head -n 1)" /opt/scanner-lab/    # the newest .deb
+sh scripts/offline-lab/setup-scanlab.sh
 ```
+
+The setup asks for your password, creates `scanlab` if it is missing (its own group and `kvm`,
+never `sudo`), gives it your MalwareBazaar key if you say yes (or lets you paste one), and adds
+one rule, `/etc/sudoers.d/scanner-lab` (checked with `visudo` first): your account may act as
+`scanlab` without a password.
+
+**What that rule allows:** every program running as you can then do anything `scanlab` can,
+without asking. `scanlab` has less than you (no `sudo`, none of your files) but holds the
+lab's samples and its copy of the key. The rule gives no way to become root or you. Take it
+back with `sh scripts/offline-lab/setup-scanlab.sh remove`.
+
+After that, **one command does the rest**, without a password, so a program such as a coding
+assistant can run it too:
+
+```sh
+sh scripts/offline-lab/as-scanlab.sh        # one sample not run before; "as-scanlab.sh 3" for three
+```
+
+It gives `scanlab` fresh copies of the lab and the newest `.deb` (in `/home/scanlab/lab-code`),
+prepares the test machine when either is new, runs `series` leaving out the families and samples
+of earlier summaries, and copies the reports (not the samples) to `target/scanlab-results/`.
 
 `run` and `series` refuse to start in an account that can become root (one in the group `sudo`,
 `wheel` or `admin`); `--own-account` runs them there anyway. They never run as root.
 
 ## Use
 
-Each command below starts with `sudo -iu scanlab`, which runs it as the lab's user.
+The commands one at a time. Each starts with `sudo -iu scanlab`, which runs it as the lab's
+user; the lab's copy there is the one `as-scanlab.sh` left.
 
 ```sh
 # once, while no sample is near (uses the network, takes a few minutes):
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py --work lab prepare --desktop xfce   # or none, gnome, kde …
+sudo -iu scanlab python3 -I lab-code/lab.py --work lab prepare --desktop xfce --deb lab-code/scanner_VERSION_amd64.deb
 # for each sample (a program, a script, or a password-protected .zip/.7z with password "infected"):
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py --work lab run /path/the/user/can/read/sample.zip
+sudo -iu scanlab python3 -I lab-code/lab.py --work lab run /path/the/user/can/read/sample.zip
 ```
 
 The report is saved in `/home/scanlab/lab/results/<time>/report.json`, with the report from
@@ -67,14 +84,14 @@ needs your own free Auth-Key from <https://auth.abuse.ch/>. Keep it in a file on
 read, never in this project and never in a chat:
 
 ```sh
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py key     # exactly so; paste the key when it asks (it stays hidden)
+sudo -iu scanlab python3 -I lab-code/lab.py key     # to paste another key; it stays hidden
 # five 64-bit x86 samples, of as many families as can be found (after "prepare"):
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py --work lab series --count 5
+sudo -iu scanlab python3 -I lab-code/lab.py --work lab series --count 5
 # or one at a time:
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py --work lab samples                 # recent Linux programs
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py --work lab samples --tag mirai
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py --work lab fetch <sha256>
-sudo -iu scanlab python3 -I /opt/scanner-lab/lab.py --work lab run lab/samples/<sha256>.zip
+sudo -iu scanlab python3 -I lab-code/lab.py --work lab samples                 # recent Linux programs
+sudo -iu scanlab python3 -I lab-code/lab.py --work lab samples --tag mirai
+sudo -iu scanlab python3 -I lab-code/lab.py --work lab fetch <sha256>
+sudo -iu scanlab python3 -I lab-code/lab.py --work lab run lab/samples/<sha256>.zip
 ```
 
 The download is the service's password-protected zip. It stays locked on your computer and is
