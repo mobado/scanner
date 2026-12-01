@@ -6,7 +6,7 @@
   python3 -I lab.py --work DIR run SAMPLE [--as-root] [--seconds 180]
   python3 -I lab.py --work DIR samples [--tag mirai]     (MalwareBazaar, needs your Auth-Key)
   python3 -I lab.py --work DIR fetch SHA256
-  python3 -I lab.py --work DIR series [--count 5]        (fetch and run different families)
+  python3 -I lab.py --work DIR series [--count 5]        (fetch and run 64-bit x86 samples)
 
 "prepare" builds a clean Debian 13 machine with the scanner. It uses the network and must be
 done before any sample is near. "run" starts a copy of that machine with no network card, no
@@ -38,11 +38,12 @@ HERE = pathlib.Path(__file__).resolve().parent
 BAZAAR = "https://mb-api.abuse.ch/api/v1/"
 HASH = re.compile(r"[0-9a-f]{64}")
 # asked besides the newest Linux programs, so that a series is not only one family
-FAMILY_TAGS = ["xmrig", "CoinMiner", "Tsunami", "Gafgyt", "XorDDoS", "backdoor"]
-# what a file's name or tags say about the processor it was made for
-OURS = re.compile(r"(?<![a-z0-9])(x86[-_]?64|x86|x64|amd64|i[3-6]86)(?![a-z0-9])")
-FOREIGN = re.compile(r"(?<![a-z0-9])(arm[0-9]*[a-z]?|aarch64|mips(el|64)?|mpsl|ppc|powerpc|sh4|m68k|spc|sparc|riscv(64)?)(?![a-z0-9])")
-TRIES = 3  # downloads for each sample a series should run, at most
+FAMILY_TAGS = ["x86-64", "x86_64", "x64", "amd64", "xmrig", "CoinMiner", "Tsunami", "Gafgyt", "XorDDoS", "backdoor"]
+# what a file's name or tags say about what it was made for; plain "x86" says too little
+OURS = re.compile(r"(?<![a-z0-9])(x86[-_]64|x8664|x64|amd64)(?![a-z0-9])")
+FOREIGN = re.compile(r"(?<![a-z0-9])(arm[0-9]*[a-z]?|aarch64|mips(el|64)?|mpsl|ppc|powerpc|sh4|m68k|spc|sparc|riscv(64)?|i[3-6]86|x86[-_]32|android|freebsd)(?![a-z0-9])")
+TRIES = 4  # samples of one family tried in a row before the next family gets its turn
+MOST_TRIES = 8  # downloads for each sample a series should run, at most
 MOST_SAMPLE = 100 * 1024 * 1024
 IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
 BASE = "debian-13-generic-amd64.qcow2"
@@ -279,7 +280,7 @@ def linux_programs(reply):
 
 
 def hint(entry):
-    """2: said to be for x86, 1: nothing said, 0: said to be for another processor."""
+    """2: said to be for 64-bit x86, 1: nothing sure said, 0: said to be for something else."""
     tags = entry.get("tags") if isinstance(entry.get("tags"), list) else []
     words = " ".join([str(entry.get("file_name") or ""), *map(str, tags)]).lower()
     if OURS.search(words):
@@ -289,7 +290,7 @@ def hint(entry):
 
 def families(key):
     """Recent Linux samples by family, the families most likely to run here first. Within a
-    family: those said to be for x86 first, then the newest."""
+    family: those said to be for 64-bit x86 first, then the newest."""
     queries = [{"query": "get_file_type", "file_type": "elf", "limit": 1000}]
     queries += [{"query": "get_taginfo", "tag": tag, "limit": 100} for tag in FAMILY_TAGS]
     found = {}
@@ -317,42 +318,60 @@ def summarise(outcome):
     return ", ".join(f"{n} {level}" for level, n in count.items() if n) + "  (" + ", ".join(rules) + ")"
 
 
-def series(work, key, count, as_root, seconds):
-    """Fetch and run samples of different families until `count` of them ran in the machine."""
+def series(work, key, count, users, seconds):
+    """Fetch samples until `count` of them proved to be 64-bit x86 Linux programs and ran, each
+    in fresh machines: one for each of `users` (False: a normal user, True: root). Families
+    take turns, so the samples are of as many families as can be found."""
     if not (work / "images" / "golden.qcow2").exists():
         stop("prepare the lab first")
-    lines, ran, downloads = [], 0, 0
-    for group in families(key):
-        if ran >= count or downloads >= count * TRIES:
-            break
-        for entry in group[:TRIES]:
-            if downloads >= count * TRIES:
-                break
-            sample_hash, family = entry["sha256_hash"], plain(entry.get("signature") or "unnamed")[:30]
-            print(f"\n=== {family}  {sample_hash}")
-            downloads += 1
-            try:
-                fetch(work, key, sample_hash)
-            except SystemExit as why:
-                print(why)
-                continue
-            outcome = detonate(work, work / "samples" / f"{sample_hash}.zip", as_root, seconds)
-            cpu = outcome["files"].get(sample_hash)
-            if cpu not in ("x86-64", "x86"):
-                why = {"another-processor": "was made for another processor", None: "was not found in the machine"}.get(cpu, "is not a Linux program")
-                print(f"Not counted: this file {why}; trying another.")
-                continue
-            ran += 1
-            lines.append(f"{family:30}  {sample_hash}  {cpu:6}  {summarise(outcome)}\n  {outcome['result']}")
-            break
-    text = "\n".join([f"{ran} of {count} wanted samples ran ({downloads} downloaded).", *lines]) + "\n"
     (work / "results").mkdir(exist_ok=True)
     target = work / "results" / f"series-{time.strftime('%Y%m%d-%H%M%S')}.txt"
-    target.write_text(text)
-    print(f"\n{text}Summary: {target}")
+    groups = families(key)
+    lines, ran, downloads, most = [], 0, 0, count * MOST_TRIES
+
+    def tell():
+        text = "\n".join([f"{ran} of {count} wanted samples ran ({downloads} downloaded).", *lines]) + "\n"
+        target.write_text(text)
+        return text
+
+    def attempt(entry):
+        sample_hash, family = entry["sha256_hash"], plain(entry.get("signature") or "unnamed")[:30]
+        print(f"\n=== {family}  {sample_hash}")
+        try:
+            fetch(work, key, sample_hash)
+        except SystemExit as why:
+            print(why)
+            return False
+        sample = work / "samples" / f"{sample_hash}.zip"
+        said = []
+        for as_root in users:
+            outcome = detonate(work, sample, as_root, seconds, "x86-64")
+            kind = outcome["files"].get(sample_hash)
+            if not said and kind != "x86-64":
+                why = {"another-processor": "was made for another processor", "x86": "is a 32-bit program",
+                       "not-linux": "was made for another system", None: "was not found in the machine"}.get(kind, "is not a Linux program")
+                print(f"Not counted: this file {why}; trying another.")
+                sample.unlink(missing_ok=True)
+                return False
+            said.append(f"  as {'root' if as_root else 'a normal user'}: {summarise(outcome)}\n    {outcome['result']}")
+        lines.append("\n".join([f"{family}  {sample_hash}", *said]))
+        return True
+
+    # in each turn, at most one more sample of each family
+    while ran < count and downloads < most and any(groups):
+        for group in groups:
+            tries = 0
+            while group and ran < count and downloads < most and tries < TRIES:
+                tries += 1
+                downloads += 1
+                if attempt(group.pop(0)):
+                    ran += 1
+                    tell()
+                    break
+    print(f"\n{tell()}Summary: {target}")
 
 
-def detonate(work, sample, as_root, seconds):
+def detonate(work, sample, as_root, seconds, only="any"):
     images = work / "images"
     if not (images / "golden.qcow2").exists():
         stop("prepare the lab first")
@@ -365,7 +384,7 @@ def detonate(work, sample, as_root, seconds):
     run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
     try:
         options = run / "options"
-        options.write_text(f"RUN_AS={'root' if as_root else 'anna'}\nWAIT={seconds}\nDESKTOP={desktop}\n")
+        options.write_text(f"RUN_AS={'root' if as_root else 'anna'}\nWAIT={seconds}\nDESKTOP={desktop}\nONLY={only}\n")
         # the sample is copied onto a disc image; it is never opened or run on this computer
         iso(run / "sample.iso", "SAMPLE", [("options", options), (f"sample/{sample.name.replace('=', '_')}", sample.resolve())])
         box = sandbox(images, run)
@@ -387,12 +406,13 @@ def detonate(work, sample, as_root, seconds):
     files = {h.decode(): kind.decode() for h, kind in re.findall(rb"LAB: file ([0-9a-f]{64}) is ([a-z0-9-]+)", log)}
     # a fetched sample is named after its hash: did that very program start?
     wanted = sample.stem.lower()
-    if HASH.fullmatch(wanted):
+    idle = b"LAB: nothing to run" in log
+    if HASH.fullmatch(wanted) and not idle:
         started = f"LAB: starting {wanted}".encode() in log
         print("The program started in the machine has the hash you asked for." if started else "WARNING: the log does not show that the program with this hash was started.")
     outcome = {"result": result, "files": files, "reported": report is not None, "new": None}
     if report is None:
-        print(f"The machine sent no readable report, see {result / 'console.log'}")
+        print("Nothing was started: the sample holds no program this run starts." if idle else f"The machine sent no readable report, see {result / 'console.log'}")
         return outcome
     (result / "report.json").write_text(json.dumps(report, indent=2))
     if before is not None:
@@ -438,9 +458,9 @@ def main():
     listing.add_argument("--limit", type=int, default=20)
     get = commands.add_parser("fetch", help="download one sample from MalwareBazaar, kept locked")
     get.add_argument("sha256")
-    many = commands.add_parser("series", help="fetch and run samples of different families")
+    many = commands.add_parser("series", help="fetch and run 64-bit x86 Linux samples of different families")
     many.add_argument("--count", type=int, default=5)
-    many.add_argument("--as-root", action="store_true")
+    many.add_argument("--users", choices=["both", "normal", "root"], default="both", help="who runs each sample, in a fresh machine each")
     many.add_argument("--seconds", type=int, default=180)
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
@@ -460,7 +480,8 @@ def main():
     if args.command == "prepare":
         prepare(work, args.desktop, args.deb)
     elif args.command == "series":
-        series(work, read_key(args.key_file), max(1, min(args.count, 20)), args.as_root, args.seconds)
+        users = {"both": [False, True], "normal": [False], "root": [True]}[args.users]
+        series(work, read_key(args.key_file), max(1, min(args.count, 20)), users, args.seconds)
     elif not detonate(work, args.sample, args.as_root, args.seconds)["reported"]:
         sys.exit(1)
 

@@ -134,6 +134,50 @@ fn updates_and_programs_that_stay_on_this_computer_are_not_linked() {
     }
 }
 
+/// As `process`, with a parent, and without sockets unless given.
+fn child(root: &Path, pid: u32, ppid: u32, exe: &str, sockets: &[u64]) {
+    process(root, pid, exe, exe.trim_end_matches(" (deleted)"), sockets);
+    write(root, &format!("/proc/{pid}/stat"), format!("{pid} (x) S {ppid} {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(root, &format!("/proc/{pid}/status"), format!("Name:\tx\nPPid:\t{ppid}\nUid:\t1000 1000 1000 1000\n"));
+}
+
+/// As seen of a real sample (Prometei): it drops a program into the home folder, starts it
+/// through a shell and removes its own file; only what it dropped is on the network.
+#[test]
+fn what_a_program_that_removed_itself_dropped_and_started_is_linked() {
+    let dropped = "/home/anna/crashed.dump";
+    for (shell, program, expected) in [
+        (true, dropped, 1),
+        (false, dropped, 1),
+        // installed into a folder of its own: an installer that cleans up after itself does that
+        (true, "/home/anna/.local/share/tool/bin/tool", 0),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        machine(root);
+        write(root, "/var/lib/dpkg/info/dash.list", "/usr/bin/dash\n");
+        write(root, "/usr/bin/dash", "\x7fELF dash");
+        write(root, program, "\x7fELF dropped");
+        child(root, 100, 1, &format!("{PROGRAM} (deleted)"), &[]);
+        if shell {
+            child(root, 101, 100, "/usr/bin/dash", &[]);
+        }
+        child(root, 102, if shell { 101 } else { 100 }, program, &[902]);
+        sockets(root, &[("0A0200C0:9C40", HOME, "02", 902)]);
+        let report = scan_with(root, None);
+        let linked = about(&report, "CORR-SAME-PROGRAM");
+        assert_eq!(linked.len(), expected, "{program}: {:#?}", report.findings);
+        let Some(linked) = linked.first() else { continue };
+        assert_eq!(linked.severity, Severity::Critical);
+        assert_eq!(linked.title, format!("Several signs point to the same program: {program}"));
+        let line = format!("linked: PID 102 was started by PID 100, which removed the file it was started from: {PROGRAM}");
+        assert!(linked.evidence.contains(&line), "{}", linked.evidence);
+        assert!(linked.description.contains("drops a second program"), "{}", linked.description);
+        // what is said of the removed program is listed under it
+        assert!(about(&report, "PROC-DELETED").iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())), "{:#?}", report.findings);
+    }
+}
+
 #[test]
 fn a_program_that_removed_its_whole_folder_is_linked() {
     let dir = tempfile::tempdir().expect("tempdir");

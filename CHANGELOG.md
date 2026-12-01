@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.30.4
+* A program on the network that lies loose in a home folder (or in a temporary or download
+  folder, or has a hidden name) and was started by a program that removed its own file, also
+  through a shell, is a Critical finding. Found with a real sample (Prometei) run as a normal
+  user in the offline lab: it drops a second program, lets that one use the network and removes
+  itself, and was only High.
+* Offline lab: `series` runs only 64-bit x86 Linux programs, each as a normal user and as root,
+  in fresh machines. The machine's log says which files a sample made or changed.
+
 ## 0.30.3
 * A machine without a graphical desktop (a server) no longer ignores users' autostart entries:
   a suspicious one is reported, and a new one since the baseline too. After the upgrade, an

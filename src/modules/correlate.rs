@@ -155,6 +155,27 @@ pub(crate) fn removed_itself(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     p.exe_deleted() && p.exe_path().is_some_and(|path| ctx.sys.symlink_metadata(path).is_err())
 }
 
+/// The program that started this one, directly or through shells ("program → sh -c → what it
+/// dropped"), and removed its own file from a place users can write to (or ran from memory).
+fn removed_starter<'a>(ctx: &ScanCtx<'a>, p: &ProcInfo) -> Option<&'a ProcInfo> {
+    let processes: &'a [ProcInfo] = ctx.processes;
+    let parent = |p: &ProcInfo| processes.iter().find(|q| q.pid == p.ppid && p.ppid > 1);
+    let mut q = parent(p)?;
+    for _ in 0..4 {
+        let hid = q.claimed().is_none()
+            && removed_itself(ctx, q)
+            && q.exe_path().is_some_and(|e| (in_writable_place(e) || e.starts_with("/memfd:")) && !updated_away(ctx, e));
+        if hid {
+            return Some(q);
+        }
+        if !ctx.cfg.is_shell(&q.display_name()) {
+            break;
+        }
+        q = parent(q)?;
+    }
+    None
+}
+
 /// "app-1.2.3" and "app-1.10.0" are the same name with other numbers: "app-#.#.#".
 fn without_numbers(name: &str) -> String {
     let mut out = String::new();
@@ -364,7 +385,7 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
         .collect()
 }
 
-/// A Critical finding for each program of no package that shows one of four sets of signs:
+/// A Critical finding for each program of no package that shows one of five sets of signs:
 ///
 /// * it starts by itself, is on the network, and removed its own file, is linked to a program
 ///   that hides (see [`linked`]), or is root's and tied to other findings (see
@@ -374,7 +395,9 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
 /// * its file pretends to be another program (see [`sandboxes::posing`]), and it is on the
 ///   network;
 /// * it removed its own file from a place users can write to (or runs from memory), and it is on
-///   the network. Nothing needs to start it either.
+///   the network. Nothing needs to start it either;
+/// * it lies loose in a home folder, in a temporary or download folder or has a hidden name, it
+///   is on the network, and such a removed program started it (see [`removed_starter`]).
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
@@ -441,8 +464,18 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             && group.iter().any(|p| p.claimed().is_none() && removed_itself(ctx, p))
             && (in_writable_place(program) || program.starts_with("/memfd:"))
             && !updated_away(ctx, program);
-        if !persisted && loose_root.is_none() && disguised.is_none() && !vanished {
+        // what a program that removed itself dropped and started does the talking for it
+        let dropped = (!network.is_empty() && sign(ctx, program, false).is_some())
+            .then(|| group.iter().find_map(|p| Some((p.pid, removed_starter(ctx, p)?))))
+            .flatten()
+            .filter(|(_, starter)| starter.exe_path() != Some(program.as_str()));
+        if !persisted && loose_root.is_none() && disguised.is_none() && !vanished && dropped.is_none() {
             continue;
+        }
+        if let Some((pid, starter)) = dropped {
+            let gone = starter.exe_path().unwrap_or("?");
+            ties.retain(|(_, other)| other.is_none_or(|q| q.pid != starter.pid));
+            ties.insert(0, (format!("PID {pid} was started by PID {}, which removed the file it was started from: {gone}", starter.pid), Some(starter)));
         }
         network.extend(internet);
         let first = group[0];
@@ -499,6 +532,8 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                     "The file this program runs is not the one its path names: it arranged a view of the file system of its own, so that it looks like another program, and it is on the network. Containers, Steam and Flatpak bring files of their own and are not counted here. Disconnect the computer from the network. Before you delete or restart anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar."
                 } else if persisted {
                     "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
+                } else if loose_root.is_none() && !vanished {
+                    "This program belongs to no package, is on the network, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, lets that one do the talking and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar. If you know both programs, approve this finding."
                 } else if loose_root.is_none() {
                     "This program belongs to no package, removed its own file after it started, and is on the network. Malware that arrives as a download does this so that there is nothing to find on the disk; it needs nothing to start it again. Disconnect the computer from the network. The program still runs from memory: before you stop it or restart, copy it (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If you removed the file yourself, of a program you know, approve this finding."
                 } else {

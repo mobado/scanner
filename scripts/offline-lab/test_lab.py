@@ -127,13 +127,9 @@ class Fetching(unittest.TestCase):
         self.assertEqual(lab.read_report(sent, "BEFORE"), {"findings": []})
         self.assertIsNone(lab.read_report(sent, "OTHER"))
 
-    def test_a_series_runs_one_sample_of_each_family_that_runs_here(self):
-        def row(digit, family, name):
-            return {"sha256_hash": digit * 64, "file_type": "elf", "signature": family, "file_name": name,
-                    "first_seen": f"2026-01-0{digit} 00:00:00", "file_size": 7, "tags": ["elf"]}
-        # family A: a newer file with nothing said, which turns out to be for another processor
-        rows = [row("1", "A", "bot.x86"), row("2", "A", "unknown"), row("3", "ArmOnly", "bot.arm7"), row("4", "B", "x"), row("5", "C", "y.x86_64")]
-        asked = []
+    def series(self, rows, kinds, count, users):
+        """A series over these entries, in made-up machines: (digits and users run, printed)."""
+        asked, ran = [], []
 
         def ask(key, fields, most):
             asked.append(fields)
@@ -143,30 +139,72 @@ class Fetching(unittest.TestCase):
                 return json.dumps({"query_status": "tag_not_found"}).encode()
             return b"PK\x03\x04" + fields["sha256_hash"].encode()
 
-        ran = []
-
-        def detonate(work, sample, as_root, seconds):
+        def detonate(work, sample, as_root, seconds, only):
+            self.assertEqual(only, "x86-64")
             digit = sample.stem[0]
-            ran.append(digit)
-            new = [{"severity": "critical", "rule": "NET-X"}] if digit == "5" else []
-            return {"result": work / digit, "reported": True, "new": new,
-                    "files": {sample.stem: "another-processor" if digit == "4" else "x86-64"}}
+            ran.append((digit, as_root))
+            new = [{"severity": "critical", "rule": "NET-X"}] if as_root else []
+            return {"result": work / digit, "reported": True, "new": new, "files": {sample.stem: kinds.get(digit, "x86-64")}}
 
         original = lab.ask, lab.detonate
         lab.ask, lab.detonate = ask, detonate
         try:
             (self.work / "images").mkdir()
             (self.work / "images" / "golden.qcow2").touch()
-            printed = self.says(lab.series, self.work, "k", 5, False, 1)
+            printed = self.says(lab.series, self.work, "k", count, users, 1)
         finally:
             lab.ask, lab.detonate = original
-        # those said to be for x86 first; nothing made for ARM is even downloaded
-        self.assertEqual(ran, ["5", "1", "4"])
-        self.assertIn("2 of 5 wanted samples ran (3 downloaded).", printed)
-        self.assertIn("1 critical  (NET-X)", printed)
-        self.assertIn("NOTHING new at Medium or above", printed)
+        self.asked = [f.get("sha256_hash") for f in asked]
+        return ran, printed
+
+    @staticmethod
+    def row(digit, family, name):
+        return {"sha256_hash": digit * 64, "file_type": "elf", "signature": family, "file_name": name,
+                "first_seen": f"2026-01-0{digit} 00:00:00", "file_size": 7, "tags": ["elf"]}
+
+    def test_a_series_counts_only_64_bit_programs(self):
+        row = self.row
+        rows = [row("1", "A", "bot.x86_64"), row("2", "A", "unknown"), row("3", "ArmOnly", "bot.arm7"),
+                row("4", "B", "x"), row("5", "C", "y.amd64"), row("6", "Old", "z.i686"), row("7", "Short", "q.x86")]
+        ran, printed = self.series(rows, {"4": "another-processor", "7": "x86"}, 5, [False, True])
+        # those said to be for 64-bit x86 first; one that proves not to be is run once only
+        self.assertEqual(ran, [("5", False), ("5", True), ("1", False), ("1", True), ("7", False), ("4", False), ("2", False), ("2", True)])
+        self.assertIn("3 of 5 wanted samples ran (5 downloaded).", printed)
+        self.assertIn("this file is a 32-bit program", printed)
+        self.assertIn("as a normal user: NOTHING new at Medium or above", printed)
+        self.assertIn("as root: 1 critical  (NET-X)", printed)
+        # what is said to be for ARM or 32-bit is not even downloaded, and what does not count is not kept
+        self.assertNotIn("3" * 64, self.asked)
+        self.assertNotIn("6" * 64, self.asked)
+        self.assertEqual(sorted(p.stem[0] for p in (self.work / "samples").iterdir()), ["1", "2", "5"])
         self.assertEqual(len(list((self.work / "results").glob("series-*.txt"))), 1)
-        self.assertNotIn("3" * 64, [f.get("sha256_hash") for f in asked])
+
+    def test_families_take_turns_until_there_are_enough(self):
+        row = self.row
+        rows = [row("9", "A", "a.x64"), row("8", "A", "b.x64"), row("7", "A", "c.x64"), row("6", "B", "d.x64")]
+        ran, printed = self.series(rows, {}, 3, [False])
+        self.assertEqual(ran, [("9", False), ("6", False), ("8", False)])
+        self.assertIn("3 of 3 wanted samples ran (3 downloaded).", printed)
+
+    def test_the_machine_tells_what_kind_of_program_a_file_is(self):
+        script = (pathlib.Path(lab.__file__).parent / "guest-detonate.sh").read_text()
+        functions = script[script.index("part() {"):script.index("# unpacked where only root looks")]
+
+        def header(machine=0x3e, bits=2, system=0, kind=2, rest=b""):
+            return b"\x7fELF" + bytes([bits, 1, 1, system]) + bytes(8) + bytes([kind, 0, machine, 0]) + bytes(44) + rest
+
+        cases = [(header(), "x86-64", True), (header(system=3, kind=3), "x86-64", True), (header(machine=3, bits=1), "x86", False),
+                 (header(bits=1), "x86", False), (header(machine=0x28, bits=1), "another-processor", False),
+                 (header(system=9), "not-linux", False), (header(system=0x61), "not-linux", False),
+                 (header(kind=3, rest=b"/system/bin/linker64\0"), "not-linux", False), (header(kind=1), "not-a-program", False),
+                 (b"#!/bin/sh\n", "not-elf", False)]
+        sample = self.work / "sample"
+        for body, kind, in_series in cases:
+            sample.write_bytes(body)
+            for only, starts in [("x86-64", in_series), ("any", kind in ("x86-64", "x86", "not-elf"))]:
+                said = lab.subprocess.run(["sh", "-c", functions + 'kind "$1"; wanted "$1" && echo start || echo leave', "sh", str(sample)],
+                                          env={"ONLY": only, "PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=True).stdout.split()
+                self.assertEqual(said, [kind, "start" if starts else "leave"], (body[:20], only))
 
     def test_only_what_the_sample_changed_counts_as_new(self):
         old = {"rule": "A", "title": "a", "severity": "low"}
