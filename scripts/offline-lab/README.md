@@ -17,8 +17,8 @@ python3 -I lab.py --work ~/scanner-lab run /path/to/sample.zip
 python3 -I lab.py --work ~/scanner-lab run /path/to/sample.zip --as-root --seconds 600
 ```
 
-The report is saved in `~/scanner-lab/results/<time>/report.json`, with the machine's log
-beside it. Every run starts from the clean prepared machine; its disk and the disc with the
+The report is saved in `~/scanner-lab/results/<time>/report.json`, with the report from
+before the sample ran (`before.json`) and the machine's log beside it. Every run starts from the clean prepared machine; its disk and the disc with the
 sample are deleted afterwards. Get samples yourself (for example from MalwareBazaar) and keep
 them zipped: the lab only unpacks them inside the machine.
 
@@ -29,8 +29,10 @@ needs your own free Auth-Key from <https://auth.abuse.ch/>. Keep it in a file on
 read, never in this project and never in a chat:
 
 ```sh
-install -m 600 /dev/null ~/.config/malwarebazaar.key
-nano ~/.config/malwarebazaar.key      # paste the key, save
+python3 -I lab.py key                 # exactly so; paste the key when it asks (it stays hidden)
+# five samples of different families, each in its own fresh machine (after "prepare"):
+python3 -I lab.py --work ~/scanner-lab series --count 5
+# or one at a time:
 python3 -I lab.py --work ~/scanner-lab samples                 # recent Linux programs
 python3 -I lab.py --work ~/scanner-lab samples --tag mirai
 python3 -I lab.py --work ~/scanner-lab fetch <sha256>
@@ -39,8 +41,14 @@ python3 -I lab.py --work ~/scanner-lab run ~/scanner-lab/samples/<sha256>.zip
 
 The download is the service's password-protected zip. It stays locked on your computer and is
 only unpacked inside the lab machine; the run says whether the program that started there has
-the hash you asked for. Only Linux programs are listed: Windows samples do nothing here. The
-free service is for fair, non-commercial use and has a daily download limit; abuse.ch sees your
+the hash you asked for. Only Linux programs are listed: Windows samples do nothing here.
+
+`series` picks one sample from each of several families and ends with a summary of what the
+scanner said about each that it had not said before the sample ran. A program made for another
+processor (much of this malware is for ARM or MIPS routers) is not started and not counted;
+the series then tries another, with at most three downloads for each sample wanted.
+
+The free service is for fair, non-commercial use and has a daily download limit; abuse.ch sees your
 address and key.
 
 ## How a run is closed off

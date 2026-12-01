@@ -4,8 +4,8 @@
 //! their menus, code inside the desktop shells, keyboard readers, and whether sessions run
 //! Wayland or X11. Every finding is labelled with its desktop ([kde], [gnome], [cinnamon],
 //! [mate], [xfce], [lxqt], [wm]) or subject ([xdg], [login], [x11], [input] …). On a machine
-//! without a graphical desktop (a server) only the keyboard check runs, and the baseline tells
-//! when a desktop appears there.
+//! without a graphical desktop (a server) only the checks of keyboard readers, remote screens
+//! and the users' own autostart entries run, and the baseline tells when a desktop appears there.
 
 pub mod addons;
 pub mod apps;
@@ -143,10 +143,11 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     apps::check_remote_screens(ctx, col);
     session::check_input_reach(ctx, col);
     let signs = graphical_signs(ctx);
+    let homes = home_dirs(ctx, &ctx.accounts);
     if signs.is_empty() {
-        col.note("desktop_session: no graphical desktop was found on this machine, so the desktop checks were skipped (the baseline reports if one appears)");
+        col.note("desktop_session: no graphical desktop was found on this machine, so the desktop checks were skipped, except for autostart entries in home folders (the baseline reports if a desktop appears)");
+        xdg::check_autostart(ctx, col, &homes, false);
     } else {
-        let homes = home_dirs(ctx, &ctx.accounts);
         col.inventory.shell_addons.get_or_insert_default();
         xdg::check_xdg(ctx, col, &homes);
         environments::check_environments(ctx, col, &homes);

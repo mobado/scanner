@@ -81,7 +81,7 @@ impl ModuleId {
             ModuleId::ProcAudit => "Programs from /tmp or /dev/shm, deleted binaries, LD_PRELOAD",
             ModuleId::FsPerms => "Walks local file systems (takes the longest)",
             ModuleId::Persistence => "Services, scheduled jobs, keys and login",
-            ModuleId::DesktopSession => "What starts with the desktop, keyboard readers; skipped on servers",
+            ModuleId::DesktopSession => "What starts with the desktop, keyboard readers; little of it on servers",
             ModuleId::Updates => "Security updates and reboot needed (apt simulation, installs nothing)",
             ModuleId::AuthLogs => "Wrong passwords, unknown users, break-ins in the system logs",
             ModuleId::Kernel => "Hidden or unknown modules, dangerous kernel settings",

@@ -1078,3 +1078,31 @@ fn sandbox_self_test_triggers_every_rule() {
     assert!(res.report.findings.windows(2).all(|w| w[0].severity >= w[1].severity));
     assert!(res.report.findings.iter().all(|f| !f.verify.is_empty() || f.rule.starts_with("EXT-")), "every finding should have verification commands");
 }
+
+#[test]
+fn an_unanswered_call_counts_for_a_program_outside_the_system_folders() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    // state 02: a connection that was asked for and not yet answered
+    let line = |i: u32, port: u16, remote: &str, inode: u32| {
+        let local: SocketAddr = format!("10.0.0.2:{port}").parse().expect("addr");
+        let remote: SocketAddr = remote.parse().expect("addr");
+        format!("   {i}: {} {} 02 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1 0 100 0 0 10 0\n", encode_hex_addr(&local), encode_hex_addr(&remote))
+    };
+    write(root, "/proc/net/tcp", &format!("{hdr}{}{}", line(0, 45000, "93.184.216.34:6667", 901), line(1, 45001, "93.184.216.34:6881", 902)));
+    for (pid, name, exe, inode) in [(700, "kworkerd", "/home/anna/.cache/.sys/kworkerd", 901), (701, "client", "/usr/bin/client", 902)] {
+        write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({name}) S 1 0 0 0 -1 4194560 0 0\n"));
+        write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{name}\nTgid:\t{pid}\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\n"));
+        write(root, &format!("/proc/{pid}/cmdline"), &format!("{exe}\0"));
+        symlink(exe, root.join(format!("proc/{pid}/exe"))).expect("exe");
+        fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
+        symlink(format!("socket:[{inode}]"), root.join(format!("proc/{pid}/fd/3"))).expect("sock");
+    }
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts(&[ModuleId::NetProc]), &|_| {});
+    let out: Vec<_> = report.findings.iter().filter(|f| f.rule == "NET-OUTBOUND-UNUSUAL").collect();
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(out[0].title.ends_with("kworkerd"), "{}", out[0].title);
+    assert_eq!(out[0].severity, Severity::Medium);
+    assert!(out[0].description.contains("tries to connect"));
+}

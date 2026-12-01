@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.30.3
+* A machine without a graphical desktop (a server) no longer ignores users' autostart entries:
+  a suspicious one is reported, and a new one since the baseline too. After the upgrade, an
+  entry that was there before is listed as new once.
+* A program outside the system folders whose calls to the internet get no answer is reported
+  like one that is connected: a bot whose server is gone keeps trying.
+* Offline lab: `lab.py key` saves your MalwareBazaar key without showing it; `lab.py series`
+  fetches and runs samples of different families and says what the scanner found that was not
+  there before each sample ran. A program made for another processor is not started.
+* Offline lab: a mistyped command says how to save the key, and never repeats what was typed
+  (it may be the key).
+
 ## 0.30.2
 * The offline lab can list and fetch Linux samples from MalwareBazaar with your own Auth-Key
   (`lab.py samples`, `lab.py fetch`). A sample stays in its password-protected zip until it is

@@ -118,3 +118,23 @@ fn desktop_changes_are_medium_for_own_files_and_high_for_system_files() {
     assert!(changes.iter().any(|f| f.title.ends_with(".xprofile") && f.rule == "BASE-PERSIST-CHANGED"));
     assert!(!changes.iter().any(|f| f.rule == "BASE-DESKTOP-NEW" || f.rule == "BASE-PERSIST-REMOVED"));
 }
+
+#[test]
+fn a_server_still_reports_a_dropped_autostart_entry() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    let base = Baseline::from_report(&scan(root, &BOTH));
+    // what a program made for desktops leaves behind, also where there is none
+    write(root, "/home/anna/.config/autostart/updater.desktop", "[Desktop Entry]\nExec=/home/anna/.cache/.sys/kworkerd\n");
+    write(root, "/etc/xdg/autostart/odd.desktop", "[Desktop Entry]\nExec=/tmp/odd\n");
+    let after = scan(root, &BOTH);
+    let found: Vec<_> = after.findings.iter().filter(|f| f.module == "desktop_session").collect();
+    assert_eq!(found.len(), 1, "only the user's own entry is read without a desktop: {found:?}");
+    assert_eq!((found[0].rule.as_str(), found[0].severity), ("PERS-AUTOSTART", Severity::Medium));
+    assert!(found[0].title.starts_with("[xdg] Suspicious autostart entry"), "{}", found[0].title);
+    assert!(found[0].description.contains("no graphical desktop"), "{}", found[0].description);
+    let (changes, _) = baseline::compare(&base, &after.inventory, &after.modules);
+    let new = changes.iter().find(|f| f.rule == "BASE-PERSIST-NEW" && f.title.ends_with("updater.desktop")).expect("new since the baseline");
+    assert_eq!(new.severity, Severity::Medium);
+}

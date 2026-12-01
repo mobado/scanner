@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """An offline lab for trying the scanner against a sample in a throwaway virtual machine.
 
+  python3 -I lab.py key                                  (save your MalwareBazaar Auth-Key)
   python3 -I lab.py --work DIR prepare [--desktop xfce] [--deb scanner_*.deb]
   python3 -I lab.py --work DIR run SAMPLE [--as-root] [--seconds 180]
   python3 -I lab.py --work DIR samples [--tag mirai]     (MalwareBazaar, needs your Auth-Key)
   python3 -I lab.py --work DIR fetch SHA256
+  python3 -I lab.py --work DIR series [--count 5]        (fetch and run different families)
 
 "prepare" builds a clean Debian 13 machine with the scanner. It uses the network and must be
 done before any sample is near. "run" starts a copy of that machine with no network card, no
@@ -15,12 +17,14 @@ perfect wall.
 """
 import argparse
 import base64
+import getpass
 import gzip
 import hashlib
 import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -33,6 +37,12 @@ import urllib.request
 HERE = pathlib.Path(__file__).resolve().parent
 BAZAAR = "https://mb-api.abuse.ch/api/v1/"
 HASH = re.compile(r"[0-9a-f]{64}")
+# asked besides the newest Linux programs, so that a series is not only one family
+FAMILY_TAGS = ["xmrig", "CoinMiner", "Tsunami", "Gafgyt", "XorDDoS", "backdoor"]
+# what a file's name or tags say about the processor it was made for
+OURS = re.compile(r"(?<![a-z0-9])(x86[-_]?64|x86|x64|amd64|i[3-6]86)(?![a-z0-9])")
+FOREIGN = re.compile(r"(?<![a-z0-9])(arm[0-9]*[a-z]?|aarch64|mips(el|64)?|mpsl|ppc|powerpc|sh4|m68k|spc|sparc|riscv(64)?)(?![a-z0-9])")
+TRIES = 3  # downloads for each sample a series should run, at most
 MOST_SAMPLE = 100 * 1024 * 1024
 IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
 BASE = "debian-13-generic-amd64.qcow2"
@@ -144,15 +154,16 @@ def check_isolation(box):
     print("Sandbox checked: no home folders, no network except loopback.")
 
 
-def read_report(path):
-    """The report the machine sent. Everything here comes from a machine that ran a sample:
+def read_report(path, name="REPORT"):
+    """A report the machine sent. Everything here comes from a machine that ran a sample:
     it is only ever read as data, with a limit on its size."""
     if not path.exists() or path.stat().st_size > MOST_REPORT:
         return None
     text = path.read_bytes().replace(b"\r", b"")
-    if b"BEGIN-REPORT\n" not in text or b"\nEND-REPORT" not in text:
+    begin, end = f"BEGIN-{name}\n".encode(), f"\nEND-{name}".encode()
+    if begin not in text or end not in text:
         return None
-    body = text.split(b"BEGIN-REPORT\n", 1)[1].split(b"\nEND-REPORT", 1)[0]
+    body = text.split(begin, 1)[1].split(end, 1)[0]
     try:
         with gzip.GzipFile(fileobj=__import__("io").BytesIO(base64.b64decode(body))) as f:
             data = f.read(MOST_REPORT + 1)
@@ -164,6 +175,18 @@ def read_report(path):
 def plain(text):
     """Without control characters that could act on your terminal."""
     return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+def save_key(key_file):
+    """Ask for the key without showing it and keep it where only this person can read it."""
+    key = getpass.getpass("Paste your MalwareBazaar Auth-Key (it stays hidden), then press Enter: ").strip()
+    if not key or not key.isprintable() or " " in key:
+        stop("that does not look like a key; nothing was saved")
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.unlink(missing_ok=True)
+    with os.fdopen(os.open(key_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        out.write(key + "\n")
+    print(f"Saved, readable only by you: {key_file}")
 
 
 def read_key(key_file):
@@ -240,6 +263,95 @@ def fetch(work, key, sample_hash):
     print("Do not unpack it here. Run it with:  lab.py --work DIR run " + str(target))
 
 
+def fresh(before, after):
+    """The findings of the second report that the first did not have."""
+    seen = {(f.get("rule"), f.get("title"), f.get("severity")) for f in before.get("findings", [])}
+    return [f for f in after.get("findings", []) if (f.get("rule"), f.get("title"), f.get("severity")) not in seen]
+
+
+def linux_programs(reply):
+    """The entries of an answer that are Linux programs of a size the lab takes."""
+    rows = reply.get("data") if reply.get("query_status") == "ok" else None
+    for entry in rows if isinstance(rows, list) else []:
+        if (isinstance(entry, dict) and entry.get("file_type") == "elf" and HASH.fullmatch(str(entry.get("sha256_hash")))
+                and str(entry.get("file_size", 0)).isdigit() and int(entry.get("file_size", 0)) <= MOST_SAMPLE):
+            yield entry
+
+
+def hint(entry):
+    """2: said to be for x86, 1: nothing said, 0: said to be for another processor."""
+    tags = entry.get("tags") if isinstance(entry.get("tags"), list) else []
+    words = " ".join([str(entry.get("file_name") or ""), *map(str, tags)]).lower()
+    if OURS.search(words):
+        return 2
+    return 0 if FOREIGN.search(words) else 1
+
+
+def families(key):
+    """Recent Linux samples by family, the families most likely to run here first. Within a
+    family: those said to be for x86 first, then the newest."""
+    queries = [{"query": "get_file_type", "file_type": "elf", "limit": 1000}]
+    queries += [{"query": "get_taginfo", "tag": tag, "limit": 100} for tag in FAMILY_TAGS]
+    found = {}
+    for fields in queries:
+        for entry in linux_programs(answer(ask(key, fields, MOST_REPORT))):
+            found.setdefault(entry["sha256_hash"], entry)
+    groups = {}
+    for entry in sorted(found.values(), key=lambda e: (hint(e), str(e.get("first_seen"))), reverse=True):
+        if hint(entry):
+            groups.setdefault(str(entry.get("signature") or "unnamed").lower(), []).append(entry)
+    return sorted(groups.values(), key=lambda g: (g[0].get("signature") is None, -hint(g[0])))
+
+
+def summarise(outcome):
+    """One line about what the scanner said that it did not say before the sample ran."""
+    if not outcome["reported"]:
+        return "the machine sent no report"
+    if outcome["new"] is None:
+        return "no report from before the sample, so nothing to compare with"
+    worst = [f for f in outcome["new"] if str(f.get("severity", "")).lower() in ("critical", "high", "medium")]
+    if not worst:
+        return "NOTHING new at Medium or above"
+    count = {level: sum(str(f.get("severity", "")).lower() == level for f in worst) for level in ("critical", "high", "medium")}
+    rules = sorted({plain(f.get("rule")) for f in worst})
+    return ", ".join(f"{n} {level}" for level, n in count.items() if n) + "  (" + ", ".join(rules) + ")"
+
+
+def series(work, key, count, as_root, seconds):
+    """Fetch and run samples of different families until `count` of them ran in the machine."""
+    if not (work / "images" / "golden.qcow2").exists():
+        stop("prepare the lab first")
+    lines, ran, downloads = [], 0, 0
+    for group in families(key):
+        if ran >= count or downloads >= count * TRIES:
+            break
+        for entry in group[:TRIES]:
+            if downloads >= count * TRIES:
+                break
+            sample_hash, family = entry["sha256_hash"], plain(entry.get("signature") or "unnamed")[:30]
+            print(f"\n=== {family}  {sample_hash}")
+            downloads += 1
+            try:
+                fetch(work, key, sample_hash)
+            except SystemExit as why:
+                print(why)
+                continue
+            outcome = detonate(work, work / "samples" / f"{sample_hash}.zip", as_root, seconds)
+            cpu = outcome["files"].get(sample_hash)
+            if cpu not in ("x86-64", "x86"):
+                why = {"another-processor": "was made for another processor", None: "was not found in the machine"}.get(cpu, "is not a Linux program")
+                print(f"Not counted: this file {why}; trying another.")
+                continue
+            ran += 1
+            lines.append(f"{family:30}  {sample_hash}  {cpu:6}  {summarise(outcome)}\n  {outcome['result']}")
+            break
+    text = "\n".join([f"{ran} of {count} wanted samples ran ({downloads} downloaded).", *lines]) + "\n"
+    (work / "results").mkdir(exist_ok=True)
+    target = work / "results" / f"series-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+    target.write_text(text)
+    print(f"\n{text}Summary: {target}")
+
+
 def detonate(work, sample, as_root, seconds):
     images = work / "images"
     if not (images / "golden.qcow2").exists():
@@ -249,6 +361,7 @@ def detonate(work, sample, as_root, seconds):
     desktop = (images / "desktop").read_text().strip()
     result = work / "results" / time.strftime("%Y%m%d-%H%M%S")
     result.mkdir(parents=True)
+    log = b""
     run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
     try:
         options = run / "options"
@@ -264,30 +377,55 @@ def detonate(work, sample, as_root, seconds):
                         "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
                         "-serial", "file:/run-dir/console.log", "-serial", "file:/run-dir/report.b64"], check=False)
         report = read_report(run / "report.b64")
+        before = read_report(run / "report.b64", "BEFORE")
         if (run / "console.log").exists():
             shutil.copyfile(run / "console.log", result / "console.log")
-        if report is None:
-            stop(f"the machine sent no readable report, see {result / 'console.log'}")
-        (result / "report.json").write_text(json.dumps(report, indent=2))
-        # a fetched sample is named after its hash: did that very program start?
-        wanted = sample.stem.lower()
-        if HASH.fullmatch(wanted):
-            started = f"LAB: starting {wanted}".encode() in (result / "console.log").read_bytes()
-            print("The program started in the machine has the hash you asked for." if started else "WARNING: the log does not show that the program with this hash was started.")
+            log = (result / "console.log").read_bytes()
     finally:
         # the infected disk and the disc with the sample are thrown away
         shutil.rmtree(run, ignore_errors=True)
+    files = {h.decode(): kind.decode() for h, kind in re.findall(rb"LAB: file ([0-9a-f]{64}) is ([a-z0-9-]+)", log)}
+    # a fetched sample is named after its hash: did that very program start?
+    wanted = sample.stem.lower()
+    if HASH.fullmatch(wanted):
+        started = f"LAB: starting {wanted}".encode() in log
+        print("The program started in the machine has the hash you asked for." if started else "WARNING: the log does not show that the program with this hash was started.")
+    outcome = {"result": result, "files": files, "reported": report is not None, "new": None}
+    if report is None:
+        print(f"The machine sent no readable report, see {result / 'console.log'}")
+        return outcome
+    (result / "report.json").write_text(json.dumps(report, indent=2))
+    if before is not None:
+        (result / "before.json").write_text(json.dumps(before, indent=2))
+        outcome["new"] = fresh(before, report)
     print(f"Report: {result / 'report.json'}")
     for finding in report.get("findings", []):
-        if finding.get("severity", "").lower() in ("critical", "high", "medium"):
+        if str(finding.get("severity", "")).lower() in ("critical", "high", "medium"):
+            old = "  (also before the sample)" if outcome["new"] is not None and finding not in outcome["new"] else ""
             under = "  (under a Critical finding)" if finding.get("part_of") else ""
-            print(f"  {plain(finding.get('severity')):8} {plain(finding.get('rule')):24} {plain(finding.get('title'))[:110]}{under}")
+            print(f"  {plain(finding.get('severity')):8} {plain(finding.get('rule')):24} {plain(finding.get('title'))[:110]}{under}{old}")
+    return outcome
+
+
+class Parser(argparse.ArgumentParser):
+    """What was typed wrong is not repeated: someone who reads "key" as "your key" has put the
+    Auth-Key there, and it should not be shown on the screen again."""
+
+    def error(self, message):
+        if message.startswith(("argument command: invalid choice", "unrecognized arguments")):
+            command = shlex.join(["python3", "-I", str(HERE / "lab.py"), "key"])
+            message = ("a word on the line is not one the lab knows (it is not repeated here, in case it is your Auth-Key).\n"
+                       "To save the key, run exactly this, with the word key as it stands:\n\n"
+                       f"    {command}\n\n"
+                       "Paste your Auth-Key only when it asks for it. All commands: --help")
+        super().error(message)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--work", required=True, type=pathlib.Path, help="folder for the images and results")
+    parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--work", type=pathlib.Path, help="folder for the images and results")
     commands = parser.add_subparsers(dest="command", required=True)
+    save = commands.add_parser("key", help="save your MalwareBazaar Auth-Key, without showing it")
     ready = commands.add_parser("prepare")
     ready.add_argument("--desktop", choices=DESKTOPS, default="none")
     ready.add_argument("--deb", type=pathlib.Path)
@@ -300,9 +438,17 @@ def main():
     listing.add_argument("--limit", type=int, default=20)
     get = commands.add_parser("fetch", help="download one sample from MalwareBazaar, kept locked")
     get.add_argument("sha256")
-    for command in (listing, get):
+    many = commands.add_parser("series", help="fetch and run samples of different families")
+    many.add_argument("--count", type=int, default=5)
+    many.add_argument("--as-root", action="store_true")
+    many.add_argument("--seconds", type=int, default=180)
+    for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
     args = parser.parse_args()
+    if args.command == "key":
+        return save_key(args.key_file)
+    if args.work is None:
+        parser.error("--work DIR is needed")
     args.work.mkdir(parents=True, exist_ok=True)
     work = args.work.resolve()
     if args.command == "samples":
@@ -313,8 +459,10 @@ def main():
         stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap and curl")
     if args.command == "prepare":
         prepare(work, args.desktop, args.deb)
-    else:
-        detonate(work, args.sample, args.as_root, args.seconds)
+    elif args.command == "series":
+        series(work, read_key(args.key_file), max(1, min(args.count, 20)), args.as_root, args.seconds)
+    elif not detonate(work, args.sample, args.as_root, args.seconds)["reported"]:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

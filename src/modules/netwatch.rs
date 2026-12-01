@@ -436,13 +436,20 @@ fn of_root_and_no_package(ctx: &ScanCtx, c: &Connection, of_no_package: &BTreeSe
     root && of_no_package.contains(exe)
 }
 
+fn in_system_folder(exe: &str) -> bool {
+    ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d))
+}
+
 fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<String>, of_no_package: &BTreeSet<String>) {
     let conns = col.inventory.connections.clone();
     let listening: BTreeSet<u16> = conns.iter().filter(|c| c.listening).map(|c| c.local_port).collect();
     let mut unusual: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
     let mut dns: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
     for c in &conns {
-        if c.state != "ESTABLISHED" || listening.contains(&c.local_port) {
+        // an attempt that gets no answer counts for a program outside the system folders: a
+        // bot whose server is gone keeps trying
+        let trying = c.state == "SYN_SENT" && !c.exe.as_deref().is_some_and(in_system_folder);
+        if !(c.state == "ESTABLISHED" || trying) || listening.contains(&c.local_port) {
             continue;
         }
         let Ok(remote) = c.remote_addr.parse::<IpAddr>() else { continue };
@@ -464,7 +471,7 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         unusual.entry(name).or_default().push(c);
     }
     for (name, list) in unusual {
-        let odd_place = list.iter().any(|c| !c.exe.as_deref().map(|e| ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| e.starts_with(d))).unwrap_or(false));
+        let odd_place = list.iter().any(|c| !c.exe.as_deref().is_some_and(in_system_folder));
         let root = list.iter().any(|c| c.uid == 0);
         let ports: BTreeSet<u16> = list.iter().map(|c| c.remote_port).collect();
         // the Steam client talking to Steam's game ports; its folder is the user's, so Low
@@ -481,13 +488,13 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
                 .evidence(format!("remote port(s) {}\n{}", ports.join(", "), list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
                 .about(list.iter().map(|c| format!("{} port {}", whose(ctx, c, &name), c.remote_port)))
                 .description(if no_file {
-                    "A program whose file is gone from the disk is connected to computers on the internet. Malware removes its file after it starts so that there is nothing to find; then it calls home. Check the program and the address."
+                    "A program whose file is gone from the disk connects, or tries to connect, to computers on the internet. Malware removes its file after it starts so that there is nothing to find; then it calls home. Check the program and the address."
                 } else if root_unpackaged {
-                    "A program that no package installed runs as root and is connected to computers on the internet, on ports that normal web, mail, SSH and time services don't use. Software installed by hand does this; so do botnets and remote-control back doors that gained root. Check the program and the address."
+                    "A program that no package installed runs as root and connects, or tries to connect, to computers on the internet, on ports that normal web, mail, SSH and time services don't use. Software installed by hand does this; so do botnets and remote-control back doors that gained root. Check the program and the address."
                 } else if steam {
                     "Steam connects to its game servers on these ports."
                 } else {
-                    "The program is connected to computers on the internet on ports that normal web, mail, SSH and time services don't use. Games and chat programs do this; so do botnets and remote-control backdoors. Check the program and the address."
+                    "The program connects, or tries to connect, to computers on the internet on ports that normal web, mail, SSH and time services don't use. Games and chat programs do this; so do botnets and remote-control backdoors. Check the program and the address."
                 })
                 .verify(format!("ss -tunap | grep -F -- {}", shq(&name)))
                 .verify(format!("getent hosts {}", list.first().map(|c| c.remote_addr.as_str()).unwrap_or(""))),

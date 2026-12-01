@@ -47,10 +47,27 @@ for archive in ./*.zip ./*.7z; do
 done
 chown -R anna:anna "$downloads"
 userhome=$(getent passwd "$RUN_AS" | cut -d: -f6)
+# Which processor is a program made for? One made for another is not started: it would not
+# run, and a shell might try to read it as a script.
+kind() {
+    if [ "$(head -c 4 "$1" | od -An -tx1 | tr -d ' \n')" != 7f454c46 ]; then
+        echo not-elf
+        return
+    fi
+    case "$(od -An -j18 -N2 -tx1 "$1" | tr -d ' \n')" in
+    3e00) echo x86-64 ;;
+    0300) echo x86 ;;
+    *) echo another-processor ;;
+    esac
+}
 for file in "$downloads"/*; do
     [ -f "$file" ] || continue
+    hash=$(sha256sum "$file" | cut -c1-64)
+    cpu=$(kind "$file")
+    echo "LAB: file $hash is $cpu"
+    [ "$cpu" = another-processor ] && continue
     chmod +x "$file"
-    echo "LAB: starting $(sha256sum "$file" | cut -c1-64) as $RUN_AS"
+    echo "LAB: starting $hash as $RUN_AS"
     runuser -u "$RUN_AS" -- env "HOME=$userhome" "USER=$RUN_AS" setsid -f "$file" </dev/null >/dev/null 2>&1
 done
 sleep "$WAIT"
@@ -61,10 +78,14 @@ ss -tunap | head -n 60
 scan --output /root/after-report.json --baseline-compare /root/before.json
 echo "LAB: scan after the sample ended with $?"
 stty -F /dev/ttyS1 raw -echo
+send() {
+    echo "BEGIN-$1"
+    gzip -c "$2" | base64
+    echo "END-$1"
+}
 {
-    echo "BEGIN-REPORT"
-    gzip -c /root/after-report.json | base64
-    echo "END-REPORT"
+    send BEFORE /root/before-report.json
+    send REPORT /root/after-report.json
 } >/dev/ttyS1
 echo "LAB: done"
 finish

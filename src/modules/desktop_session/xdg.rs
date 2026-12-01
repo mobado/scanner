@@ -157,8 +157,13 @@ struct Entry {
     programs: Vec<String>,
 }
 
-fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)], has_dpkg: bool) {
-    let mut dirs: Vec<(String, bool)> = SYSTEM_AUTOSTART.iter().map(|d| (d.to_string(), false)).collect();
+/// The entries that start programs at a desktop login. Without a desktop only the users' own
+/// are read, and only suspicious ones are reported: nothing runs them there, but a dropped
+/// program writes one either way, and the baseline notes each.
+pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)], desktop: bool) {
+    let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();
+    let system: &[&str] = if desktop { &SYSTEM_AUTOSTART } else { &[] };
+    let mut dirs: Vec<(String, bool)> = system.iter().map(|d| (d.to_string(), false)).collect();
     for (_, _, home) in homes {
         dirs.push((format!("{home}/.config/autostart"), true));
     }
@@ -207,8 +212,9 @@ fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, St
             Some(severity) if severity >= Severity::Medium && (in_home || severity >= Severity::High) => (
                 severity,
                 format!("Suspicious autostart entry: {path}"),
-                format!("The program starts automatically when a user logs in to the desktop. Suspicious: {}.", reasons(&issues)),
+                format!("The program starts automatically when a user logs in to the desktop. Suspicious: {}.{}", reasons(&issues), if desktop { "" } else { " This machine has no graphical desktop to run it: check what put the file there." }),
             ),
+            _ if !desktop => continue,
             _ if !packaged && !unknown.is_empty() => {
                 evidence.push_str(&format!("\nno package installed: {}", unknown.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")));
                 (
@@ -366,7 +372,7 @@ pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(
 
 pub(super) fn check_xdg(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();
-    check_autostart(ctx, col, homes, has_dpkg);
+    check_autostart(ctx, col, homes, true);
     check_session_scripts(ctx, col, homes, has_dpkg);
     check_display_manager(ctx, col);
 }
