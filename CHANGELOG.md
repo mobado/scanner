@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.30.6
+The offline lab (`scripts/offline-lab`) is closed off further, after a review. The scanner
+itself is unchanged. Run `prepare` again: the virtual machine is another one.
+
+* `run` and `series` refuse to start in an account that can become root (`--own-account`
+  overrides); the lab's README describes a user of its own.
+* Less pretended hardware: `q35` without VMware port and USB, no screen without a desktop,
+  `bochs-display` with one.
+* No new user namespaces inside the sandbox, checked before each run together with the home
+  folders, the desktop sockets and the network. No file the machine writes grows past 12 GB.
+* Refuses when a newer kernel is installed than the one running; names open processor flaws.
+* The machine's log is saved without control characters; a broken report counts as none.
+* `prepare` shows the SHA-512 of the Debian image, and `--base-sha512` pins it.
+* `series` runs each sample as a normal user only; root is `--users root` or `both`.
+
 ## 0.30.5
 Two false alarms found by installing Google Chrome in a virtual machine and scanning it:
 * Chrome's own daily script (`/etc/cron.daily/google-chrome`) was **Critical**: it keeps the

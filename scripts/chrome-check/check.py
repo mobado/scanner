@@ -67,7 +67,7 @@ def main():
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", str(base), str(run / "disk.qcow2"), "20G"], check=True)
         console = result / "console.log"
         print(f"Running the check; it takes about ten minutes. Log: {console}")
-        subprocess.run(["timeout", "--kill-after=10", "2400", *lab.MACHINE,
+        subprocess.run(["timeout", "--kill-after=10", "2400", *lab.MACHINE, *lab.SCREEN,
                         "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
                         "-drive", f"file={run / 'disk.qcow2'},if=virtio,format=qcow2",
                         "-drive", f"file={run / 'seed.iso'},if=virtio,format=raw,readonly=on",

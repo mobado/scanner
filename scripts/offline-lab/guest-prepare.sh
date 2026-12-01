@@ -36,6 +36,11 @@ install -m 0755 /mnt/cidata/detonate.sh /usr/local/sbin/lab-detonate
 install -m 0644 /mnt/cidata/lab-detonate.service /etc/systemd/system/lab-detonate.service
 systemctl enable lab-detonate.service || fail "service"
 systemctl set-default graphical.target
+# without a desktop the runs have no screen at all: the boot loader must not ask for one
+if [ "$desktop" = none ]; then
+    printf 'GRUB_TERMINAL="serial"\nGRUB_GFXPAYLOAD_LINUX="text"\n' >/etc/default/grub.d/99-lab-serial.cfg
+    update-grub || fail "boot loader"
+fi
 touch /etc/cloud/cloud-init.disabled
 apt-get clean
 sync

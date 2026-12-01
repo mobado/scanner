@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests of the sample listing, fetching and series in lab.py, against made-up answers: nothing
-is asked of any service, no machine is started and no malware is involved.  python3 -I scripts/offline-lab/test_lab.py"""
+"""Tests of lab.py against made-up answers and a made-up computer: nothing is asked of any
+service, no machine is started and no malware is involved.  python3 -I scripts/offline-lab/test_lab.py"""
 import contextlib
 import importlib.util
 import io
@@ -213,6 +213,196 @@ class Fetching(unittest.TestCase):
 
     def test_a_redirect_is_not_followed(self):
         self.assertIsNone(lab.NoRedirects().redirect_request(None, None, 302, "", {}, "https://example.org/"))
+
+
+class Closing(unittest.TestCase):
+    """What keeps a sample in."""
+
+    def setUp(self):
+        self.work = pathlib.Path(tempfile.mkdtemp())
+        self.saved = []
+
+    def tearDown(self):
+        for owner, name, value in reversed(self.saved):
+            setattr(owner, name, value)
+        lab.shutil.rmtree(self.work)
+
+    def pretend(self, owner, name, value):
+        self.saved.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
+
+    def quietly(self, call, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            result = call(*args)
+        return result, out.getvalue()
+
+    def account(self, uid, groups):
+        """Pretend to be an account with this number and these groups; group 27 may rule."""
+        self.pretend(lab.os, "geteuid", lambda: uid)
+        self.pretend(lab.os, "getgroups", lambda: groups)
+        self.pretend(lab.os, "getgrouplist", lambda name, gid: groups)
+        rulers = type("Group", (), {"gr_gid": 27})
+        self.pretend(lab.grp, "getgrnam", lambda name: rulers if name == "sudo" else {}[name])
+
+    def test_an_account_that_can_become_root_is_refused(self):
+        self.account(1000, [1000, 993])
+        lab.check_account(False)
+        self.account(1000, [1000, 27])
+        self.assertRaisesRegex(SystemExit, "group sudo.*--own-account", lab.check_account, False)
+        lab.check_account(True)
+        self.account(0, [0])
+        self.assertRaisesRegex(SystemExit, "never run the lab as root", lab.check_account, True)
+
+    def test_run_and_series_refuse_before_anything_is_touched(self):
+        self.account(1000, [1000, 27])
+        for command in (["run", "sample.zip"], ["series"]):
+            work = self.work / command[0]
+            self.pretend(lab.sys, "argv", ["lab.py", "--work", str(work), *command])
+            self.assertRaisesRegex(SystemExit, "nothing was run", lab.main)
+            self.assertFalse(work.exists())
+
+    def series_users(self, *words):
+        asked = []
+        self.account(1000, [1000])
+        self.pretend(lab, "series", lambda work, key, count, users, seconds: asked.append(users))
+        self.pretend(lab, "read_key", lambda path: "k")
+        self.pretend(lab, "check_computer", lambda: None)
+        self.pretend(lab.shutil, "which", lambda tool: "/usr/bin/" + tool)
+        self.pretend(lab.sys, "argv", ["lab.py", "--work", str(self.work), "series", *words])
+        lab.main()
+        return asked[0]
+
+    def test_root_in_the_machine_is_something_you_ask_for(self):
+        self.assertEqual(self.series_users(), [False])
+        self.assertEqual(self.series_users("--users", "both"), [False, True])
+
+    def test_a_newer_kernel_than_the_running_one_is_found(self):
+        for name in ["vmlinuz-6.12.9+deb13-amd64", "vmlinuz-6.12.48+deb13-amd64", "vmlinuz-6.99.1+deb13-rt-amd64", "initrd.img-7.0"]:
+            (self.work / name).touch()
+        self.assertEqual(lab.newer_kernel("6.12.9+deb13-amd64", self.work), "6.12.48+deb13-amd64")
+        self.assertIsNone(lab.newer_kernel("6.12.48+deb13-amd64", self.work))
+        self.pretend(lab, "newer_kernel", lambda running: "6.12.99+deb13-amd64")
+        self.assertRaisesRegex(SystemExit, "restart the computer first", lab.check_computer)
+
+    def test_open_processor_flaws_are_named(self):
+        for name, state in [("a", "Not affected"), ("b", "Mitigation: PTI"), ("c", "Vulnerable"),
+                            ("d", "Mitigation: Clear CPU buffers; SMT vulnerable"), ("e", "Vulnerable: No microcode")]:
+            (self.work / name).write_text(state + "\n")
+        self.assertEqual([flaw.split(":")[0] for flaw in lab.open_processor_flaws(self.work)], ["c", "d", "e"])
+
+    def test_the_sandbox_is_looked_at_from_inside(self):
+        box = lab.sandbox(self.work, self.work)
+        for word in ["--unshare-all", "--unshare-user", "--disable-userns"]:
+            self.assertIn(word, box)
+        self.assertIn("/run/user", lab.PROBE)
+
+        def says(out):
+            self.pretend(lab.subprocess, "run", lambda *a, **k: lab.subprocess.CompletedProcess(a, 0, out, ""))
+
+        says("---\nlo\n---\n")
+        self.quietly(lab.check_isolation, box)
+        for out in ["/run/user\n---\nlo\n---\n", "---\nlo\neth0\n---\n", "---\nlo\n---\ncan-be-made\n",
+                    "---\nlo\n---\ncannot-be-checked\n", ""]:
+            says(out)
+            self.assertRaisesRegex(SystemExit, "not closed", lab.check_isolation, box)
+
+        def old(*a, **k):
+            raise lab.subprocess.CalledProcessError(1, a, "", "bwrap: Unknown option --disable-userns")
+
+        self.pretend(lab.subprocess, "run", old)
+        self.assertRaisesRegex(SystemExit, "0.8 or later.*Unknown option", lab.check_isolation, box)
+
+    def test_the_machine_has_little_hardware_and_a_run_has_limits(self):
+        self.assertIn("q35,vmport=off,usb=off", lab.MACHINE)
+        self.assertNotIn("virtio-vga", lab.MACHINE)
+        self.assertEqual(lab.screen("none"), [])
+        self.assertEqual(lab.screen("kde"), ["-device", "bochs-display"])
+        (self.work / "images").mkdir()
+        (self.work / "images" / "golden.qcow2").touch()
+        (self.work / "images" / "desktop").write_text("none")
+        sample = self.work / "x.zip"
+        sample.touch()
+        ran = []
+
+        def run(command, **kwargs):
+            ran.append(command)
+            if command[0] == "prlimit":
+                folder = pathlib.Path(command[command.index("/run-dir") - 1])
+                (folder / "console.log").write_bytes(b"LAB: starting\r\n\x1b]52;c;ZXZpbA==\x07end\n")
+
+        self.pretend(lab.subprocess, "run", run)
+        for name in ["check_computer", "iso"]:
+            self.pretend(lab, name, lambda *args: None)
+        self.pretend(lab, "check_isolation", lambda box: None)
+        outcome, _ = self.quietly(lab.detonate, self.work, sample, False, 1)
+        machine = ran[-1]
+        self.assertEqual(machine[:3], ["prlimit", f"--fsize={12 * 1024 ** 3}", "--"])
+        self.assertEqual(machine[machine.index("-nic") + 1], "none")
+        self.assertNotIn("bochs-display", machine)
+        saved = (outcome["result"] / "console.log").read_text()
+        self.assertNotIn("\x1b", saved)
+        self.assertNotIn("\x07", saved)
+        self.assertIn("LAB: starting\n", saved)
+
+    def test_the_log_is_saved_without_control_characters_and_not_endlessly(self):
+        source, target = self.work / "in", self.work / "out"
+        source.write_bytes(b"\x1b[0;32m OK \x1b[0m\x1b]52;c;aGk=\x07 \xc2\x9b2J \xe2\x80\xae x\x00\ty\n")
+        lab.clean_log(source, target)
+        text = target.read_text()
+        self.assertTrue(all(c.isprintable() or c in "\n\t" for c in text), repr(text))
+        self.assertTrue(text.startswith(" OK ?]52;c;aGk=?"), repr(text))
+        source.write_bytes(b"first\n" + b"x" * 10000 + b"\nlast\n")
+        kept = lab.clean_log(source, target, 100)
+        self.assertTrue(kept.startswith(b"first\n") and kept.endswith(b"last\n") and len(kept) < 200)
+        self.assertIn(b"left out", kept)
+
+    def test_a_broken_report_counts_as_none(self):
+        good = lab.gzip.compress(json.dumps({"findings": []}).encode())
+        deep = lab.gzip.compress(b'{"findings": ' + b"[" * 100000 + b"]" * 100000 + b"}")
+        sent = self.work / "report.b64"
+
+        def send(body):
+            sent.write_bytes(b"BEGIN-REPORT\n" + lab.base64.b64encode(body) + b"\nEND-REPORT\n")
+
+        broken = [good[:-6], good[:10] + b"\x07" * 20, deep, lab.gzip.compress(b"[1]"),
+                  lab.gzip.compress(b'{"findings": 7}'), lab.gzip.compress(b"{}")]
+        for body in broken:
+            send(body)
+            self.assertIsNone(lab.read_report(sent), body[:30])
+        odd = {"findings": [7, {"rule": ["a"], "title": {"b": 1}, "severity": "high"}]}
+        send(lab.gzip.compress(json.dumps(odd).encode()))
+        report = lab.read_report(sent)
+        self.assertEqual(report["findings"], [{"rule": "?", "title": "?", "severity": "high"}])
+        self.assertEqual(len(lab.fresh({"findings": []}, report)), 1)
+
+    def test_the_pinned_image_and_no_other_is_used(self):
+        base = self.work / "base.qcow2"
+        base.write_bytes(b"image")
+        digest = lab.sha512(base)
+        _, printed = self.quietly(lab.fetch_base, base, self.work, None)
+        self.assertIn(f"--base-sha512 {digest}", printed)
+        self.quietly(lab.fetch_base, base, self.work, digest.upper())
+        self.assertRaisesRegex(SystemExit, "not the one you pinned", lab.fetch_base, base, self.work, "0" * 128)
+        self.assertRaisesRegex(SystemExit, "128 hexadecimal", lab.prepare, self.work, "none", None, "abc")
+        # a download that is not the pinned image is not kept; https also after a redirect
+        base.unlink()
+        asked = []
+
+        def curl(command, **kwargs):
+            asked.append(command)
+            target = pathlib.Path(command[command.index("-o") + 1])
+            body = b"another image"
+            if target.name == "SHA512SUMS":
+                target.write_text(f"{lab.hashlib.sha512(body).hexdigest()}  {lab.BASE}\n")
+            else:
+                target.write_bytes(body)
+
+        self.pretend(lab.subprocess, "run", curl)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertRaisesRegex(SystemExit, "not the one you pinned", lab.fetch_base, base, self.work, digest)
+        self.assertEqual(list(self.work.iterdir()), [])
+        self.assertEqual(asked[0][asked[0].index("--proto-redir") + 1], "=https")
 
 
 if __name__ == "__main__":

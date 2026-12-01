@@ -3,26 +3,31 @@
 
   python3 -I lab.py key                                  (save your MalwareBazaar Auth-Key)
   python3 -I lab.py --work DIR prepare [--desktop xfce] [--deb scanner_*.deb]
+                                       [--base-sha512 HEX]
   python3 -I lab.py --work DIR run SAMPLE [--as-root] [--seconds 180]
   python3 -I lab.py --work DIR samples [--tag mirai]     (MalwareBazaar, needs your Auth-Key)
   python3 -I lab.py --work DIR fetch SHA256
-  python3 -I lab.py --work DIR series [--count 5]        (fetch and run 64-bit x86 samples)
+  python3 -I lab.py --work DIR series [--count 5] [--users normal|root|both]
 
 "prepare" builds a clean Debian 13 machine with the scanner. It uses the network and must be
 done before any sample is near. "run" starts a copy of that machine with no network card, no
 shared folder and no clipboard, hands it the sample on a read-only disc, and reads back the
 scanner's report. The virtual machine program itself runs inside a bubblewrap sandbox that
-has no network and cannot see your files. Read README.md first: no virtual machine is a
-perfect wall.
+has no network and cannot see your files. "run" and "series" belong in a user account of the
+lab's own, one that cannot become root. Read README.md first: no virtual machine is a perfect
+wall.
 """
 import argparse
 import base64
 import getpass
+import grp
 import gzip
 import hashlib
+import io
 import json
 import os
 import pathlib
+import pwd
 import re
 import shlex
 import shutil
@@ -33,6 +38,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 
 HERE = pathlib.Path(__file__).resolve().parent
 BAZAAR = "https://mb-api.abuse.ch/api/v1/"
@@ -49,9 +55,27 @@ IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
 BASE = "debian-13-generic-amd64.qcow2"
 DESKTOPS = ["none", "gnome", "kde", "xfce", "cinnamon", "mate", "lxde", "lxqt"]
 MOST_REPORT = 40 * 1024 * 1024
-MACHINE = ["qemu-system-x86_64", "-nodefaults", "-no-user-config", "-enable-kvm", "-cpu", "host", "-smp", "4", "-m", "3072",
-           "-display", "none", "-monitor", "none", "-device", "virtio-vga", "-no-reboot",
+MOST_LOG = 20 * 1024 * 1024
+# no file the machine with the sample writes grows past this: the run stops instead
+LARGEST_FILE = 12 * 1024 ** 3
+# members of these may become root
+MAY_RULE = ["sudo", "wheel", "admin"]
+# The fewer devices, the fewer ways out: nearly every escape from a virtual machine goes
+# through a pretended device. No VMware port, no USB, and no screen unless there is a desktop.
+MACHINE = ["qemu-system-x86_64", "-machine", "q35,vmport=off,usb=off", "-nodefaults", "-no-user-config",
+           "-enable-kvm", "-cpu", "host", "-smp", "4", "-m", "3072",
+           "-display", "none", "-monitor", "none", "-no-reboot",
            "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"]
+
+
+# the plainest screen QEMU has
+SCREEN = ["-device", "bochs-display"]
+
+
+def screen(desktop):
+    """Only a desktop needs a screen. (A machine without one boots because guest-prepare.sh
+    tells its boot loader to use the serial port; Debian's image as it comes does not.)"""
+    return [] if desktop == "none" else SCREEN
 
 
 def stop(why):
@@ -73,23 +97,46 @@ def iso(output, label, files):
     subprocess.run(command, check=True)
 
 
-def prepare(work, desktop, deb):
+def fetch_base(base, work, pin):
+    """The official Debian image at `base`, checked against its published checksum and, when
+    given, against the one you pinned."""
+    download = None
+    try:
+        image = base
+        if not base.exists():
+            print("Fetching the official Debian image …")
+            download = pathlib.Path(tempfile.mkdtemp(dir=work))
+            for name in ["SHA512SUMS", BASE]:
+                subprocess.run(["curl", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+                                "-o", str(download / name), f"{IMAGES}/{name}"], check=True)
+            image = download / BASE
+            wanted = next(line.split()[0] for line in (download / "SHA512SUMS").read_text().splitlines() if line.endswith(f"  {BASE}"))
+            if sha512(image) != wanted:
+                stop("the downloaded image does not match its checksum")
+        digest = sha512(image)
+        if pin and digest != pin.lower():
+            stop(f"this Debian image is not the one you pinned with --base-sha512; its SHA-512 is {digest}")
+        if image != base:
+            image.rename(base)
+    finally:
+        if download:
+            shutil.rmtree(download, ignore_errors=True)
+    # the checksum came over the same connection as the image: pinning it fixes what you have
+    print(f"Debian image SHA-512: {digest}")
+    if not pin:
+        print(f"To build from exactly this image again, add:  --base-sha512 {digest}")
+
+
+def prepare(work, desktop, deb, pin=None):
+    if pin and not re.fullmatch(r"[0-9a-fA-F]{128}", pin):
+        stop("--base-sha512 takes the 128 hexadecimal characters of a SHA-512")
+    if deb is None:
+        found = sorted([*HERE.glob("scanner_*_amd64.deb"), *HERE.parents[1].glob("dist/scanner_*_amd64.deb")], key=lambda p: p.stat().st_mtime)
+        deb = found[-1] if found else stop("no scanner .deb found: build one with scripts/build-deb.sh or give --deb")
     images = work / "images"
     images.mkdir(parents=True, exist_ok=True)
     base = images / "base.qcow2"
-    if not base.exists():
-        print("Fetching the official Debian image …")
-        download = pathlib.Path(tempfile.mkdtemp(dir=work))
-        for name in ["SHA512SUMS", BASE]:
-            subprocess.run(["curl", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "-o", str(download / name), f"{IMAGES}/{name}"], check=True)
-        wanted = next(line.split()[0] for line in (download / "SHA512SUMS").read_text().splitlines() if line.endswith(f"  {BASE}"))
-        if sha512(download / BASE) != wanted:
-            stop("the downloaded image does not match its checksum")
-        (download / BASE).rename(base)
-        shutil.rmtree(download)
-    if deb is None:
-        found = sorted(HERE.parents[1].glob("dist/scanner_*_amd64.deb"), key=lambda p: p.stat().st_mtime)
-        deb = found[-1] if found else stop("no scanner .deb found: build one with scripts/build-deb.sh or give --deb")
+    fetch_base(base, work, pin)
     golden = images / "golden.qcow2"
     golden.unlink(missing_ok=True)
     # the backing file is named relative to the folder, so it also works inside the sandbox
@@ -121,7 +168,8 @@ power_state:
         console = images / "prepare.log"
         print(f"Preparing a machine ({desktop}); it takes a few minutes, longer with a desktop. Log: {console}")
         # this machine has the network (to install packages); no sample is anywhere near it
-        subprocess.run(["timeout", "5400", *MACHINE,
+        # a screen here in any case: the image as it comes does not boot without one
+        subprocess.run(["timeout", "5400", *MACHINE, *SCREEN,
                         "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
                         "-drive", f"file={golden},if=virtio,format=qcow2", "-drive", f"file={disc},if=virtio,format=raw,readonly=on",
                         "-serial", f"file:{console}"], check=False)
@@ -134,10 +182,88 @@ power_state:
     print("Prepared.")
 
 
+def may_become_root():
+    """Why this account can become root, or None when it cannot (as far as its groups tell)."""
+    if os.geteuid() == 0:
+        return "it is root"
+    user = pwd.getpwuid(os.getuid())
+    groups = set(os.getgroups()) | set(os.getgrouplist(user.pw_name, user.pw_gid))
+    for name in MAY_RULE:
+        try:
+            if grp.getgrnam(name).gr_gid in groups:
+                return f"it is in the group {name}"
+        except KeyError:
+            pass
+    return None
+
+
+def check_account(own_account):
+    """Whatever gets out of the machine and the sandbox has what this account has."""
+    why = may_become_root()
+    if os.geteuid() == 0:
+        stop("never run the lab as root; nothing was run")
+    if why and not own_account:
+        stop(f"this account can become root ({why}). Run the lab as a user of its own (README.md, \"A user of its own\"), "
+             "or add --own-account to run it as yourself anyway; nothing was run")
+
+
+def newer_kernel(running, boot=pathlib.Path("/boot")):
+    """The newest installed kernel of the running one's kind, if it is newer than what runs."""
+    def order(release):
+        return [int(n) for n in re.findall(r"\d+", release)]
+
+    def kind(release):
+        return re.sub(r"\d+", "", release)
+
+    installed = [p.name.removeprefix("vmlinuz-") for p in boot.glob("vmlinuz-*")]
+    newer = [r for r in installed if kind(r) == kind(running) and order(r) > order(running)]
+    return max(newer, key=order) if newer else None
+
+
+def open_processor_flaws(folder=pathlib.Path("/sys/devices/system/cpu/vulnerabilities")):
+    """The processor flaws the kernel says are open on this computer."""
+    found = []
+    for entry in sorted(folder.glob("*")):
+        try:
+            state = entry.read_text().strip()
+        except OSError:
+            continue
+        if "vulnerable" in state.lower() and not state.startswith("Not affected"):
+            found.append(f"{entry.name}: {state}")
+    return found
+
+
+def microcode_package(cpuinfo=pathlib.Path("/proc/cpuinfo")):
+    try:
+        text = cpuinfo.read_text()
+    except OSError:
+        return None
+    return "intel-microcode" if "GenuineIntel" in text else "amd64-microcode" if "AuthenticAMD" in text else None
+
+
+def check_computer():
+    """The computer under the lab: its kernel must be the newest one installed."""
+    running = os.uname().release
+    newer = newer_kernel(running)
+    if newer:
+        stop(f"a newer kernel ({newer}) is installed than the one running ({running}). An update that "
+             "has not been started protects nothing: restart the computer first; nothing was run")
+    flaws = open_processor_flaws()
+    if flaws:
+        print("WARNING: this processor has flaws that are open, through which a sample could learn what the computer holds:")
+        for flaw in flaws:
+            print(f"  {plain(flaw)}")
+        package = microcode_package()
+        if package and not pathlib.Path(f"/usr/share/doc/{package}").exists():
+            print(f"  Installing the package {package} (in Debian's non-free-firmware) and restarting may close some.")
+
+
 def sandbox(images, run):
     """bubblewrap: no network, no home folders, only the system's programs (read-only), the
-    prepared images (read-only) and this run's own folder."""
-    return ["bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--cap-drop", "ALL", "--clearenv",
+    prepared images (read-only) and this run's own folder. No new user namespaces inside: they
+    are a way to more of the kernel."""
+    return ["bwrap", "--die-with-parent", "--new-session", "--unshare-all", "--unshare-user", "--disable-userns",
+            "--cap-drop", "ALL", "--clearenv",
             "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
             "--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache",
@@ -145,19 +271,31 @@ def sandbox(images, run):
             "--ro-bind", str(images), "/images", "--bind", str(run), "/run-dir", "--chdir", "/run-dir"]
 
 
+# run inside the sandbox: folders it must not see, networks, and whether a user namespace can be made
+PROBE = ("ls -d /home /root /media /mnt /run/user 2>/dev/null; echo ---; "
+         "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '; echo ---; "
+         "command -v unshare >/dev/null || echo cannot-be-checked; "
+         "if unshare --user true 2>/dev/null; then echo can-be-made; fi")
+
+
 def check_isolation(box):
-    """Look from inside the sandbox: it must have no network but loopback, and no home folders."""
-    probe = "ls -d /home /root /media /mnt 2>/dev/null; echo ---; tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '"
-    out = subprocess.run([*box, "/bin/sh", "-c", probe], capture_output=True, text=True, check=True).stdout
-    folders, interfaces = (part.split() for part in out.split("---"))
-    if folders or interfaces != ["lo"]:
-        stop(f"the sandbox is not closed (sees folders {folders}, network {interfaces}); nothing was run")
-    print("Sandbox checked: no home folders, no network except loopback.")
+    """Look from inside the sandbox: it must have no network but loopback, no home folders and
+    no way to make a user namespace."""
+    try:
+        out = subprocess.run([*box, "/bin/sh", "-c", PROBE], capture_output=True, text=True, check=True).stdout
+    except (subprocess.CalledProcessError, OSError) as error:
+        said = getattr(error, "stderr", "") or str(error)
+        stop(f"bubblewrap could not make the sandbox (version 0.8 or later is needed): {plain(said.strip())[:300]}; nothing was run")
+    parts = [part.split() for part in out.split("---")]
+    if len(parts) != 3 or parts[0] or parts[1] != ["lo"] or parts[2]:
+        stop(f"the sandbox is not closed (it saw: {plain(parts)}); nothing was run")
+    print("Sandbox checked: no home folders, no network except loopback, no new user namespaces.")
 
 
 def read_report(path, name="REPORT"):
     """A report the machine sent. Everything here comes from a machine that ran a sample:
-    it is only ever read as data, with a limit on its size."""
+    it is only ever read as data, with a limit on its size, and anything else than a report is
+    no report."""
     if not path.exists() or path.stat().st_size > MOST_REPORT:
         return None
     text = path.read_bytes().replace(b"\r", b"")
@@ -166,16 +304,49 @@ def read_report(path, name="REPORT"):
         return None
     body = text.split(begin, 1)[1].split(end, 1)[0]
     try:
-        with gzip.GzipFile(fileobj=__import__("io").BytesIO(base64.b64decode(body))) as f:
+        with gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(body))) as f:
             data = f.read(MOST_REPORT + 1)
-        return json.loads(data) if len(data) <= MOST_REPORT else None
-    except (ValueError, OSError):
+        if len(data) > MOST_REPORT:
+            return None
+        report = json.loads(data)
+        if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
+            return None
+        report["findings"] = [finding for finding in report["findings"] if isinstance(finding, dict)]
+        for finding in report["findings"]:
+            for key in ("rule", "title", "severity"):
+                if key in finding and not isinstance(finding[key], str):
+                    finding[key] = "?"
+        json.dumps(report, indent=2)  # it has to be writable again, too
+        return report
+    except (ValueError, OSError, EOFError, zlib.error, RecursionError):
         return None
 
 
 def plain(text):
     """Without control characters that could act on your terminal."""
     return "".join(c if c.isprintable() else "?" for c in str(text))
+
+
+# the codes a machine's own log colours and moves its text with
+TERMINAL_CODE = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]")
+
+
+def clean_log(source, target, most=MOST_LOG):
+    """The machine's log without control characters, so that showing the file can do nothing to
+    a terminal (a root sample writes to the serial port directly). Of a very long one, the
+    beginning and the end. Returns what was written."""
+    with open(source, "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        if size <= most:
+            data = f.read(most)
+        else:
+            data = f.read(most // 2)
+            f.seek(size - most // 2)
+            data += b"\n[... the middle of a very long log is left out ...]\n" + f.read(most // 2)
+    text = TERMINAL_CODE.sub(b"", data).decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+    text = "".join(c if c.isprintable() or c in "\n\t" else "?" for c in text)
+    target.write_text(text, encoding="utf-8")
+    return text.encode()
 
 
 def save_key(key_file):
@@ -230,7 +401,7 @@ def answer(data):
     try:
         parsed = json.loads(data)
         return parsed if isinstance(parsed, dict) else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
 
 
@@ -377,6 +548,7 @@ def detonate(work, sample, as_root, seconds, only="any"):
         stop("prepare the lab first")
     if not sample.is_file():
         stop(f"no such file: {sample}")
+    check_computer()
     desktop = (images / "desktop").read_text().strip()
     result = work / "results" / time.strftime("%Y%m%d-%H%M%S")
     result.mkdir(parents=True)
@@ -391,15 +563,17 @@ def detonate(work, sample, as_root, seconds, only="any"):
         check_isolation(box)
         subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", "/images/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
         print(f"Running {plain(sample.name)} as {'root' if as_root else 'a normal user'} for {seconds} s in a machine without a network …")
-        subprocess.run(["timeout", "--kill-after=10", str(seconds + 900), *box, *MACHINE, "-nic", "none",
+        subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(seconds + 900),
+                        *box, *MACHINE, *screen(desktop), "-nic", "none",
                         "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
                         "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
                         "-serial", "file:/run-dir/console.log", "-serial", "file:/run-dir/report.b64"], check=False)
+        if any(f.stat().st_size >= LARGEST_FILE for f in run.iterdir() if f.is_file()):
+            print(f"WARNING: the machine wrote a file up to the limit of {LARGEST_FILE // 1024 ** 3} GB and was stopped.")
         report = read_report(run / "report.b64")
         before = read_report(run / "report.b64", "BEFORE")
         if (run / "console.log").exists():
-            shutil.copyfile(run / "console.log", result / "console.log")
-            log = (result / "console.log").read_bytes()
+            log = clean_log(run / "console.log", result / "console.log")
     finally:
         # the infected disk and the disc with the sample are thrown away
         shutil.rmtree(run, ignore_errors=True)
@@ -449,9 +623,10 @@ def main():
     ready = commands.add_parser("prepare")
     ready.add_argument("--desktop", choices=DESKTOPS, default="none")
     ready.add_argument("--deb", type=pathlib.Path)
+    ready.add_argument("--base-sha512", help="build only from the Debian image with this SHA-512")
     go = commands.add_parser("run")
     go.add_argument("sample", type=pathlib.Path)
-    go.add_argument("--as-root", action="store_true")
+    go.add_argument("--as-root", action="store_true", help="run the sample as root in the machine: riskier, see README.md")
     go.add_argument("--seconds", type=int, default=180)
     listing = commands.add_parser("samples", help="list recent Linux samples in MalwareBazaar")
     listing.add_argument("--tag", help="only those with this tag, such as mirai")
@@ -460,8 +635,11 @@ def main():
     get.add_argument("sha256")
     many = commands.add_parser("series", help="fetch and run 64-bit x86 Linux samples of different families")
     many.add_argument("--count", type=int, default=5)
-    many.add_argument("--users", choices=["both", "normal", "root"], default="both", help="who runs each sample, in a fresh machine each")
+    many.add_argument("--users", choices=["normal", "root", "both"], default="normal",
+                      help="who runs each sample, in a fresh machine each; root is riskier, see README.md (default: normal)")
     many.add_argument("--seconds", type=int, default=180)
+    for command in (go, many):
+        command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
     args = parser.parse_args()
@@ -469,17 +647,22 @@ def main():
         return save_key(args.key_file)
     if args.work is None:
         parser.error("--work DIR is needed")
+    if args.command in ("run", "series"):
+        # before anything is downloaded or touched
+        check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
     work = args.work.resolve()
     if args.command == "samples":
         return list_samples(read_key(args.key_file), args.tag, max(1, min(args.limit, 1000)))
     if args.command == "fetch":
         return fetch(work, read_key(args.key_file), args.sha256)
-    if sys.platform != "linux" or any(shutil.which(t) is None for t in ["qemu-system-x86_64", "qemu-img", "genisoimage", "bwrap", "curl"]):
-        stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap and curl")
+    tools = ["qemu-system-x86_64", "qemu-img", "genisoimage", "bwrap", "curl", "prlimit", "unshare"]
+    if sys.platform != "linux" or any(shutil.which(t) is None for t in tools):
+        stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap, curl and util-linux")
     if args.command == "prepare":
-        prepare(work, args.desktop, args.deb)
+        prepare(work, args.desktop, args.deb, args.base_sha512)
     elif args.command == "series":
+        check_computer()
         users = {"both": [False, True], "normal": [False], "root": [True]}[args.users]
         series(work, read_key(args.key_file), max(1, min(args.count, 20)), users, args.seconds)
     elif not detonate(work, args.sample, args.as_root, args.seconds)["reported"]:
