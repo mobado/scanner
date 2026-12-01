@@ -178,6 +178,37 @@ fn what_a_program_that_removed_itself_dropped_and_started_is_linked() {
     }
 }
 
+/// As seen of a real sample (Gafgyt): it stays where it was started from, but wipes its name
+/// and command line before it calls home.
+#[test]
+fn a_program_that_wiped_its_name_and_calls_home_is_linked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    write(root, PROGRAM, "\x7fELF");
+    process(root, 4656, PROGRAM, "", &[902]);
+    write(root, "/proc/4656/stat", "4656 () S 1 4656 4656 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n");
+    write(root, "/proc/4656/status", "Name:\t\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
+    write(root, "/proc/4656/cmdline", "\0\0\0");
+    // asked for, not answered
+    sockets(root, &[("0A0200C0:9C40", HOME, "02", 902)]);
+    let report = scan_with(root, None);
+    let erased = about(&report, "NET-NAME-ERASED");
+    assert_eq!(erased.len(), 1, "{:#?}", report.findings);
+    assert_eq!(erased[0].severity, Severity::High);
+    let linked = about(&report, "CORR-SAME-PROGRAM");
+    assert_eq!(linked.len(), 1, "{:#?}", report.findings);
+    assert_eq!(linked[0].severity, Severity::Critical);
+    assert!(linked[0].evidence.contains("linked: PID 4656 wiped its name and command line"), "{}", linked[0].evidence);
+    assert!(linked[0].description.contains("erased its own name"), "{}", linked[0].description);
+    assert_eq!(erased[0].part_of.as_deref(), Some(linked[0].title.as_str()));
+    // an empty command line alone, or an empty name alone, is not that
+    write(root, "/proc/4656/stat", "4656 (tool) S 1 4656 4656 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n");
+    write(root, "/proc/4656/status", "Name:\ttool\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
+    let report = scan_with(root, None);
+    assert!(about(&report, "NET-NAME-ERASED").is_empty() && about(&report, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", report.findings);
+}
+
 #[test]
 fn a_program_that_removed_its_whole_folder_is_linked() {
     let dir = tempfile::tempdir().expect("tempdir");

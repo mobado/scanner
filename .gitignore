@@ -13,3 +13,6 @@ baseline*.json
 # Compiled Python (holds the folders of this computer) and sample work folders
 __pycache__/
 *.pyc
+
+# what an editor leaves beside a file it has open
+*.swp

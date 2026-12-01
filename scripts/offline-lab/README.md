@@ -88,7 +88,8 @@ for other systems are not started, not counted and deleted, with at most eight d
 each sample wanted. Each counted sample runs as a normal user; with `--users both` it runs a
 second time as root, in a fresh machine (see above). The summary says for each run what the
 scanner found that it had not found before the sample ran. A series of five takes about half
-an hour.
+an hour. What earlier series in the same work folder ran is not taken again, and their families
+come last; `--not Mirai` (a family, or a SHA-256; may be given again) leaves out more.
 
 The free service is for fair, non-commercial use and has a daily download limit; abuse.ch sees your
 address and key.

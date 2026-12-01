@@ -1000,6 +1000,18 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
 
+        if p.name_erased() {
+            let program = p.exe_basename().unwrap_or("?");
+            col.push(
+                Finding::new(Severity::High, MODULE, "NET-NAME-ERASED", format!("A process wiped its name and command line: {program}"))
+                    .evidence(format!("PID {} UID {} exe={}\nits name and its command line are empty", p.pid, p.uid, p.exe.as_deref().unwrap_or("?")))
+                    .about([format!("{} {}: calls itself nothing]", p.subject(ctx), crate::procinfo::CLAIM)])
+                    .description("Every program starts with a name and a command line. This one erased both, so that a process list shows nothing to know it by. Malware such as Gafgyt does this; ordinary programs have no reason to.")
+                    .verify_all(proc_verify_basic(p.pid)),
+            );
+            continue;
+        }
+
         let argv0 = p.cmdline.first().map(|s| s.as_str()).unwrap_or("");
         let looks_bracketed = argv0.starts_with('[') && argv0.trim_end().ends_with(']');
         let disguise = |n: &str| KTHREAD_DISGUISES.iter().any(|k| n.starts_with(k));

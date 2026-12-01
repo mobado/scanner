@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.30.7
+* Offline lab: a report nested deeper than any report is counts as none, with every Python.
+  Python 3.14 with a large stack, as on GitHub's machines, read one that 0.30.6's tests expected
+  it to refuse, so the build failed there and 0.30.6 was not released.
+* A process that wiped both its name and its command line is High (`NET-NAME-ERASED`), and
+  Critical when it is a program of no package on the network. Found with a real sample (Gafgyt)
+  in the offline lab, which only gave Medium findings.
+* Offline lab: `series` takes no sample an earlier series in the same work folder ran, and
+  tries families not seen before first; `--not` leaves out a family or a sample.
+
 ## 0.30.6
 The offline lab (`scripts/offline-lab`) is closed off further, after a review. The scanner
 itself is unchanged. Run `prepare` again: the virtual machine is another one.

@@ -77,6 +77,13 @@ impl ProcInfo {
         }
     }
 
+    /// Has a running program wiped both its name and its command line, so that a process list
+    /// cannot say what it is? (A process that is ending has no program file any more.)
+    pub fn name_erased(&self) -> bool {
+        let blank = |text: &str| text.chars().all(|c| c.is_whitespace() || c.is_control());
+        self.state != 'Z' && !self.is_kernel_thread() && self.exe.is_some() && blank(&self.comm) && self.cmdline.iter().all(|a| blank(a))
+    }
+
     pub fn exe_deleted(&self) -> bool {
         self.exe
             .as_deref()

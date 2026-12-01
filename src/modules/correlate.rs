@@ -392,8 +392,8 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
 ///   [`system_signs`]);
 /// * root runs it from a place users can write to, and it talks to the internet. Nothing needs
 ///   to start it: Mirai and much else that comes after a break-in lives only until a restart;
-/// * its file pretends to be another program (see [`sandboxes::posing`]), and it is on the
-///   network;
+/// * its file pretends to be another program (see [`sandboxes::posing`]), or it wiped its name
+///   and command line, and it is on the network;
 /// * it removed its own file from a place users can write to (or runs from memory), and it is on
 ///   the network. Nothing needs to start it either;
 /// * it lies loose in a home folder, in a temporary or download folder or has a hidden name, it
@@ -459,6 +459,10 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         if let Some(claimed) = claimed {
             ties.insert(0, (format!("PID {}'s program file pretends to be {claimed}", group[0].pid), None));
         }
+        let erased = group.iter().find(|p| claimed.is_none() && p.name_erased()).filter(|_| !network.is_empty());
+        if let Some(p) = erased {
+            ties.insert(0, (format!("PID {} wiped its name and command line", p.pid), None));
+        }
         let persisted = !starts.is_empty() && !network.is_empty() && !ties.is_empty();
         let vanished = !network.is_empty()
             && group.iter().any(|p| p.claimed().is_none() && removed_itself(ctx, p))
@@ -469,7 +473,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             .then(|| group.iter().find_map(|p| Some((p.pid, removed_starter(ctx, p)?))))
             .flatten()
             .filter(|(_, starter)| starter.exe_path() != Some(program.as_str()));
-        if !persisted && loose_root.is_none() && disguised.is_none() && !vanished && dropped.is_none() {
+        if !persisted && loose_root.is_none() && disguised.is_none() && erased.is_none() && !vanished && dropped.is_none() {
             continue;
         }
         if let Some((pid, starter)) = dropped {
@@ -532,6 +536,8 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                     "The file this program runs is not the one its path names: it arranged a view of the file system of its own, so that it looks like another program, and it is on the network. Containers, Steam and Flatpak bring files of their own and are not counted here. Disconnect the computer from the network. Before you delete or restart anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar."
                 } else if persisted {
                     "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
+                } else if erased.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
+                    "This program belongs to no package, is on the network, and erased its own name and command line, so that a process list shows nothing to know it by. Malware that arrives as a download does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
                 } else if loose_root.is_none() && !vanished {
                     "This program belongs to no package, is on the network, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, lets that one do the talking and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar. If you know both programs, approve this finding."
                 } else if loose_root.is_none() {

@@ -292,6 +292,22 @@ def check_isolation(box):
     print("Sandbox checked: no home folders, no network except loopback, no new user namespaces.")
 
 
+# a report of the scanner is a handful of levels deep
+MOST_DEEP = 32
+
+
+def too_deep(value, most=MOST_DEEP):
+    """Is it nested further than a report ever is? (How deep Python itself reads differs: from
+    3.14 on it depends on how large the program's stack may grow.)"""
+    level = [value]
+    for _ in range(most):
+        level = [child for item in level if isinstance(item, (dict, list))
+                 for child in (item.values() if isinstance(item, dict) else item)]
+        if not level:
+            return False
+    return True
+
+
 def read_report(path, name="REPORT"):
     """A report the machine sent. Everything here comes from a machine that ran a sample:
     it is only ever read as data, with a limit on its size, and anything else than a report is
@@ -309,7 +325,7 @@ def read_report(path, name="REPORT"):
         if len(data) > MOST_REPORT:
             return None
         report = json.loads(data)
-        if not isinstance(report, dict) or not isinstance(report.get("findings"), list):
+        if not isinstance(report, dict) or not isinstance(report.get("findings"), list) or too_deep(report):
             return None
         report["findings"] = [finding for finding in report["findings"] if isinstance(finding, dict)]
         for finding in report["findings"]:
@@ -489,15 +505,38 @@ def summarise(outcome):
     return ", ".join(f"{n} {level}" for level, n in count.items() if n) + "  (" + ", ".join(rules) + ")"
 
 
-def series(work, key, count, users, seconds):
+def family_of(entry):
+    return plain(entry.get("signature") or "unnamed")[:30]
+
+
+def tried_before(work):
+    """The samples earlier series in this folder ran, as their summaries name them: their hashes
+    and their families."""
+    hashes, seen = set(), set()
+    for summary in (work / "results").glob("series-*.txt"):
+        for family, sample_hash in re.findall(r"^(\S.*?)  ([0-9a-f]{64})$", summary.read_text(errors="replace"), re.M):
+            hashes.add(sample_hash)
+            seen.add(family.lower())
+    return hashes, seen
+
+
+def series(work, key, count, users, seconds, avoid=()):
     """Fetch samples until `count` of them proved to be 64-bit x86 Linux programs and ran, each
     in fresh machines: one for each of `users` (False: a normal user, True: root). Families
-    take turns, so the samples are of as many families as can be found."""
+    take turns, so the samples are of as many families as can be found. A sample an earlier
+    series ran is left out and its family comes last; so is nothing named in `avoid` (families
+    or hashes)."""
     if not (work / "images" / "golden.qcow2").exists():
         stop("prepare the lab first")
     (work / "results").mkdir(exist_ok=True)
     target = work / "results" / f"series-{time.strftime('%Y%m%d-%H%M%S')}.txt"
-    groups = families(key)
+    hashes, seen = tried_before(work)
+    avoid = {word.lower() for word in avoid}
+    groups = [[entry for entry in group
+               if entry["sha256_hash"] not in hashes | avoid and family_of(entry).lower() not in avoid]
+              for group in families(key)]
+    # families not tried yet first, each kind in the order found
+    groups.sort(key=lambda group: bool(group) and family_of(group[0]).lower() in seen)
     lines, ran, downloads, most = [], 0, 0, count * MOST_TRIES
 
     def tell():
@@ -506,7 +545,7 @@ def series(work, key, count, users, seconds):
         return text
 
     def attempt(entry):
-        sample_hash, family = entry["sha256_hash"], plain(entry.get("signature") or "unnamed")[:30]
+        sample_hash, family = entry["sha256_hash"], family_of(entry)
         print(f"\n=== {family}  {sample_hash}")
         try:
             fetch(work, key, sample_hash)
@@ -638,6 +677,8 @@ def main():
     many.add_argument("--users", choices=["normal", "root", "both"], default="normal",
                       help="who runs each sample, in a fresh machine each; root is riskier, see README.md (default: normal)")
     many.add_argument("--seconds", type=int, default=180)
+    many.add_argument("--not", dest="avoid", action="append", default=[], metavar="FAMILY_OR_SHA256",
+                      help="leave this family or sample out (may be given again); what earlier series in the work folder ran is left out by itself")
     for command in (go, many):
         command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
@@ -664,7 +705,7 @@ def main():
     elif args.command == "series":
         check_computer()
         users = {"both": [False, True], "normal": [False], "root": [True]}[args.users]
-        series(work, read_key(args.key_file), max(1, min(args.count, 20)), users, args.seconds)
+        series(work, read_key(args.key_file), max(1, min(args.count, 20)), users, args.seconds, args.avoid)
     elif not detonate(work, args.sample, args.as_root, args.seconds)["reported"]:
         sys.exit(1)
 

@@ -127,7 +127,7 @@ class Fetching(unittest.TestCase):
         self.assertEqual(lab.read_report(sent, "BEFORE"), {"findings": []})
         self.assertIsNone(lab.read_report(sent, "OTHER"))
 
-    def series(self, rows, kinds, count, users):
+    def series(self, rows, kinds, count, users, avoid=()):
         """A series over these entries, in made-up machines: (digits and users run, printed)."""
         asked, ran = [], []
 
@@ -151,7 +151,7 @@ class Fetching(unittest.TestCase):
         try:
             (self.work / "images").mkdir()
             (self.work / "images" / "golden.qcow2").touch()
-            printed = self.says(lab.series, self.work, "k", count, users, 1)
+            printed = self.says(lab.series, self.work, "k", count, users, 1, avoid)
         finally:
             lab.ask, lab.detonate = original
         self.asked = [f.get("sha256_hash") for f in asked]
@@ -178,6 +178,17 @@ class Fetching(unittest.TestCase):
         self.assertNotIn("6" * 64, self.asked)
         self.assertEqual(sorted(p.stem[0] for p in (self.work / "samples").iterdir()), ["1", "2", "5"])
         self.assertEqual(len(list((self.work / "results").glob("series-*.txt"))), 1)
+
+    def test_what_was_tried_before_is_not_taken_again(self):
+        row = self.row
+        rows = [row("9", "Old", "a.x64"), row("8", "Old", "b.x64"), row("7", "Other", "c.x64"), row("6", "Named", "d.x64"), row("5", "New", "e")]
+        (self.work / "results").mkdir()
+        (self.work / "results" / "series-20260101-000000.txt").write_text(f"1 of 1 wanted samples ran (1 downloaded).\nOld  {'9' * 64}\n  as a normal user: x\n    /r\n")
+        ran, _ = self.series(rows, {}, 5, [False], ["NAMED", "7" * 64])
+        # the new family first, then another sample of the one seen; nothing named or run before
+        self.assertEqual(ran, [("5", False), ("8", False)])
+        for digit in "976":
+            self.assertNotIn(digit * 64, self.asked)
 
     def test_families_take_turns_until_there_are_enough(self):
         row = self.row
@@ -265,7 +276,7 @@ class Closing(unittest.TestCase):
     def series_users(self, *words):
         asked = []
         self.account(1000, [1000])
-        self.pretend(lab, "series", lambda work, key, count, users, seconds: asked.append(users))
+        self.pretend(lab, "series", lambda work, key, count, users, seconds, avoid: asked.append(users))
         self.pretend(lab, "read_key", lambda path: "k")
         self.pretend(lab, "check_computer", lambda: None)
         self.pretend(lab.shutil, "which", lambda tool: "/usr/bin/" + tool)
@@ -359,13 +370,16 @@ class Closing(unittest.TestCase):
 
     def test_a_broken_report_counts_as_none(self):
         good = lab.gzip.compress(json.dumps({"findings": []}).encode())
+        # one deeper than most Pythons read (3.14 with a large stack does read it), and one that
+        # every Python reads although no report is that deep
         deep = lab.gzip.compress(b'{"findings": ' + b"[" * 100000 + b"]" * 100000 + b"}")
+        nested = lab.gzip.compress(b'{"findings": [], "extra": ' + b"[" * 100 + b"]" * 100 + b"}")
         sent = self.work / "report.b64"
 
         def send(body):
             sent.write_bytes(b"BEGIN-REPORT\n" + lab.base64.b64encode(body) + b"\nEND-REPORT\n")
 
-        broken = [good[:-6], good[:10] + b"\x07" * 20, deep, lab.gzip.compress(b"[1]"),
+        broken = [good[:-6], good[:10] + b"\x07" * 20, deep, nested, lab.gzip.compress(b"[1]"),
                   lab.gzip.compress(b'{"findings": 7}'), lab.gzip.compress(b"{}")]
         for body in broken:
             send(body)
