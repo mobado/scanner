@@ -516,6 +516,16 @@ esac
         _, asked = self.script("as-scanlab.sh")
         self.assertIn(" prepare ", asked)
 
+    def test_a_sample_can_be_run_once_more(self):
+        self.give_the_key()
+        done, asked = self.script("as-scanlab.sh", "again", HASH)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn(f"run {self.root / 'labhome' / 'lab' / 'samples' / (HASH + '.zip')}\n", asked)
+        self.assertNotIn("series", asked)
+        for wrong in ["", "../../etc/passwd", "abc"]:
+            done, asked = self.script("as-scanlab.sh", "again", wrong)
+            self.assertEqual((done.returncode, asked), (2, ""), wrong)
+
     def test_without_the_permission_a_run_stops_before_touching_anything(self):
         (self.root / "asks").touch()
         done, asked = self.script("as-scanlab.sh")

@@ -209,6 +209,40 @@ fn a_program_that_wiped_its_name_and_calls_home_is_linked() {
     assert!(about(&report, "NET-NAME-ERASED").is_empty() && about(&report, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", report.findings);
 }
 
+/// As seen of a real sample (Tsunami): run from the download folder, it says in its command line
+/// that it is /usr/bin/sshd, and calls home.
+#[test]
+fn a_download_that_calls_itself_a_system_program_and_calls_home_is_linked() {
+    let installed_tool = "/home/anna/.local/share/tool/bin/tool";
+    for (program, called, expected) in [
+        (PROGRAM, "/usr/bin/sshd", 1),
+        (PROGRAM, "sshd: [accepted]", 1),
+        (PROGRAM, PROGRAM, 0),
+        // a name no installed program has, and a path outside the system's folders
+        (PROGRAM, "helper", 0),
+        (PROGRAM, "/opt/vendor/agent", 0),
+        // installed into a folder of its own: a launcher may hand its own name on
+        (installed_tool, "/usr/bin/tool-launcher", 0),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        machine(root);
+        write(root, "/usr/sbin/sshd", "\x7fELF sshd");
+        write(root, "/var/lib/dpkg/info/openssh-server.list", "/usr/sbin/sshd\n");
+        write(root, program, "\x7fELF");
+        process(root, 4656, program, called, &[902]);
+        sockets(root, &[("0A0200C0:9C40", HOME, "02", 902)]);
+        let report = scan_with(root, None);
+        let linked = about(&report, "CORR-SAME-PROGRAM");
+        assert_eq!(linked.len(), expected, "{called}: {:#?}", report.findings);
+        let Some(linked) = linked.first() else { continue };
+        assert_eq!(linked.severity, Severity::Critical);
+        let name = called.split([' ', ':']).next().expect("name");
+        assert!(linked.evidence.contains(&format!("linked: PID 4656 calls itself {name}, which is not the program it runs")), "{}", linked.evidence);
+        assert!(linked.description.contains("calls itself a program of the system"), "{}", linked.description);
+    }
+}
+
 #[test]
 fn a_program_that_removed_its_whole_folder_is_linked() {
     let dir = tempfile::tempdir().expect("tempdir");

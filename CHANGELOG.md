@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.30.9
+* A program of no package that runs from a home, temporary or download folder, is on the network
+  and calls itself a program of the system (`/usr/bin/sshd`, or `sshd`) is a Critical finding.
+  Found with a real sample (Tsunami) in the offline lab, which only gave High.
+* Offline lab: `as-scanlab.sh again SHA256` runs a sample it fetched before once more.
+
 ## 0.30.8
 The offline lab can be run as its own user with one command. The scanner is unchanged.
 

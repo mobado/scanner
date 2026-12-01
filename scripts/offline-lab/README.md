@@ -36,6 +36,7 @@ assistant can run it too:
 
 ```sh
 sh scripts/offline-lab/as-scanlab.sh        # one sample not run before; "as-scanlab.sh 3" for three
+sh scripts/offline-lab/as-scanlab.sh again <sha256>    # one of them once more, after a change
 ```
 
 It gives `scanlab` fresh copies of the lab and the newest `.deb` (in `/home/scanlab/lab-code`),

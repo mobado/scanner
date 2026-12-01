@@ -10,7 +10,7 @@
 //! is High. [`raise_new_reboot_jobs`] needs one: an `@reboot` job that starts a new program.
 
 use super::common::{clip, is_appimage_mount, program_words, risky_home_place, shq, split_quoted};
-use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, Connection};
+use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, names_match, Connection};
 use super::netwatch::{is_public, SENDING};
 use super::persistence::keys::in_writable_place;
 use super::persistence::{is_any_unit, parse_cron_line, parse_unit, EXEC_KEYS};
@@ -174,6 +174,24 @@ fn removed_starter<'a>(ctx: &ScanCtx<'a>, p: &ProcInfo) -> Option<&'a ProcInfo> 
         q = parent(q)?;
     }
     None
+}
+
+/// The program of the system that a process calls itself while it runs another file: its command
+/// line names a path among the system's programs ("/usr/bin/sshd"), or the bare name of an
+/// installed one ("sshd"). Shells and interpreters, which name scripts that way, are left out.
+fn borrowed_name<'a>(ctx: &ScanCtx, p: &'a ProcInfo) -> Option<&'a str> {
+    let exe = basename(p.exe_path()?);
+    let word = p.cmdline.first()?.split([' ', ':']).next()?.trim_start_matches('-');
+    let name = basename(word);
+    let runs_scripts = |name: &str| ctx.cfg.is_interpreter(name) || ctx.cfg.is_shell(name);
+    if name.is_empty() || names_match(name, exe) || runs_scripts(name) || runs_scripts(exe) {
+        return None;
+    }
+    if word.starts_with('/') {
+        return ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/"].iter().any(|folder| word.starts_with(folder)).then_some(word);
+    }
+    let installed: Vec<String> = ["/usr/sbin", "/usr/bin"].iter().map(|folder| format!("{folder}/{word}")).filter(|path| ctx.sys.exists(path)).collect();
+    (!word.contains('/') && !packages_of(ctx.sys, &installed).is_empty()).then_some(word)
 }
 
 /// "app-1.2.3" and "app-1.10.0" are the same name with other numbers: "app-#.#.#".
@@ -397,7 +415,8 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
 /// * it removed its own file from a place users can write to (or runs from memory), and it is on
 ///   the network. Nothing needs to start it either;
 /// * it lies loose in a home folder, in a temporary or download folder or has a hidden name, it
-///   is on the network, and such a removed program started it (see [`removed_starter`]).
+///   is on the network, and such a removed program started it (see [`removed_starter`]) or it
+///   calls itself a program of the system (see [`borrowed_name`]).
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
@@ -473,7 +492,14 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             .then(|| group.iter().find_map(|p| Some((p.pid, removed_starter(ctx, p)?))))
             .flatten()
             .filter(|(_, starter)| starter.exe_path() != Some(program.as_str()));
-        if !persisted && loose_root.is_none() && disguised.is_none() && erased.is_none() && !vanished && dropped.is_none() {
+        // from such a place, on the network, and posing as one of the system's programs
+        let borrowed = (!network.is_empty() && sign(ctx, program, false).is_some())
+            .then(|| group.iter().filter(|p| p.claimed().is_none()).find_map(|p| Some((p.pid, borrowed_name(ctx, p)?))))
+            .flatten();
+        if let Some((pid, name)) = borrowed {
+            ties.insert(0, (format!("PID {pid} calls itself {name}, which is not the program it runs"), None));
+        }
+        if !persisted && loose_root.is_none() && disguised.is_none() && erased.is_none() && borrowed.is_none() && !vanished && dropped.is_none() {
             continue;
         }
         if let Some((pid, starter)) = dropped {
@@ -538,6 +564,8 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                     "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
                 } else if erased.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
                     "This program belongs to no package, is on the network, and erased its own name and command line, so that a process list shows nothing to know it by. Malware that arrives as a download does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
+                } else if borrowed.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
+                    "This program belongs to no package, runs from a place users can write to, is on the network, and calls itself a program of the system, so that a process list looks ordinary. Malware such as Tsunami does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
                 } else if loose_root.is_none() && !vanished {
                     "This program belongs to no package, is on the network, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, lets that one do the talking and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar. If you know both programs, approve this finding."
                 } else if loose_root.is_none() {
