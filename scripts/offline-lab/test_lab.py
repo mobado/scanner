@@ -278,7 +278,7 @@ class Closing(unittest.TestCase):
         self.account(1000, [1000])
         self.pretend(lab, "series", lambda work, key, count, users, seconds, avoid: asked.append(users))
         self.pretend(lab, "read_key", lambda path: "k")
-        self.pretend(lab, "check_computer", lambda: None)
+        self.pretend(lab, "check_host", lambda: None)
         self.pretend(lab.shutil, "which", lambda tool: "/usr/bin/" + tool)
         self.pretend(lab.sys, "argv", ["lab.py", "--work", str(self.work), "series", *words])
         lab.main()
@@ -294,7 +294,7 @@ class Closing(unittest.TestCase):
         self.assertEqual(lab.newer_kernel("6.12.9+deb13-amd64", self.work), "6.12.48+deb13-amd64")
         self.assertIsNone(lab.newer_kernel("6.12.48+deb13-amd64", self.work))
         self.pretend(lab, "newer_kernel", lambda running: "6.12.99+deb13-amd64")
-        self.assertRaisesRegex(SystemExit, "restart the computer first", lab.check_computer)
+        self.assertRaisesRegex(SystemExit, "restart the computer first", lab.check_host)
 
     def test_open_processor_flaws_are_named(self):
         for name, state in [("a", "Not affected"), ("b", "Mitigation: PTI"), ("c", "Vulnerable"),
@@ -343,7 +343,7 @@ class Closing(unittest.TestCase):
                 (folder / "console.log").write_bytes(b"LAB: starting\r\n\x1b]52;c;ZXZpbA==\x07end\n")
 
         self.pretend(lab.subprocess, "run", run)
-        for name in ["check_computer", "iso"]:
+        for name in ["check_host", "iso"]:
             self.pretend(lab, name, lambda *args: None)
         self.pretend(lab, "check_isolation", lambda box: None)
         outcome, _ = self.quietly(lab.detonate, self.work, sample, False, 1)
@@ -419,164 +419,108 @@ class Closing(unittest.TestCase):
         self.assertEqual(asked[0][asked[0].index("--proto-redir") + 1], "=https")
 
 
-class AsTheLabUser(unittest.TestCase):
-    """as-scanlab.sh and setup-scanlab.sh, with a stand-in for the program that switches user:
-    nothing is elevated, nothing of the lab is run, and everything happens in a temporary
-    folder."""
+class HostChecks(unittest.TestCase):
+    """Updates waiting for what holds a sample in are found from apt's own simulation."""
 
-    STAND_IN = """#!/bin/sh
-printf '%s\\n' "$*" >>"$STAND_IN_LOG"
-quiet=
-while :; do
-    case "$1" in
-    -k) exit 0 ;;
-    -n) quiet=yes; shift ;;
-    -u) shift 2 ;;
-    -H) shift ;;
-    *) break ;;
-    esac
-done
-# "would ask for a password"
-[ -z "$quiet" ] || [ ! -e "$STAND_IN_ASKS" ] || exit 1
-case "$1" in
-python3)
-    case " $* " in
-    *" prepare "*) mkdir -p "$LAB_HOME/lab/images" && : >"$LAB_HOME/lab/images/golden.qcow2" ;;
-    *" series "*) mkdir -p "$LAB_HOME/lab/results/one" && echo report >"$LAB_HOME/lab/results/one/report.json" ;;
-    esac ;;
-adduser) mkdir -p "$LAB_HOME" ;;
-visudo) [ ! -e "$STAND_IN_REFUSES" ] ;;
-# install -m MODE -o root -g root FROM TO
-install) mode=$3; shift 7; cp "$1" "$2" && chmod "$mode" "$2" ;;
-*) HOME=$LAB_HOME exec "$@" ;;
-esac
+    ASKS_APT = staticmethod(lab.pending_updates)
+    UPGRADE = """Reading package lists...
+Calculating upgrade...
+The following packages have been kept back:
+  linux-image-amd64 libfoo1
+The following packages will be upgraded:
+  bubblewrap curl qemu-system-x86 qemu-system-x86:amd64 vim
+Inst bubblewrap [0.11.0-2] (0.11.0-2+deb13u1 Debian-Security:13/stable-security [amd64])
+Inst curl [8.14.1-2] (8.14.1-2+deb13u2 Debian-Security:13/stable-security [amd64])
+Inst qemu-system-x86:amd64 [1:10.0.2+ds-1] (1:10.0.3+ds-1~deb13u1 Debian:13.2/stable [amd64])
+Inst vim [2:9.1.1230] (2:9.1.1231 Debian:13.2/stable [amd64])
+Inst intel-microcode (3.2025 Debian:13/stable [amd64])
+Conf bubblewrap (0.11.0-2+deb13u1 Debian-Security:13/stable-security [amd64])
 """
 
     def setUp(self):
-        if os.geteuid() == 0:
-            self.skipTest("the scripts refuse root")
-        self.root = pathlib.Path(tempfile.mkdtemp())
-        self.app = self.root / "app"
-        here = pathlib.Path(lab.__file__).parent
-        scripts = self.app / "scripts" / "offline-lab"
-        scripts.mkdir(parents=True)
-        for name in ["as-scanlab.sh", "setup-scanlab.sh", "lab.py", "guest-prepare.sh", "guest-detonate.sh", "lab-detonate.service"]:
-            lab.shutil.copy(here / name, scripts / name)
-        (self.app / "dist").mkdir()
-        (self.app / "dist" / "scanner_1.0-1_amd64.deb").write_text("a package")
-        results = self.app / "target" / "lab" / "results"
-        results.mkdir(parents=True)
-        (results / "series-1.txt").write_text(f"1 of 1 wanted samples ran (1 downloaded).\nOld Family  {HASH}\n  as a normal user: x\n")
-        for folder in ["home/.config", "labhome", "rules"]:
-            (self.root / folder).mkdir(parents=True)
-        (self.root / "home" / ".config" / "malwarebazaar.key").write_text("secret\n")
-        stand_in = self.root / "stand-in"
-        stand_in.write_text(self.STAND_IN)
-        stand_in.chmod(0o755)
-        self.env = {"PATH": "/usr/bin:/bin", "HOME": str(self.root / "home"), "SUDO": str(stand_in),
-                    "LAB_HOME": str(self.root / "labhome"), "SUDOERS_DIR": str(self.root / "rules"),
-                    "STAND_IN_LOG": str(self.root / "log"), "STAND_IN_ASKS": str(self.root / "asks"),
-                    "STAND_IN_REFUSES": str(self.root / "refuses")}
+        self.lists = pathlib.Path(tempfile.mkdtemp())
+        self.saved = []
 
     def tearDown(self):
-        lab.shutil.rmtree(self.root)
+        for owner, name, value in reversed(self.saved):
+            setattr(owner, name, value)
+        lab.shutil.rmtree(self.lists)
 
-    def script(self, name, *words, answer=""):
-        (self.root / "log").write_text("")
-        done = lab.subprocess.run(["sh", str(self.app / "scripts" / "offline-lab" / name), *words], env=self.env,
-                                  input=answer, capture_output=True, text=True)
-        return done, (self.root / "log").read_text()
+    def pretend(self, owner, name, value):
+        self.saved.append((owner, name, getattr(owner, name)))
+        setattr(owner, name, value)
 
-    def give_the_key(self):
-        (self.root / "labhome" / ".config").mkdir()
-        (self.root / "labhome" / ".config" / "malwarebazaar.key").write_text("secret\n")
+    def apt_says(self, out, fail=False):
+        asked = []
 
-    def test_a_run_needs_no_root_and_brings_the_reports_back(self):
-        self.give_the_key()
-        done, asked = self.script("as-scanlab.sh")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        # everything is done as scanlab: nothing is asked of root
-        for line in asked.splitlines():
-            self.assertRegex(line, r"^(-u scanlab -H |-n -u scanlab true$)")
-        code = self.root / "labhome" / "lab-code"
-        self.assertEqual((code / "lab.py").read_bytes(), pathlib.Path(lab.__file__).read_bytes())
-        work = self.root / "labhome" / "lab"
-        self.assertIn(f"--work {work} prepare --desktop none --deb {code}/scanner_1.0-1_amd64.deb\n", asked)
-        self.assertIn(f"series --count 1 --not Old Family --not {HASH}\n", asked)
-        self.assertNotIn("--own-account", asked)
-        self.assertNotIn("secret", asked + done.stdout)
-        self.assertEqual([p.read_text() for p in self.app.glob("target/scanlab-results/*/results/one/report.json")], ["report\n"])
-        # the second time nothing is prepared again
-        done, asked = self.script("as-scanlab.sh", "3")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertNotIn(" prepare ", asked)
-        self.assertIn("series --count 3 ", asked)
-        # another scanner: prepared again
-        (self.app / "dist" / "scanner_1.0-1_amd64.deb").write_text("a newer package")
-        _, asked = self.script("as-scanlab.sh")
-        self.assertIn(" prepare ", asked)
+        def run(command, **kwargs):
+            asked.append(command)
+            if fail:
+                raise OSError("no apt-get")
+            return lab.subprocess.CompletedProcess(command, 0, out, "")
 
-    def test_a_sample_can_be_run_once_more(self):
-        self.give_the_key()
-        done, asked = self.script("as-scanlab.sh", "again", HASH)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn(f"run {self.root / 'labhome' / 'lab' / 'samples' / (HASH + '.zip')}\n", asked)
-        self.assertNotIn("series", asked)
-        for wrong in ["", "../../etc/passwd", "abc"]:
-            done, asked = self.script("as-scanlab.sh", "again", wrong)
-            self.assertEqual((done.returncode, asked), (2, ""), wrong)
+        self.pretend(lab.subprocess, "run", run)
+        return asked
 
-    def test_without_the_permission_a_run_stops_before_touching_anything(self):
-        (self.root / "asks").touch()
-        done, asked = self.script("as-scanlab.sh")
-        self.assertEqual((done.returncode, asked), (2, "-n -u scanlab true\n"))
-        self.assertIn("setup-scanlab.sh", done.stderr)
+    def test_only_what_holds_the_machine_in_counts_and_kept_back_is_waiting_too(self):
+        found = lab.waiting_updates(self.UPGRADE)
+        self.assertEqual(sorted(n for n, *_ in found), ["bubblewrap", "linux-image-amd64", "qemu-system-x86"])
+        self.assertIn(("qemu-system-x86", "1:10.0.2+ds-1", "1:10.0.3+ds-1~deb13u1"), found)
+        self.assertIn(("linux-image-amd64", "?", "kept back"), found)
+        # a package that is not installed is no update; nothing waiting is nothing
+        self.assertEqual(lab.waiting_updates("Inst intel-microcode (3.2025 Debian:13/stable [amd64])\n"), [])
+        self.assertEqual(lab.waiting_updates(""), [])
 
-    def test_without_a_key_a_run_says_where_to_get_one(self):
-        done, asked = self.script("as-scanlab.sh")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("no MalwareBazaar key: run setup-scanlab.sh", done.stderr)
-        self.assertNotIn("series", asked)
+    def test_apt_is_asked_without_root_and_a_waiting_update_stops_the_run(self):
+        asked = self.apt_says(self.UPGRADE)
+        self.pretend(lab, "newer_kernel", lambda running: None)
+        self.pretend(lab, "open_processor_flaws", lambda: [])
+        with self.assertRaises(SystemExit) as why:
+            lab.check_host()
+        message = str(why.exception)
+        self.assertEqual(asked[0][:4], ["apt-get", "-s", "-o", "Debug::NoLocking=1"])
+        self.assertEqual(asked[0][-1], "upgrade")
+        for part in ["qemu-system-x86", "bubblewrap", "linux-image-amd64", "sudo apt update && sudo apt full-upgrade", "nothing was run"]:
+            self.assertIn(part, message)
+        self.assertNotIn("curl", message)
 
-    def test_nonsense_is_refused_before_anything_happens(self):
-        for name in ["as-scanlab.sh", "setup-scanlab.sh"]:
-            done, asked = self.script(name, "all")
-            self.assertEqual((done.returncode, asked), (2, ""), name)
+    def check(self, out="", fail=False, age_days=0):
+        """check_host's output, with apt saying this and its lists this old."""
+        self.apt_says(out, fail)
+        self.pretend(lab, "newer_kernel", lambda running: None)
+        self.pretend(lab, "open_processor_flaws", lambda: [])
+        for name in ["a_Packages", "b_Release"]:
+            (self.lists / name).write_text("x")
+            stamp = lab.time.time() - age_days * 86400
+            os.utime(self.lists / name, (stamp, stamp))
+        self.pretend(lab, "pending_updates", lambda: self.ASKS_APT(self.lists))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            lab.check_host()
+        return out.getvalue()
 
-    def test_setup_checks_its_one_rule_and_takes_it_back(self):
-        (self.root / "labhome").rmdir()
-        done, asked = self.script("setup-scanlab.sh", answer="y\n")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        rule = self.root / "rules" / "scanner-lab"
-        user = lab.pwd.getpwuid(os.getuid()).pw_name
-        lines = [line for line in rule.read_text().splitlines() if not line.startswith("#")]
-        # to scanlab only, never to root
-        self.assertEqual(lines, [f"{user} ALL=(scanlab) NOPASSWD: ALL"])
-        self.assertEqual(rule.stat().st_mode & 0o777, 0o440)
-        self.assertIn("adduser scanlab kvm\n", asked)
-        self.assertLess(asked.index("visudo -cf"), asked.index("install -m 0440 -o root -g root"))
-        self.assertTrue(asked.endswith("-n -u scanlab true\n"), asked)
-        key = self.root / "labhome" / ".config" / "malwarebazaar.key"
-        self.assertEqual((key.read_text(), key.stat().st_mode & 0o777), ("secret\n", 0o600))
-        self.assertNotIn("secret", asked + done.stdout)
-        done, _ = self.script("setup-scanlab.sh", "remove")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertFalse(rule.exists())
+    def test_old_lists_warn_and_new_ones_say_nothing(self):
+        self.assertEqual(self.check(age_days=1), "")
+        warned = self.check(age_days=5)
+        self.assertIn("5 days old", warned)
+        self.assertIn("says nothing", warned)
+        self.assertIn("sudo apt update", warned)
 
-    def test_setup_without_a_yes_lets_you_type_the_key(self):
-        done, asked = self.script("setup-scanlab.sh", answer="\n")
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertRegex(asked, r"python3 -I \S+/lab-code/lab\.py key\n")
-        self.assertNotIn("adduser", asked)
-        self.assertFalse((self.root / "labhome" / ".config").exists())
+    def test_apt_that_cannot_be_asked_is_a_warning_not_a_stop(self):
+        self.assertIn("could not be asked", self.check(fail=True, age_days=1))
 
-    def test_a_rule_that_fails_the_check_is_not_installed(self):
-        (self.root / "refuses").touch()
-        done, asked = self.script("setup-scanlab.sh", answer="y\n")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("nothing was changed", done.stderr)
-        self.assertEqual(list((self.root / "rules").iterdir()), [])
-        self.assertNotIn("install", asked)
+    def test_a_missing_list_folder_is_unknown_not_an_error(self):
+        self.apt_says("")
+        waiting, age = lab.pending_updates(self.lists / "no-such-folder")
+        self.assertEqual((waiting, age), ([], None))
+
+    def test_a_run_name_gives_the_folders_their_names(self):
+        self.pretend(lab, "RUN", {"name": "20260101-000000", "count": 0})
+        work = pathlib.Path("/w")
+        self.assertEqual([lab.next_result_folder(work).name for _ in range(2)], ["20260101-000000-1", "20260101-000000-2"])
+        self.pretend(lab.sys, "argv", ["lab.py", "--work", str(self.lists), "--run-name", "../x", "series"])
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertRaises(SystemExit, lab.main)
 
 
 if __name__ == "__main__":

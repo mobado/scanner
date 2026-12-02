@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.30.10
+The offline lab (`scripts/offline-lab`) keeps itself up to date and is more careful with what
+comes out of `scanlab`. The scanner is unchanged. Run `sh scripts/offline-lab/setup-scanlab.sh`
+again once.
+
+* **Kept up to date.** The lab's code and the scanner `.deb` of the highest version (`sort -V`)
+  live in `/opt/scanner-lab`, a folder that is yours and that `scanlab` can only read; the lab
+  stays out of the `.deb`. `as-scanlab.sh update` copies them there, each file whole or not at
+  all, and prepares the test machine when they changed or when it is 14 days old (then with a
+  new Debian image). Every run does this first, and only one runs at a time (a lock). Git hooks
+  (`post-commit`, `post-merge`, `post-checkout`) and `scripts/build-deb.sh` start it in the
+  background; a hook of yours is left alone, and nothing happens in CI.
+* **The reports come back safely.** Not as an archive any more: the files that are needed
+  (`report.json`, `before.json`, `console.log`, `series-*.txt`), by names the script builds
+  itself, only if `scanlab` says each is a regular file and not a link, read with a limit (40 MB
+  each, 200 MB in all) into plain files of yours. No link is made, no mode taken.
+* **Reports are untrusted text.** Each run gets a `summary.txt` with only what can be checked
+  (SHA-256, family name, who ran it, rule ids with severity, counts) and no text from a report.
+  Notes for agents say to read it and nothing else: `target/scanlab-results/AGENTS.md`, and
+  `AGENTS.md` and `CLAUDE.md` of the project.
+* **Alarm if `scanlab` has something left.** Before and after every run and update: no process
+  as `scanlab`, no lingering, no cron jobs, and unchanged `.bashrc`, `.profile`, autostart and
+  user units. If not: LARM, exit code 3, nothing run, nothing stopped. Setting
+  `kernel.yama.ptrace_scope = 1` is recommended.
+* **The computer is up to date before a run.** `qemu-system-x86`, `qemu-system-common`,
+  `qemu-utils`, `bubblewrap`, `linux-image-amd64`, `intel-microcode` and `amd64-microcode` may
+  not have an update waiting (checked with `apt-get -s`, no root); apt's lists older than three
+  days only give a warning.
+
 ## 0.30.9
 * A program of no package that runs from a home, temporary or download folder, is on the network
   and calls itself a program of the system (`/usr/bin/sshd`, or `sshd`) is a Critical finding.

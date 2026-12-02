@@ -241,13 +241,59 @@ def microcode_package(cpuinfo=pathlib.Path("/proc/cpuinfo")):
     return "intel-microcode" if "GenuineIntel" in text else "amd64-microcode" if "AuthenticAMD" in text else None
 
 
-def check_computer():
-    """The computer under the lab: its kernel must be the newest one installed."""
+# what holds the machine in: the virtual machine program, the sandbox, the kernel and the processor
+WATCHED = ["qemu-system-x86", "qemu-system-common", "qemu-utils", "bubblewrap", "linux-image-amd64", "intel-microcode", "amd64-microcode"]
+# apt's lists older than this say nothing about what is waiting
+LISTS_STALE_DAYS = 3
+
+
+def waiting_updates(output):
+    """The watched packages an `apt-get -s upgrade` would upgrade or keep back: (name, now, then)."""
+    found, kept = [], False
+    for line in output.splitlines():
+        match = re.match(r"Inst (\S+) \[([^\]]+)\] \((\S+)", line)
+        if match and match.group(1).split(":")[0] in WATCHED:
+            found.append((match.group(1).split(":")[0], match.group(2), match.group(3)))
+        if line.startswith("The following packages have been kept back"):
+            kept = True
+        elif kept and line.startswith("  "):
+            found += [(name, "?", "kept back") for name in line.split() if name.split(":")[0] in WATCHED]
+        else:
+            kept = False
+    return found
+
+
+def pending_updates(lists=pathlib.Path("/var/lib/apt/lists")):
+    """(what is waiting, or None when apt could not be asked, and how many days old apt's lists
+    are, or None when that is not known). Asks apt for a simulation, which needs no root."""
+    try:
+        out = subprocess.run(["apt-get", "-s", "-o", "Debug::NoLocking=1", "upgrade"], capture_output=True, text=True,
+                             timeout=120, env={**os.environ, "LC_ALL": "C"}).stdout
+        waiting = waiting_updates(out)
+    except (OSError, subprocess.SubprocessError):
+        waiting = None
+    newest = max((p.stat().st_mtime for p in lists.glob("*") if p.is_file()), default=None) if lists.is_dir() else None
+    return waiting, None if newest is None else (time.time() - newest) / 86400
+
+
+def check_host():
+    """The computer under the lab: its kernel is the newest one installed, and nothing that holds
+    the machine in has an update waiting."""
     running = os.uname().release
     newer = newer_kernel(running)
     if newer:
         stop(f"a newer kernel ({newer}) is installed than the one running ({running}). An update that "
              "has not been started protects nothing: restart the computer first; nothing was run")
+    waiting, age = pending_updates()
+    if waiting:
+        names = ", ".join(f"{plain(n)} ({plain(old)} → {plain(new)})" for n, old, new in waiting)
+        stop(f"an update is waiting for {names}. These are what holds a sample in: update them first "
+             "(sudo apt update && sudo apt full-upgrade; restart if the kernel or the microcode was among them); nothing was run")
+    if waiting is None:
+        print("WARNING: apt could not be asked whether updates are waiting.")
+    elif age is None or age > LISTS_STALE_DAYS:
+        print(f"WARNING: apt's package lists are {'of unknown age' if age is None else f'{int(age)} days old'}, so the check for waiting "
+              "updates says nothing. Run:  sudo apt update")
     flaws = open_processor_flaws()
     if flaws:
         print("WARNING: this processor has flaws that are open, through which a sample could learn what the computer holds:")
@@ -529,7 +575,7 @@ def series(work, key, count, users, seconds, avoid=()):
     if not (work / "images" / "golden.qcow2").exists():
         stop("prepare the lab first")
     (work / "results").mkdir(exist_ok=True)
-    target = work / "results" / f"series-{time.strftime('%Y%m%d-%H%M%S')}.txt"
+    target = work / "results" / f"series-{RUN['name'] or time.strftime('%Y%m%d-%H%M%S')}.txt"
     hashes, seen = tried_before(work)
     avoid = {word.lower() for word in avoid}
     groups = [[entry for entry in group
@@ -581,15 +627,29 @@ def series(work, key, count, users, seconds, avoid=()):
     print(f"\n{tell()}Summary: {target}")
 
 
+# With a name given (--run-name), the folders of the runs are NAME-1, NAME-2 … in the order the
+# machines ran, and the summary of a series is series-NAME.txt: whoever started the lab knows the
+# names without asking this account, which may no longer be trusted.
+RUN = {"name": None, "count": 0}
+RUN_NAME = re.compile(r"[A-Za-z0-9-]{1,40}")
+
+
+def next_result_folder(work):
+    if RUN["name"]:
+        RUN["count"] += 1
+        return work / "results" / f"{RUN['name']}-{RUN['count']}"
+    return work / "results" / time.strftime("%Y%m%d-%H%M%S")
+
+
 def detonate(work, sample, as_root, seconds, only="any"):
     images = work / "images"
     if not (images / "golden.qcow2").exists():
         stop("prepare the lab first")
     if not sample.is_file():
         stop(f"no such file: {sample}")
-    check_computer()
+    check_host()
     desktop = (images / "desktop").read_text().strip()
-    result = work / "results" / time.strftime("%Y%m%d-%H%M%S")
+    result = next_result_folder(work)
     result.mkdir(parents=True)
     log = b""
     run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
@@ -657,6 +717,7 @@ class Parser(argparse.ArgumentParser):
 def main():
     parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", type=pathlib.Path, help="folder for the images and results")
+    parser.add_argument("--run-name", help="letters, digits and -: the results go to folders called NAME-1, NAME-2 …")
     commands = parser.add_subparsers(dest="command", required=True)
     save = commands.add_parser("key", help="save your MalwareBazaar Auth-Key, without showing it")
     ready = commands.add_parser("prepare")
@@ -688,6 +749,10 @@ def main():
         return save_key(args.key_file)
     if args.work is None:
         parser.error("--work DIR is needed")
+    if args.run_name is not None:
+        if not RUN_NAME.fullmatch(args.run_name):
+            parser.error("--run-name takes letters, digits and - (at most 40)")
+        RUN["name"] = args.run_name
     if args.command in ("run", "series"):
         # before anything is downloaded or touched
         check_account(args.own_account)
@@ -703,7 +768,7 @@ def main():
     if args.command == "prepare":
         prepare(work, args.desktop, args.deb, args.base_sha512)
     elif args.command == "series":
-        check_computer()
+        check_host()
         users = {"both": [False, True], "normal": [False], "root": [True]}[args.users]
         series(work, read_key(args.key_file), max(1, min(args.count, 20)), users, args.seconds, args.avoid)
     elif not detonate(work, args.sample, args.as_root, args.seconds)["reported"]:

@@ -157,3 +157,6 @@ dpkg-deb --root-owner-group -Zxz -z6 --threads-max=1 --build "$PKG" "dist/$NAME.
 echo "» Done: dist/$NAME.deb"
 sha256sum "dist/$NAME.deb"
 echo "  Install: sudo apt install ./dist/$NAME.deb"
+
+# bring the offline lab up to date in the background, where it is set up (and never in CI)
+sh scripts/offline-lab/after-build.sh || true
