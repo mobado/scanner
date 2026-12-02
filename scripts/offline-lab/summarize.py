@@ -19,6 +19,7 @@ RULE = re.compile(r"[A-Z0-9-]{1,40}")
 FAMILY = re.compile(r"[A-Za-z0-9._-]{1,40}")
 RUN = re.compile(r"[A-Za-z0-9-]{1,45}")
 STARTED = re.compile(rb"LAB: starting ([0-9a-f]{64}) as (anna|root)\b")
+EARLIER = re.compile(r"^sample ([0-9a-f]{64}) family ([A-Za-z0-9._-]{1,40}) ran as ", re.M)
 IN_A_SERIES = re.compile(r"^([A-Za-z0-9._-]{1,40})  ([0-9a-f]{64})$", re.M)
 MOST = 40 * 1024 * 1024
 MOST_DEEP = 32
@@ -227,11 +228,28 @@ def program_files(findings):
     return sorted(found)[:12]
 
 
+# What a complaint or a crash says, from fixed lists: only the meaning is ever printed.
+COMPLAINTS = [("No such file or directory", "a file is missing"), ("Permission denied", "permission denied"),
+              ("Exec format error", "wrong kind of program for this processor"), ("error while loading shared libraries", "a library is missing"),
+              ("Illegal instruction", "illegal instruction"), ("Segmentation fault", "segmentation fault"), ("Killed", "killed"),
+              ("Bad system call", "a system call the system refuses"), ("failed", "it reports that something failed"), ("Aborted", "aborted"), ("not found", "something not found")]
+CRASHES = [("segfault at", "segmentation fault"), ("invalid opcode", "invalid instruction"), ("general protection", "general protection fault"),
+           ("Out of memory", "out of memory"), ("trap int3", "breakpoint trap"), ("divide error", "division by zero"), ("trap stack segment", "stack fault")]
+
+
 def console_lines(log):
     """Files the sample made (by class) and processes it left, from the machine's log, as counts."""
     text = log.decode("utf-8", "replace").replace("\r", "")
     out = []
-    block = re.search(r"LAB: files made or changed since the start:\n(.*?)(?=\nLAB: |\Z)", text, re.S)
+    # how much it said and whether the kernel saw it crash: numbers only
+    for label, what, words in [("what the program complained about", "the program complained: {} lines", COMPLAINTS), ("crashes the kernel saw", "crashes the kernel saw: {}", CRASHES)]:
+        section = re.search(rf"^LAB: {label}:\n(.*?)(?=^LAB: |\Z)", text, re.S | re.M)
+        if section:
+            # the system's own spinner writes to the same console while the sample runs
+            body = "\n".join(line for line in section.group(1).splitlines() if "Job lab-detonate" not in line and line.strip("?MK [*]-\\|/ \t"))
+            kinds = sorted({meaning for needle, meaning in words if needle in body})
+            out.append("  " + what.format(len([line for line in body.splitlines() if line.strip()])) + (f" ({', '.join(kinds)})" if kinds else ""))
+    block = re.search(r"^LAB: files made or changed since the start:\n(.*?)(?=^LAB: |\Z)", text, re.S | re.M)
     if block:
         classes = {}
         for line in block.group(1).splitlines():
@@ -239,7 +257,7 @@ def console_lines(log):
                 kind = described(line)
                 classes[kind] = classes.get(kind, 0) + 1
         out.append("  files made or changed on the disk while it ran: " + (", ".join(f"{n} in {k}" for k, n in sorted(classes.items())) or "none"))
-    after = re.search(r"LAB: processes and sockets after \d+ s:\n(.*?)(?=\n» |\nLAB: |\Z)", text, re.S)
+    after = re.search(r"^LAB: processes and sockets after \d+ s:\n(.*?)(?=^» |^LAB: |\Z)", text, re.S | re.M)
     if after:
         classes = {}
         for line in after.group(1).splitlines():
@@ -276,6 +294,12 @@ def file_lines(findings):
 
 def lines_for(folder):
     families = {}
+    # a sample run once more has no series of its own: the family comes from an earlier summary
+    for earlier in sorted(folder.parent.glob("*/summary.txt")):
+        if earlier.parent != folder and not earlier.is_symlink():
+            for sample, family in EARLIER.findall((regular(earlier) or b"").decode("utf-8", "replace")):
+                if family != "not-known":
+                    families.setdefault(sample, family)
     for series in sorted((folder / "raw").glob("series-*.txt")):
         text = (regular(series) or b"").decode("utf-8", "replace")
         for family, sample in IN_A_SERIES.findall(text):

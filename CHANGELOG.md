@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.30.12
+The scanner is unchanged. The offline lab's `summary.txt`:
+* counts the complaints a sample made and the crashes the kernel saw, and tells what they mean
+  from fixed lists only (a library is missing, a segmentation fault, it reports that something
+  failed …). Empty sections of the machine's log were counted wrong, and the system's own
+  spinner on the same console was counted too; both are fixed.
+* a sample run once more (`as-scanlab.sh again`) keeps its family name from the earlier summary.
+
+Looked at with it: the sample MalwareBazaar calls Rekoobe (`1adee8d0…`) is a program that checks
+whether an attack on the kernel can work ("precheck failed") and stops, so on Debian 13 it
+leaves nothing behind and there is nothing for the scanner to find.
+
 ## 0.30.11
 * A program of no package that runs from a home, temporary or download folder and has copied
   itself to a hidden file in a home or temporary folder (the same content, found by the file
