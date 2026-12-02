@@ -243,6 +243,43 @@ fn a_download_that_calls_itself_a_system_program_and_calls_home_is_linked() {
     }
 }
 
+/// As seen of a real sample: run from the download folder, it copied itself into a hidden file
+/// in a home folder and another in /tmp, and went on running. No network was needed to see it.
+#[test]
+fn a_program_that_copied_itself_to_hidden_places_is_linked() {
+    let copies = ["/home/anna/.cache/.helper", "/tmp/.helper"];
+    for (name, content, hidden_name, expected) in [
+        ("the same file", "\x7fELF same", true, 1),
+        ("another file", "\x7fELF other", true, 0),
+        ("not hidden", "\x7fELF same", false, 0),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        machine(root);
+        write(root, PROGRAM, "\x7fELF same");
+        process(root, 4656, PROGRAM, PROGRAM, &[]);
+        for copy in copies {
+            let path = if hidden_name { copy.to_string() } else { copy.replace(".helper", "helper").replace(".cache/", "") };
+            write(root, &path, content);
+            fs::set_permissions(root.join(path.trim_start_matches('/')), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        }
+        let opts = ScanOptions { modules: vec![ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Persistence, ModuleId::FsPerms], ..ScanOptions::default() };
+        let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+        let linked = about(&report, "CORR-SAME-PROGRAM");
+        assert_eq!(linked.len(), expected, "{name}: {:#?}", report.findings);
+        let Some(linked) = linked.first() else { continue };
+        assert_eq!(linked.severity, Severity::Critical);
+        for copy in copies {
+            assert!(linked.evidence.contains(copy), "{copy}: {}", linked.evidence);
+        }
+        assert!(linked.description.contains("copied itself to a hidden place"), "{}", linked.description);
+        // what the file checks said of the copies is listed under it
+        for rule in ["FS-HOME-HIDDEN-PROGRAM", "FS-TMP-EXEC"] {
+            assert!(about(&report, rule).iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())), "{rule}: {:#?}", report.findings);
+        }
+    }
+}
+
 #[test]
 fn a_program_that_removed_its_whole_folder_is_linked() {
     let dir = tempfile::tempdir().expect("tempdir");

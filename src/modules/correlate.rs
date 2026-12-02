@@ -194,6 +194,26 @@ fn borrowed_name<'a>(ctx: &ScanCtx, p: &'a ProcInfo) -> Option<&'a str> {
     (!word.contains('/') && !packages_of(ctx.sys, &installed).is_empty()).then_some(word)
 }
 
+/// Hidden files with the content of a running program, among the programs the file checks found
+/// hidden in home and temporary folders: copies it made of itself. A hidden name, or a hidden folder
+/// of its own (not just ".cache" or ".config"), counts as hidden.
+fn hidden_copies(ctx: &ScanCtx, col: &Collector, program: &str, facts: &programs::Facts) -> Vec<String> {
+    let mut found = BTreeSet::new();
+    for finding in col.findings.iter().filter(|f| ["FS-HOME-HIDDEN-PROGRAM", "FS-TMP-EXEC"].contains(&f.rule.as_str())) {
+        for line in finding.evidence.lines() {
+            let path = line.split(" (").next().unwrap_or("");
+            let hidden = path.split('/').any(|part| part.starts_with('.') && part.len() > 1 && ![".cache", ".config", ".local", ".var"].contains(&part));
+            if !path.starts_with('/') || path == program || !hidden || !ctx.sys.metadata(path).is_ok_and(|m| m.len() == facts.bytes) {
+                continue;
+            }
+            if programs::at(ctx.sys, path).is_some_and(|copy| copy.sha256 == facts.sha256 && copy.whole == facts.whole) {
+                found.insert(path.to_string());
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
 /// "app-1.2.3" and "app-1.10.0" are the same name with other numbers: "app-#.#.#".
 fn without_numbers(name: &str) -> String {
     let mut out = String::new();
@@ -416,7 +436,9 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
 ///   the network. Nothing needs to start it either;
 /// * it lies loose in a home folder, in a temporary or download folder or has a hidden name, it
 ///   is on the network, and such a removed program started it (see [`removed_starter`]) or it
-///   calls itself a program of the system (see [`borrowed_name`]).
+///   calls itself a program of the system (see [`borrowed_name`]);
+/// * it runs from such a place, and a hidden copy of the same file lies in a home or temporary
+///   folder (see [`hidden_copies`]). Nothing needs to be on the network.
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
@@ -492,6 +514,15 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             .then(|| group.iter().find_map(|p| Some((p.pid, removed_starter(ctx, p)?))))
             .flatten()
             .filter(|(_, starter)| starter.exe_path() != Some(program.as_str()));
+        // a hidden copy of itself, in a home or temporary folder
+        let copies = if sign(ctx, program, false).is_some() {
+            group.iter().find_map(|p| programs::of_process(ctx.sys, p)).map(|facts| hidden_copies(ctx, col, program, &facts)).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        if !copies.is_empty() {
+            ties.insert(0, (format!("a copy of the same file is hidden at {}", copies.iter().take(4).cloned().collect::<Vec<_>>().join(", ")), None));
+        }
         // from such a place, on the network, and posing as one of the system's programs
         let borrowed = (!network.is_empty() && sign(ctx, program, false).is_some())
             .then(|| group.iter().filter(|p| p.claimed().is_none()).find_map(|p| Some((p.pid, borrowed_name(ctx, p)?))))
@@ -499,7 +530,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         if let Some((pid, name)) = borrowed {
             ties.insert(0, (format!("PID {pid} calls itself {name}, which is not the program it runs"), None));
         }
-        if !persisted && loose_root.is_none() && disguised.is_none() && erased.is_none() && borrowed.is_none() && !vanished && dropped.is_none() {
+        if !persisted && loose_root.is_none() && disguised.is_none() && erased.is_none() && borrowed.is_none() && copies.is_empty() && !vanished && dropped.is_none() {
             continue;
         }
         if let Some((pid, starter)) = dropped {
@@ -551,6 +582,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                 belongs.hashes.push(hash.sha256);
             }
         }
+        belongs.programs.extend(copies.iter().cloned());
         folds.push(belongs);
         let content = facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into());
         found.push(
@@ -564,6 +596,8 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                     "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
                 } else if erased.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
                     "This program belongs to no package, is on the network, and erased its own name and command line, so that a process list shows nothing to know it by. Malware that arrives as a download does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
+                } else if !copies.is_empty() && borrowed.is_none() && loose_root.is_none() && !vanished && dropped.is_none() {
+                    "This program belongs to no package, runs from a place users can write to, and has copied itself to a hidden place in a home or temporary folder (the lines starting \"linked\"). Malware does this so that it lives on when the file it arrived as is removed, and starts again from the copy. Disconnect the computer from the network if it is connected. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
                 } else if borrowed.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
                     "This program belongs to no package, runs from a place users can write to, is on the network, and calls itself a program of the system, so that a process list looks ordinary. Malware such as Tsunami does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
                 } else if loose_root.is_none() && !vanished {

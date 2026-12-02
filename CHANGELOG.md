@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.30.11
+* A program of no package that runs from a home, temporary or download folder and has copied
+  itself to a hidden file in a home or temporary folder (the same content, found by the file
+  checks) is a Critical finding, also when it is not on the network. Found with a real sample
+  in the offline lab: it copied itself to `~/.cache/.<name>` and `/tmp/.<name>`, kept running
+  and gave Medium and High findings only.
+* Offline lab: `summary.txt` also tells what the sample did, in a fixed vocabulary only: new
+  connections (address and port, kind of program), new files by kind of place and name shape,
+  the sizes of the program files, what ran afterwards. Names, paths and command lines are
+  sorted into classes and never copied, so an agent can use it to see what a sample did.
+
 ## 0.30.10
 The offline lab (`scripts/offline-lab`) keeps itself up to date and is more careful with what
 comes out of `scanlab`. The scanner is unchanged. Run `sh scripts/offline-lab/setup-scanlab.sh`
