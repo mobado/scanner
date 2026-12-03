@@ -1,0 +1,15 @@
+# The false-alarm test (as-scanlab.sh clean): ordinary programs that people install by hand in
+# their home folder. Each runs in a fresh lab machine as the user anna, the way a person would
+# start it (guest-detonate.sh, "clean"), and none of them may give a Critical or High finding.
+# Every new rule built on a lab sample has to pass this before it is released.
+#
+# name        file                                   sha256                                                            url
+# The checksums are the ones the publishers give (KDE's .sha256, Microsoft's update service,
+# Mozilla's SHA256SUMS, GitHub's release digests, Node's SHASUMS256.txt). "-" is made in the machine.
+kdenlive      kdenlive-26.08.3-x86_64.AppImage       2c8322edfc86605e4c98a78a019310d9b4fc46bb8e94e6fe313dc7dd987e7671  https://download.kde.org/stable/kdenlive/26.08/linux/kdenlive-26.08.3-x86_64.AppImage
+vscode        code-stable-x64-1796167592.tar.gz      f1ded37104f5e121d475256593bf47de8863ad404237e8c7110d8edf54e19d46  https://vscode.download.prss.microsoft.com/dbazure/download/stable/fd90a6deb021003d28f232fd2199a70348aa3d28/code-stable-x64-1796167592.tar.gz
+firefox       firefox-161.0.1.tar.xz                 9ea2b36e5d7e5d2b73893d632dee3a74a6d3f35216a2f609b938cb1a8f5f91e9  https://ftp.mozilla.org/pub/firefox/releases/161.0.1/linux-x86_64/en-US/firefox-161.0.1.tar.xz
+miniforge     Miniforge3-26.9.4-2-Linux-x86_64.sh    bbaf16b3897da24c4be50315934ba74848f617b4495982841d6a0a60e0edbbdf  https://github.com/conda-forge/miniforge/releases/download/26.9.4-2/Miniforge3-26.9.4-2-Linux-x86_64.sh
+node          node-v26.14.0-linux-x64.tar.xz         9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1  https://nodejs.org/dist/v26.14.0/node-v26.14.0-linux-x64.tar.xz
+caddy         caddy_2.11.9_linux_amd64.tar.gz        5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb  https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz
+selfupdate    -                                      -                                                                 -

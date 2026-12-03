@@ -7,6 +7,11 @@ The summary therefore holds only what can be checked here: the sample's SHA-256 
 characters), a family name of letters, digits and . _ - (at most 40), who ran it (two fixed
 phrases), rules by their id (capitals, digits and -) with a severity from a fixed list, and
 counts. No text of the reports is ever copied: no titles, no evidence, no command lines.
+
+    python3 -I summarize.py --clean clean-programs.txt FOLDER
+
+is the false-alarm test: the runs are those of ordinary programs, in the order of the list, and
+the test passes only when none of them got a Critical or High finding (exit code 1 otherwise).
 """
 import ipaddress
 import json
@@ -232,7 +237,12 @@ def program_files(findings):
 COMPLAINTS = [("No such file or directory", "a file is missing"), ("Permission denied", "permission denied"),
               ("Exec format error", "wrong kind of program for this processor"), ("error while loading shared libraries", "a library is missing"),
               ("Illegal instruction", "illegal instruction"), ("Segmentation fault", "segmentation fault"), ("Killed", "killed"),
-              ("Bad system call", "a system call the system refuses"), ("failed", "it reports that something failed"), ("Aborted", "aborted"), ("not found", "something not found")]
+              ("Bad system call", "a system call the system refuses"), ("failed", "it reports that something failed"), ("Aborted", "aborted"), ("not found", "something not found"),
+              ("command not found", "a command is missing"), ("fusermount", "FUSE mounting failed"), ("fuse: ", "FUSE failed"),
+              ("dlopen", "a library could not be opened"), ("Cannot mount AppImage", "the AppImage could not be mounted"),
+              ("qt.qpa", "Qt found no way to show its windows"), ("xcb", "the X connection failed"),
+              ("cannot open display", "no screen"), ("Could not connect to display", "no screen"), ("D-Bus", "D-Bus is missing"), ("session bus not found", "no D-Bus session bus"),
+              ("GLIBC_", "the C library is too old"), ("Trace/breakpoint trap", "it stopped itself")]
 CRASHES = [("segfault at", "segmentation fault"), ("invalid opcode", "invalid instruction"), ("general protection", "general protection fault"),
            ("Out of memory", "out of memory"), ("trap int3", "breakpoint trap"), ("divide error", "division by zero"), ("trap stack segment", "stack fault")]
 
@@ -248,26 +258,54 @@ def console_lines(log):
             # the system's own spinner writes to the same console while the sample runs
             body = "\n".join(line for line in section.group(1).splitlines() if "Job lab-detonate" not in line and line.strip("?MK [*]-\\|/ \t"))
             kinds = sorted({meaning for needle, meaning in words if needle in body})
+            kinds += sorted({f"missing {lib}" for lib in re.findall(r"\b(lib[A-Za-z0-9_+-]{1,40}\.so(?:\.[0-9]{1,4}){0,3}): cannot open shared object", body)})[:5]
             out.append("  " + what.format(len([line for line in body.splitlines() if line.strip()])) + (f" ({', '.join(kinds)})" if kinds else ""))
+    made, left = activity(text)
+    if made is not None:
+        out.append("  files made or changed on the disk while it ran: " + (", ".join(f"{n} in {k}" for k, n in sorted(made.items())) or "none"))
+    if left is not None:
+        out.append("  processes of the sample's user left after the run: " + (", ".join(f"{n} from {k}" for k, n in sorted(left.items())) or "none"))
+    return out
+
+
+def activity(text):
+    """({class: number} of the files made while it ran, {class: number} of the processes of its
+    user left after it), each None when the log does not say."""
+    made = left = None
     block = re.search(r"^LAB: files made or changed since the start:\n(.*?)(?=^LAB: |\Z)", text, re.S | re.M)
     if block:
-        classes = {}
+        made = {}
         for line in block.group(1).splitlines():
             if PATH.fullmatch(line):
                 kind = described(line)
-                classes[kind] = classes.get(kind, 0) + 1
-        out.append("  files made or changed on the disk while it ran: " + (", ".join(f"{n} in {k}" for k, n in sorted(classes.items())) or "none"))
+                made[kind] = made.get(kind, 0) + 1
     after = re.search(r"^LAB: processes and sockets after \d+ s:\n(.*?)(?=^» |^LAB: |\Z)", text, re.S | re.M)
     if after:
-        classes = {}
+        left = {}
         for line in after.group(1).splitlines():
             fields = line.split(None, 3)
             if len(fields) == 4 and fields[0] == "anna" and fields[1].isdigit() and fields[2].isdigit():
                 command = fields[3].removeprefix("\\_ ").split(" ")[0]
                 kind = described(command) if command.startswith("/") else "a command that is no path"
-                classes[kind] = classes.get(kind, 0) + 1
-        out.append("  processes of the sample's user left after the run: " + (", ".join(f"{n} from {k}" for k, n in sorted(classes.items())) or "none"))
-    return out
+                left[kind] = left.get(kind, 0) + 1
+    return made, left
+
+
+# what is said of the downloaded file itself, whatever it does
+ABOUT_THE_FILE = {"BASE-HOME-PROGRAM-NEW", "FS-DOWNLOAD-PROGRAM"}
+
+
+def verdict(new, connections, log):
+    """Did the sample do anything that lasted, and did the scanner say so?"""
+    made, left = activity(log.decode("utf-8", "replace").replace("\r", ""))
+    worst = [str(f.get("severity", "")).lower() for f in new if not (isinstance(f.get("rule"), str) and f["rule"] in ABOUT_THE_FILE)]
+    did = bool(connections) or bool(made) or bool(left) or any(level in SEVERITIES[:3] for level in worst)
+    if not did:
+        return "verdict: the sample left nothing behind (no process, file or connection): nothing to find, not a miss"
+    for level in SEVERITIES[:3]:
+        if level in worst:
+            return f"verdict: found, the worst is {level}"
+    return "verdict: the sample did something the scanner did not report: look closer"
 
 
 def behaviour(after_report, before_report, log):
@@ -288,11 +326,32 @@ def behaviour(after_report, before_report, log):
     return out
 
 
+def new_connections(after_report, before_report):
+    now, then = inventory(after_report), inventory(before_report)
+    if not isinstance(now.get("connections"), list):
+        return []
+    return connection_lines(now["connections"], then.get("connections") if isinstance(then.get("connections"), list) else [])
+
+
 def file_lines(findings):
     return [f"  program file: {where}, {kind}, {size} bytes" for where, kind, size in program_files(findings)]
 
 
-def lines_for(folder):
+CLEAN_NAME = re.compile(r"[a-z0-9-]{1,30}")
+
+
+def clean_names(listing, only=()):
+    """The names of the programs of the false-alarm test, in the order they run (only those in
+    `only`, when it names any)."""
+    names = []
+    for line in pathlib.Path(listing).read_text().splitlines():
+        words = line.split()
+        if words and not words[0].startswith("#") and CLEAN_NAME.fullmatch(words[0]) and (not only or words[0] in only):
+            names.append(words[0])
+    return names
+
+
+def lines_for(folder, clean=None):
     families = {}
     # a sample run once more has no series of its own: the family comes from an earlier summary
     for earlier in sorted(folder.parent.glob("*/summary.txt")):
@@ -306,16 +365,25 @@ def lines_for(folder):
             families.setdefault(sample, family)
     out = []
     runs = sorted(p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)) if (folder / "raw").is_dir() else []
-    for run in runs:
+    failed = []
+    # the folders end in -1, -2 …: sorted by that number, as the runs went
+    runs.sort(key=lambda p: int(p.name.rsplit("-", 1)[1]) if p.name.rsplit("-", 1)[-1].isdigit() else 0)
+    for index, run in enumerate(runs):
         log = regular(run / "console.log") or b""
-        started = STARTED.search(log)
-        sample = started.group(1).decode() if started else None
-        who = WHO[started.group(2)] if started else "unknown"
-        family = families.get(sample, "not-known") if sample else "not-known"
-        out.append(f"sample {sample or 'unknown'} family {family} ran as {who}  folder {run.name}")
+        if clean is not None:
+            name = clean[index] if index < len(clean) else "unknown"
+            out.append(f"program {name} ran as a normal user  folder {run.name}")
+        else:
+            started = STARTED.search(log)
+            sample = started.group(1).decode() if started else None
+            who = WHO[started.group(2)] if started else "unknown"
+            family = families.get(sample, "not-known") if sample else "not-known"
+            out.append(f"sample {sample or 'unknown'} family {family} ran as {who}  folder {run.name}")
         after_report, before_report = load(run / "report.json"), load(run / "before.json")
         if after_report is None:
             out.append("  no report came back")
+            if clean is not None:
+                failed.append(name)
             continue
         after, before = after_report["findings"], (before_report or {"findings": []})["findings"]
         seen = {identity(f) for f in before}
@@ -333,16 +401,34 @@ def lines_for(folder):
             out.append("  nothing new at medium or above")
         out += behaviour(after_report, before_report or {}, log)
         out += file_lines(new)
+        if clean is None:
+            out.append("  " + verdict(new, new_connections(after_report, before_report or {}), log))
+        elif any(level in ("critical", "high") for level, _ in counts):
+            out.append("  verdict: FALSE ALARM, an ordinary program got a critical or high finding")
+            failed.append(name)
+        else:
+            out.append("  verdict: clean (medium findings, if any, are listed for review)")
+    if clean is not None:
+        missing = clean[len(runs):]
+        out.append("clean test: " + ("passed" if not failed and not missing and runs else
+                                     "FAILED: " + " ".join(failed + [f"{n}-did-not-run" for n in missing])))
     return out
 
 
 def main():
-    folder = pathlib.Path(sys.argv[1])
+    args = sys.argv[1:]
+    clean = None
+    if args[:1] == ["--clean"]:
+        only = args[3].split(",") if args[2:3] == ["--only"] else ()
+        clean = clean_names(args[1], only)
+        args = args[4:] if only else args[2:]
+    folder = pathlib.Path(args[0])
     lines = ["# Summary of an offline lab run, made by as-scanlab.sh from values it could check.",
              "# Everything else in this folder (raw/) is untrusted data from a machine that ran malware."]
-    lines += lines_for(folder) or ["no run came back"]
+    lines += lines_for(folder, clean) or ["no run came back"]
     (folder / "summary.txt").write_text("\n".join(lines) + "\n")
+    return 1 if clean is not None and not lines[-1].endswith("passed") else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

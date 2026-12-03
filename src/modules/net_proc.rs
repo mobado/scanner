@@ -572,12 +572,17 @@ fn check_socket_owner(
     if p.exe_deleted() {
         let exe = p.exe_path().unwrap_or("?");
         let pkg_dir = ["/usr/", "/opt/", "/lib/"].iter().any(|d| exe.starts_with(d));
-        let sev = if pkg_dir && !exe.starts_with("/memfd:") { Severity::Medium } else { Severity::Critical };
+        // an application that updates itself puts the next version beside the one that runs and
+        // takes the old one away (found with the offline lab's false-alarm test)
+        let updated = !pkg_dir && correlate::updated_away(ctx, exe);
+        let sev = if (pkg_dir || updated) && !exe.starts_with("/memfd:") { Severity::Medium } else { Severity::Critical };
         once(
             "NET-DELETED-SOCKET",
             Finding::new(sev, MODULE, "NET-DELETED-SOCKET", format!("Process with a deleted binary holds a network socket: {}", p.display_name()))
                 .evidence(proc_evidence(p, s))
-                .description(if pkg_dir {
+                .description(if updated {
+                    "The binary is gone from disk while the process runs, and a newer version of it lies beside the folder it was in: an application that updated itself. Restart it; if you do not know it, look closer."
+                } else if pkg_dir {
                     "The binary is gone from disk while the process runs. After a package upgrade that is normal (restart the service); otherwise it may be malware that removed itself."
                 } else {
                     "The binary is gone from disk while the process runs and holds a network socket – typical of malware that removes itself after starting."
@@ -1039,6 +1044,15 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         // The whole argv[0] is the exe path (even with spaces in directory names) – nothing disguised.
         if Some(a0_clean) == p.exe_path() || basename(a0_clean) == exe_b {
             continue;
+        }
+        // An AppImage that brings its own loader runs it with the program inside the same mount
+        // as argv[0], or keeps the AppImage's own name (found with the offline lab's false-alarm
+        // test: Kdenlive)
+        if let Some(exe) = p.exe_path().filter(|e| super::common::is_appimage_mount(ctx.sys, e)) {
+            let mount: String = exe.split('/').take(3).collect::<Vec<_>>().join("/") + "/";
+            if a0_clean.starts_with(&mount) || a0_clean.to_ascii_lowercase().ends_with(".appimage") {
+                continue;
+            }
         }
         let a0_name = basename(a0_clean.split([':', ' ']).next().unwrap_or(a0_clean));
         if a0_clean == "/proc/self/exe" {

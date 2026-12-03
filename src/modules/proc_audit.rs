@@ -137,12 +137,16 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
 
         if p.exe_deleted() {
             let pkg_dir = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d));
+            // an application that updated itself: the next version lies beside the old one
+            let updated = !pkg_dir && super::correlate::updated_away(ctx, exe);
             // a program in a temporary folder that also removed itself is the clearest sign there is
-            let sev = if pkg_dir { Severity::Low } else if cfg.is_temp_path(exe) { Severity::Critical } else { Severity::High };
+            let sev = if pkg_dir || updated { Severity::Low } else if cfg.is_temp_path(exe) { Severity::Critical } else { Severity::High };
             col.push(
                 Finding::new(sev, MODULE, "PROC-DELETED", format!("The process binary has been deleted: {exe}"))
                     .evidence(evidence(p))
-                    .description(if pkg_dir {
+                    .description(if updated {
+                        "The binary is gone while the process runs, and a newer version lies beside the folder it was in: an application that updated itself. Restart it to use the new version."
+                    } else if pkg_dir {
                         "The binary was replaced on disk while the process runs – usually a package upgrade. Restart the service (needrestart / checkrestart shows which)."
                     } else {
                         "The binary was removed from disk while the process runs. Malware often deletes itself after starting to avoid being found."

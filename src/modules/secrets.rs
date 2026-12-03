@@ -126,6 +126,27 @@ pub fn judge_reader(cfg: &Config, store: &str, exe: &str) -> Option<Severity> {
     Some(if cfg.is_temp_path(exe) || risky_home_place(exe, cfg).is_some() { Severity::Critical } else { Severity::High })
 }
 
+/// A browser a person installed by hand in their home folder: Firefox or Thunderbird as
+/// Mozilla's archive unpacks (its own `libxul.so` and `application.ini` beside it), or a
+/// Chromium-like one with its own `icudtl.dat` and `chrome_crashpad_handler`, all of it belonging
+/// to the user who runs it and none of it writable by everyone. (Many users' files are writable by
+/// their own group, which only they are in.)
+fn own_browser_install(ctx: &ScanCtx, p: &ProcInfo, exe: &str) -> bool {
+    let Some((folder, name)) = exe.rsplit_once('/') else { return false };
+    let home = ctx.accounts.iter().find(|a| a.uid == p.uid).map(|a| format!("{}/", a.home.trim_end_matches('/')));
+    if !home.is_some_and(|h| h.len() > 2 && folder.starts_with(&h)) || p.claimed().is_some() {
+        return false;
+    }
+    let beside: &[&str] = match name {
+        "firefox" | "firefox-bin" | "thunderbird" | "thunderbird-bin" => &["libxul.so", "application.ini"],
+        "chrome" | "chromium" | "brave" | "msedge" | "vivaldi-bin" => &["icudtl.dat", "chrome_crashpad_handler"],
+        _ => return false,
+    };
+    std::iter::once(name).chain(beside.iter().copied()).all(|file| {
+        ctx.sys.symlink_metadata(format!("{folder}/{file}")).is_ok_and(|m| m.is_file() && m.uid() == p.uid && m.mode() & 0o002 == 0)
+    })
+}
+
 fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
         let mut open: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
@@ -152,10 +173,18 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
                 (_, Some(claimed)) if p.forged() && !p.mounts.as_ref().is_some_and(|m| m.own_flatpak) && is_program_path(claimed, rightful(store)) => Severity::Critical,
                 (judged, Some(_)) => judged.unwrap_or(Severity::High).max(Severity::High),
                 _ if !clean => without_exception(&p.foreign_code(ctx), Severity::Critical, Severity::High),
+                // the browser a person installed by hand, the way Mozilla hands it out (found with the
+                // offline lab's false-alarm test): to look at, not an alarm
+                (Some(Severity::High), None) if store == "browser passwords or cookies" && own_browser_install(ctx, p, exe) => Severity::Medium,
                 (Some(severity), None) => severity,
                 (None, None) => continue,
             };
-            let foreign = if clean { p.mount_note() } else { foreign_note(&p.foreign_code(ctx)) };
+            let by_hand = if severity == Severity::Medium && judged == Some(Severity::High) {
+                "\nthe browser is installed by hand in a folder of its own in the home folder, with its own libraries: check that you installed it"
+            } else {
+                ""
+            };
+            let foreign = format!("{by_hand}{}", if clean { p.mount_note() } else { foreign_note(&p.foreign_code(ctx)) });
             col.push(
                 Finding::new(severity, super::proc_audit::MODULE, "PROC-SECRET-ACCESS", format!("{} has the {store} open", p.display_name()))
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&files.into_iter().collect::<Vec<_>>().join("\n"), 600)))

@@ -10,6 +10,14 @@ apt-get update || fail "apt update"
 apt-get dist-upgrade -y || fail "upgrade"
 apt-get purge -y openssh-server
 apt-get install -y 7zip netcat-openbsd || fail "tools"
+# for the false-alarm test: a screen without a monitor, FUSE for AppImages, and the libraries that
+# programs people download (Electron, Firefox, Qt) expect to find
+apt-get install -y --no-install-recommends xvfb xauth fuse3 libfuse2t64 libgtk-3-0t64 libnss3 libgbm1 libasound2t64 \
+    libxss1 libsecret-1-0 libxkbfile1 libxtst6 libegl1 libgl1 libdrm2 libxshmfence1 libfontconfig1 libxcb-cursor0 \
+    libxkbcommon-x11-0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 \
+    libxcb-xinerama0 libxcb-xkb1 libdbus-1-3 libpci3 libopengl0 libglx0 || fail "libraries for the false-alarm test"
+# AppImages call "fusermount", which FUSE 3 names fusermount3
+[ -e /usr/bin/fusermount ] || ln -s fusermount3 /usr/bin/fusermount
 if [ "$desktop" != none ]; then
     apt-get install -y "task-$desktop-desktop" task-desktop || fail "desktop"
     case "$desktop" in

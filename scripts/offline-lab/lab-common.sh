@@ -1,15 +1,21 @@
 # Shared by setup-scanlab.sh and as-scanlab.sh (read with ".", never run on its own).
 # It needs as_lab: a function that runs a command as the lab's user.
 
-# What the lab's user could use to start something by itself later, as a list that changes when
-# any of it does: its shell files and its folders of autostart and user units, with what is in
-# them. The list is made by that user's own files and the system's programs; it is compared with
-# the one made at setup, which lies in a folder the user cannot write to.
+# The form of the list below; a record of an older form is made again by setup-scanlab.sh.
+LOGIN_FILES_FORMAT="format 2"
+
+# What the lab's user could use to start something by itself later, or to change what the lab
+# downloads, as a list that changes when any of it does: shell and download-tool settings, ssh,
+# mail forwarding, the environment of its sessions, autostart and user units, with what is in the
+# folders. The list is made with the system's programs; it is compared with the one made at setup,
+# which lies in a folder the user cannot write to.
 login_files() {
     as_lab sh -c '
         export LC_ALL=C
         cd "$HOME" || exit 1
-        for p in .bashrc .profile .config/autostart .config/systemd/user; do
+        echo "$1"
+        for p in .bashrc .profile .curlrc .wgetrc .pam_environment .forward .ssh .config/autostart .config/systemd \
+            .config/environment.d .local/share/systemd/user; do
             if [ -L "$p" ]; then
                 echo "link $p"
             elif [ -f "$p" ]; then
@@ -21,5 +27,5 @@ login_files() {
             else
                 echo "absent $p"
             fi
-        done'
+        done' sh "$LOGIN_FILES_FORMAT"
 }

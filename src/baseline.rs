@@ -734,10 +734,16 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 continue;
             }
             let fixed = list.iter().any(|l| l.port < 32768);
+            // a port only this computer reaches (a development server, a program's own helper) is
+            // news to look at, not a way in (found with the offline lab's false-alarm test)
+            let only_here = list.iter().all(|l| {
+                let mut seen = inv.connections.iter().filter(|c| c.listening && c.local_port == l.port && c.proto.starts_with(l.proto.as_str())).peekable();
+                seen.peek().is_some() && seen.all(|c| c.local_addr.parse().is_ok_and(|a| crate::modules::net_proc::ip_is_loopback(&a)))
+            });
             let ports: Vec<String> = list.iter().map(|l| format!("{}/{}", l.proto, l.port)).collect();
             out.push(
                 Finding::new(
-                    if fixed { Severity::High } else { Severity::Medium },
+                    if fixed && !only_here { Severity::High } else { Severity::Medium },
                     MODULE,
                     "BASE-LISTEN-NEW",
                     format!("New listening port(s) since the baseline: {} ({process})", ports.join(", ")),

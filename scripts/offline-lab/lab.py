@@ -97,18 +97,41 @@ def iso(output, label, files):
     subprocess.run(command, check=True)
 
 
-def fetch_base(base, work, pin):
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        while block := f.read(1 << 20):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def curl(url, output):
+    """Download with curl, which reads no settings file of the user's (-q: a planted ~/.curlrc
+    could name a proxy or switch checks off) and follows only https."""
+    subprocess.run(["curl", "-q", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
+                    "-o", str(output), url], check=True)
+
+
+def fetch_base(base, work, pin, known=None):
     """The official Debian image at `base`, checked against its published checksum and, when
-    given, against the one you pinned."""
+    given, against the one you pinned. An image that is there already is used only when it is
+    the pinned one (SHA-512) or the one recorded when the test machine was built (`known`, its
+    SHA-256): this account may have been taken over and have put its own there. Any other is set
+    aside under another name, kept as evidence, and a new one is fetched."""
     download = None
+    if base.exists():
+        accepted = (pin and sha512(base) == pin.lower()) or (known and sha256(base) == known.lower())
+        if not accepted:
+            aside = base.with_name(f"base.qcow2.rejected-{time.strftime('%Y%m%d-%H%M%S')}")
+            base.rename(aside)
+            print(f"WARNING: the Debian image here is not one that was pinned or recorded: set aside as {aside.name}, and a new one is fetched")
     try:
         image = base
         if not base.exists():
             print("Fetching the official Debian image …")
             download = pathlib.Path(tempfile.mkdtemp(dir=work))
             for name in ["SHA512SUMS", BASE]:
-                subprocess.run(["curl", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https",
-                                "-o", str(download / name), f"{IMAGES}/{name}"], check=True)
+                curl(f"{IMAGES}/{name}", download / name)
             image = download / BASE
             wanted = next(line.split()[0] for line in (download / "SHA512SUMS").read_text().splitlines() if line.endswith(f"  {BASE}"))
             if sha512(image) != wanted:
@@ -127,16 +150,18 @@ def fetch_base(base, work, pin):
         print(f"To build from exactly this image again, add:  --base-sha512 {digest}")
 
 
-def prepare(work, desktop, deb, pin=None):
+def prepare(work, desktop, deb, pin=None, known=None):
     if pin and not re.fullmatch(r"[0-9a-fA-F]{128}", pin):
         stop("--base-sha512 takes the 128 hexadecimal characters of a SHA-512")
+    if known and not re.fullmatch(r"[0-9a-fA-F]{64}", known):
+        stop("--base-known takes the 64 hexadecimal characters of a SHA-256")
     if deb is None:
         found = sorted([*HERE.glob("scanner_*_amd64.deb"), *HERE.parents[1].glob("dist/scanner_*_amd64.deb")], key=lambda p: p.stat().st_mtime)
         deb = found[-1] if found else stop("no scanner .deb found: build one with scripts/build-deb.sh or give --deb")
     images = work / "images"
     images.mkdir(parents=True, exist_ok=True)
     base = images / "base.qcow2"
-    fetch_base(base, work, pin)
+    fetch_base(base, work, pin, known)
     golden = images / "golden.qcow2"
     golden.unlink(missing_ok=True)
     # the backing file is named relative to the folder, so it also works inside the sandbox
@@ -641,11 +666,69 @@ def next_result_folder(work):
     return work / "results" / time.strftime("%Y%m%d-%H%M%S")
 
 
-def detonate(work, sample, as_root, seconds, only="any"):
+CLEAN_NAME = re.compile(r"[a-z0-9-]{1,30}")
+
+
+def clean_programs(listing):
+    """(name, file, sha256, url) of the ordinary programs of the false-alarm test; "-" for file,
+    sha256 and url when the program is made in the machine."""
+    programs = []
+    for number, line in enumerate(listing.read_text().splitlines(), 1):
+        words = line.split()
+        if not words or words[0].startswith("#"):
+            continue
+        if len(words) != 4:
+            stop(f"{listing}, line {number}: give name, file, sha256 and url")
+        name, file, digest, url = words
+        made_here = (file, digest, url) == ("-", "-", "-")
+        plain_file = re.fullmatch(r"[A-Za-z0-9._+-]{1,100}", file) and not file.startswith(".")
+        if not CLEAN_NAME.fullmatch(name) or not made_here and not (plain_file and HASH.fullmatch(digest) and url.startswith("https://")):
+            stop(f"{listing}, line {number}: not a program the false-alarm test takes")
+        programs.append((name, file, digest, url))
+    return programs
+
+
+def clean(work, listing, seconds, only=()):
+    """The false-alarm test: each ordinary program of the list runs in a fresh machine, as a
+    person would start it. The files are fetched here (and kept), each checked against its
+    SHA-256 before it goes near a machine."""
+    programs = [p for p in clean_programs(listing) if not only or p[0] in only]
+    if not programs:
+        stop("no program of the list has that name")
+    if not (work / "images" / "golden.qcow2").exists():
+        stop("prepare the lab first")
+    cache = work / "clean-files"
+    cache.mkdir(mode=0o700, exist_ok=True)
+    files = {}
+    for name, file, digest, url in programs:
+        if file == "-":
+            files[name] = None
+            continue
+        target = cache / file
+        if not (target.is_file() and sha256(target) == digest):
+            print(f"Fetching {name} …")
+            part = cache / f".{file}.part"
+            part.unlink(missing_ok=True)
+            try:
+                curl(url, part)
+            except subprocess.CalledProcessError:
+                part.unlink(missing_ok=True)
+                stop(f"{name} could not be fetched; nothing was run")
+            if sha256(part) != digest:
+                part.unlink()
+                stop(f"{name}: the file does not have the SHA-256 the list gives; nothing was run")
+            part.rename(target)
+        files[name] = target
+    for name, *_ in programs:
+        print(f"\n=== {name}")
+        detonate(work, files[name], False, seconds, program=name)
+
+
+def detonate(work, sample, as_root, seconds, only="any", program=None):
     images = work / "images"
     if not (images / "golden.qcow2").exists():
         stop("prepare the lab first")
-    if not sample.is_file():
+    if sample is not None and not sample.is_file():
         stop(f"no such file: {sample}")
     check_host()
     desktop = (images / "desktop").read_text().strip()
@@ -655,13 +738,15 @@ def detonate(work, sample, as_root, seconds, only="any"):
     run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
     try:
         options = run / "options"
-        options.write_text(f"RUN_AS={'root' if as_root else 'anna'}\nWAIT={seconds}\nDESKTOP={desktop}\nONLY={only}\n")
+        options.write_text(f"RUN_AS={'root' if as_root else 'anna'}\nWAIT={seconds}\nDESKTOP={desktop}\nONLY={only}\n"
+                           + (f"CLEAN={program}\n" if program else ""))
         # the sample is copied onto a disc image; it is never opened or run on this computer
-        iso(run / "sample.iso", "SAMPLE", [("options", options), (f"sample/{sample.name.replace('=', '_')}", sample.resolve())])
+        on_disc = [("options", options)] + ([(f"sample/{sample.name.replace('=', '_')}", sample.resolve())] if sample else [])
+        iso(run / "sample.iso", "SAMPLE", on_disc)
         box = sandbox(images, run)
         check_isolation(box)
         subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", "/images/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
-        print(f"Running {plain(sample.name)} as {'root' if as_root else 'a normal user'} for {seconds} s in a machine without a network …")
+        print(f"Running {plain(sample.name if sample else program)} as {'root' if as_root else 'a normal user'} for {seconds} s in a machine without a network …")
         subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(seconds + 900),
                         *box, *MACHINE, *screen(desktop), "-nic", "none",
                         "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
@@ -678,7 +763,7 @@ def detonate(work, sample, as_root, seconds, only="any"):
         shutil.rmtree(run, ignore_errors=True)
     files = {h.decode(): kind.decode() for h, kind in re.findall(rb"LAB: file ([0-9a-f]{64}) is ([a-z0-9-]+)", log)}
     # a fetched sample is named after its hash: did that very program start?
-    wanted = sample.stem.lower()
+    wanted = sample.stem.lower() if sample else ""
     idle = b"LAB: nothing to run" in log
     if HASH.fullmatch(wanted) and not idle:
         started = f"LAB: starting {wanted}".encode() in log
@@ -724,6 +809,7 @@ def main():
     ready.add_argument("--desktop", choices=DESKTOPS, default="none")
     ready.add_argument("--deb", type=pathlib.Path)
     ready.add_argument("--base-sha512", help="build only from the Debian image with this SHA-512")
+    ready.add_argument("--base-known", help="the SHA-256 of the Debian image recorded when the machine was last built: one that is there is used only if it has it")
     go = commands.add_parser("run")
     go.add_argument("sample", type=pathlib.Path)
     go.add_argument("--as-root", action="store_true", help="run the sample as root in the machine: riskier, see README.md")
@@ -740,7 +826,11 @@ def main():
     many.add_argument("--seconds", type=int, default=180)
     many.add_argument("--not", dest="avoid", action="append", default=[], metavar="FAMILY_OR_SHA256",
                       help="leave this family or sample out (may be given again); what earlier series in the work folder ran is left out by itself")
-    for command in (go, many):
+    honest = commands.add_parser("clean", help="the false-alarm test: ordinary programs that must give no Critical or High finding")
+    honest.add_argument("--list", type=pathlib.Path, default=HERE / "clean-programs.txt")
+    honest.add_argument("--seconds", type=int, default=120)
+    honest.add_argument("--only", action="append", default=[], metavar="NAME", help="only this program of the list (may be given again)")
+    for command in (go, many, honest):
         command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
@@ -753,7 +843,7 @@ def main():
         if not RUN_NAME.fullmatch(args.run_name):
             parser.error("--run-name takes letters, digits and - (at most 40)")
         RUN["name"] = args.run_name
-    if args.command in ("run", "series"):
+    if args.command in ("run", "series", "clean"):
         # before anything is downloaded or touched
         check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
@@ -766,7 +856,10 @@ def main():
     if sys.platform != "linux" or any(shutil.which(t) is None for t in tools):
         stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap, curl and util-linux")
     if args.command == "prepare":
-        prepare(work, args.desktop, args.deb, args.base_sha512)
+        prepare(work, args.desktop, args.deb, args.base_sha512, args.base_known)
+    elif args.command == "clean":
+        check_host()
+        clean(work, args.list, max(30, min(args.seconds, 1800)), args.only)
     elif args.command == "series":
         check_host()
         users = {"both": [False, True], "normal": [False], "root": [True]}[args.users]

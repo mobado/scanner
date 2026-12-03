@@ -199,7 +199,7 @@ class Fetching(unittest.TestCase):
 
     def test_the_machine_tells_what_kind_of_program_a_file_is(self):
         script = (pathlib.Path(lab.__file__).parent / "guest-detonate.sh").read_text()
-        functions = script[script.index("part() {"):script.index("# unpacked where only root looks")]
+        functions = script[script.index("part() {"):script.index("scan() {")]
 
         def header(machine=0x3e, bits=2, system=0, kind=2, rest=b""):
             return b"\x7fELF" + bytes([bits, 1, 1, system]) + bytes(8) + bytes([kind, 0, machine, 0]) + bytes(44) + rest
@@ -390,33 +390,70 @@ class Closing(unittest.TestCase):
         self.assertEqual(report["findings"], [{"rule": "?", "title": "?", "severity": "high"}])
         self.assertEqual(len(lab.fresh({"findings": []}, report)), 1)
 
-    def test_the_pinned_image_and_no_other_is_used(self):
+    def test_an_image_that_is_there_is_used_only_when_pinned_or_recorded(self):
         base = self.work / "base.qcow2"
-        base.write_bytes(b"image")
-        digest = lab.sha512(base)
-        _, printed = self.quietly(lab.fetch_base, base, self.work, None)
-        self.assertIn(f"--base-sha512 {digest}", printed)
-        self.quietly(lab.fetch_base, base, self.work, digest.upper())
-        self.assertRaisesRegex(SystemExit, "not the one you pinned", lab.fetch_base, base, self.work, "0" * 128)
-        self.assertRaisesRegex(SystemExit, "128 hexadecimal", lab.prepare, self.work, "none", None, "abc")
-        # a download that is not the pinned image is not kept; https also after a redirect
-        base.unlink()
         asked = []
 
         def curl(command, **kwargs):
             asked.append(command)
             target = pathlib.Path(command[command.index("-o") + 1])
-            body = b"another image"
+            body = b"a fresh image"
             if target.name == "SHA512SUMS":
                 target.write_text(f"{lab.hashlib.sha512(body).hexdigest()}  {lab.BASE}\n")
             else:
                 target.write_bytes(body)
 
         self.pretend(lab.subprocess, "run", curl)
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertRaisesRegex(SystemExit, "not the one you pinned", lab.fetch_base, base, self.work, digest)
-        self.assertEqual(list(self.work.iterdir()), [])
+        # the recorded one (SHA-256) and the pinned one (SHA-512) are used as they are
+        base.write_bytes(b"the recorded image")
+        self.quietly(lab.fetch_base, base, self.work, None, lab.sha256(base))
+        self.quietly(lab.fetch_base, base, self.work, lab.sha512(base).upper())
+        self.assertEqual(asked, [])
+        # one that is neither, planted by an account that may have been taken over, is set aside
+        # (not used, not removed) and a fresh one is fetched; curl reads no ~/.curlrc
+        base.write_bytes(b"a planted image")
+        _, printed = self.quietly(lab.fetch_base, base, self.work, None, "0" * 64)
+        self.assertEqual(base.read_bytes(), b"a fresh image")
+        (aside,) = self.work.glob("base.qcow2.rejected-*")
+        self.assertEqual(aside.read_bytes(), b"a planted image")
+        self.assertIn("set aside", printed)
+        self.assertEqual(asked[0][:2], ["curl", "-q"])
         self.assertEqual(asked[0][asked[0].index("--proto-redir") + 1], "=https")
+        self.assertIn(f"--base-sha512 {lab.sha512(base)}", printed)
+        # a download that is not the pinned image is not kept
+        base.unlink()
+        aside.unlink()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertRaisesRegex(SystemExit, "not the one you pinned", lab.fetch_base, base, self.work, "0" * 128)
+        self.assertEqual(list(self.work.iterdir()), [])
+        self.assertRaisesRegex(SystemExit, "128 hexadecimal", lab.prepare, self.work, "none", None, "abc")
+        self.assertRaisesRegex(SystemExit, "64 hexadecimal", lab.prepare, self.work, "none", None, None, "abc")
+
+    def test_the_false_alarm_list_is_read_strictly_and_each_file_checked(self):
+        listing = self.work / "list.txt"
+        good = "a" * 64
+        listing.write_text(f"# comment\nnode  node.tar.xz  {good}  https://example.org/node.tar.xz\nmade  -  -  -\n")
+        self.assertEqual(lab.clean_programs(listing), [("node", "node.tar.xz", good, "https://example.org/node.tar.xz"), ("made", "-", "-", "-")])
+        for bad in [f"node  ../x  {good}  https://e.org/x", f"node  x  {good}  http://e.org/x", "node  x  abc  https://e.org/x",
+                    f"Node  x  {good}  https://e.org/x", f"node  .x  {good}  https://e.org/x", "node  x  y"]:
+            listing.write_text(bad + "\n")
+            self.assertRaises(SystemExit, lab.clean_programs, listing)
+        # a file without the listed checksum is never run, nor kept
+        (self.work / "images").mkdir()
+        (self.work / "images" / "golden.qcow2").touch()
+        listing.write_text(f"node  node.tar.xz  {good}  https://example.org/node.tar.xz\n")
+        self.pretend(lab.subprocess, "run", lambda command, **k: pathlib.Path(command[command.index("-o") + 1]).write_bytes(b"other"))
+        ran = []
+        self.pretend(lab, "detonate", lambda *a, **k: ran.append(a))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertRaisesRegex(SystemExit, "does not have the SHA-256", lab.clean, self.work, listing, 60)
+        self.assertEqual((ran, list((self.work / "clean-files").iterdir())), ([], []))
+        # with the right file, each program runs in its own machine, under its own name
+        good = lab.hashlib.sha256(b"other").hexdigest()
+        listing.write_text(f"node  node.tar.xz  {good}  https://example.org/node.tar.xz\nmade  -  -  -\n")
+        with contextlib.redirect_stdout(io.StringIO()):
+            lab.clean(self.work, listing, 60)
+        self.assertEqual([(a[1].name if a[1] else None) for a in ran], ["node.tar.xz", None])
 
 
 class HostChecks(unittest.TestCase):

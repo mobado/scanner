@@ -4,15 +4,18 @@
 #   sh scripts/offline-lab/as-scanlab.sh                one sample not run before
 #   sh scripts/offline-lab/as-scanlab.sh 3              three new samples
 #   sh scripts/offline-lab/as-scanlab.sh again SHA256   one fetched before, once more
+#   sh scripts/offline-lab/as-scanlab.sh clean          the false-alarm test (clean-programs.txt)
+#   sh scripts/offline-lab/as-scanlab.sh clean NAME…    only these programs of it
 #   sh scripts/offline-lab/as-scanlab.sh update         only bring the lab up to date
 #
 # Run setup-scanlab.sh once first. Every run (and every update) goes like this, one at a time:
-#   1. look at scanlab: nothing may be running as it, no lingering, no cron jobs, no changed
-#      login files; if there is, the script stops with LARM (exit 3) and touches nothing;
+#   1. look at scanlab: nothing may be running as it, no lingering, no cron or at jobs, no files of
+#      its in the temporary folders, no changed login files, and the test machine's images as
+#      they were built; if not, the script stops with LARM (exit 3) and touches nothing;
 #   2. copy the lab and the .deb of the highest version in dist/ to /opt/scanner-lab (a folder
 #      that is yours: scanlab only reads it) and prepare the test machine when any of it changed
 #      or the machine is 14 days old;
-#   3. run the sample(s) as scanlab;
+#   3. run the sample(s) (or the ordinary programs) as scanlab;
 #   4. look at scanlab again;
 #   5. fetch the reports file by file (never as an archive) into target/scanlab-results/<time>/,
 #      where summary.txt holds what could be checked and raw/ what the sample controls.
@@ -24,6 +27,7 @@ install=${LAB_INSTALL:-/opt/scanner-lab}
 ps_command=${PS:-ps}
 loginctl_command=${LOGINCTL:-loginctl}
 linger_dir=${LINGER_DIR:-/var/lib/systemd/linger}
+tmp_dirs=${LAB_TMP_DIRS:-/tmp /var/tmp /dev/shm}
 file_max=${LAB_FILE_MAX:-41943040}
 total_max=${LAB_TOTAL_MAX:-209715200}
 lab_user=scanlab
@@ -40,8 +44,23 @@ fail() {
 mode=run
 count=1
 again=
+only=
 case "${1:-}" in
 update) mode=update ;;
+clean)
+    mode=clean
+    only=
+    word=0
+    for program in "$@"; do
+        # the first word is "clean" itself
+        word=$((word + 1))
+        [ "$word" -gt 1 ] || continue
+        case "$program" in
+        "" | *[!a-z0-9-]*) fail "the programs of the false-alarm test have names of a-z, 0-9 and -" ;;
+        esac
+        only="$only${only:+,}$program"
+    done
+    ;;
 again)
     mode=again
     again=${2:-}
@@ -53,7 +72,7 @@ again)
 *)
     count=${1:-1}
     case "$count" in
-    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, again SHA256" ;;
+    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, clean, again SHA256" ;;
     esac
     ;;
 esac
@@ -82,9 +101,24 @@ fi
 . "$here/lab-common.sh"
 lab_uid=${LAB_UID:-$(id -u "$lab_user" 2>/dev/null || true)}
 work=$lab_home/lab
+images_record=$install/images.sha256
+
+# Anything found is evidence: it is shown without control characters, and nothing is stopped,
+# removed or run.
+alarm() {
+    {
+        echo "LARM: $lab_user has something that should not be there. A program that got out of the lab may be"
+        echo "LARM: running as it, or have left something behind. Nothing was run, and nothing was stopped or"
+        echo "LARM: removed: it is evidence."
+        printf '%s\n' "$1" | tr -c '[:print:]\n' '?' | head -c 6000
+        echo
+        echo "LARM: see scripts/offline-lab/README.md, \"If scanlab has something left\"."
+    } >&2
+    exit 3
+}
 
 # A program that got out of the lab and stays as scanlab can attach to the next run and change
-# what it shows. Anything found is evidence: it is shown, and nothing is stopped or removed.
+# what it shows; one that left something behind can start again later.
 check_lab_user() {
     found=
     if [ -n "$lab_uid" ]; then
@@ -92,6 +126,13 @@ check_lab_user() {
         if [ -n "$running" ]; then
             found="processes running as $lab_user:
 $running"
+        fi
+        # shellcheck disable=SC2086 # the folders are separate words
+        left=$(find $tmp_dirs -xdev -mindepth 1 -uid "$lab_uid" 2>/dev/null | head -n 30 || true)
+        if [ -n "$left" ]; then
+            found="$found
+files of $lab_user in the temporary folders:
+$left"
         fi
     fi
     linger=$("$loginctl_command" show-user "$lab_user" -p Linger 2>/dev/null || true)
@@ -105,29 +146,51 @@ $lab_user is allowed to keep programs running after it has gone (lingering)"
 $lab_user has cron jobs:
 $cron"
     fi
+    # at is often not installed; then there is nothing to ask
+    atjobs=$(as_lab atq 2>/dev/null | head -n 30 || true)
+    if [ -n "$atjobs" ]; then
+        found="$found
+$lab_user has at jobs:
+$atjobs"
+    fi
     [ -f "$install/scanlab-files.sha256" ] || fail "there is no record of $lab_user's login files: run setup-scanlab.sh again"
+    if [ "$(head -n 1 "$install/scanlab-files.sha256")" != "$LOGIN_FILES_FORMAT" ]; then
+        fail "the record of $lab_user's login files is of an older form: run setup-scanlab.sh again, in your own terminal"
+    fi
     now=$(login_files)
     if [ "$now" != "$(cat "$install/scanlab-files.sha256")" ]; then
-        changed=$(printf '%s\n' "$now" | diff - "$install/scanlab-files.sha256" | head -n 30 || true)
+        changed=$(printf '%s\n' "$now" | diff "$install/scanlab-files.sha256" - | head -n 30 || true)
         found="$found
 login files of $lab_user have changed since setup:
 $changed"
     fi
-    if [ -n "$found" ]; then
-        {
-            echo "LARM: $lab_user has something that should not be there. A program that got out of the lab may be"
-            echo "LARM: running as it. Nothing was run, and nothing was stopped or removed: it is evidence."
-            printf '%s\n' "$found" | tr -c '[:print:]\n' '?' | head -c 6000
-            echo
-            echo "LARM: see scripts/offline-lab/README.md, \"If scanlab has something left\"."
-        } >&2
-        exit 3
+    [ -z "$found" ] || alarm "$found"
+}
+
+# The test machine's images as they are now: what they were when built is kept in a folder
+# scanlab cannot write to. A sample that got out could change them and leave; every later run
+# would then use a machine of its making.
+image_sums() {
+    as_lab sh -c 'cd "$1" || exit 1
+        for f in base.qcow2 golden.qcow2 desktop; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; else echo "missing $f"; fi
+        done' sh "$work/images"
+}
+
+check_images() {
+    # none yet: made by a version before this check, so the machine is prepared again below,
+    # from a newly fetched Debian image (scanlab cannot remove the record: the folder is yours)
+    [ -f "$images_record" ] || return 0
+    now=$(image_sums)
+    if [ "$now" != "$(cat "$images_record")" ]; then
+        alarm "the test machine's images have changed since they were built:
+$(printf '%s\n' "$now" | diff "$images_record" - | head -n 30 || true)"
     fi
 }
 
 # The lab and the newest scanner, in a folder only you can write in. Written whole or not at all.
 update_lab() {
-    files="lab.py guest-prepare.sh guest-detonate.sh lab-detonate.service"
+    files="lab.py guest-prepare.sh guest-detonate.sh lab-detonate.service clean-programs.txt"
     deb=$(ls "$app"/dist/scanner_*_amd64.deb 2>/dev/null | sort -V | tail -n 1)
     [ -n "$deb" ] || fail "no .deb in dist/: build one with scripts/build-deb.sh"
     deb_name=$(basename "$deb")
@@ -153,13 +216,23 @@ update_lab() {
     if [ -f "$install/made-from" ] && [ -n "$(find "$install/made-from" -mmin +20160)" ]; then
         aged=yes
     fi
-    if [ "$stored" != "$made" ] || [ -n "$aged" ] || ! as_lab test -f "$work/images/golden.qcow2"; then
+    if [ "$stored" != "$made" ] || [ -n "$aged" ] || [ ! -f "$images_record" ] || ! as_lab test -f "$work/images/golden.qcow2"; then
+        # the Debian image is used again only if it is the one recorded at the last build
+        known=
         if [ -n "$aged" ]; then
             echo "» The test machine is more than 14 days old: a new Debian image is fetched"
+            # the images were checked just before (check_images): this one is the recorded one
             as_lab rm -f "$work/images/base.qcow2"
+        else
+            known=$(sed -n 's/^\([0-9a-f]\{64\}\)  base\.qcow2$/\1/p' "$images_record" 2>/dev/null || true)
         fi
         echo "» Preparing the test machine (a few minutes)"
-        as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name"
+        if [ -n "$known" ]; then
+            as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name" --base-known "$known"
+        else
+            as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name"
+        fi
+        image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
         printf '%s\n' "$made" >"$install/.made-from.new" && mv -f "$install/.made-from.new" "$install/made-from"
     fi
 }
@@ -199,7 +272,16 @@ bring_back() {
         k=$((k + 1))
     done
     fetch_file "$work/results/series-$name.txt" "$back/raw/series-$name.txt" || true
-    python3 -I "$here/summarize.py" "$back"
+    summarized=0
+    if [ "$mode" = clean ]; then
+        if [ -n "$only" ]; then
+            python3 -I "$here/summarize.py" --clean "$install/clean-programs.txt" --only "$only" "$back" || summarized=$?
+        else
+            python3 -I "$here/summarize.py" --clean "$install/clean-programs.txt" "$back" || summarized=$?
+        fi
+    else
+        python3 -I "$here/summarize.py" "$back"
+    fi
     for note in AGENTS.md CLAUDE.md; do
         cat >"$app/target/scanlab-results/$note" <<'END'
 # Read summary.txt in a run's folder. Nothing else here.
@@ -218,6 +300,7 @@ END
 }
 
 check_lab_user
+check_images
 update_lab
 if [ "$mode" = update ]; then
     check_lab_user
@@ -231,6 +314,13 @@ if [ "$mode" = again ]; then
     # the same sample once more, as a normal user in a fresh machine
     max=1
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" run "$work/samples/$again.zip" || status=$?
+elif [ "$mode" = clean ]; then
+    max=$(grep -c '^[a-z0-9-]' "$install/clean-programs.txt" || true)
+    set --
+    for program in $(printf '%s' "$only" | tr ',' ' '); do
+        set -- "$@" --only "$program"
+    done
+    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" clean --list "$install/clean-programs.txt" "$@" || status=$?
 else
     # at most this many runs per sample wanted (MOST_TRIES in lab.py)
     max=$((count * 8))
@@ -254,5 +344,9 @@ END
 fi
 
 check_lab_user
+check_images
 bring_back
+if [ "$mode" = clean ] && [ "$status" = 0 ]; then
+    status=$summarized
+fi
 exit "$status"

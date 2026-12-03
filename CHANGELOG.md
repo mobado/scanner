@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.30.13
+False alarms that the offline lab's new false-alarm test found, with ordinary programs people
+install in their home folder (no new rule fired; older ones did):
+* A new listening port that only this computer reaches (a development server: conda's Python,
+  Node, Caddy) is Medium, not High, since the baseline. One the network reaches stays High.
+* A program whose file is gone while it runs, with a newer version beside the folder it was in
+  (an application that updated itself), is Low (`PROC-DELETED`) and Medium
+  (`NET-DELETED-SOCKET`), not High and Critical.
+* Firefox or Thunderbird as Mozilla's archive unpacks in the home folder (its own `libxul.so`
+  and `application.ini`, the user's own files), and Chromium-like browsers unpacked the same way,
+  holding their own cookies are Medium, not High.
+* An AppImage that brings its own loader is not called a disguised process (`NET-ARGV0-MASK`).
+
+The offline lab (run `setup-scanlab.sh` again once: the record of `scanlab`'s files has a new form):
+* **The test machine's images are checked.** Their SHA-256 are kept in `/opt/scanner-lab` after
+  each build and counted again before every run and update; a change is a LARM (exit 3) and
+  nothing is touched. `lab.py prepare` uses a `base.qcow2` that is there only when it has the
+  recorded (`--base-known`) or pinned checksum; any other is set aside and a new one fetched.
+* **More is looked at in `scanlab`:** `.curlrc`, `.wgetrc`, `.ssh`, `.pam_environment`,
+  `.forward`, `.config/systemd`, `.config/environment.d`, `.local/share/systemd/user`, at jobs,
+  and its files in `/tmp`, `/var/tmp` and `/dev/shm`. The lab's `curl` reads no `~/.curlrc` (`-q`).
+* **The false-alarm test**, `as-scanlab.sh clean` (or `clean NAME…`): Kdenlive (AppImage),
+  VS Code, Firefox, Miniforge, Node, Caddy and a self-updating application, each checked against
+  its publisher's SHA-256, installed and started as a person would in a fresh machine. It passes
+  only when none gets a Critical or High finding; it passes with this version. Every rule built
+  on a lab sample has to pass it before it is released (`AGENTS.md`, `CLAUDE.md`).
+* `summary.txt` gives each sample a verdict: it left nothing behind (no miss), found (the worst
+  severity), or did something the scanner did not report; and it names missing libraries and
+  other kinds of complaint from fixed lists.
+
 ## 0.30.12
 The scanner is unchanged. The offline lab's `summary.txt`:
 * counts the complaints a sample made and the crashes the kernel saw, and tells what they mean

@@ -1,6 +1,8 @@
 #!/bin/sh
 # Runs inside the lab machine, which has no network card: scan, start the sample, wait, scan
 # again and send the report out on the second serial port. Then the machine switches off.
+# With CLEAN=<name> in the options it starts an ordinary program instead (the false-alarm test,
+# see clean-programs.txt), installed the way a person would.
 exec >/dev/ttyS0 2>&1
 echo "LAB: starting"
 finish() {
@@ -55,28 +57,33 @@ wanted() {
     *) false ;;
     esac
 }
+scan() { scanner --cli --no-sudo --no-auto-baseline --deep-pid-scan --config /etc/scanner/whitelist.toml --json "$@"; }
+home=$(getent passwd anna | cut -d: -f6)
+downloads=$home/Downloads
 
-# unpacked where only root looks, to see what there is before anything is done with it
-unpacked=/root/lab-unpacked
-mkdir -p "$unpacked"
-cp /run/lab/sample/* "$unpacked/"
-cd "$unpacked" || finish
-# sample collections hand out password-protected archives (the usual password: infected)
-for archive in ./*.zip ./*.7z; do
-    [ -f "$archive" ] || continue
-    7z x -y -pinfected "$archive" && rm -f "$archive"
-done
-cd /
-found=0
-for file in "$unpacked"/*; do
-    [ -f "$file" ] || continue
-    echo "LAB: file $(sha256sum "$file" | cut -c1-64) is $(kind "$file")"
-    if wanted "$file"; then found=1; fi
-done
-if [ $found = 0 ]; then
-    echo "LAB: nothing to run"
-    finish
-    exit 0
+if [ -z "${CLEAN:-}" ]; then
+    # unpacked where only root looks, to see what there is before anything is done with it
+    unpacked=/root/lab-unpacked
+    mkdir -p "$unpacked"
+    cp /run/lab/sample/* "$unpacked/"
+    cd "$unpacked" || finish
+    # sample collections hand out password-protected archives (the usual password: infected)
+    for archive in ./*.zip ./*.7z; do
+        [ -f "$archive" ] || continue
+        7z x -y -pinfected "$archive" && rm -f "$archive"
+    done
+    cd /
+    found=0
+    for file in "$unpacked"/*; do
+        [ -f "$file" ] || continue
+        echo "LAB: file $(sha256sum "$file" | cut -c1-64) is $(kind "$file")"
+        if wanted "$file"; then found=1; fi
+    done
+    if [ $found = 0 ]; then
+        echo "LAB: nothing to run"
+        finish
+        exit 0
+    fi
 fi
 
 if [ "$DESKTOP" != none ]; then
@@ -85,26 +92,91 @@ if [ "$DESKTOP" != none ]; then
     sleep 60
 fi
 
-scan() { scanner --cli --no-sudo --no-auto-baseline --deep-pid-scan --config /etc/scanner/whitelist.toml --json "$@"; }
+# the ordinary programs run as the user would: as anna, from her home folder, the desktop ones
+# with a session bus of their own as a desktop gives them
+as_anna() { runuser -u anna -- env "HOME=$home" USER=anna LANG=C.UTF-8 "$@"; }
+start_anna() { runuser -u anna -- env "HOME=$home" USER=anna LANG=C.UTF-8 DISPLAY=:99 setsid -f "$@" </dev/null >/dev/null 2>>/root/lab-errors; }
+if [ -n "${CLEAN:-}" ]; then
+    # a screen for the programs that want one, there before the first scan: it is the lab's, not
+    # the program's
+    start_anna Xvfb :99 -screen 0 1280x800x24 -nolisten tcp
+    sleep 3
+fi
+
 scan --output /root/before-report.json --baseline-save /root/before.json
 echo "LAB: scan before the sample ended with $?"
 
-home=$(getent passwd anna | cut -d: -f6)
-downloads=$home/Downloads
 install -d -o anna -g anna "$downloads"
-mv "$unpacked"/* "$downloads/"
-cd "$downloads" || finish
-chown -R anna:anna "$downloads"
-userhome=$(getent passwd "$RUN_AS" | cut -d: -f6)
-for file in "$downloads"/*; do
-    [ -f "$file" ] && wanted "$file" && chmod +x "$file"
-done
 touch /root/lab-started
-for file in "$downloads"/*; do
-    [ -f "$file" ] && wanted "$file" || continue
-    echo "LAB: starting $(sha256sum "$file" | cut -c1-64) as $RUN_AS"
-    runuser -u "$RUN_AS" -- env "HOME=$userhome" "USER=$RUN_AS" setsid -f "$file" </dev/null >/dev/null 2>>/root/lab-errors
-done
+if [ -n "${CLEAN:-}" ]; then
+    echo "LAB: clean program $CLEAN"
+    cp /run/lab/sample/* "$downloads/" 2>/dev/null
+    chown -R anna:anna "$downloads"
+    file=$(ls "$downloads" | head -n 1)
+    apps=$home/.local/share/apps
+    as_anna mkdir -p "$apps"
+    case "$CLEAN" in
+    kdenlive)
+        as_anna mkdir -p "$home/Applications"
+        as_anna cp "$downloads/$file" "$home/Applications/$file"
+        as_anna chmod +x "$home/Applications/$file"
+        start_anna dbus-run-session -- "$home/Applications/$file"
+        ;;
+    vscode)
+        as_anna tar -xzf "$downloads/$file" -C "$apps"
+        start_anna dbus-run-session -- "$apps/VSCode-linux-x64/code" --disable-gpu
+        ;;
+    firefox)
+        as_anna tar -xJf "$downloads/$file" -C "$apps"
+        start_anna dbus-run-session -- "$apps/firefox/firefox" about:blank
+        ;;
+    miniforge)
+        as_anna bash "$downloads/$file" -b -p "$home/miniforge3" >/dev/null
+        start_anna "$home/miniforge3/bin/python3" -m http.server --bind 127.0.0.1 8000
+        ;;
+    node)
+        as_anna mkdir -p "$home/.nvm/versions/node"
+        as_anna tar -xJf "$downloads/$file" -C "$home/.nvm/versions/node"
+        folder=$(ls "$home/.nvm/versions/node" | head -n 1)
+        as_anna mv "$home/.nvm/versions/node/$folder" "$home/.nvm/versions/node/v-current"
+        start_anna "$home/.nvm/versions/node/v-current/bin/node" -e "require('http').createServer((q, s) => s.end('ok')).listen(3000, '127.0.0.1')"
+        ;;
+    caddy)
+        as_anna mkdir -p "$home/go/bin"
+        as_anna tar -xzf "$downloads/$file" -C "$home/go/bin" caddy
+        start_anna "$home/go/bin/caddy" file-server --listen 127.0.0.1:8080 --root "$home/go"
+        ;;
+    selfupdate)
+        # an application that updates itself: the next version is put beside it and the old one
+        # removed while it still runs, holding a port on this computer only
+        updater=$home/.local/share/updater
+        as_anna mkdir -p "$updater/app-1.2"
+        as_anna cp /usr/bin/python3 "$updater/app-1.2/app"
+        start_anna "$updater/app-1.2/app" -m http.server --bind 127.0.0.1 8123
+        sleep 10
+        as_anna mkdir -p "$updater/app-1.3"
+        as_anna cp "$updater/app-1.2/app" "$updater/app-1.3/app"
+        as_anna rm -rf "$updater/app-1.2"
+        ;;
+    *)
+        echo "LAB: no such program to start"
+        ;;
+    esac
+else
+    mv "$unpacked"/* "$downloads/"
+    cd "$downloads" || finish
+    chown -R anna:anna "$downloads"
+    userhome=$(getent passwd "$RUN_AS" | cut -d: -f6)
+    for file in "$downloads"/*; do
+        [ -f "$file" ] && wanted "$file" && chmod +x "$file"
+    done
+    for file in "$downloads"/*; do
+        [ -f "$file" ] && wanted "$file" || continue
+        echo "LAB: starting $(sha256sum "$file" | cut -c1-64) as $RUN_AS"
+        runuser -u "$RUN_AS" -- env "HOME=$userhome" "USER=$RUN_AS" setsid -f "$file" </dev/null >/dev/null 2>>/root/lab-errors
+    done
+    cd /
+fi
 sleep "$WAIT"
 # what the sample did, for the one who reads the log: also what the scanner may not mention
 echo "LAB: what the program complained about:"

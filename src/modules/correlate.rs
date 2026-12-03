@@ -236,7 +236,7 @@ fn versioned(name: &str) -> bool {
 /// gone: beside the file ("versions/2.1.9" → "2.1.10"), or beside the folder that went with it
 /// ("app-1.2/" → "app-1.3/"). That something is missing proves nothing: a program can remove its
 /// whole folder.
-fn updated_away(ctx: &ScanCtx, program: &str) -> bool {
+pub(crate) fn updated_away(ctx: &ScanCtx, program: &str) -> bool {
     if ctx.cfg.is_temp_path(program) || program.starts_with("/memfd:") {
         return false;
     }
