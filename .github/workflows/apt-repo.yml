@@ -1,8 +1,16 @@
 # Publishes a signed apt repository on GitHub Pages from the .deb files on the Releases page.
 #
-# Runs after CI has finished on main (a release made by CI's own token does not start other
-# workflows, so "on: release" would never fire), by hand, and weekly so that the signature is
-# renewed. Every .deb is checked with "gh attestation verify" before it goes into the repository:
+# Two suites:
+#   testing  every release, as soon as CI has made it
+#   stable   a release that has been in testing for STABLE_AFTER_DAYS days, or every release in
+#            testing when the workflow is started by hand with promote:
+#              gh workflow run apt-repo.yml --repo mobado/scanner -f promote=true
+# Installed computers follow stable (packaging/deb/scanner.sources); docs/install.md says how to
+# follow testing instead.
+#
+# Runs after CI has finished for a push (a release made by CI's own token does not start other
+# workflows, so "on: release" would never fire), by hand, and daily, so that a release reaches
+# stable on time and the signature is renewed. Every .deb is checked with "gh attestation verify" before it goes into the repository:
 # only files that this project's CI built can be published.
 #
 # The Release file is valid for VALID_DAYS days. Without that date apt would accept an old, rightly
@@ -24,10 +32,14 @@ on:
   workflow_run:
     workflows: [CI]
     types: [completed]
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      promote:
+        description: "Put every release in testing into stable now, without waiting"
+        type: boolean
+        default: false
   schedule:
-    - cron: "41 4 * * 3"
+    - cron: "41 4 * * *"
 
 permissions:
   contents: read
@@ -41,11 +53,17 @@ env:
   KEEP: "5"
   # how long a signed Release file is valid; the weekly run renews it well before that
   VALID_DAYS: "30"
+  # how long a release stays in testing before it goes into stable by itself
+  STABLE_AFTER_DAYS: "3"
+  # every suite the repository offers
+  SUITES: "testing stable"
 
 jobs:
   build:
-    # after CI: only when it succeeded
-    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    # after CI: only when it succeeded, and for a push (of main or of a version tag)
+    if: >
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
     # the signing key lives in this environment's secrets
     environment: github-pages
@@ -61,15 +79,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          PROMOTE: ${{ github.event_name == 'workflow_dispatch' && inputs.promote }}
         run: |
           set -euo pipefail
-          mkdir -p repo/pool/main repo/dists/stable/main/binary-amd64
+          mkdir -p repo/pool/main
           gh release list --repo "$REPO" --limit "$KEEP" --exclude-drafts --exclude-pre-releases \
-            --json tagName --jq '.[].tagName' > tags
-          test -s tags || { echo "no releases"; exit 1; }
-          while read -r tag; do
+            --json tagName,publishedAt --jq '.[] | "\(.tagName) \(.publishedAt)"' > releases
+          test -s releases || { echo "no releases"; exit 1; }
+          # testing: every release kept; stable: those published STABLE_AFTER_DAYS days ago or
+          # earlier, or all of them when the workflow was started by hand with promote
+          cutoff="$(date -u -d "$STABLE_AFTER_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)"
+          : > tags-testing
+          : > tags-stable
+          while read -r tag published; do
+            echo "$tag" >> tags-testing
+            if [ "$PROMOTE" = true ] || [[ ! "$published" > "$cutoff" ]]; then
+              echo "$tag" >> tags-stable
+            fi
             gh release download "$tag" --repo "$REPO" --pattern '*.deb' --dir repo/pool/main
-          done < tags
+          done < releases
+          test -s tags-stable || { echo "no release has been in testing for $STABLE_AFTER_DAYS days"; exit 1; }
+          for suite in $SUITES; do echo "$suite: $(tr '\n' ' ' < "tags-$suite")"; done
           for deb in repo/pool/main/*.deb; do
             # fails for any file that this repository's CI did not build
             gh attestation verify "$deb" --repo "$REPO" > /dev/null
@@ -80,22 +110,31 @@ jobs:
         working-directory: repo
         run: |
           set -euo pipefail
-          apt-ftparchive packages pool > dists/stable/main/binary-amd64/Packages
-          gzip -9kn dists/stable/main/binary-amd64/Packages
-          # written beside, not into, dists/stable: the Release file must not list itself
-          apt-ftparchive \
-            -o APT::FTPArchive::Release::Origin=scanner \
-            -o APT::FTPArchive::Release::Label=scanner \
-            -o APT::FTPArchive::Release::Suite=stable \
-            -o APT::FTPArchive::Release::Codename=stable \
-            -o APT::FTPArchive::Release::Architectures=amd64 \
-            -o APT::FTPArchive::Release::Components=main \
-            -o APT::FTPArchive::Release::Description="scanner – read-only intrusion scanner for Debian 13" \
-            -o APT::FTPArchive::Release::ValidTime="$((VALID_DAYS * 86400))" \
-            release dists/stable > ../Release
-          mv ../Release dists/stable/Release
-          # never publish a Release file that stays valid for ever
-          grep -q '^Valid-Until: ' dists/stable/Release
+          apt-ftparchive packages pool > ../all-packages
+          for suite in $SUITES; do
+            mkdir -p "dists/$suite/main/binary-amd64"
+            # the suite's packages: the stanzas whose Version is one of its tags (v1.2.3 → 1.2.3-1)
+            sed 's/^v//; s/$/-1/' "../tags-$suite" > ../versions
+            awk 'NR == FNR { keep[$0] = 1; next }
+                 { for (i = 1; i <= NF; i++) if ($i ~ /^Version: /) { if (substr($i, 10) in keep) print $0 "\n"; break } }' \
+              ../versions RS= FS='\n' ../all-packages > "dists/$suite/main/binary-amd64/Packages"
+            test -s "dists/$suite/main/binary-amd64/Packages"
+            gzip -9kn "dists/$suite/main/binary-amd64/Packages"
+            # written beside, not into, dists/$suite: the Release file must not list itself
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin=scanner \
+              -o APT::FTPArchive::Release::Label=scanner \
+              -o APT::FTPArchive::Release::Suite="$suite" \
+              -o APT::FTPArchive::Release::Codename="$suite" \
+              -o APT::FTPArchive::Release::Architectures=amd64 \
+              -o APT::FTPArchive::Release::Components=main \
+              -o APT::FTPArchive::Release::Description="scanner – read-only intrusion scanner for Debian 13 ($suite)" \
+              -o APT::FTPArchive::Release::ValidTime="$((VALID_DAYS * 86400))" \
+              release "dists/$suite" > ../Release
+            mv ../Release "dists/$suite/Release"
+            # never publish a Release file that stays valid for ever
+            grep -q '^Valid-Until: ' "dists/$suite/Release"
+          done
 
       - name: Sign
         working-directory: repo
@@ -118,8 +157,10 @@ jobs:
               gpg --batch --yes --local-user "$FPR" --digest-algo SHA512 "$@"
             fi
           }
-          sign --clearsign --output dists/stable/InRelease dists/stable/Release
-          sign --armor --detach-sign --output dists/stable/Release.gpg dists/stable/Release
+          for suite in $SUITES; do
+            sign --clearsign --output "dists/$suite/InRelease" "dists/$suite/Release"
+            sign --armor --detach-sign --output "dists/$suite/Release.gpg" "dists/$suite/Release"
+          done
           gpg --batch --export "$FPR" > scanner-archive-keyring.gpg
           gpg --batch --armor --export "$FPR" > scanner-archive-keyring.asc
           cat > scanner.sources <<EOF
@@ -131,13 +172,20 @@ jobs:
           Signed-By: /usr/share/keyrings/scanner-archive-keyring.gpg
           EOF
           sed -i 's/^ *//' scanner.sources
+          # the same source, following testing instead of stable
+          sed 's/^Suites: stable$/Suites: testing/' scanner.sources > scanner-testing.sources
+          grep -q '^Suites: testing$' scanner-testing.sources
           # check what apt will check
-          gpgv --keyring ./scanner-archive-keyring.gpg dists/stable/InRelease
+          for suite in $SUITES; do
+            gpgv --keyring ./scanner-archive-keyring.gpg "dists/$suite/InRelease"
+          done
           # installed computers check with the key the package brought: the newest package's
           # key (from 0.27.0 on) must accept this signature too
           newest="$(printf '%s\n' pool/main/*.deb | sort -V | tail -n 1)"
           if dpkg-deb --fsys-tarfile "$newest" | tar -xO ./usr/share/keyrings/scanner-archive-keyring.gpg > "$GNUPGHOME/packaged.gpg" 2>/dev/null; then
-            gpgv --keyring "$GNUPGHOME/packaged.gpg" dists/stable/InRelease
+            for suite in $SUITES; do
+              gpgv --keyring "$GNUPGHOME/packaged.gpg" "dists/$suite/InRelease"
+            done
             # and its source file must be the one offered here
             dpkg-deb --fsys-tarfile "$newest" | tar -xO ./etc/apt/sources.list.d/scanner.sources | cmp - scanner.sources
           fi
@@ -164,6 +212,9 @@ jobs:
           sudo install -m 0644 scanner.sources /etc/apt/sources.list.d/
           sudo apt update
           sudo apt install scanner</pre>
+          <p>This follows the <b>stable</b> suite. To get each release a few days earlier, install
+          <a href="scanner-testing.sources">scanner-testing.sources</a> as scanner.sources instead
+          (the <b>testing</b> suite).</p>
           <p>Files: <a href="scanner.sources">scanner.sources</a>,
           <a href="scanner-archive-keyring.gpg">scanner-archive-keyring.gpg</a>,
           <a href="scanner-archive-keyring.asc">scanner-archive-keyring.asc</a>.</p>

@@ -54,9 +54,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # every tag, for the version check below
+          fetch-depth: 0
       - name: Which version is this?
         id: version
         run: echo "tag=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)" >> "$GITHUB_OUTPUT"
+      - name: A new version only when what is installed changed
+        run: python3 -I scripts/check-version-bump.py
+      - name: Tests of the version check
+        run: python3 -I scripts/test_release_checks.py
       - name: Install window libraries
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
@@ -146,19 +152,19 @@ jobs:
             exit 1
           fi
 
-  # A release is made when a version tag arrives, or when main carries a version (Cargo.toml)
-  # that has no release yet, so a plain "git push" of a new version publishes it too. A version
-  # that is released is left as it is: its files never change under someone's feet.
+  # A release is made only when a version tag (v*) arrives; a push to main alone never publishes.
+  # The tag must match the version in Cargo.toml. A version that is released is left as it is:
+  # its files never change under someone's feet.
   release:
     needs: [test, deb, rebuild]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
       # for the signed record of where the files came from
       id-token: write
       attestations: write
-    # the push of main and of its tag arrive together: one at a time per version
+    # one at a time per version, should the same tag be pushed twice
     concurrency:
       group: release-${{ needs.test.outputs.version }}
       cancel-in-progress: false
@@ -171,7 +177,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "$VERSION" ]; then
+          if [ "$REF_TYPE" != tag ] || [ "$REF_NAME" != "$VERSION" ]; then
             echo "The tag $REF_NAME does not match the version in Cargo.toml ($VERSION)"
             exit 1
           fi

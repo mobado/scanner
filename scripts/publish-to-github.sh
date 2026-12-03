@@ -34,6 +34,9 @@ if git rev-parse --verify -q origin/main >/dev/null && ! git merge-base --is-anc
     fi
 fi
 
+# A new version only when what is installed changed (CI checks the same and would fail).
+python3 -I scripts/check-version-bump.py
+
 version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
 if ! git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
     git tag -a "$version" -m "scanner ${version#v}"

@@ -30,6 +30,11 @@ sudo apt update
 sudo apt install scanner
 ```
 
+This follows the **stable** suite: a new version arrives after 3 days of testing. To get each
+version as soon as it is released, change the line `Suites: stable` in
+`/etc/apt/sources.list.d/scanner.sources` to `Suites: testing`, and run `sudo apt update`. See
+[Choosing a suite](docs/install.md#choosing-a-suite-stable-or-testing).
+
 Other ways to install, and how to check what you downloaded, are in
 [docs/install.md](docs/install.md).
 

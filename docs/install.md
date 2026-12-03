@@ -41,9 +41,23 @@ sudo apt install scanner
 * The scanner does not report this source as outside Debian, as long as it is exactly this
   address, signed by the unchanged key of the installed package. Any other use of `github.io` is
   reported as before.
-* The repository's signed list of packages is valid for 30 days and is signed again every week,
-  so nobody between you and the server can hold your computer on an old version unnoticed. If
-  `apt update` says that the `Release` file has expired, the weekly run has stopped.
+* The repository's signed lists of packages are valid for 30 days and are signed again every
+  day, so nobody between you and the server can hold your computer on an old version unnoticed.
+  If `apt update` says that the `Release` file has expired, the daily run has stopped.
+* The repository has two suites; see [Choosing a suite](#choosing-a-suite-stable-or-testing).
+
+#### Choosing a suite: stable or testing
+
+* **stable** (the default): a new version arrives after it has been in testing for 3 days
+  without being withdrawn. Choose this unless you want to help try new versions.
+* **testing**: every new version, as soon as it is released.
+
+The suite is the `Suites:` line of `/etc/apt/sources.list.d/scanner.sources`. To follow
+testing, change that line to `Suites: testing` and run `sudo apt update`. The file
+[scanner-testing.sources](https://mobado.github.io/scanner/scanner-testing.sources) is the
+same file with that line changed. Upgrades of the package keep your choice. To go back, change
+the line to `Suites: stable` again; apt then waits until stable has caught up with the version
+you have.
 * If you added this repository by hand before, with a key in `/etc/apt/keyrings/scanner.gpg`,
   remove that source file and that key first: two entries for one repository that name different
   keys make `apt update` fail.
@@ -134,8 +148,8 @@ sh scripts/build-deb.sh          # → dist/scanner_<version>-1_amd64.deb
 This uses your computer's own compiler; to get the release's exact file, see
 [Rebuild it yourself](#rebuild-it-yourself). GitHub builds the package in that image, installs
 it on a plain Debian 13, runs the self-test, builds it a second time and puts it on the Releases
-page with its checksums – when a version tag (`v0.11.1` …) is pushed, or when `main` is pushed
-with a version in `Cargo.toml` that has no release yet. A release is made only when the tests,
+page with its checksums – only when a version tag (`v0.11.1` …) is pushed; a push of `main`
+alone builds and tests, but publishes nothing. A release is made only when the tests,
 clippy, the dependency check and the second build pass. The Rust version is set in
 `.github/workflows/ci.yml` (`RUST_VERSION`) and, with its SHA-256, in
 `packaging/builder/Dockerfile`; the `cargo-deny` version beside its install step; raise them on
@@ -143,10 +157,26 @@ purpose. The signed record needs the repository to be public.
 
 ### Releasing a new version
 
+A new version means a new `.deb` on every computer that takes updates. So the version in
+`Cargo.toml` is raised only when what the package installs changes: `src/`, `packaging/`,
+`scripts/build-deb.sh`, or the dependencies in `Cargo.toml` and `Cargo.lock`. Changes to the
+offline lab, the tests, CI or the documentation go to `main` without a new version.
+`scripts/check-version-bump.py` checks this against the last version tag; CI runs it, and so
+does the publish script, and both fail on a version raised for nothing.
+
 ```sh
-# 1. bump `version` in Cargo.toml and add a section to CHANGELOG.md
-cargo test && cargo clippy --all-targets -- -D warnings && git commit -am "Release 0.12.0"
+# 1. raise `version` in Cargo.toml and add a section to CHANGELOG.md
+cargo test && cargo clippy --all-targets -- -D warnings
+git commit -am "Release 0.12.0" -m "What changed for the user, and why."
 sh scripts/publish-to-github.sh        # tags the version, pushes it; CI builds the .deb
+```
+
+The tag starts the release; the new version goes into the **testing** suite of the apt
+repository at once, and into **stable** 3 days later (the repository is rebuilt every day). To
+move it to stable sooner, for example for an urgent fix:
+
+```sh
+gh workflow run apt-repo.yml --repo mobado/scanner -f promote=true
 ```
 
 ## Build
