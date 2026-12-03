@@ -1,7 +1,7 @@
 # Changelog
 
 ## 0.30.14
-* Bygget: pin-project-lite uppdaterad, eftersom 0.2.18 drogs tillbaka. Scannern är oförändrad.
+* Build: pin-project-lite updated, since 0.2.18 was yanked. The scanner is unchanged.
 
 ## 0.30.13
 False alarms that the offline lab's new false-alarm test found, with ordinary programs people

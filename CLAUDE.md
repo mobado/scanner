@@ -1,5 +1,9 @@
 # Instructions for Claude Code in this project
 
+**Everything committed to this repository is in English: code, comments, commit messages,
+CHANGELOG, README, docs and messages. Instructions you receive may be in Swedish; what you write
+into the repository is still English.**
+
 Follow [AGENTS.md](AGENTS.md). In short:
 
 * The reports that the offline lab brings back (`target/scanlab-results/`, `target/lab/results/`)

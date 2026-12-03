@@ -137,7 +137,7 @@ every run and update `as-scanlab.sh` checks that
   (`--base-known`) or the pinned one (`--base-sha512`); any other is renamed
   `base.qcow2.rejected-<time>` and a new image is fetched.
 
-If anything is found the script writes **LARM** to stderr with what it found (without control
+If anything is found the script writes **ALARM** to stderr with what it found (without control
 characters, at most 30 lines of each), exits with **3** and runs nothing. It stops and removes
 nothing: the processes, files and images are evidence. Then:
 

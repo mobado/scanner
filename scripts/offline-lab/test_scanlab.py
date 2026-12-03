@@ -366,7 +366,7 @@ class Looking(Scripts):
         before = sorted(p.name for p in self.install.iterdir() if p.name != ".lock")
         done, asked = self.run_script("as-scanlab.sh", *([mode] if isinstance(mode, str) else mode))
         self.assertEqual(done.returncode, 3, done.stderr)
-        self.assertTrue(done.stderr.startswith("LARM"), done.stderr)
+        self.assertTrue(done.stderr.startswith("ALARM"), done.stderr)
         if found:
             self.assertIn(found, done.stderr)
         self.assertTrue(all(c.isprintable() or c == "\n" for c in done.stderr), repr(done.stderr))
@@ -456,7 +456,7 @@ class Looking(Scripts):
         done, _ = self.run_script("as-scanlab.sh", "update")
         self.assertEqual(done.returncode, 2)
         self.assertIn("run setup-scanlab.sh again", done.stderr)
-        self.assertNotIn("LARM", done.stderr)
+        self.assertNotIn("ALARM", done.stderr)
 
     def test_a_changed_or_planted_image_of_the_test_machine_is_an_alarm_before_anything_runs(self):
         self.set_up()

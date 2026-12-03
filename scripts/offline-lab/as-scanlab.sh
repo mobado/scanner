@@ -11,7 +11,7 @@
 # Run setup-scanlab.sh once first. Every run (and every update) goes like this, one at a time:
 #   1. look at scanlab: nothing may be running as it, no lingering, no cron or at jobs, no files of
 #      its in the temporary folders, no changed login files, and the test machine's images as
-#      they were built; if not, the script stops with LARM (exit 3) and touches nothing;
+#      they were built; if not, the script stops with ALARM (exit 3) and touches nothing;
 #   2. copy the lab and the .deb of the highest version in dist/ to /opt/scanner-lab (a folder
 #      that is yours: scanlab only reads it) and prepare the test machine when any of it changed
 #      or the machine is 14 days old;
@@ -107,12 +107,12 @@ images_record=$install/images.sha256
 # removed or run.
 alarm() {
     {
-        echo "LARM: $lab_user has something that should not be there. A program that got out of the lab may be"
-        echo "LARM: running as it, or have left something behind. Nothing was run, and nothing was stopped or"
-        echo "LARM: removed: it is evidence."
+        echo "ALARM: $lab_user has something that should not be there. A program that got out of the lab may be"
+        echo "ALARM: running as it, or have left something behind. Nothing was run, and nothing was stopped or"
+        echo "ALARM: removed: it is evidence."
         printf '%s\n' "$1" | tr -c '[:print:]\n' '?' | head -c 6000
         echo
-        echo "LARM: see scripts/offline-lab/README.md, \"If scanlab has something left\"."
+        echo "ALARM: see scripts/offline-lab/README.md, \"If scanlab has something left\"."
     } >&2
     exit 3
 }
