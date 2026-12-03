@@ -20,7 +20,7 @@
 #   /usr/share/doc/scanner/                            README, copyright, changelog, VM test script
 #
 # The same commit built in the same image (packaging/builder/Dockerfile) gives the same file,
-# byte for byte: see "Rebuild it yourself" in README.md. For that, every date in the package is
+# byte for byte: see "Rebuild it yourself" in docs/install.md. For that, every date in the package is
 # the commit's (or SOURCE_DATE_EPOCH, if set), the folders of this computer are not written into
 # the program, and nothing depends on the user's umask, language, time zone or processors.
 set -eu
@@ -93,6 +93,10 @@ gzip -9n -c packaging/deb/scanner.1 > "$PKG/usr/share/man/man1/scanner.1.gz"
 chmod 0644 "$PKG/usr/share/man/man1/scanner.1.gz"
 install -D -m 0644 README.md                                 "$PKG/usr/share/doc/scanner/README.md"
 install -D -m 0644 docs/CHECKS.md                             "$PKG/usr/share/doc/scanner/CHECKS.md"
+# the rest of the documentation, which the README links to (docs/<name>.md)
+for doc in docs/*.md; do
+    [ "$doc" = docs/CHECKS.md ] || install -D -m 0644 "$doc" "$PKG/usr/share/doc/scanner/$doc"
+done
 install -D -m 0644 CHANGELOG.md                               "$PKG/usr/share/doc/scanner/CHANGELOG.md"
 install -D -m 0644 packaging/deb/copyright                   "$PKG/usr/share/doc/scanner/copyright"
 install -D -m 0755 scripts/sandbox-vm-test.sh                 "$PKG/usr/share/doc/scanner/examples/sandbox-vm-test.sh"

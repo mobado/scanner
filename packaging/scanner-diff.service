@@ -1,5 +1,5 @@
 # Read-only, regular comparison against the baseline.
-# Install: see README.md, section "Regular diff runs".
+# Install: see docs/nightly.md, section "Regular diff runs".
 #
 # Exit codes: 0 = nothing serious, 1 = at least one high finding (counts as success),
 #             2 = at least one critical finding (the service is marked "failed"), 3 = error.

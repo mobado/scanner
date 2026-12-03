@@ -1,0 +1,92 @@
+# Architecture
+
+How the source is laid out and how a scan runs. Back to the [README](../README.md).
+
+## Architecture
+
+```
+src/
+├── lib.rs              the library (all detection)
+├── main.rs             CLI with clap (+ the window with the "gui" feature)
+├── gui.rs              the window (eframe/egui) and the sudo password window
+├── offscreen.rs        draws the window's picture without a screen (--screenshot when locked)
+├── elevate.rs          asks for the sudo password and restarts as root
+├── finding.rs          Finding { severity, module, rule, title, evidence, description, verify }
+├── display.rs          control and direction characters written out before anything is shown
+├── error.rs            ScanError (thiserror); anyhow is only used in main
+├── config.rs           whitelist in TOML/JSON with Debian 13 defaults
+├── sys.rs              all file access goes through a selectable root (/ or a test directory)
+├── procinfo.rs         reads /proc/<pid>/{stat,status,cmdline,exe,fd,environ}
+├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)
+├── reading.rs          what was read in part, or not read for a person, said in the report
+├── walk.rs             folder walks that ask before they open
+├── nightly.rs          the nightly run's mark, summary and notification; old reports
+├── offspring.rs        finds and stops everything a tool started
+├── modules/
+│   ├── net_proc.rs     /proc/net/{tcp,tcp6,udp,udp6} ↔ socket inodes ↔ PID/UID/command line,
+│   │                   reverse/bind shells, ss comparison, hidden PIDs, disguised names
+│   ├── proc_audit.rs   run paths in /tmp,/var/tmp,/dev/shm,/run, "(deleted)", memfd, LD_PRELOAD
+│   ├── fs_perms.rs     SUID/SGID (0o4000/0o2000) on local file systems (st_dev), dangerous permissions
+│   ├── filemarks.rs    capabilities, immutable files, programs in temp folders, system program checksums
+│   ├── homefiles.rs    download folder, ~/.local/bin, hidden programs in home folders
+│   ├── browsers.rs     Firefox and Chromium-family add-ons, settings, launchers, policies
+│   ├── procwatch.rs    traced processes, mounts that hide or replace files
+│   ├── tunnels.rs      tunnel interfaces, WireGuard peers, tunnel tools, reverse SSH
+│   ├── kernelstate.rs  eBPF, taint marks, Secure Boot, lockdown, UEFI boot entries, AppArmor
+│   ├── netlocal.rs     Bluetooth, shared folders, DNS settings, DNS around a VPN
+│   ├── secrets.rs      open password stores, readable keys, environment variables
+│   ├── sandboxes.rs    io_uring, posing programs, namespaces no known sandbox explains
+│   ├── wallet.rs       listens for programs asking the password wallet
+│   ├── hardware.rs     USB keyboard-and-drive devices, Thunderbolt
+│   ├── bootchain.rs    kernel start options, GRUB scripts, kernel file, disk errors
+│   ├── debianfs.rs     merged /usr links, diversions
+│   ├── firewall.rs     whether incoming connections are refused, odd allow rules
+│   ├── journal.rs      login messages in the journal, only from the programs that write them
+│   ├── procrights.rs   root-like capabilities of running programs
+│   ├── desktop_session/    the desktop module (labels, server detection)
+│   │   ├── xdg.rs      autostart, session and login-screen scripts
+│   │   ├── environments.rs  D-Bus services, portals, KDE, GNOME, XFCE and window managers
+│   │   ├── gvdb.rs     reader for GNOME's dconf settings database
+│   │   ├── input.rs    keyboard readers, Wayland or X11
+│   │   ├── session.rs  automatic login, sessions, open X servers, typing tools
+│   │   └── media.rs    PipeWire, recording, camera and microphone, portal permissions
+│   ├── persistence.rs  systemd units and timers, cron, at, rc.local, ld.so.preload
+│   │   ├── keys.rs     GnuPG programs, PKCS#11 libraries
+│   │   ├── python.rs   .pth, sitecustomize, usercustomize
+│   │   ├── startup.rs  login and rotation scripts, proxies, files of no package
+│   │   ├── editors.rs  Vim, Neovim and VS Code plugins
+│   │   ├── packages.rs packages no software source offers
+│   │   ├── ssh.rs      sshd_config (with Include) and authorized_keys
+│   │   ├── system.rs   PAM, shell files, UID 0, shared IDs, sudo NOPASSWD
+│   │   ├── rules.rs    network and sleep scripts, polkit rules
+│   │   ├── hooks.rs    systemd generators/drop-ins, binfmt, git and installer hooks, initramfs
+│   │   ├── apt.rs      software sources (.list and .sources) and apt hooks
+│   │   └── history.rs  suspicious commands in shell histories
+│   └── common.rs       assessment of command lines (base64, /dev/tcp, curl|sh, nc -e …)
+├── external_tools.rs   debsums -c and lynis; tools only from system folders, with a timeout
+├── trust.rs            only root may be able to change sudo, what runs as root and its whitelist
+├── saving.rs           root writes only where root alone can; elsewhere as the person
+├── baseline.rs         baseline in JSON and diff (new SUID/SGID files = Critical)
+├── autobaseline.rs     the automatic baseline: save, complete, take in verified upgrades
+├── pkgverify.rs        was a changed file changed by apt? (dpkg checksums + dpkg.log)
+├── second_look.rs      runs Lynis' failed package check again
+├── context.rs          Info level, user level, who and which package behind a finding
+├── programs.rs         SHA-256, compiled program or script, packed with UPX
+├── report.rs           sorted final report (Critical first), verdict, JSON and readable text
+├── html.rs             self-contained HTML report
+├── scan.rs             orchestration (run_scan, run_scan_auto)
+└── sandbox.rs          safe self-test in a temporary directory
+tests/integration_test.rs   tests with made-up /proc and systemd files (tempfile)
+packaging/              systemd service + timer, example whitelist, deb/ (control files, man page,
+                        icon), builder/ (the image the .deb is built in)
+scripts/                static build, .deb build, publish to GitHub, tests (reproducible build,
+                        disposable VM, ...)
+docs/CHECKS.md         every rule and what it means
+.github/workflows/     CI: build, tests, static binary, reproducible .deb and releases
+```
+
+The module list above also has `modules/net_group.rs` (groups per-port findings) and
+`modules/updates.rs` (apt simulation, reboot needed).
+
+No code uses `.unwrap()`: missing `/proc` files, processes that disappear mid-scan
+and unreadable files become notes in the report, never a crash.
