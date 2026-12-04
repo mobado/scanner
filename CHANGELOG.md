@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.36.2
+* **Git's sample hooks in a temporary folder are no longer reported** (`FS-TMP-EXEC`). Every
+  `git init` copies them into the new repository as executable scripts, but git never runs a
+  hook whose name ends in `.sample`. Only unchanged copies of git's own templates are left out;
+  a changed one, or a hook git would run, is still reported.
+
 ## 0.36.1
 * **The window no longer hangs when you replace a saved baseline.** Choosing *Replace it* asked
   the administrator helper from the window's own thread: the window stood still while the
