@@ -18,7 +18,7 @@ install in their home folder (no new rule fired; older ones did):
 
 The offline lab (run `setup-scanlab.sh` again once: the record of `scanlab`'s files has a new form):
 * **The test machine's images are checked.** Their SHA-256 are kept in `/opt/scanner-lab` after
-  each build and counted again before every run and update; a change is a LARM (exit 3) and
+  each build and counted again before every run and update; a change is an ALARM (exit 3) and
   nothing is touched. `lab.py prepare` uses a `base.qcow2` that is there only when it has the
   recorded (`--base-known`) or pinned checksum; any other is set aside and a new one fetched.
 * **More is looked at in `scanlab`:** `.curlrc`, `.wgetrc`, `.ssh`, `.pam_environment`,
@@ -78,7 +78,7 @@ again once.
   `AGENTS.md` and `CLAUDE.md` of the project.
 * **Alarm if `scanlab` has something left.** Before and after every run and update: no process
   as `scanlab`, no lingering, no cron jobs, and unchanged `.bashrc`, `.profile`, autostart and
-  user units. If not: LARM, exit code 3, nothing run, nothing stopped. Setting
+  user units. If not: ALARM, exit code 3, nothing run, nothing stopped. Setting
   `kernel.yama.ptrace_scope = 1` is recommended.
 * **The computer is up to date before a run.** `qemu-system-x86`, `qemu-system-common`,
   `qemu-utils`, `bubblewrap`, `linux-image-amd64`, `intel-microcode` and `amd64-microcode` may
