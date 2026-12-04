@@ -551,8 +551,22 @@ fn apt_upgrades_are_verified_and_only_other_changes_are_flagged() {
     assert_eq!(hand.severity, Severity::Critical);
     assert!(hand.description.contains("by hand"), "{}", hand.description);
 
-    // the verified files are put into the baseline, so they are not looked at again
-    assert!(refresh_upgraded(&report, &base).expect("refresh") >= 2);
+    // nothing goes into the baseline while the same scan finds tampering: it would look normal
+    assert_eq!(refresh_upgraded(&report, &base).expect("refresh"), 0);
+    let held = run_scan(&sys, &Config::default(), &o, &|_| {});
+    assert!(held.upgraded_files.iter().any(|p| p == "/usr/bin/passwd"), "still verified, not taken in");
+    // the tampering put right (here: what no package explains removed, su set back): the verified
+    // files are put into the baseline, so they are not looked at again
+    suid(&root, "/usr/bin/su", "su v1");
+    for gone in ["usr/bin/zz-unknown", "usr/bin/ping6x"] {
+        fs::remove_file(root.join(gone)).expect("remove");
+    }
+    // (made with the test's umask: only its owner may write to PAM's settings)
+    fs::set_permissions(root.join("etc/pam.d/common-auth"), fs::Permissions::from_mode(0o644)).expect("chmod");
+    let clean = run_scan(&sys, &Config::default(), &o, &|_| {});
+    assert_eq!(clean.summary.critical + clean.summary.high, 0, "{:?}", clean.findings.iter().map(|f| (&f.rule, f.severity)).collect::<Vec<_>>());
+    assert!(refresh_upgraded(&clean, &base).expect("refresh") >= 2);
+    suid(&root, "/usr/bin/su", "su with a backdoor");
     let again = run_scan(&sys, &Config::default(), &o, &|_| {});
     assert!(again.upgraded_files.is_empty(), "{:?}", again.upgraded_files);
     assert!(again.findings.iter().any(|f| f.rule == "BASE-SUID-CHANGED" && f.evidence.contains("/usr/bin/su")), "tampering stays");

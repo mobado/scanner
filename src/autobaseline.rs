@@ -6,6 +6,7 @@
 use crate::baseline::Baseline;
 use crate::report::Report;
 use crate::scan::ModuleId;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Where the automatic baseline lives (root only; the folder is mode 0700).
@@ -89,12 +90,68 @@ fn auto_save_new(report: &Report, path: &std::path::Path) -> (AutoBaseline, Opti
 
 /// Put the current state of files verified as apt upgrades into the baseline.
 pub fn refresh_upgraded(report: &Report, path: &std::path::Path) -> Result<usize, crate::error::ScanError> {
-    refresh_upgraded_written(report, path).map(|(n, _)| n)
+    refresh_upgraded_written(report, path).map(|refresh| refresh.updated)
 }
 
-/// [`refresh_upgraded`], and the SHA-256 of what it wrote, if it wrote the baseline.
-pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Result<(usize, Option<String>), crate::error::ScanError> {
+/// What [`refresh_upgraded_written`] did.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Refresh {
+    /// Files and packages brought into the baseline.
+    pub updated: usize,
+    /// The SHA-256 of what was written, if the baseline was written.
+    pub written: Option<String>,
+    /// Why nothing was brought in although there was something to bring.
+    pub held_back: Option<String>,
+}
+
+/// Where apt's trust lies: the software sources, their signing keys, the preferences that pick
+/// between them and apt's own settings. A package counts as from "a source" when one of these
+/// offers it; whoever can change them can offer their own.
+const APT_TRUST: &str = "/etc/apt/";
+
+/// May the upgrades this scan verified go into the baseline? Not when the scan found something
+/// Critical or High: the system may be compromised, and what is taken in now would be taken as
+/// normal. Not when apt's sources, keys, preferences or settings changed since the baseline,
+/// other than by a verified package upgrade: a source added by an intruder offers "upgrades"
+/// that apt installs and dpkg's checksums agree with. Until a person has looked (and saved a new
+/// baseline as root), the upgrades stay verified in each scan's report but are not taken in.
+pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
+    if report.summary.critical > 0 || report.summary.high > 0 {
+        return Err(format!(
+            "this scan found {} critical and {} high finding(s), and a baseline must not take in anything while the system may be compromised",
+            report.summary.critical, report.summary.high
+        ));
+    }
+    let then: BTreeMap<&String, &String> = base.persistence_files.iter().filter(|(p, _)| p.starts_with(APT_TRUST)).collect();
+    let now: BTreeMap<&String, &String> = report.inventory.persistence_files.iter().filter(|(p, _)| p.starts_with(APT_TRUST)).collect();
+    let verified = |path: &str| report.upgraded_files.iter().any(|f| f == path);
+    let mut changed: Vec<String> = Vec::new();
+    for (path, hash) in &now {
+        match then.get(path) {
+            Some(before) if before == hash => {}
+            Some(_) if verified(path) => {}
+            Some(_) => changed.push(format!("{path} changed")),
+            None if verified(path) => {}
+            None => changed.push(format!("{path} is new")),
+        }
+    }
+    changed.extend(then.keys().filter(|p| !now.contains_key(*p)).map(|p| format!("{p} was removed")));
+    // an apt module that ran no file check knows nothing of them: only when both sides have them
+    if !changed.is_empty() && !now.is_empty() {
+        changed.truncate(5);
+        return Err(format!("apt's software sources, keys or settings changed since the baseline ({})", changed.join("; ")));
+    }
+    Ok(())
+}
+
+/// [`refresh_upgraded`], and what it wrote. Nothing is taken in when [`may_take_in`] says no.
+pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Result<Refresh, crate::error::ScanError> {
     let mut base = Baseline::load(path)?;
+    if !report.upgraded_files.is_empty() || !report.updated_packages.is_empty() {
+        if let Err(why) = may_take_in(report, &base) {
+            return Ok(Refresh { held_back: Some(why), ..Refresh::default() });
+        }
+    }
     let mut n = 0;
     for file in &report.upgraded_files {
         // a boot file that GRUB or fwupd wrote again after their update
@@ -143,7 +200,7 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
         }
     }
     let written = if n > 0 || removed { Some(base.save(path)?) } else { None };
-    Ok((n, written))
+    Ok(Refresh { updated: n, written, held_back: None })
 }
 
 /// An old baseline may lack a part (made by a quick scan without the file system walk). After a

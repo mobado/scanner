@@ -163,11 +163,16 @@ pub fn run_scan_auto(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, upkeep: Up
     // Bring verified upgrades into the automatic baseline, so it follows the system.
     if keep && live && report.running_as_root && report.baseline_compared.is_some() && opts.baseline_compare == Some(crate::autobaseline::default_path()) {
         match crate::autobaseline::refresh_upgraded_written(&report, &crate::autobaseline::default_path()) {
-            Ok((n, written)) => {
-                if n > 0 {
-                    report.notes.push(format!("The automatic baseline was updated with {n} verified upgrade(s) of files and packages."));
+            Ok(refresh) => {
+                if refresh.updated > 0 {
+                    report.notes.push(format!("The automatic baseline was updated with {} verified upgrade(s) of files and packages.", refresh.updated));
                 }
-                report.baseline_written = written.or(report.baseline_written.take());
+                if let Some(why) = refresh.held_back {
+                    report.notes.push(format!(
+                        "The automatic baseline was not updated with this scan's verified upgrades: {why}. They stay verified, and are taken in by the first nightly scan after that has been put right. If the change is yours, check it, then save a new baseline as root (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json)."
+                    ));
+                }
+                report.baseline_written = refresh.written.or(report.baseline_written.take());
             }
             Err(e) => report.notes.push(format!("The baseline could not be updated with the upgrades: {e}")),
         }

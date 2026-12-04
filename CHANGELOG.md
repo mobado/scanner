@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.37.0
+* **A compromise is not taken into the automatic baseline as an upgrade.** The nightly scan
+  brought every verified apt upgrade into the baseline, also when the same scan found
+  something Critical or High, and also after apt's software sources or signing keys had changed.
+  A source an intruder added could offer "upgrades" whose checksums dpkg agrees with, and they
+  would then look normal. Now nothing is taken in while the scan finds something Critical or
+  High, or while anything under `/etc/apt/` differs from the baseline other than by a verified
+  package upgrade. The upgrades stay verified, and *Notes* says why the baseline was not updated.
+
 ## 0.36.3
 * **The window no longer saves baselines.** The nightly scan keeps the automatic baseline up to
   date by itself, also after updates, so *Save baseline* and its *Replace it* question are gone.
