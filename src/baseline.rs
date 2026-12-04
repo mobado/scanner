@@ -591,9 +591,13 @@ impl Baseline {
         }
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), ScanError> {
+    /// Save it; returns the SHA-256 of the bytes written, so the nightly scan knows what it
+    /// wrote itself (see [`crate::watch`]).
+    pub fn save(&self, path: &Path) -> Result<String, ScanError> {
+        use sha2::{Digest, Sha256};
         let json = crate::display::json(&serde_json::to_string_pretty(self).map_err(|e| ScanError::Baseline(e.to_string()))?);
-        crate::saving::save(path, json.as_bytes()).map_err(|e| ScanError::io(path, e))
+        crate::saving::save(path, json.as_bytes()).map_err(|e| ScanError::io(path, e))?;
+        Ok(format!("{:x}", Sha256::digest(json.as_bytes())))
     }
 
     pub fn load(path: &Path) -> Result<Baseline, ScanError> {

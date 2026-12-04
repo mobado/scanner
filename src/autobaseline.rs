@@ -1,5 +1,7 @@
-//! Automatic baseline: the scanner saves a baseline of the machine by itself after the first
-//! complete scan as root, and compares against it afterwards, so nobody has to remember to.
+//! Automatic baseline: the nightly scan saves a baseline of the machine by itself after its first
+//! complete run, and every scan compares against it afterwards, so nobody has to remember to.
+//! Only the nightly scan writes it ([`crate::scan::Upkeep::Keep`]): a change by anything else is
+//! reported as `CFG-BASELINE-CHANGED`.
 
 use crate::baseline::Baseline;
 use crate::report::Report;
@@ -40,14 +42,24 @@ pub fn auto_save(report: &Report) -> AutoBaseline {
 }
 
 pub fn auto_save_to(report: &Report, path: &std::path::Path) -> AutoBaseline {
+    auto_save_written(report, path).0
+}
+
+/// [`auto_save_to`], and the SHA-256 of what it wrote, if it wrote the baseline.
+pub fn auto_save_written(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
     if report.scan_root != "/" {
-        return AutoBaseline::NotNeeded;
+        return (AutoBaseline::NotNeeded, None);
     }
     if path.exists() {
         return complete_existing(report, path);
     }
+    auto_save_new(report, path)
+}
+
+fn auto_save_new(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
+    let skipped = |why: String| (AutoBaseline::Skipped(why), None);
     if !report.running_as_root {
-        return AutoBaseline::Skipped("No baseline yet – run the scanner as root once and it saves one by itself.".into());
+        return skipped("No baseline yet – the nightly scan saves one by itself.".into());
     }
     let missing: Vec<&str> = ModuleId::CORE
         .iter()
@@ -55,28 +67,33 @@ pub fn auto_save_to(report: &Report, path: &std::path::Path) -> AutoBaseline {
         .filter(|id| !report.modules.iter().any(|m| m == id))
         .collect();
     if !missing.is_empty() {
-        return AutoBaseline::Skipped(format!("No baseline yet – it is saved after a scan that includes {}.", missing.join(", ")));
+        return skipped(format!("No baseline yet – it is saved after a scan that includes {}.", missing.join(", ")));
     }
     if report.summary.critical > 0 || report.summary.high > 0 {
-        return AutoBaseline::Skipped(
+        return skipped(
             "No baseline saved automatically because this scan found critical or high findings – a baseline taken now would treat them as normal. Check them first, then use \"Save baseline\".".into(),
         );
     }
     if let Some(dir) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(dir) {
-            return AutoBaseline::Skipped(format!("The automatic baseline could not be saved: {e}"));
+            return skipped(format!("The automatic baseline could not be saved: {e}"));
         }
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     match Baseline::from_report(report).save(path) {
-        Ok(()) => AutoBaseline::Saved(path.to_path_buf()),
-        Err(e) => AutoBaseline::Skipped(format!("The automatic baseline could not be saved: {e}")),
+        Ok(digest) => (AutoBaseline::Saved(path.to_path_buf()), Some(digest)),
+        Err(e) => skipped(format!("The automatic baseline could not be saved: {e}")),
     }
 }
 
 /// Put the current state of files verified as apt upgrades into the baseline.
 pub fn refresh_upgraded(report: &Report, path: &std::path::Path) -> Result<usize, crate::error::ScanError> {
+    refresh_upgraded_written(report, path).map(|(n, _)| n)
+}
+
+/// [`refresh_upgraded`], and the SHA-256 of what it wrote, if it wrote the baseline.
+pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Result<(usize, Option<String>), crate::error::ScanError> {
     let mut base = Baseline::load(path)?;
     let mut n = 0;
     for file in &report.upgraded_files {
@@ -125,19 +142,17 @@ pub fn refresh_upgraded(report: &Report, path: &std::path::Path) -> Result<usize
             sums.retain(|key, _| installed.contains(&name_of(key)));
         }
     }
-    if n > 0 || removed {
-        base.save(path)?;
-    }
-    Ok(n)
+    let written = if n > 0 || removed { Some(base.save(path)?) } else { None };
+    Ok((n, written))
 }
 
 /// An old baseline may lack a part (made by a quick scan without the file system walk). After a
 /// clean scan as root that did run the part, add it, so everything is compared from now on.
-fn complete_existing(report: &Report, path: &std::path::Path) -> AutoBaseline {
+fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
     if !report.running_as_root || report.summary.critical > 0 || report.summary.high > 0 {
-        return AutoBaseline::NotNeeded;
+        return (AutoBaseline::NotNeeded, None);
     }
-    let Ok(mut base) = Baseline::load(path) else { return AutoBaseline::NotNeeded };
+    let Ok(mut base) = Baseline::load(path) else { return (AutoBaseline::NotNeeded, None) };
     let mut added = Vec::new();
     for m in ModuleId::CORE {
         let id = m.id();
@@ -302,16 +317,18 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> AutoBaseline {
         // tracked": otherwise a scan with a module left out would turn them into alarms.
         if report.modules.iter().any(|m| m == "desktop_session") {
             base.scanner_version = env!("CARGO_PKG_VERSION").to_string();
-            if added.is_empty() && base.save(path).is_ok() {
-                return AutoBaseline::NotNeeded;
+            if added.is_empty() {
+                if let Ok(digest) = base.save(path) {
+                    return (AutoBaseline::NotNeeded, Some(digest));
+                }
             }
         }
     }
     if added.is_empty() {
-        return AutoBaseline::NotNeeded;
+        return (AutoBaseline::NotNeeded, None);
     }
     match base.save(path) {
-        Ok(()) => AutoBaseline::Completed(path.to_path_buf(), added),
-        Err(_) => AutoBaseline::NotNeeded,
+        Ok(digest) => (AutoBaseline::Completed(path.to_path_buf(), added), Some(digest)),
+        Err(_) => (AutoBaseline::NotNeeded, None),
     }
 }

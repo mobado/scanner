@@ -59,7 +59,7 @@ keeps it out of later scans. It comes back if it changes.
 The package sets this up by itself:
 
 * Every night a read-only scan runs as root, with the deep check for hidden processes.
-* The first complete scan becomes the **baseline**, and later scans point at what changed since.
+* Its first complete run saves the **baseline**, and every later scan points at what changed since.
 * The full reports are kept in `/var/log/scanner/` (the newest 90; only root can read them).
 * A short summary with numbers only is kept in `/var/cache/scanner/last-summary`.
 * Your desktop shows a notification when a scan found High or Critical things, or did not finish.

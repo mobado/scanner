@@ -127,12 +127,28 @@ impl Default for ScanOptions {
     }
 }
 
-/// Like [`run_scan`], plus the automatic baseline: when no baseline file is given and the
-/// automatic one exists, compare against it; when it does not exist yet, save it after
-/// a clean, complete scan as root (see [`crate::autobaseline`]). The result is noted in the report.
-pub fn run_scan_auto(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, auto: bool, progress: &dyn Fn(&str)) -> Report {
+/// What a scan does with the automatic baseline (/var/lib/scanner/baseline.json).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Upkeep {
+    /// Nothing: compare only with the baseline the options name.
+    Off,
+    /// Compare with it when no other is named; never write it. Every scan but the nightly one:
+    /// the window, `sudo scanner`, the helper.
+    Compare,
+    /// Compare, bring verified apt upgrades into it and save it when it is missing. **Only the
+    /// nightly scan**: it records what it wrote, and reports any other change of the file as
+    /// `CFG-BASELINE-CHANGED`.
+    Keep,
+}
+
+/// Like [`run_scan`], plus the automatic baseline as `upkeep` says (see [`Upkeep`] and
+/// [`crate::autobaseline`]). The result is noted in the report; what the scan wrote to the
+/// baseline is in `Report::baseline_written`.
+pub fn run_scan_auto(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, upkeep: Upkeep, progress: &dyn Fn(&str)) -> Report {
     let mut opts = opts.clone();
     let live = sys.is_live();
+    let auto = upkeep != Upkeep::Off;
+    let keep = upkeep == Upkeep::Keep;
     if auto && live && opts.baseline_compare.is_none() {
         opts.baseline_compare = crate::autobaseline::default_if_exists();
     }
@@ -145,15 +161,23 @@ pub fn run_scan_auto(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, auto: bool
     let mut report = run_scan(sys, cfg, &opts, progress);
     report.notes.extend(refused);
     // Bring verified upgrades into the automatic baseline, so it follows the system.
-    if auto && live && report.running_as_root && report.baseline_compared.is_some() && opts.baseline_compare == Some(crate::autobaseline::default_path()) {
-        match crate::autobaseline::refresh_upgraded(&report, &crate::autobaseline::default_path()) {
-            Ok(0) => {}
-            Ok(n) => report.notes.push(format!("The automatic baseline was updated with {n} verified upgrade(s) of files and packages.")),
+    if keep && live && report.running_as_root && report.baseline_compared.is_some() && opts.baseline_compare == Some(crate::autobaseline::default_path()) {
+        match crate::autobaseline::refresh_upgraded_written(&report, &crate::autobaseline::default_path()) {
+            Ok((n, written)) => {
+                if n > 0 {
+                    report.notes.push(format!("The automatic baseline was updated with {n} verified upgrade(s) of files and packages."));
+                }
+                report.baseline_written = written.or(report.baseline_written.take());
+            }
             Err(e) => report.notes.push(format!("The baseline could not be updated with the upgrades: {e}")),
         }
     }
-    if auto && live {
-        match crate::autobaseline::auto_save(&report) {
+    if keep && live {
+        let (outcome, written) = crate::autobaseline::auto_save_written(&report, &crate::autobaseline::default_path());
+        if written.is_some() {
+            report.baseline_written = written;
+        }
+        match outcome {
             crate::autobaseline::AutoBaseline::Saved(p) => {
                 report.notes.push(format!("A baseline of this machine was saved automatically: {}. Later scans compare against it.", p.display()));
                 report.baseline_auto_saved = Some(p.display().to_string());
@@ -401,6 +425,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         upgraded_files,
         updated_packages,
         summary: Default::default(),
+        baseline_written: None,
         hidden: crate::report::Hidden { rules: cfg.ignore_rules.len(), findings: cfg.ignore_findings.len() + cfg.approved_findings.len(), left_out },
         findings,
         notes: col.notes,

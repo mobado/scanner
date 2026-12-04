@@ -3,10 +3,15 @@
 //! (a rule switched off, text in the evidence, an approval, a finding hidden by name) hides it.
 
 use scanner::config::{can_be_hidden, Approval, Config};
-use scanner::watch::{check, record, Watched, BASELINE_CHANGED, WHITELIST_CHANGED};
+use scanner::watch::{check, record, while_running, Watched, BASELINE_CHANGED, WHITELIST_CHANGED};
 use scanner::Severity;
 use std::fs;
 use std::path::Path;
+
+/// The whitelist and baseline as a nightly run would read them now.
+fn snap(w: &Watched) -> scanner::watch::Snapshot {
+    check(w).1
+}
 
 fn watched(dir: &Path) -> Watched {
     Watched {
@@ -28,9 +33,9 @@ fn nothing_is_found_the_first_night_or_when_nothing_changed() {
     let w = watched(dir.path());
     write(&w.whitelist, &Config::default().to_toml().expect("toml"));
     write(&w.baseline, "{}");
-    assert!(check(&w).is_empty(), "no earlier night to compare with");
-    record(&w).expect("record");
-    assert!(check(&w).is_empty());
+    assert!(check(&w).0.is_empty(), "no earlier night to compare with");
+    record(&w, &snap(&w), None).expect("record");
+    assert!(check(&w).0.is_empty());
 }
 
 #[test]
@@ -38,7 +43,7 @@ fn a_changed_whitelist_is_high_and_lists_what_is_hidden_now() {
     let dir = tempfile::tempdir().expect("tempdir");
     let w = watched(dir.path());
     write(&w.whitelist, &Config::default().to_toml().expect("toml"));
-    record(&w).expect("record");
+    record(&w, &snap(&w), None).expect("record");
     let hiding = Config {
         ignore_rules: vec!["NET-REVSHELL".into()],
         allowed_listen_processes: [Config::default().allowed_listen_processes, vec!["backdoor".into()]].concat(),
@@ -46,7 +51,7 @@ fn a_changed_whitelist_is_high_and_lists_what_is_hidden_now() {
         ..Config::default()
     };
     write(&w.whitelist, &hiding.to_toml().expect("toml"));
-    let found = check(&w);
+    let found = check(&w).0;
     assert_eq!(found.len(), 1);
     let f = &found[0];
     assert_eq!((f.rule.as_str(), f.severity), (WHITELIST_CHANGED, Severity::High));
@@ -55,11 +60,11 @@ fn a_changed_whitelist_is_high_and_lists_what_is_hidden_now() {
     }
     assert!(f.title.contains("3 newly hidden"), "{}", f.title);
     // seen once: the next night compares with this one
-    record(&w).expect("record");
-    assert!(check(&w).is_empty());
+    record(&w, &snap(&w), None).expect("record");
+    assert!(check(&w).0.is_empty());
     // a whitelist that was removed is a change too
     fs::remove_file(&w.whitelist).expect("remove");
-    assert_eq!(check(&w).len(), 1);
+    assert_eq!(check(&w).0.len(), 1);
 }
 
 #[test]
@@ -67,14 +72,14 @@ fn a_baseline_changed_outside_the_nightly_run_is_high() {
     let dir = tempfile::tempdir().expect("tempdir");
     let w = watched(dir.path());
     write(&w.baseline, "{\"suid\": []}");
-    record(&w).expect("record");
+    record(&w, &snap(&w), None).expect("record");
     write(&w.baseline, "{\"suid\": [\"/tmp/.x/backdoor\"]}");
-    let found = check(&w);
+    let found = check(&w).0;
     assert_eq!(found.len(), 1);
     assert_eq!((found[0].rule.as_str(), found[0].severity), (BASELINE_CHANGED, Severity::High));
     // removed is changed too
     fs::remove_file(&w.baseline).expect("remove");
-    assert_eq!(check(&w)[0].rule, BASELINE_CHANGED);
+    assert_eq!(check(&w).0[0].rule, BASELINE_CHANGED);
 }
 
 #[test]
@@ -83,10 +88,10 @@ fn nothing_in_the_whitelist_hides_them_and_they_cannot_be_approved() {
     let w = watched(dir.path());
     write(&w.whitelist, "");
     write(&w.baseline, "{}");
-    record(&w).expect("record");
+    record(&w, &snap(&w), None).expect("record");
     write(&w.whitelist, "ignore_rules = [\"CFG-WHITELIST-CHANGED\"]\n");
     write(&w.baseline, "{\"changed\": true}");
-    let found = check(&w);
+    let found = check(&w).0;
     assert_eq!(found.len(), 2);
     for f in &found {
         assert!(!can_be_hidden(&f.rule));
@@ -105,4 +110,71 @@ fn nothing_in_the_whitelist_hides_them_and_they_cannot_be_approved() {
         assert!(cfg.judge(&mut judged), "{} was hidden", f.rule);
         assert_eq!(judged.severity, Severity::High, "{} was lowered", f.rule);
     }
+}
+
+#[test]
+fn a_change_made_while_the_nightly_scan_runs_is_reported_now_and_next_night() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let w = watched(dir.path());
+    write(&w.whitelist, "");
+    write(&w.baseline, "{}");
+    record(&w, &snap(&w), None).expect("first night");
+
+    // the nightly run reads both before its scan ...
+    let (before, snapshot) = check(&w);
+    assert!(before.is_empty());
+    // ... and while it scans, something hides a rule and rewrites the baseline
+    write(&w.whitelist, "ignore_rules = [\"NET-REVSHELL\"]\n");
+    write(&w.baseline, "{\"known\": [\"/tmp/.x/backdoor\"]}");
+    let during = while_running(&w, &snapshot, None);
+    let rules: Vec<&str> = during.iter().map(|f| f.rule.as_str()).collect();
+    assert_eq!(rules, [WHITELIST_CHANGED, BASELINE_CHANGED]);
+    assert!(during[0].title.contains("while the nightly scan ran"), "{}", during[0].title);
+    assert!(during[0].evidence.contains("hidden now: ignore_rules: NET-REVSHELL"), "{}", during[0].evidence);
+
+    // what is kept is what was read before the scan, so the next night sees the change too
+    record(&w, &snapshot, None).expect("record");
+    let next: Vec<String> = check(&w).0.into_iter().map(|f| f.rule).collect();
+    assert_eq!(next, [WHITELIST_CHANGED, BASELINE_CHANGED]);
+}
+
+#[test]
+fn what_the_nightly_scan_writes_to_the_baseline_itself_is_no_change() {
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let w = watched(dir.path());
+    write(&w.baseline, "{}");
+    record(&w, &snap(&w), None).expect("first night");
+    let (_, snapshot) = check(&w);
+    // the run brings verified apt upgrades into the baseline: what it wrote is known
+    let written_text = "{\"upgraded\": true}";
+    write(&w.baseline, written_text);
+    let written = format!("{:x}", Sha256::digest(written_text.as_bytes()));
+    assert!(while_running(&w, &snapshot, Some(&written)).is_empty());
+    record(&w, &snapshot, Some(&written)).expect("record");
+    assert!(check(&w).0.is_empty(), "the next night compares with what the run wrote");
+    // but something that writes over it after the run is seen
+    write(&w.baseline, "{\"upgraded\": true, \"more\": 1}");
+    assert_eq!(check(&w).0[0].rule, BASELINE_CHANGED);
+}
+
+/// Only the nightly scan may write the automatic baseline: every other scan (the window, the
+/// helper, `sudo scanner`) compares with it at most. Otherwise an ordinary scan after an update
+/// would rewrite it, and the next night would report CFG-BASELINE-CHANGED.
+#[test]
+fn only_the_nightly_scan_keeps_the_automatic_baseline() {
+    let main = fs::read_to_string("src/main.rs").expect("main");
+    assert!(main.contains("} else if nightly_on_this_system {\n        scanner::scan::Upkeep::Keep"), "the nightly run keeps it");
+    let keeps: usize = ["src/main.rs", "src/gui.rs", "src/helper.rs", "src/nightly.rs"]
+        .iter()
+        .map(|f| fs::read_to_string(f).unwrap_or_default().matches("Upkeep::Keep").count())
+        .sum();
+    assert_eq!(keeps, 1, "Upkeep::Keep is used once, by the nightly run");
+    // and Baseline::save says what it wrote, so the nightly run can tell its own write
+    let base = scanner::baseline::Baseline::from_report(&scanner::report::Report::default());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("b.json");
+    let digest = base.save(&path).expect("save");
+    use sha2::{Digest, Sha256};
+    assert_eq!(digest, format!("{:x}", Sha256::digest(fs::read(&path).expect("read"))));
 }

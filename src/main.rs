@@ -426,16 +426,29 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     // Looked at before the scan, which may save the baseline itself.
     let nightly_on_this_system = cli.nightly_mark.is_some() && cli.root.as_os_str() == "/";
     let watched = scanner::watch::Watched::system();
-    let changed = if nightly_on_this_system { scanner::watch::check(&watched) } else { Vec::new() };
-    // looking at changes must not move the baseline
-    let auto = !cli.no_auto_baseline && cli.baseline_diff.is_none();
-    let mut report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, auto, &|msg| {
+    // what the whitelist and baseline are now: compared with last night, and kept for the next
+    // night as they are now, not as they are once this run is over (a change while it runs is
+    // then still a change)
+    let (mut changed, snapshot) = if nightly_on_this_system { scanner::watch::check(&watched) } else { (Vec::new(), scanner::watch::Snapshot::default()) };
+    // only the nightly scan writes the automatic baseline; looking at changes moves nothing
+    let upkeep = if cli.no_auto_baseline || cli.baseline_diff.is_some() {
+        scanner::scan::Upkeep::Off
+    } else if nightly_on_this_system {
+        scanner::scan::Upkeep::Keep
+    } else {
+        scanner::scan::Upkeep::Compare
+    };
+    let mut report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, upkeep, &|msg| {
         if interactive {
             eprintln!("» {}", shown(msg));
         }
     });
     report.notes.extend(warning);
     report.notes.extend(mark_error);
+    if nightly_on_this_system {
+        // changed while this run went on: told now, and again next night
+        changed.extend(scanner::watch::while_running(&watched, &snapshot, report.baseline_written.as_deref()));
+    }
     if !changed.is_empty() {
         // added after the whitelist was applied: nothing in it can hide them
         report.findings.extend(changed);
@@ -449,7 +462,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
 
     if let Some(path) = &cli.baseline_save {
-        Baseline::from_report(&report).save(path).with_context(|| format!("could not save the baseline {}", path.display()))?;
+        let _ = Baseline::from_report(&report).save(path).with_context(|| format!("could not save the baseline {}", path.display()))?;
         eprintln!("Baseline saved: {} ({} SUID/SGID files, {} persistence files)", name(path), report.inventory.suid.len(), report.inventory.persistence_files.len());
         if scanner::baseline::distrust(path).is_some() {
             eprintln!("Note: others can change that file, so a scan as root will not compare against it. Save it in /var/lib/scanner/ for that.");
@@ -490,7 +503,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         }
     }
     if nightly_on_this_system {
-        if let Err(e) = scanner::watch::record(&watched) {
+        if let Err(e) = scanner::watch::record(&watched, &snapshot, report.baseline_written.as_deref()) {
             eprintln!("scanner: what the next nightly scan compares the whitelist and baseline with could not be kept: {}", shown(&e.to_string()));
         }
     }

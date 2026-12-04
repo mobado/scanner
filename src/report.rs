@@ -107,6 +107,9 @@ pub struct Report {
     /// What the whitelist hides.
     #[serde(default)]
     pub hidden: Hidden,
+    /// The SHA-256 of what this scan wrote to the automatic baseline (the nightly scan only).
+    #[serde(skip)]
+    pub baseline_written: Option<String>,
     pub findings: Vec<Finding>,
     /// What was skipped or could not be read.
     pub notes: Vec<String>,

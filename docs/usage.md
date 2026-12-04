@@ -236,10 +236,12 @@ desktop, where your own files and apps give much ordinary noise: later scans the
 changed. A new SSH key is *Critical*; a new program in a home folder, its download folder or
 `~/.local/bin` is *Medium*, *High* when it is packed with UPX.
 
-The scanner makes the baseline itself: the first complete scan **as root** (all five core
-modules, `desktop_session` included) saves `/var/lib/scanner/baseline.json` (folder mode 0700), and every later scan,
-in the window, on the command line and from the nightly timer, compares against it
-automatically. New SUID/SGID files since then are *Critical*.
+The scanner makes the baseline itself: the first complete **nightly** scan (all five core
+modules, `desktop_session` included) saves `/var/lib/scanner/baseline.json` (folder mode 0700),
+and every later scan, in the window, on the command line and from the nightly timer, compares
+against it automatically. New SUID/SGID files since then are *Critical*. **Only the nightly
+scan writes it**; a scan from the window or with `sudo scanner` only compares. So any other
+change of the file is reported the next night as `CFG-BASELINE-CHANGED`.
 
 * It is **not** saved when the first scan has critical or high findings – a baseline taken
   on a compromised system would make the intrusion look normal. Check the findings, then
@@ -247,7 +249,8 @@ automatically. New SUID/SGID files since then are *Critical*.
 * **apt upgrades are checked automatically.** For every changed or new SUID/persistence file the
   scanner looks up the owning package in dpkg's records, compares the file with the package's
   checksum, and checks `/var/log/dpkg.log` for an install/upgrade after the baseline. Verified
-  upgrades are **not flagged** (they are listed under *Notes* and added to the baseline). Files
+  upgrades are **not flagged** (they are listed under *Notes*, and the nightly scan adds them to
+  the baseline). Files
   that do not match their package, that no package owns, or that apt did not touch (for example
   a SUID bit set by hand) are still flagged. A new SUID program installed by apt is shown as Low.
 * `--no-auto-baseline` turns the automatic baseline off; `--baseline-compare FILE` compares

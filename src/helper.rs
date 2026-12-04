@@ -503,7 +503,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 min_severity: Severity::Info,
             };
             // never saves the automatic baseline: that is the nightly scan's
-            let report = crate::scan::run_scan_auto(&places.root, &cfg, &opts, false, &|_| {});
+            let report = crate::scan::run_scan_auto(&places.root, &cfg, &opts, crate::scan::Upkeep::Off, &|_| {});
             Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() }
         }
         Request::NightlyReport {} => match crate::nightly::latest_report(&places.reports) {
@@ -579,7 +579,7 @@ fn save_baseline(request: &Request, places: &Places) -> Reply {
             let opts = ScanOptions { modules: ModuleId::CORE.to_vec(), ..ScanOptions::default() };
             let report = crate::scan::run_scan(&places.root, &cfg, &opts, &|_| {});
             match crate::baseline::Baseline::from_report(&report).save(&path) {
-                Ok(()) => Reply { ok: true, saved: Some(path.display().to_string()), logged: Some(format!("saved {}{}", path.display(), if *replace { ", replacing the one there" } else { "" })), ..Reply::default() },
+                Ok(_) => Reply { ok: true, saved: Some(path.display().to_string()), logged: Some(format!("saved {}{}", path.display(), if *replace { ", replacing the one there" } else { "" })), ..Reply::default() },
                 Err(e) => Reply::refused(format!("the baseline could not be saved: {e}")),
             }
         }

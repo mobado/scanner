@@ -314,7 +314,8 @@ impl ScannerApp {
                 }
             }
             let sys = SysRoot::new(root);
-            let report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, true, &|m| {
+            // compares with the automatic baseline, never writes it: only the nightly scan does
+            let report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, scanner::scan::Upkeep::Compare, &|m| {
                 if let Ok(mut p) = progress.lock() {
                     *p = m.to_string();
                 }
@@ -541,8 +542,8 @@ impl ScannerApp {
             section(ui, "Baseline");
             match scanner::autobaseline::default_if_exists() {
                 Some(p) => ui.label(RichText::new(format!("✔ Automatic baseline in use: {}", p.display())).small().color(OK)),
-                None if self.is_root => ui.label(RichText::new("The first clean scan saves a baseline by itself.").small().color(MUTED)),
-                None => ui.label(RichText::new("The baseline is made automatically by the first scan as root.").small().color(MUTED)),
+                None if self.is_root => ui.label(RichText::new("The nightly scan saves a baseline by itself.").small().color(MUTED)),
+                None => ui.label(RichText::new("The baseline is made automatically by the nightly scan.").small().color(MUTED)),
             };
             ui.label(RichText::new("A baseline helps most when it is saved on a freshly installed computer you trust: later scans then show only what changed.").small().color(MUTED));
             let which = if self.is_root { "Compare with another file that only root can change, e.g. in /var/lib/scanner (empty = the automatic baseline)" } else { "Compare with another file (empty = the automatic baseline)" };
@@ -566,7 +567,7 @@ impl ScannerApp {
                 } else if let Some(r) = &self.report {
                     let path = PathBuf::from(self.baseline_save.trim());
                     self.status = match Baseline::from_report(r).save(&path) {
-                        Ok(()) => {
+                        Ok(_) => {
                             let missing: Vec<&str> = ModuleId::CORE.iter().filter(|m| !r.modules.iter().any(|x| x == m.id())).map(|m| m.id()).collect();
                             let others = if scanner::baseline::distrust(&path).is_some() { " – others can change that file, so a scan as root will not compare against it; save it in /var/lib/scanner/ for that" } else { "" };
                             format!(
