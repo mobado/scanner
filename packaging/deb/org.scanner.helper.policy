@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!-- The scanner's window runs as you; only this helper runs as root (docs/privilege-separation.md).
+     An administrator's password is asked for in the desktop's own dialog, and kept for a few
+     minutes in an active session. Inactive and remote sessions get nothing. -->
+<policyconfig>
+  <vendor>scanner</vendor>
+  <vendor_url>https://github.com/mobado/scanner</vendor_url>
+  <action id="org.scanner.helper.run">
+    <description>Scan this computer as administrator</description>
+    <message>The scanner needs an administrator's password to look at everything on this computer. It only reads; it never changes the system.</message>
+    <icon_name>scanner</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/scanner/scan-helper</annotate>
+  </action>
+</policyconfig>

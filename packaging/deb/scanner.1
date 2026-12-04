@@ -37,10 +37,14 @@ that a Critical one of this kind builds on are listed under it.
 It is strictly read-only: it never changes the system. The only files it writes are the
 reports and baselines you ask for, and the automatic baseline in /var/lib/scanner.
 .PP
-Without options a window opens (when a screen is available) and, if not run as root, asks for
-the sudo password to restart with full rights. Any report option gives terminal mode.
+Without options a window opens (when a screen is available). The window runs as the user who
+started it; it scans as root through a small helper started with
+.BR pkexec (1),
+so the desktop's own dialog asks for an administrator's password
+(polkit action org.scanner.helper.run, /usr/libexec/scanner/scan\-helper). Any report option
+gives terminal mode, which asks for the sudo password in the terminal when not run as root.
 .PP
-The password is only asked for when
+The sudo password is only asked for when
 .I /usr/bin/sudo
 (never one found in PATH) is root's set\-uid program, and only root can change the scanner and
 every folder above it; otherwise the scanner says why and runs without root. External tools are

@@ -21,6 +21,7 @@ pub mod display;
 pub mod error;
 pub mod external_tools;
 pub mod finding;
+pub mod helper;
 pub mod html;
 pub mod modules;
 pub mod mounts;

@@ -66,6 +66,7 @@ src/
 ├── external_tools.rs   debsums -c and lynis; tools only from system folders, with a timeout
 ├── trust.rs            only root may be able to change sudo, what runs as root and its whitelist
 ├── verify.rs           the check-it-yourself commands: built from parts, every value from the system quoted as one word
+├── helper.rs           the root helper the window starts with pkexec: one checked request, one reply
 ├── saving.rs           root writes only where root alone can; elsewhere as the person
 ├── baseline.rs         baseline in JSON and diff (new SUID/SGID files = Critical)
 ├── autobaseline.rs     the automatic baseline: save, complete, take in verified upgrades

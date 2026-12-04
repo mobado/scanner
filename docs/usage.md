@@ -23,12 +23,21 @@ scanner --self-test                           # safe self-test in a sandbox
 scanner --root /mnt/disk --cli                # scan a mounted disk (e.g. from a rescue system)
 ```
 
-**sudo at start:** started as a normal user, the program asks for your sudo password
-(in a small window, or in the terminal in terminal mode) and restarts itself with
-sudo. If you cancel, it runs without root, and the *Restart with sudo* button in the
-window asks again. `--no-sudo` (or `SCANNER_NO_SUDO=1`) turns the question off.
+**The window stays yours.** The window always runs as you. To see everything, it asks a small
+helper to scan as root. That helper is started with `pkexec`, so your desktop's own password
+dialog asks for an administrator's password. The helper only does a few narrow, checked things:
+it scans, saves the whitelist in `/etc/scanner`, reads the nightly report, and saves a baseline
+in `/var/lib/scanner`. It answers the window and exits. For a few minutes after that,
+another scan needs no password (polkit's `auth_admin_keep`). If you cancel, the scan runs
+without root, and *Scan as administrator* in the window asks again. The design and its threat
+model are in [privilege-separation.md](privilege-separation.md).
 
-Before asking for a password the program checks two things, and runs without root
+**sudo in a terminal:** in terminal mode, or where `pkexec` is not installed, a scanner
+started as a normal user asks for your sudo password (in the terminal; only without `pkexec`
+also in a small window of its own) and restarts itself with sudo. `--no-sudo` (or
+`SCANNER_NO_SUDO=1`) turns the question off.
+
+Before asking for a sudo password the program checks two things, and runs without root
 (telling you why) if either fails:
 
 - sudo is `/usr/bin/sudo` and nothing else: owned by root, set-uid, and not writable

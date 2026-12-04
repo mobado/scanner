@@ -49,7 +49,8 @@ enum Tab {
 }
 
 enum Msg {
-    Scan(Box<Report>),
+    /// A finished scan, and why it ran without root if the helper was asked and could not.
+    Scan(Box<Report>, Option<String>),
     SelfTest(Result<Box<SelfTestResult>, String>),
 }
 
@@ -84,6 +85,10 @@ pub struct ScannerApp {
     tab: Tab,
     status: String,
     is_root: bool,
+    /// The root helper (pkexec) can be asked: the window then scans as administrator through it.
+    helper: bool,
+    /// Scan as administrator (through the helper) when the next scan starts.
+    as_admin: bool,
     shot: Option<Shot>,
     /// Result of "Restart with sudo" (runs in its own thread so the window does not freeze).
     sudo_result: Option<Receiver<Result<(), String>>>,
@@ -143,6 +148,8 @@ impl ScannerApp {
             tab: Tab::Findings,
             status: "Quick scan started (add the file system walk in the list on the left).".into(),
             is_root: scanner::sys::is_root(),
+            helper: !scanner::sys::is_root() && scanner::helper::available(),
+            as_admin: !scanner::sys::is_root() && scanner::helper::available(),
             shot: shot.map(|path| Shot { path, frames: 0, requested: false, done: Arc::new(AtomicBool::new(false)) }),
             sudo_result: None,
             sudo_note,
@@ -152,6 +159,9 @@ impl ScannerApp {
             unfolded: Default::default(),
             nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),
         };
+        if app.shot.is_some() {
+            app.as_admin = false;
+        }
         // asked for the nightly report: it takes the place of the first scan, if it can be read
         if !(show_nightly && app.load_nightly()) {
             let why = app.status.clone();
@@ -167,9 +177,16 @@ impl ScannerApp {
         self.rx.is_some()
     }
 
-    /// Show the last nightly report. If it cannot be read, the status line says why.
+    /// Show the last nightly report. If it cannot be read, the status line says why. Without
+    /// root it is read by the helper, which asks for the password.
     fn load_nightly(&mut self) -> bool {
-        match nightly::latest_report(Path::new(nightly::REPORT_DIR)) {
+        let read = if self.helper {
+            scanner::helper::call(&scanner::helper::Request::NightlyReport {})
+                .and_then(|reply| reply.report.map(|r| (PathBuf::from(nightly::REPORT_DIR), *r)).ok_or_else(|| "the helper sent no report".to_string()))
+        } else {
+            nightly::latest_report(Path::new(nightly::REPORT_DIR))
+        };
+        match read {
             Ok((path, report)) => {
                 self.status = format!("Showing the nightly report of {} ({}).", report.generated_at, scanner::display::line(&path.display().to_string()));
                 self.report = Some(report);
@@ -202,12 +219,14 @@ impl ScannerApp {
             ui.label(RichText::new(headline).strong().color(colour));
             let (label, hover) = if self.is_root {
                 ("Show report", "Opens the full report of the last nightly scan.")
+            } else if self.helper {
+                ("🔑  Show report", "The full report can only be read as root: the desktop asks for your password and the report opens here.")
             } else {
                 ("🔑  Show report", "The full report can only be read as root: asks for your password and opens it in a new window.")
             };
             clicked = ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(hover).clicked();
         });
-        if clicked && self.is_root {
+        if clicked && (self.is_root || self.helper) {
             self.load_nightly();
         } else if clicked {
             let ctx = ui.ctx().clone();
@@ -257,12 +276,31 @@ impl ScannerApp {
             return;
         }
         let root = if self.root_path.trim().is_empty() { "/".to_string() } else { self.root_path.trim().to_string() };
+        // as administrator through the helper: this computer only, and a baseline only from
+        // /var/lib/scanner, by name
+        let ask_helper = (self.helper && self.as_admin && root == "/").then(|| helper_scan(&opts)).flatten();
         let cfg = self.cfg.clone();
         let (tx, rx) = channel();
         let progress = self.progress.clone();
         let ctx2 = ctx.clone();
-        self.set_progress("Starting …");
+        self.set_progress(if ask_helper.is_some() { "Asking for the administrator password …" } else { "Starting …" });
         std::thread::spawn(move || {
+            let mut note = None;
+            if let Some(request) = ask_helper {
+                if let Ok(mut p) = progress.lock() {
+                    *p = "Scanning as administrator …".into();
+                }
+                ctx2.request_repaint();
+                match scanner::helper::call(&request) {
+                    Ok(scanner::helper::Reply { report: Some(report), .. }) => {
+                        let _ = tx.send(Msg::Scan(report, None));
+                        ctx2.request_repaint();
+                        return;
+                    }
+                    Ok(_) => note = Some("The administrator scan sent no report – scanned without root instead, which does not see everything.".to_string()),
+                    Err(why) => note = Some(format!("Not scanned as administrator: {why}. Scanned without root instead, which does not see everything.")),
+                }
+            }
             let sys = SysRoot::new(root);
             let report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, true, &|m| {
                 if let Ok(mut p) = progress.lock() {
@@ -270,7 +308,7 @@ impl ScannerApp {
                 }
                 ctx2.request_repaint();
             });
-            let _ = tx.send(Msg::Scan(Box::new(report)));
+            let _ = tx.send(Msg::Scan(Box::new(report), note));
             ctx2.request_repaint();
         });
         self.rx = Some(rx);
@@ -301,7 +339,12 @@ impl ScannerApp {
         let Some(rx) = &self.rx else { return };
         if let Ok(msg) = rx.try_recv() {
             match msg {
-                Msg::Scan(r) => {
+                Msg::Scan(r, note) => {
+                    if note.is_some() {
+                        // asked once: the button asks again
+                        self.as_admin = false;
+                    }
+                    self.sudo_note = note;
                     self.status = format!(
                         "Scan done in {:.1} s: {} findings ({} critical, {} high).",
                         r.duration_ms as f64 / 1000.0,
@@ -385,8 +428,26 @@ impl ScannerApp {
                 ui.label(RichText::new("Read-only intrusion and backdoor scanner for Debian 13 (Trixie)").color(MUTED));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (txt, col) = if self.is_root { ("● Running as root – full coverage", OK) } else { ("● Not root – limited view", WARN) };
-                if !self.is_root {
+                let as_root = self.is_root || self.report.as_ref().is_some_and(|r| r.running_as_root);
+                let (txt, col) = if self.is_root {
+                    ("● Running as root – full coverage", OK)
+                } else if as_root {
+                    ("● Scanned as administrator – full coverage", OK)
+                } else {
+                    ("● Not root – limited view", WARN)
+                };
+                if self.helper {
+                    let b = egui::Button::new(RichText::new("🔑  Scan as administrator").strong().color(Color32::WHITE)).fill(ACCENT);
+                    if ui
+                        .add_enabled(!self.busy(), b)
+                        .on_hover_text("The desktop asks for the administrator password; the scan then runs as root in a small helper, and this window stays yours.")
+                        .clicked()
+                    {
+                        self.as_admin = true;
+                        let ctx = ui.ctx().clone();
+                        self.start_scan(&ctx);
+                    }
+                } else if !self.is_root {
                     let waiting = self.sudo_result.is_some();
                     let label = if waiting { "Waiting for password …" } else { "🔑  Restart with sudo" };
                     let b = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(ACCENT);
@@ -476,7 +537,14 @@ impl ScannerApp {
             ui.add(egui::TextEdit::singleline(&mut self.baseline_save).desired_width(f32::INFINITY));
             let can_save = self.report.is_some() && !self.baseline_save.trim().is_empty();
             if ui.add_enabled(can_save, egui::Button::new("Save baseline")).clicked() {
-                if let Some(r) = &self.report {
+                let name = baseline_name(Path::new(self.baseline_save.trim()));
+                if let (true, Some(name)) = (self.helper, name) {
+                    // root's folder: the helper scans and saves it itself
+                    self.status = match scanner::helper::call(&scanner::helper::Request::SaveBaseline { name }) {
+                        Ok(reply) => format!("Baseline saved by the administrator helper to {}", reply.saved.unwrap_or_default()),
+                        Err(why) => format!("Could not save the baseline: {why}"),
+                    };
+                } else if let Some(r) = &self.report {
                     let path = PathBuf::from(self.baseline_save.trim());
                     self.status = match Baseline::from_report(r).save(&path) {
                         Ok(()) => {
@@ -757,7 +825,7 @@ impl ScannerApp {
         if !self.cfg_path.trim().is_empty() {
             return PathBuf::from(self.cfg_path.trim());
         }
-        if self.is_root {
+        if self.is_root || self.helper {
             PathBuf::from(scanner::config::SYSTEM_WHITELIST)
         } else {
             scanner::config::user_whitelist_path().unwrap_or_else(|| PathBuf::from("whitelist.toml"))
@@ -768,6 +836,12 @@ impl ScannerApp {
         let path = self.whitelist_target();
         let body = self.cfg.to_toml().map_err(|e| e.to_string())?;
         let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n\n{body}");
+        // root's whitelist, as yourself: the helper writes it (the desktop asks for the password)
+        if !self.is_root && self.helper && path == Path::new(scanner::config::SYSTEM_WHITELIST) {
+            scanner::helper::call(&scanner::helper::Request::SaveWhitelist { text })?;
+            self.cfg_path = path.display().to_string();
+            return Ok(path);
+        }
         // a personal whitelist is written as the person, also from the window running as root
         scanner::saving::save(&path, text.as_bytes()).map_err(|e| e.to_string())?;
         scanner::config_update::write_record(&path).map_err(|e| e.to_string())?;
@@ -1201,6 +1275,27 @@ impl ScannerApp {
             None => {}
         }
     }
+}
+
+/// The helper's scan request for these options, or None when the helper cannot do it (a
+/// baseline outside /var/lib/scanner).
+fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request> {
+    let baseline = match &opts.baseline_compare {
+        None => None,
+        Some(path) => Some(baseline_name(path)?),
+    };
+    Some(scanner::helper::Request::Scan {
+        modules: opts.modules.iter().map(|m| m.id().to_string()).collect(),
+        tools: opts.tools.iter().map(|t| t.binary().to_string()).collect(),
+        deep_pid_scan: opts.deep_pid_scan,
+        baseline,
+    })
+}
+
+/// "/var/lib/scanner/NAME.json" → NAME, for the helper, which takes baselines by name only.
+fn baseline_name(path: &Path) -> Option<String> {
+    let name = path.strip_prefix("/var/lib/scanner").ok()?.to_str()?.strip_suffix(".json")?;
+    scanner::helper::valid_name(name).then(|| name.to_string())
 }
 
 enum HideAction {

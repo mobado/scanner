@@ -1,0 +1,5 @@
+#!/bin/sh
+# The scanner's root helper, as pkexec starts it for the window (polkit action
+# org.scanner.helper.run). Whatever arguments it was given, it runs the scanner with this one
+# flag only: the helper reads one request on stdin, checks it, and answers on stdout.
+exec /usr/bin/scanner --scan-helper

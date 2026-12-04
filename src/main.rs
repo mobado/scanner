@@ -170,6 +170,16 @@ fn main() -> ExitCode {
     // Everything the scanner starts comes from the system folders, also what those programs
     // start by name. Set first, before any thread exists.
     std::env::set_var("PATH", external_tools::system_path());
+    // The root helper (see scanner::helper): started by pkexec through the wrapper, with this one
+    // flag and nothing else. Any other word on the line is refused before anything is read.
+    let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if words.iter().any(|w| w == "--scan-helper") {
+        if words.len() != 1 {
+            eprintln!("scanner: --scan-helper takes no other flag");
+            return ExitCode::from(3);
+        }
+        return ExitCode::from(scanner::helper::serve_stdio());
+    }
     // sudo runs the program as its password prompt (SUDO_ASKPASS) with the prompt as the only argument.
     if std::env::var_os(elevate::ASKPASS_ENV).is_some() && !scanner::sys::is_root() {
         #[cfg(feature = "gui")]
@@ -312,10 +322,14 @@ fn real_main(cli: Cli) -> Result<u8> {
 
     let use_gui = cli.gui || cli.screenshot.is_some() || cli.show_nightly || (!wants_cli(&cli) && has_display());
 
-    // Ask for the sudo password and restart as root. Skipped for screenshot checks,
-    // roots other than "/" and when --no-sudo or SCANNER_NO_SUDO=1 is given.
+    // The window runs as the logged-in user: it scans as root through the pkexec helper
+    // (scanner::helper). Only where that helper is missing does it fall back on restarting
+    // itself with sudo (and its password window). A terminal scan asks sudo in the terminal.
+    // Skipped for screenshot checks, roots other than "/" and when --no-sudo or SCANNER_NO_SUDO=1
+    // is given.
     let mut sudo_note: Option<String> = None;
     let wants_root = !scanner::sys::is_root()
+        && !(use_gui && scanner::helper::available())
         && !cli.no_sudo
         && cli.screenshot.is_none()
         && cli.root.as_os_str() == "/"

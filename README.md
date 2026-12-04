@@ -38,9 +38,10 @@ version as soon as it is released, change the line `Suites: stable` in
 Other ways to install, and how to check what you downloaded, are in
 [docs/install.md](docs/install.md).
 
-**2. Open the window.** Choose *Scanner* in your applications menu, or type `scanner`. It asks
-for your password, because only an administrator can see everything. Then press
-*Full scan + save report*.
+**2. Open the window.** Choose *Scanner* in your applications menu, or type `scanner`. Your
+desktop's own password dialog asks for an administrator's password, because only an
+administrator can see everything. The window itself keeps running as you; only a small helper
+scans as root. Then press *Full scan + save report*.
 
 **3. Read the result.** The top line gives a verdict in plain words. Each finding has a level:
 

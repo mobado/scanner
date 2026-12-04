@@ -1,6 +1,7 @@
 # Design note: privilege separation for the window
 
-Status: **proposal, waiting for approval.** Nothing of this is implemented yet.
+Status: **approved and implemented in 0.32.0** (`src/helper.rs`, `packaging/deb/`). Where the
+implementation differs from the proposal, "As implemented" at the end says so.
 
 ## Today
 
@@ -92,9 +93,24 @@ files only root can list), which is what the scan is for, and it never holds sec
   password dialog appears, a scan as root comes back, the whitelist is saved, and no process of
   the window runs as root (`ps` while it runs).
 
-## Open questions
+## Decisions
 
-1. Should `auth_admin_keep` be used (fewer prompts) or `auth_admin` every time (stricter)?
-   The proposal uses `auth_admin_keep`.
-2. Should a user who is not an administrator still be able to start the window and scan without
-   root (as today), with a note that root sees more? The proposal keeps that.
+1. `auth_admin_keep` is used: a second scan within a few minutes needs no password.
+2. A user who is not an administrator can still start the window and scan without root, with a
+   note that root sees more.
+
+## As implemented
+
+* The window asks for the administrator scan at its first scan, and again with *Scan as
+  administrator*. When the helper is refused or cannot be asked, the window scans without root
+  and says why. It does not ask again by itself.
+* The password window of our own and the restart with sudo remain only where `pkexec` or the
+  wrapper is missing (the package recommends `pkexec` and `polkitd`). In a terminal, sudo asks
+  in the terminal as before.
+* `nightly-report` takes no argument at all; a request with an extra field is refused.
+* `save-baseline` scans the core modules itself and saves that.
+* The window reads the whitelist itself (everyone may read it); only writing it goes through
+  the helper. Writing is refused when anyone but root could change a folder on the way.
+* `tests/helper_checks.rs` covers the request parser, writing the whitelist, the nightly report
+  and baselines in a temporary root, and the policy and wrapper in the package. The lab run on
+  KDE, GNOME and Xfce has not been done yet.
