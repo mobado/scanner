@@ -1,0 +1,5 @@
+#!/bin/sh
+# The scanner's root helper for changes (polkit action org.scanner.helper.change): saving the
+# whitelist or a saved baseline. Whatever arguments it was given, it runs the scanner in this one
+# mode only; the helper refuses every other request.
+exec /usr/bin/scanner --scan-helper=change

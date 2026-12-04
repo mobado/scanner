@@ -101,6 +101,60 @@ pub struct Config {
     pub approved_findings: Vec<Approval>,
 }
 
+/// What one whitelist hides that another did not, and the other way round: every entry of every
+/// list in it (`ignore_rules: PERS-X`, `approved_findings: RULE · title`, `allowed_suid: /usr/bin/x`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct WhitelistChanges {
+    /// In `new`, not in `old`: hidden or allowed now.
+    pub hidden_now: Vec<String>,
+    /// In `old`, not in `new`: shown again.
+    pub shown_again: Vec<String>,
+    /// A setting that is not a list changed (`report_loopback_listeners: false → true`).
+    pub settings: Vec<String>,
+}
+
+impl WhitelistChanges {
+    pub fn is_empty(&self) -> bool {
+        self.hidden_now.is_empty() && self.shown_again.is_empty() && self.settings.is_empty()
+    }
+}
+
+/// Compare two whitelists entry by entry.
+pub fn whitelist_changes(old: &Config, new: &Config) -> WhitelistChanges {
+    fn table(cfg: &Config) -> toml::Table {
+        cfg.to_toml().ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()
+    }
+    fn entry(key: &str, value: &toml::Value) -> String {
+        match value {
+            toml::Value::String(s) => format!("{key}: {s}"),
+            toml::Value::Table(t) => {
+                let get = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("");
+                format!("{key}: {} · {}", get("rule"), get("title"))
+            }
+            other => format!("{key}: {other}"),
+        }
+    }
+    let (old, new) = (table(old), table(new));
+    let mut out = WhitelistChanges::default();
+    let keys: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    for key in keys {
+        match (old.get(key), new.get(key)) {
+            (Some(toml::Value::Array(_)) | None, Some(toml::Value::Array(_)) | None) => {
+                let list = |v: Option<&toml::Value>| v.and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let (before, after) = (list(old.get(key)), list(new.get(key)));
+                out.hidden_now.extend(after.iter().filter(|v| !before.contains(v)).map(|v| entry(key, v)));
+                out.shown_again.extend(before.iter().filter(|v| !after.contains(v)).map(|v| entry(key, v)));
+            }
+            (before, after) if before != after => {
+                let shown = |v: Option<&toml::Value>| v.map(|v| v.to_string()).unwrap_or_else(|| "(none)".into());
+                out.settings.push(format!("{key}: {} → {}", shown(before), shown(after)));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// A finding you approved.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]

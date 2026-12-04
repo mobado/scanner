@@ -170,15 +170,22 @@ fn main() -> ExitCode {
     // Everything the scanner starts comes from the system folders, also what those programs
     // start by name. Set first, before any thread exists.
     std::env::set_var("PATH", external_tools::system_path());
-    // The root helper (see scanner::helper): started by pkexec through the wrapper, with this one
-    // flag and nothing else. Any other word on the line is refused before anything is read.
+    // The root helper (see scanner::helper): started by pkexec through one of the two wrappers,
+    // with --scan-helper=read or --scan-helper=change and nothing else. Any other word on the
+    // line is refused before anything is read.
     let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    if words.iter().any(|w| w == "--scan-helper") {
-        if words.len() != 1 {
-            eprintln!("scanner: --scan-helper takes no other flag");
-            return ExitCode::from(3);
-        }
-        return ExitCode::from(scanner::helper::serve_stdio());
+    if words.iter().any(|w| w.to_string_lossy().starts_with("--scan-helper")) {
+        let mode = match words.as_slice() {
+            [only] => only.to_str().and_then(|w| w.strip_prefix("--scan-helper=")).and_then(scanner::helper::Mode::parse),
+            _ => None,
+        };
+        return match mode {
+            Some(mode) => ExitCode::from(scanner::helper::serve_stdio(mode)),
+            None => {
+                eprintln!("scanner: the helper is started as --scan-helper=read or --scan-helper=change, with no other flag");
+                ExitCode::from(3)
+            }
+        };
     }
     // sudo runs the program as its password prompt (SUDO_ASKPASS) with the prompt as the only argument.
     if std::env::var_os(elevate::ASKPASS_ENV).is_some() && !scanner::sys::is_root() {

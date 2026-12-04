@@ -17,8 +17,8 @@
 #   /usr/share/man/man1/scanner.1.gz                   manual page (man scanner)
 #   /etc/apt/sources.list.d/scanner.sources            where apt finds new versions (a settings file)
 #   /usr/share/keyrings/scanner-archive-keyring.gpg    the public key those versions are signed with
-#   /usr/libexec/scanner/scan-helper                   the root helper the window starts with pkexec
-#   /usr/share/polkit-1/actions/org.scanner.helper.policy  who may start it (an administrator's password)
+#   /usr/libexec/scanner/scan-helper-{read,change}     the root helpers the window starts with pkexec
+#   /usr/share/polkit-1/actions/org.scanner.helper.policy  who may start them (an administrator's password, each time)
 #   /usr/share/doc/scanner/                            README, copyright, changelog, VM test script
 #
 # The same commit built in the same image (packaging/builder/Dockerfile) gives the same file,
@@ -78,8 +78,9 @@ install -D -m 0644 packaging/deb/scanner.desktop              "$PKG/usr/share/ap
 install -D -m 0644 packaging/deb/scanner.svg                  "$PKG/usr/share/icons/hicolor/scalable/apps/scanner.svg"
 install -D -m 0644 packaging/deb/scanner.sources              "$PKG/etc/apt/sources.list.d/scanner.sources"
 install -D -m 0644 packaging/deb/scanner-archive-keyring.gpg  "$PKG/usr/share/keyrings/scanner-archive-keyring.gpg"
-# the root helper the window starts with pkexec, and the polkit rule that allows it
-install -D -m 0755 packaging/deb/scan-helper                  "$PKG/usr/libexec/scanner/scan-helper"
+# the root helpers the window starts with pkexec (look; change), and the polkit actions that allow them
+install -D -m 0755 packaging/deb/scan-helper-read             "$PKG/usr/libexec/scanner/scan-helper-read"
+install -D -m 0755 packaging/deb/scan-helper-change           "$PKG/usr/libexec/scanner/scan-helper-change"
 install -D -m 0644 packaging/deb/org.scanner.helper.policy    "$PKG/usr/share/polkit-1/actions/org.scanner.helper.policy"
 # The whitelist in /etc is created and kept up to date by postinst (scanner --update-config),
 # so it is not shipped as a package file; an example goes with the documentation.

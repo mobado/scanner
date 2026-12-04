@@ -25,12 +25,17 @@ scanner --root /mnt/disk --cli                # scan a mounted disk (e.g. from a
 
 **The window stays yours.** The window always runs as you. To see everything, it asks a small
 helper to scan as root. That helper is started with `pkexec`, so your desktop's own password
-dialog asks for an administrator's password. The helper only does a few narrow, checked things:
-it scans, saves the whitelist in `/etc/scanner`, reads the nightly report, and saves a baseline
-in `/var/lib/scanner`. It answers the window and exits. For a few minutes after that,
-another scan needs no password (polkit's `auth_admin_keep`). If you cancel, the scan runs
-without root, and *Scan as administrator* in the window asks again. The design and its threat
-model are in [privilege-separation.md](privilege-separation.md).
+dialog asks for an administrator's password, every time. The helper only does a few narrow,
+checked things. To look, it scans or reads the nightly report. To change something, it saves
+the whitelist in `/etc/scanner` or a baseline in `/var/lib/scanner/saved/`, and its dialog then
+says *"Change what the scanner hides or compares with, also in the nightly check"*. It answers
+the window and exits, and writes what it did to the journal (`journalctl -t scanner-helper`).
+If you cancel, the scan runs without root, and *Scan as administrator* in the window asks
+again. The design and its threat model are in [privilege-separation.md](privilege-separation.md).
+
+A baseline saved from the window goes to `/var/lib/scanner/saved/NAME.json`, never over the
+automatic one, which only the nightly scan saves. If one of that name is there already, the
+window asks before replacing it. To compare with it, give that path under *Baseline*.
 
 **sudo in a terminal:** in terminal mode, or where `pkexec` is not installed, a scanner
 started as a normal user asks for your sudo password (in the terminal; only without `pkexec`

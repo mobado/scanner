@@ -1,0 +1,5 @@
+#!/bin/sh
+# The scanner's root helper for looking (polkit action org.scanner.helper.scan): a scan or the
+# nightly report. Whatever arguments it was given, it runs the scanner in this one mode only; the
+# helper refuses every request that would change something.
+exec /usr/bin/scanner --scan-helper=read

@@ -1,7 +1,8 @@
 # Design note: privilege separation for the window
 
-Status: **approved and implemented in 0.32.0** (`src/helper.rs`, `packaging/deb/`). Where the
-implementation differs from the proposal, "As implemented" at the end says so.
+Status: **approved and implemented in 0.32.0** (`src/helper.rs`, `packaging/deb/`), **and
+changed in 0.33.0** after a hole was found: see "Changed in 0.33.0". The proposal below is kept
+as it was approved; where the implementation differs, the last sections say so.
 
 ## Today
 
@@ -95,9 +96,56 @@ files only root can list), which is what the scan is for, and it never holds sec
 
 ## Decisions
 
-1. `auth_admin_keep` is used: a second scan within a few minutes needs no password.
+1. ~~`auth_admin_keep` is used: a second scan within a few minutes needs no password.~~
+   **Changed in 0.33.0: every use of the helper asks for the password (`auth_admin`), and there
+   are two actions instead of one.** See "Changed in 0.33.0" below for why.
 2. A user who is not an administrator can still start the window and scan without root, with a
    note that root sees more.
+
+## Changed in 0.33.0
+
+### Why decision 1 was wrong
+
+In 0.32.0 all four requests shared one polkit action, `org.scanner.helper.run`, with
+`auth_admin_keep`. polkit keeps such an answer for the whole session for a few minutes, not for
+the window. So in the minutes after a scan, **any program running as the user** could call
+`pkexec /usr/libexec/scanner/scan-helper` without a password and:
+
+* rewrite `/etc/scanner/whitelist.toml` to hide its own traces, also from the nightly scan;
+* save a baseline as `baseline`, which was `/var/lib/scanner/baseline.json`: the automatic
+  baseline the nightly scan compares with, so its traces became "known";
+* read root's nightly report.
+
+That is exactly the attacker of the threat model above: a compromised program of the user's,
+without root. It must not get root's help through the scanner, and here it did.
+
+### What changed
+
+* **Two actions, two wrappers, two modes**, each asking for an administrator's password every
+  time (`auth_admin`; nothing is kept):
+
+  | action | wrapper | helper mode | requests |
+  |---|---|---|---|
+  | `org.scanner.helper.scan` | `/usr/libexec/scanner/scan-helper-read` | `--scan-helper=read` | `scan`, `nightly-report` |
+  | `org.scanner.helper.change` | `/usr/libexec/scanner/scan-helper-change` | `--scan-helper=change` | `save-whitelist`, `save-baseline` |
+
+  The change action's dialog says *"Change what the scanner hides or compares with, also in the
+  nightly check"*, so a password typed for a scan is never taken as a yes to a change. The
+  helper refuses every request that does not belong to its mode. The window starts the wrapper
+  of the request's mode.
+* **Saved baselines have a folder of their own**, `/var/lib/scanner/saved/`. `save-baseline`
+  never writes the automatic baseline (the name `baseline` is refused), and replaces a saved one
+  only with `replace: true`, which the window sends after asking. A `scan` compares with
+  `baseline` (the automatic one) or a saved one by name, and never saves the automatic one: only
+  the nightly scan does.
+* **Every request is logged** to the journal as `scanner-helper` (`journalctl -t
+  scanner-helper`): the request, its mode, the caller's user id as pkexec gives it
+  (`PKEXEC_UID`) and the outcome; for `save-whitelist` also what is hidden now and what is shown
+  again.
+* **The nightly scan watches both files.** `CFG-WHITELIST-CHANGED` (High): the whitelist is not
+  the one the last nightly scan saw, with what is hidden now that was not before.
+  `CFG-BASELINE-CHANGED` (High): the automatic baseline is not what the last nightly scan left.
+  Nothing in the whitelist can hide either, so a change cannot silence its own report.
 
 ## As implemented
 
@@ -105,12 +153,15 @@ files only root can list), which is what the scan is for, and it never holds sec
   administrator*. When the helper is refused or cannot be asked, the window scans without root
   and says why. It does not ask again by itself.
 * The password window of our own and the restart with sudo remain only where `pkexec` or the
-  wrapper is missing (the package recommends `pkexec` and `polkitd`). In a terminal, sudo asks
-  in the terminal as before.
+  wrappers are missing (the package recommends `pkexec` and `polkitd`). In a terminal, sudo
+  asks in the terminal as before.
 * `nightly-report` takes no argument at all; a request with an extra field is refused.
 * `save-baseline` scans the core modules itself and saves that.
 * The window reads the whitelist itself (everyone may read it); only writing it goes through
   the helper. Writing is refused when anyone but root could change a folder on the way.
-* `tests/helper_checks.rs` covers the request parser, writing the whitelist, the nightly report
-  and baselines in a temporary root, and the policy and wrapper in the package. The lab run on
-  KDE, GNOME and Xfce has not been done yet.
+* `tests/helper_checks.rs` covers the request parser, the modes, writing the whitelist and its
+  log, saved baselines and replacing them, the nightly report, and the policy and wrappers in
+  the package. `tests/watch_checks.rs` covers the two nightly rules.
+* The lab test on KDE, GNOME and Xfce is `sh scripts/offline-lab/as-scanlab.sh helper --desktop
+  all` (see the lab's README). A version goes from the apt repository's testing suite to stable
+  only once it has passed (`docs/lab-passed/<version>.txt`, see docs/development.md).

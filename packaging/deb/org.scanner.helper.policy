@@ -1,21 +1,37 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- The scanner's window runs as you; only this helper runs as root (docs/privilege-separation.md).
-     An administrator's password is asked for in the desktop's own dialog, and kept for a few
-     minutes in an active session. Inactive and remote sessions get nothing. -->
+<!-- The scanner's window runs as you; only these helpers run as root (docs/privilege-separation.md).
+     Each asks for an administrator's password every time (auth_admin, nothing is kept), so a
+     program of yours cannot use the helper unseen in the minutes after a scan. Inactive and
+     remote sessions get nothing. -->
 <policyconfig>
   <vendor>scanner</vendor>
   <vendor_url>https://github.com/mobado/scanner</vendor_url>
-  <action id="org.scanner.helper.run">
+
+  <!-- look, change nothing: a scan, the nightly report -->
+  <action id="org.scanner.helper.scan">
     <description>Scan this computer as administrator</description>
     <message>The scanner needs an administrator's password to look at everything on this computer. It only reads; it never changes the system.</message>
     <icon_name>scanner</icon_name>
     <defaults>
       <allow_any>no</allow_any>
       <allow_inactive>no</allow_inactive>
-      <allow_active>auth_admin_keep</allow_active>
+      <allow_active>auth_admin</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/scanner/scan-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/scanner/scan-helper-read</annotate>
+  </action>
+
+  <!-- change what the scanner hides or compares with: the whitelist, a saved baseline -->
+  <action id="org.scanner.helper.change">
+    <description>Change what the scanner hides or compares with</description>
+    <message>Change what the scanner hides or compares with, also in the nightly check</message>
+    <icon_name>scanner</icon_name>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/scanner/scan-helper-change</annotate>
   </action>
 </policyconfig>

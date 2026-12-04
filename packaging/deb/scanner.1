@@ -41,7 +41,8 @@ Without options a window opens (when a screen is available). The window runs as 
 started it; it scans as root through a small helper started with
 .BR pkexec (1),
 so the desktop's own dialog asks for an administrator's password
-(polkit action org.scanner.helper.run, /usr/libexec/scanner/scan\-helper). Any report option
+(polkit actions org.scanner.helper.scan and org.scanner.helper.change, each asking every time;
+/usr/libexec/scanner/scan\-helper\-read and scan\-helper\-change). Any report option
 gives terminal mode, which asks for the sudo password in the terminal when not run as root.
 .PP
 The sudo password is only asked for when
