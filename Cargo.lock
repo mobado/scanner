@@ -2960,7 +2960,7 @@ dependencies = [
 
 [[package]]
 name = "scanner"
-version = "0.30.14"
+version = "0.31.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.31.0
+* **Check-it-yourself commands quote every name.** They are built from parts: fixed text from
+  the scanner's source, and every path, user, package or process name as one quoted word. Some
+  were pasted in unquoted before (a stat in `/etc/sudoers.d`, `grep '^name:'`, `dpkg -S name.so`,
+  package names in `grep`): a file named to hold `;`, `$( )` or `|` could turn a copied command
+  into another one. A test plants such names and checks every command a scan offers.
+* **Hiding a whole rule asks first.** *Hide every … finding* says that the rule is then silenced
+  in later scans, in the nightly scan and in its alert, and waits for a yes. For a High or
+  Critical finding it is under *More options…*, and you type the rule's id to confirm.
+* **Show hidden things again one by one.** Under *Whitelist*, *Hidden by you* lists each hidden
+  rule, approved finding and program you trusted, each with *Show again*. *Show everything
+  again* is at the bottom.
+* **Every report says what the whitelist hides**: the number of rules and findings, and how many
+  findings of that scan were left out. So do the HTML export, the nightly summary and its
+  notification.
+
+Not in the package: releases are made only from a version tag; the apt repository has a
+**testing** suite (every release at once) beside **stable** (after 3 days in testing); and the
+offline lab has a desktop false-alarm test (`as-scanlab.sh clean --desktop all`).
+
 ## 0.30.14
 * Build: pin-project-lite updated, since 0.2.18 was yanked. The scanner is unchanged.
 
