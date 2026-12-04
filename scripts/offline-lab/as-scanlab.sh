@@ -161,7 +161,10 @@ progress() {
 }
 show_status() {
     found=
-    for file in $(ls "$status_dir"/*.txt 2>/dev/null | sort); do
+    # the names start with the time, so the order of the glob is the order they started; folder
+    # names may hold spaces
+    for file in "$status_dir"/*.txt; do
+        [ -f "$file" ] || continue
         found=yes
         get() { sed -n "s/^$1: //p" "$file" | head -n 1; }
         state=$(get state)
