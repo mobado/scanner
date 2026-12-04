@@ -161,7 +161,7 @@ purpose. The signed record needs the repository to be public.
 
 A new version means a new `.deb` on every computer that takes updates. So the version in
 `Cargo.toml` is raised only when what the package installs changes: `src/`, `packaging/`,
-`scripts/build-deb.sh`, or the dependencies in `Cargo.toml` and `Cargo.lock`. Changes to the
+`scripts/build-deb.sh`, `docs/CHECKS.md` (built into the program), or the dependencies in `Cargo.toml` and `Cargo.lock`. Changes to the
 offline lab, the tests, CI or the documentation go to `main` without a new version.
 `scripts/check-version-bump.py` checks this against the last version tag; CI runs it, and so
 does the publish script, and both fail on a version raised for nothing.

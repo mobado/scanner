@@ -3,7 +3,8 @@
 since the last release.  python3 -I scripts/check-version-bump.py [REPOSITORY]
 
 A new version means a new .deb on every computer that takes updates, so it is only for changes
-to what the package installs: src/, packaging/, scripts/build-deb.sh, and Cargo.toml or
+to what the package installs: src/, packaging/, scripts/build-deb.sh, docs/CHECKS.md (built
+into the program), and Cargo.toml or
 Cargo.lock beyond the version line itself. Changes to the offline lab, the tests, CI or the
 documentation go to main without a new version. The last release is the newest v* tag before
 the version in Cargo.toml (needs the tags: fetch-depth 0 in CI).
@@ -12,7 +13,8 @@ import re
 import subprocess
 import sys
 
-INSTALLED = ("src/", "packaging/", "scripts/build-deb.sh")
+# docs/CHECKS.md is built into the program: the root helper takes only the rules it lists
+INSTALLED = ("src/", "packaging/", "scripts/build-deb.sh", "docs/CHECKS.md")
 
 
 def git(repository, *words):
@@ -54,7 +56,7 @@ def check(repository="."):
     if installed:
         return 0, f"{before} → {current}: what is installed changed ({', '.join(installed[:5])})"
     return 1, (f"the version was raised from {before} to {current}, but nothing under src/, packaging/, "
-               "Cargo.toml, Cargo.lock or scripts/build-deb.sh changed since {previous}: a change that is not "
+               "Cargo.toml, Cargo.lock, docs/CHECKS.md or scripts/build-deb.sh changed since {previous}: a change that is not "
                "installed needs no new version (keep the version, and describe it in the commit only)").format(previous=previous)
 
 
