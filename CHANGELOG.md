@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.36.1
+* **The window no longer hangs when you replace a saved baseline.** Choosing *Replace it* asked
+  the administrator helper from the window's own thread: the window stood still while the
+  password dialog waited and the helper scanned for the new baseline (a few minutes), and it
+  looked as if it hung. Every request to the helper (a baseline, a change to the whitelist, the
+  nightly report) now runs in the background, and the window shows what it is waiting for.
+
 ## 0.36.0
 * **A program in the download folder that calls the internet is High** (`CORR-DOWNLOAD-CALLS-OUT`).
   In the offline lab, five samples of the Snowlight dropper ran from the download folder and
