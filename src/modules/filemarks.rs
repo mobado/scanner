@@ -202,6 +202,27 @@ pub(crate) fn program_kind(sys: &SysRoot, real: &Path) -> Option<&'static str> {
     }
 }
 
+/// Where git keeps the hooks it copies into a new repository.
+const GIT_HOOK_TEMPLATES: &str = "/usr/share/git-core/templates/hooks";
+
+/// Is this one of git's sample hooks, unchanged: `…/.git/hooks/NAME.sample` with the very bytes of
+/// the template git installed? Git never runs those (only a hook without `.sample` runs), so they
+/// are no program in a temporary folder. One that differs from the template, or has no template,
+/// still counts.
+fn git_sample_hook(ctx: &ScanCtx, path: &str) -> bool {
+    let Some((folder, name)) = path.rsplit_once('/') else { return false };
+    if !folder.ends_with("/.git/hooks") || !name.ends_with(".sample") || name.contains('/') {
+        return false;
+    }
+    let template = format!("{GIT_HOOK_TEMPLATES}/{name}");
+    // templates are a few KiB: a bigger file is no template
+    let most = 64 * 1024;
+    match (ctx.sys.read_bytes_max(&template, most), ctx.sys.read_bytes_max(path, most)) {
+        (Ok(packaged), Ok(here)) => !packaged.is_empty() && packaged == here,
+        _ => false,
+    }
+}
+
 /// Walk the temporary folders. Executable programs are reported (grouped per folder), and every
 /// SUID/SGID or capability file is returned/assessed, also when /tmp is a memory file system
 /// that the main walk does not visit.
@@ -236,7 +257,10 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
             }
             if executable {
                 // /run/user holds each desktop session's own files; scripts there are ordinary
-                if let Some(kind) = program_kind(ctx.sys, entry.path()).filter(|k| !(root == "/run/user" && *k == "script")) {
+                // git's sample hooks, as `git init` copies them into every repository: git never
+                // runs a hook whose name ends in .sample
+                let sample_hook = git_sample_hook(ctx, &path);
+                if let Some(kind) = program_kind(ctx.sys, entry.path()).filter(|k| !(root == "/run/user" && *k == "script") && !sample_hook) {
                     let below = path.strip_prefix(&format!("{root}/")).unwrap_or(&path);
                     let hidden = below.split('/').any(|part| part.starts_with('.'));
                     let severity = if root.ends_with("/shm") || (hidden && kind == "ELF program") {

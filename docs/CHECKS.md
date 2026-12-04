@@ -405,7 +405,7 @@ scan, and then compared with.
 | `FS-WORLD-WRITABLE` | High | A world-writable file or folder in a system location |
 | `FS-SENSITIVE-PERMS` | Critical/High | Wrong permissions on `passwd`, `shadow`, `sudoers` … |
 | `FS-SUID-SHELL` | Critical | A shell, interpreter, `find`, `vim` … with SUID root |
-| `FS-TMP-EXEC` | High–Low | Executable programs or scripts in `temp_dirs`, grouped per folder (High in `/dev/shm` or hidden); also when `/tmp` is held in memory |
+| `FS-TMP-EXEC` | High–Low | Executable programs or scripts in `temp_dirs`, grouped per folder (High in `/dev/shm` or hidden); also when `/tmp` is held in memory. Git's sample hooks (`.git/hooks/*.sample`, byte for byte the templates in `/usr/share/git-core/templates/hooks`) are left out: git never runs them |
 | `FS-CAPABILITY` | Critical–Low | A file with capabilities that is not in `allowed_capability_files`; Critical for root-level rights on a shell/interpreter or in a temporary or home folder. The rights Debian's own packages give (such as `slock` of `suckless-tools`) are expected while the file is exactly what the package ships |
 | `FS-IMMUTABLE` | High/Low | A locked (`chattr +i`) file in `/etc`, system program folders, `/root`, cron or `.ssh` (Low for `resolv.conf`) |
 | `FS-LINK-UNREADABLE` | Medium | A link where a person chooses leads to a file they cannot read; it was not read (see *Files that could trap the scanner*) |
