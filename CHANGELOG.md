@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.35.0
+* **No more false High alarm after an update.** A scan from the window or with `sudo scanner`
+  brought verified apt upgrades into the automatic baseline. The next nightly scan then reported
+  `CFG-BASELINE-CHANGED` ("may be hiding its traces") for an ordinary update. Now only the
+  nightly scan writes the automatic baseline; every other scan only compares with it.
+* **A change made while the nightly scan runs is reported.** The nightly scan compared the
+  whitelist and baseline before its scan, but kept them as they were after it, up to half an
+  hour later, so a change made meanwhile was never reported. Now it keeps what it compared and
+  what it wrote itself, and reports such a change at the end of that run and again the next night.
+
 ## 0.34.0
 **Security fix for the administrator helper. Upgrade from 0.32.0 or 0.33.0.**
 
