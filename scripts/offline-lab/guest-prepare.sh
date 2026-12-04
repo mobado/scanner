@@ -27,6 +27,19 @@ apt-get install -y --no-install-recommends xvfb xauth fuse3 libfuse2t64 libgtk-3
 [ -e /usr/bin/fusermount ] || ln -s fusermount3 /usr/bin/fusermount
 if [ "$desktop" != none ]; then
     apt-get install -y "task-$desktop-desktop" task-desktop || fail "desktop"
+    # For the test of the scanner's pkexec helper: anna is an administrator (group sudo, as the
+    # first user of a Debian desktop is), bo is not. Their passwords are new for each machine and
+    # stay in it, readable by root alone. ydotool types anna's into the desktop's own password
+    # dialog, as a person would (it works under X11 and Wayland); the scanner never sees it.
+    apt-get install -y --no-install-recommends ydotool pkexec polkitd || fail "tools for the helper test"
+    usermod -aG sudo anna || fail "anna as administrator"
+    id bo >/dev/null 2>&1 || adduser --disabled-password --gecos Bo bo || fail "the user bo"
+    for who in anna bo; do
+        secret=$(head -c 18 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 20)
+        printf '%s:%s\n' "$who" "$secret" | chpasswd || fail "password of $who"
+        umask 077
+        printf '%s' "$secret" >"/root/lab-$who-password"
+    done
     case "$desktop" in
         gnome)
             sed -i 's/^\[daemon\]/[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=anna/' /etc/gdm3/daemon.conf ;;

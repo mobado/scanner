@@ -56,6 +56,8 @@ BASE = "debian-13-generic-amd64.qcow2"
 DESKTOPS = ["none", "gnome", "kde", "xfce", "cinnamon", "mate", "lxde", "lxqt"]
 # the desktops of the desktop false-alarm test (as-scanlab.sh clean --desktop all)
 TESTED_DESKTOPS = ["kde", "gnome", "xfce", "cinnamon", "mate", "lxqt"]
+# the desktops of the test of the scanner's pkexec helper (as-scanlab.sh helper --desktop all)
+HELPER_DESKTOPS = ["kde", "gnome", "xfce"]
 MOST_REPORT = 40 * 1024 * 1024
 MOST_LOG = 20 * 1024 * 1024
 # no file the machine with the sample writes grows past this: the run stops instead
@@ -842,6 +844,43 @@ def desktop_clean(work, desktops, settle):
             print(f"  {when}: {len(report.get('findings', []))} findings, {len(serious)} critical or high")
 
 
+def helper_test(work, desktops, settle):
+    """The test of the scanner's pkexec helper: in a fresh machine for each desktop, without a
+    network, anna (an administrator) logs in and starts the window, and the desktop's own polkit
+    dialog gets her password typed into it; then bo, who is not one, starts it too (see
+    guest-detonate.sh, HELPER_TEST). Only the console log comes back: its fixed lines say which
+    checks passed."""
+    images = work / "images"
+    for desktop in desktops:
+        if not (images / f"desktop-{desktop}" / "golden.qcow2").exists():
+            stop(f"prepare the {desktop} machine first: prepare --desktop {desktop} --folder desktop-{desktop} --hold-upgrades")
+    for desktop in desktops:
+        print(f"\n=== {desktop}")
+        check_host()
+        result = next_result_folder(work)
+        result.mkdir(parents=True)
+        (result / "desktop.txt").write_text(f"{desktop}\n")
+        run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
+        try:
+            options = run / "options"
+            options.write_text(f"HELPER_TEST=1\nDESKTOP={desktop}\nWAIT={settle}\nRUN_AS=anna\nONLY=any\n")
+            iso(run / "sample.iso", "SAMPLE", [("options", options)])
+            box = sandbox(images, run)
+            check_isolation(box)
+            subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
+            print(f"The {desktop} desktop: the window as anna, then as bo, without a network …")
+            subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(settle + 3600),
+                            *box, *MACHINE, *SCREEN, "-nic", "none",
+                            "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
+                            "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
+                            "-serial", "file:/run-dir/console.log", "-serial", "file:/run-dir/unused.b64"], check=False)
+            log = clean_log(run / "console.log", result / "console.log") if (run / "console.log").exists() else b""
+        finally:
+            shutil.rmtree(run, ignore_errors=True)
+        for name, outcome in re.findall(rb"LAB: helper check ([a-z-]+) (passed|failed)", log):
+            print(f"  {name.decode()}: {outcome.decode()}")
+
+
 class Parser(argparse.ArgumentParser):
     """What was typed wrong is not repeated: someone who reads "key" as "your key" has put the
     Auth-Key there, and it should not be shown on the screen again."""
@@ -892,7 +931,10 @@ def main():
     screens = commands.add_parser("desktop-clean", help="the desktop false-alarm test: log in to each desktop and scan, restart, upgrade")
     screens.add_argument("--desktop", action="append", required=True, choices=TESTED_DESKTOPS, help="a desktop to test (may be given again)")
     screens.add_argument("--settle", type=int, default=90, help="seconds to wait once the session is up, and after the upgrade")
-    for command in (go, many, honest, screens):
+    helped = commands.add_parser("helper-test", help="the test of the scanner's pkexec helper on a desktop")
+    helped.add_argument("--desktop", action="append", required=True, choices=HELPER_DESKTOPS, help="a desktop to test (may be given again)")
+    helped.add_argument("--settle", type=int, default=60, help="seconds to wait once the session is up")
+    for command in (go, many, honest, screens, helped):
         command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
@@ -905,7 +947,7 @@ def main():
         if not RUN_NAME.fullmatch(args.run_name):
             parser.error("--run-name takes letters, digits and - (at most 40)")
         RUN["name"] = args.run_name
-    if args.command in ("run", "series", "clean", "desktop-clean"):
+    if args.command in ("run", "series", "clean", "desktop-clean", "helper-test"):
         # before anything is downloaded or touched
         check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
@@ -919,6 +961,9 @@ def main():
         stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap, curl and util-linux")
     if args.command == "prepare":
         prepare(work, args.desktop, args.deb, args.base_sha512, args.base_known, args.folder, args.hold_upgrades)
+    elif args.command == "helper-test":
+        check_host()
+        helper_test(work, list(dict.fromkeys(args.desktop)), max(30, min(args.settle, 900)))
     elif args.command == "desktop-clean":
         check_host()
         desktop_clean(work, list(dict.fromkeys(args.desktop)), max(30, min(args.settle, 900)))

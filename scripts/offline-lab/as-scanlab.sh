@@ -9,6 +9,9 @@
 #   sh scripts/offline-lab/as-scanlab.sh clean --desktop kde|gnome|xfce|cinnamon|mate|lxqt|all
 #                                                       the desktop false-alarm test: log in to
 #                                                       the desktop, scan, restart, scan, upgrade, scan
+#   sh scripts/offline-lab/as-scanlab.sh helper --desktop kde|gnome|xfce|all
+#                                                       the test of the scanner's pkexec helper:
+#                                                       the window as an administrator and as not one
 #   sh scripts/offline-lab/as-scanlab.sh update         only bring the lab up to date
 #
 # Run setup-scanlab.sh once first. Every run (and every update) goes like this, one at a time:
@@ -50,6 +53,15 @@ again=
 only=
 case "${1:-}" in
 update) mode=update ;;
+helper)
+    mode=helper
+    [ $# = 3 ] && [ "$2" = --desktop ] || fail "give helper --desktop kde, gnome, xfce or all"
+    case "$3" in
+    all) desktops="kde gnome xfce" ;;
+    kde | gnome | xfce) desktops=$3 ;;
+    *) fail "the desktops of the helper test are kde, gnome and xfce (or all)" ;;
+    esac
+    ;;
 clean)
     mode=clean
     only=
@@ -84,7 +96,7 @@ again)
 *)
     count=${1:-1}
     case "$count" in
-    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, clean, again SHA256" ;;
+    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, clean, helper, again SHA256" ;;
     esac
     ;;
 esac
@@ -307,7 +319,9 @@ bring_back() {
     done
     fetch_file "$work/results/series-$name.txt" "$back/raw/series-$name.txt" || true
     summarized=0
-    if [ "$mode" = desktop ]; then
+    if [ "$mode" = helper ]; then
+        python3 -I "$here/summarize.py" --helper "$(printf '%s' "$desktops" | tr ' ' ',')" "$back" || summarized=$?
+    elif [ "$mode" = desktop ]; then
         python3 -I "$here/summarize.py" --desktops "$(printf '%s' "$desktops" | tr ' ' ',')" "$back" || summarized=$?
     elif [ "$mode" = clean ]; then
         if [ -n "$only" ]; then
@@ -350,6 +364,15 @@ if [ "$mode" = again ]; then
     # the same sample once more, as a normal user in a fresh machine
     max=1
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" run "$work/samples/$again.zip" || status=$?
+elif [ "$mode" = helper ]; then
+    set --
+    max=0
+    for d in $desktops; do
+        prepare_desktop "$d"
+        set -- "$@" --desktop "$d"
+        max=$((max + 1))
+    done
+    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" helper-test "$@" || status=$?
 elif [ "$mode" = desktop ]; then
     set --
     max=0
@@ -392,7 +415,7 @@ fi
 check_lab_user
 check_images
 bring_back
-if { [ "$mode" = clean ] || [ "$mode" = desktop ]; } && [ "$status" = 0 ]; then
+if { [ "$mode" = clean ] || [ "$mode" = desktop ] || [ "$mode" = helper ]; } && [ "$status" = 0 ]; then
     status=$summarized
 fi
 exit "$status"

@@ -75,33 +75,101 @@ send() {
 # again after a restart, and again after apt-get upgrade has installed the updates that were
 # downloaded while the machine was prepared. The restart ends this boot: QEMU then stops
 # (-no-reboot), and the lab starts the same disk again for the second half.
+# the program that is there once the desktop has drawn itself
+case "${DESKTOP:-none}" in
+    kde) marker=plasmashell ;;
+    gnome) marker=gnome-shell ;;
+    xfce) marker=xfce4-panel ;;
+    cinnamon) marker=cinnamon ;;
+    mate) marker=mate-panel ;;
+    lxqt) marker=lxqt-panel ;;
+    *) marker=none ;;
+esac
+session_started() {
+    waited=0
+    while [ $waited -lt 900 ]; do
+        id=$(loginctl list-sessions --no-legend | awk '$3 == "anna" { print $1; exit }')
+        if [ -n "$id" ] && [ "$(loginctl show-session "$id" -p State --value)" = active ] && pgrep -u anna -x "$marker" >/dev/null; then
+            # and then the programs the session starts by itself, and its own services
+            sleep "$WAIT"
+            echo "LAB: desktop session started after $waited s"
+            return 0
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+    echo "LAB: the desktop session did not start"
+    return 1
+}
+
+# The test of the scanner's pkexec helper (HELPER_TEST in the options), on one desktop: anna, an
+# administrator, logs in by herself and starts the window in her session; the desktop's own
+# polkit dialog asks for the password, which is typed into it with ydotool as a person would.
+# Then bo, who is not an administrator, starts the window (on a screen of his own, without a
+# session): he must get a plain no, a scan without root, and a note in the window that says why.
+# Only fixed lines come out: "LAB: helper check NAME passed|failed".
+if [ -n "${HELPER_TEST:-}" ]; then
+    check() { if [ "$2" = yes ]; then echo "LAB: helper check $1 passed"; else echo "LAB: helper check $1 failed"; fi; }
+    echo "LAB: helper test on $DESKTOP"
+    session_started || true
+    # the session's display, from the desktop's own program (anna's, as the kernel shows it)
+    shell=$(pgrep -u anna -x "$marker" | head -n 1)
+    setenv=""
+    for key in DISPLAY WAYLAND_DISPLAY XAUTHORITY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_SESSION_TYPE XDG_CURRENT_DESKTOP; do
+        value=$(tr '\0' '\n' <"/proc/$shell/environ" 2>/dev/null | sed -n "s/^$key=//p" | head -n 1)
+        [ -z "$value" ] || setenv="$setenv --setenv=$key=$value"
+    done
+    rm -f /home/anna/lab-window.json /home/anna/lab-window.note
+    # the window as anna, in her user manager, as a launcher in the desktop starts it
+    # shellcheck disable=SC2086
+    systemd-run --user --machine=anna@.host --collect --unit=lab-scanner-window $setenv \
+        --setenv=SCANNER_LAB_REPORT=/home/anna/lab-window.json /usr/bin/scanner --gui
+    # the desktop's dialog: wait for pkexec, then type anna's password where the dialog has focus
+    ydotoold >/dev/null 2>&1 &
+    typed=no
+    root_window=no
+    waited=0
+    while [ $waited -lt 900 ] && [ ! -s /home/anna/lab-window.json ]; do
+        if [ $typed = no ] && pgrep -x pkexec >/dev/null; then
+            sleep 4
+            YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool type --file /root/lab-anna-password
+            YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool key 28:1 28:0
+            typed=yes
+            echo "LAB: the password was typed into the dialog"
+        fi
+        # no process of the window may run as root; the helper (--scan-helper=…) does
+        if ps -eo user=,args= | awk '$1 == "root" && $2 == "/usr/bin/scanner" && $0 !~ /--scan-helper=/' | grep -q .; then
+            root_window=yes
+        fi
+        sleep 2
+        waited=$((waited + 2))
+    done
+    as_root=no
+    grep -Eq '"running_as_root": *true' /home/anna/lab-window.json 2>/dev/null && as_root=yes
+    logged=no
+    journalctl -t scanner-helper --no-pager 2>/dev/null | grep -q "request=scan mode=read caller_uid=$(id -u anna) done" && logged=yes
+    [ $as_root = yes ] && [ $logged = yes ] && check root-scan yes || check root-scan no
+    [ -s /home/anna/lab-window.json ] && [ $root_window = no ] && check window-not-root yes || check window-not-root no
+
+    # bo: not an administrator, no session of his own
+    Xvfb :98 -screen 0 1360x900x24 -nolisten tcp >/dev/null 2>&1 &
+    sleep 3
+    rm -f /home/bo/lab-window.json /home/bo/lab-window.note
+    runuser -u bo -- env HOME=/home/bo USER=bo DISPLAY=:98 LANG=C.UTF-8 SCANNER_LAB_REPORT=/home/bo/lab-window.json \
+        timeout 900 dbus-run-session -- /usr/bin/scanner --gui >/dev/null 2>&1
+    refused=no
+    grep -Eq '"running_as_root": *false' /home/bo/lab-window.json 2>/dev/null && refused=yes
+    journalctl -t scanner-helper --no-pager 2>/dev/null | grep -q "caller_uid=$(id -u bo) done" && refused=no
+    check non-admin-refused $refused
+    says=no
+    grep -Eq 'Not scanned as administrator: (not allowed|no administrator password)' /home/bo/lab-window.note 2>/dev/null && says=yes
+    check window-says-why $says
+    echo "LAB: done"
+    finish
+    exit 0
+fi
+
 if [ -n "${DESKTOP_CLEAN:-}" ]; then
-    # the program that is there once the desktop has drawn itself
-    case "$DESKTOP" in
-        kde) marker=plasmashell ;;
-        gnome) marker=gnome-shell ;;
-        xfce) marker=xfce4-panel ;;
-        cinnamon) marker=cinnamon ;;
-        mate) marker=mate-panel ;;
-        lxqt) marker=lxqt-panel ;;
-        *) marker=none ;;
-    esac
-    session_started() {
-        waited=0
-        while [ $waited -lt 900 ]; do
-            id=$(loginctl list-sessions --no-legend | awk '$3 == "anna" { print $1; exit }')
-            if [ -n "$id" ] && [ "$(loginctl show-session "$id" -p State --value)" = active ] && pgrep -u anna -x "$marker" >/dev/null; then
-                # and then the programs the session starts by itself, and its own services
-                sleep "$WAIT"
-                echo "LAB: desktop session started after $waited s"
-                return 0
-            fi
-            sleep 5
-            waited=$((waited + 5))
-        done
-        echo "LAB: the desktop session did not start"
-        return 1
-    }
     phase=/var/lib/lab-desktop-phase
     if [ ! -f "$phase" ]; then
         echo "LAB: desktop $DESKTOP, first start"

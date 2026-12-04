@@ -196,6 +196,34 @@ rule ids at Medium and above of each scan; `summary-<desktop>.txt` holds one des
 `clean --desktop all` before it is released.** Making the six machines takes several hours the
 first time.
 
+## The test of the administrator helper
+
+```sh
+sh scripts/offline-lab/as-scanlab.sh helper --desktop all   # KDE, GNOME and Xfce
+sh scripts/offline-lab/as-scanlab.sh helper --desktop kde   # one of them
+```
+
+It uses the machines of the desktop false-alarm test. In them `anna` is an administrator (group
+`sudo`) and `bo` is not; both get a new random password when the machine is made, kept inside
+it for root alone. For each desktop, without a network:
+
+1. `anna` logs in through the display manager. Once her session has started, the window starts
+   in it as she would start it.
+2. The window asks for an administrator scan, and the desktop's own polkit dialog appears.
+   `ydotool` types `anna`'s password into it, as a person would, under X11 and Wayland alike.
+   The scanner's code never sees the password.
+3. While the window runs, `ps` is looked at every two seconds: no process of the window may run
+   as root (only the helper, `--scan-helper=read`, does).
+4. The window writes what it got (`SCANNER_LAB_REPORT`) and closes. `root-scan` passes when the
+   report was made as root and the journal shows the helper's scan for `anna`.
+5. `bo` starts the window on a screen of his own. `non-admin-refused` passes when his scan came
+   back without root and the helper did nothing for him; `window-says-why` when the window said
+   why.
+
+`summary.txt` says only `passed` or `failed` for each desktop and check, and the test passes
+(exit 0) only if all of them passed. A passing summary is what `docs/lab-passed/<version>.txt`
+must be for that version to reach the stable apt suite (docs/development.md).
+
 ## The computer under the lab
 
 Before every run `lab.py` refuses to go on when

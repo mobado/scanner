@@ -103,6 +103,12 @@ pub struct ScannerApp {
     rule_confirm: Option<RuleConfirm>,
     /// A saved baseline of this name is there already: replace it? (asked in a dialog)
     replace_confirm: Option<String>,
+    /// For the offline lab's test of the helper (SCANNER_LAB_REPORT): after the first scan, the
+    /// report is written here as JSON and what the window said about root beside it
+    /// (`FILE.note`), and the window closes. Written as the user who runs the window.
+    lab_report: Option<PathBuf>,
+    /// Close the window at the next frame.
+    close_now: bool,
     /// The findings (by title) whose related findings are unfolded in the list.
     unfolded: std::collections::HashSet<String>,
     /// What the nightly scan found, as everyone may know it.
@@ -160,6 +166,8 @@ impl ScannerApp {
             selected: None,
             rule_confirm: None,
             replace_confirm: None,
+            lab_report: std::env::var_os(LAB_REPORT_ENV).map(PathBuf::from),
+            close_now: false,
             unfolded: Default::default(),
             nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),
         };
@@ -361,6 +369,9 @@ impl ScannerApp {
                     }
                     self.report = Some(*r);
                     self.selected = None;
+                    if let Some(path) = self.lab_report.take() {
+                        self.write_lab_report(&path);
+                    }
                     if std::mem::take(&mut self.auto_export) {
                         self.export(false);
                         let txt_status = self.status.clone();
@@ -857,6 +868,17 @@ impl ScannerApp {
         Ok(path)
     }
 
+    /// The offline lab's test of the helper: the report and the window's note, then close.
+    fn write_lab_report(&mut self, path: &Path) {
+        let json = self.report.as_ref().and_then(|r| r.to_json().ok()).unwrap_or_default();
+        let note = self.sudo_note.clone().unwrap_or_default();
+        let written = std::fs::write(path, json).and_then(|_| std::fs::write(path.with_extension("note"), note));
+        if let Err(e) = written {
+            eprintln!("scanner: the lab report could not be written: {e}");
+        }
+        self.close_now = true;
+    }
+
     /// Save a baseline in /var/lib/scanner/saved through the helper. One of that name that is
     /// there already is replaced only after the person said yes.
     fn save_baseline_as_admin(&mut self, name: String, replace: bool) {
@@ -1246,6 +1268,9 @@ impl eframe::App for ScannerApp {
         let ctx = ui.ctx().clone();
         self.poll();
         self.poll_sudo(&ctx);
+        if self.close_now {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         self.handle_screenshot(&ctx);
         if self.busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
@@ -1345,6 +1370,9 @@ fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request> {
         baseline,
     })
 }
+
+/// The offline lab's test of the helper sets this (see `ScannerApp::lab_report`).
+const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
 
 /// What the window offers to save a baseline as, when the helper saves it.
 const SAVED_EXAMPLE: &str = "/var/lib/scanner/saved/my-baseline.json";

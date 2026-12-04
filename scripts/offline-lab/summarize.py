@@ -18,6 +18,11 @@ the test passes only when none of them got a Critical or High finding (exit code
 is the desktop false-alarm test: one run per desktop, in that order, each with a scan right
 after login, one after a restart and one after apt-get upgrade. It passes only when no scan of
 any desktop has a Critical or High finding. Each desktop also gets summary-<desktop>.txt.
+
+    python3 -I summarize.py --helper kde,gnome,xfce FOLDER
+
+is the test of the scanner's pkexec helper: for each desktop and check, only "passed" or
+"failed". A check whose line is missing failed.
 """
 import ipaddress
 import json
@@ -476,10 +481,44 @@ def desktop_lines(folder, desktops):
     return sections, closing
 
 
+HELPER_DESKTOPS = ["kde", "gnome", "xfce"]
+# the checks of the helper test, in order (guest-detonate.sh, HELPER_TEST)
+HELPER_CHECKS = ["root-scan", "window-not-root", "non-admin-refused", "window-says-why"]
+HELPER_LINE = re.compile(rb"^LAB: helper check (root-scan|window-not-root|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
+
+
+def helper_lines(folder, desktops):
+    """One line per desktop and check, passed or failed, and the closing line."""
+    runs = sorted(p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)) if (folder / "raw").is_dir() else []
+    runs.sort(key=lambda p: int(p.name.rsplit("-", 1)[1]) if p.name.rsplit("-", 1)[-1].isdigit() else 0)
+    out, failed = [], []
+    for index, desktop in enumerate(desktops):
+        log = regular(runs[index] / "console.log") or b"" if index < len(runs) else b""
+        said = {}
+        for name, outcome in HELPER_LINE.findall(log):
+            # a check said twice counts only if it passed both times
+            said[name.decode()] = said.get(name.decode(), True) and outcome == b"passed"
+        for check in HELPER_CHECKS:
+            passed = said.get(check, False)
+            out.append(f"desktop {desktop} {check}: {'passed' if passed else 'failed'}")
+            if not passed:
+                failed.append(f"{desktop}/{check}")
+    closing = "helper test: " + ("passed" if not failed and desktops else "FAILED: " + " ".join(failed))
+    return out, closing
+
+
 def main():
     args = sys.argv[1:]
     header = ["# Summary of an offline lab run, made by as-scanlab.sh from values it could check.",
               "# Everything else in this folder (raw/) is untrusted data from a machine that ran malware."]
+    if args[:1] == ["--helper"]:
+        desktops = [d for d in args[1].split(",") if d]
+        if not desktops or any(d not in HELPER_DESKTOPS for d in desktops):
+            sys.exit("summarize: --helper takes names from: " + " ".join(HELPER_DESKTOPS))
+        folder = pathlib.Path(args[2])
+        lines, closing = helper_lines(folder, desktops)
+        (folder / "summary.txt").write_text("\n".join(header + lines + [closing]) + "\n")
+        return 0 if closing.endswith("passed") else 1
     if args[:1] == ["--desktops"]:
         desktops = [d for d in args[1].split(",") if d]
         if not desktops or any(d not in DESKTOP_NAMES for d in desktops):
