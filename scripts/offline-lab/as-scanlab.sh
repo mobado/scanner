@@ -40,6 +40,9 @@ lab_user=scanlab
 here=$(cd "$(dirname "$0")" && pwd)
 self=$here/$(basename "$0")
 app=$(cd "$here/../.." && pwd)
+# what to type to set the lab up, from any folder: the full path, quoted (folder names may hold
+# spaces)
+setup="sh '$here/setup-scanlab.sh'"
 umask 077
 
 fail() {
@@ -101,10 +104,10 @@ again)
     ;;
 esac
 [ "$(id -u)" != 0 ] || fail "run this as yourself, not as root"
-[ -d "$lab_home" ] || fail "there is no user $lab_user yet: run setup-scanlab.sh in your terminal"
+[ -d "$lab_home" ] || fail "there is no user $lab_user yet: run this once, in your own terminal:  $setup"
 # the code the lab runs from is written by you and only read by scanlab
 if [ ! -d "$install" ] || [ -L "$install" ] || [ ! -O "$install" ] || [ -n "$(find "$install" -maxdepth 0 -perm /022)" ]; then
-    fail "the lab's folder $install is not yours (or others can write to it): run setup-scanlab.sh in your own terminal"
+    fail "the lab's folder $install is not yours (or others can write to it): run this in your own terminal:  $setup"
 fi
 command -v flock >/dev/null || fail "flock (util-linux) is needed"
 # one at a time: a second one, an update that starts in the middle of a sample too, waits
@@ -119,7 +122,7 @@ cd /
 as_lab() { "$SUDO" -u "$lab_user" -H "$@"; }
 # without a terminal there is nobody to type a password
 if [ ! -t 0 ] && ! "$SUDO" -n -u "$lab_user" true 2>/dev/null; then
-    fail "acting as scanlab asks for a password: run setup-scanlab.sh once, in your own terminal"
+    fail "acting as scanlab asks for a password: run this once, in your own terminal:  $setup"
 fi
 # shellcheck source=lab-common.sh
 . "$here/lab-common.sh"
@@ -177,9 +180,9 @@ $cron"
 $lab_user has at jobs:
 $atjobs"
     fi
-    [ -f "$install/scanlab-files.sha256" ] || fail "there is no record of $lab_user's login files: run setup-scanlab.sh again"
+    [ -f "$install/scanlab-files.sha256" ] || fail "there is no record of $lab_user's login files: run this again, in your own terminal:  $setup"
     if [ "$(head -n 1 "$install/scanlab-files.sha256")" != "$LOGIN_FILES_FORMAT" ]; then
-        fail "the record of $lab_user's login files is of an older form: run setup-scanlab.sh again, in your own terminal"
+        fail "the record of $lab_user's login files is of an older form: run this again, in your own terminal:  $setup"
     fi
     now=$(login_files)
     if [ "$now" != "$(cat "$install/scanlab-files.sha256")" ]; then

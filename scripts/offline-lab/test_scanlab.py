@@ -497,7 +497,8 @@ class Looking(Scripts):
         record.write_text("".join(record.read_text().splitlines(keepends=True)[1:]))
         done, _ = self.run_script("as-scanlab.sh", "update")
         self.assertEqual(done.returncode, 2)
-        self.assertIn("run setup-scanlab.sh again", done.stderr)
+        # the whole path to type, quoted, so it works from any folder (and with spaces in it)
+        self.assertIn(f"run this again, in your own terminal:  sh '{self.scripts / 'setup-scanlab.sh'}'", done.stderr)
         self.assertNotIn("ALARM", done.stderr)
 
     def test_a_changed_or_planted_image_of_the_test_machine_is_an_alarm_before_anything_runs(self):

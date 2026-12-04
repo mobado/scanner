@@ -14,12 +14,16 @@ account running the lab has: with yours, the browser, the keys and the documents
 lab's own has none of that, and its samples stay out of your home folder, where file indexers
 such as Baloo would open them.
 
-From the project folder, in your own terminal, **once**:
+In your own terminal, **once**, from the project's `app` folder (the one with `Cargo.toml`;
+`cd` there first, or the paths below are not found):
 
 ```sh
 sudo apt install qemu-system-x86 qemu-utils genisoimage bubblewrap curl
 sh scripts/offline-lab/setup-scanlab.sh
 ```
+
+From any other folder, give the whole path in quotes. `as-scanlab.sh` prints it for you when
+the setup is missing or out of date.
 
 The setup asks for your password, creates `scanlab` if it is missing (its own group and `kvm`,
 never `sudo`), makes `/opt/scanner-lab` yours (0755; an older one is taken over), gives
