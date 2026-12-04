@@ -50,6 +50,9 @@ OURS = re.compile(r"(?<![a-z0-9])(x86[-_]64|x8664|x64|amd64)(?![a-z0-9])")
 FOREIGN = re.compile(r"(?<![a-z0-9])(arm[0-9]*[a-z]?|aarch64|mips(el|64)?|mpsl|ppc|powerpc|sh4|m68k|spc|sparc|riscv(64)?|i[3-6]86|x86[-_]32|android|freebsd)(?![a-z0-9])")
 TRIES = 4  # samples of one family tried in a row before the next family gets its turn
 MOST_TRIES = 8  # downloads for each sample a series should run, at most
+# a family whose samples prove this many times not to be 64-bit x86 programs is left out for the
+# rest of a series (XorDDoS, for one, is mostly 32-bit), and goes last in later series
+WRONG_KIND_LIMIT = 2
 MOST_SAMPLE = 100 * 1024 * 1024
 IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
 BASE = "debian-13-generic-amd64.qcow2"
@@ -593,14 +596,27 @@ def family_of(entry):
 
 
 def tried_before(work):
-    """The samples earlier series in this folder ran, as their summaries name them: their hashes
-    and their families."""
+    """The samples earlier series in this folder ran, as their summaries name them, and those that
+    proved not to be 64-bit x86 programs (not-x86-64.txt): their hashes, and their families. A
+    family counts as seen when one of its samples ran, or when WRONG_KIND_LIMIT of them did not
+    count."""
     hashes, seen = set(), set()
     for summary in (work / "results").glob("series-*.txt"):
         for family, sample_hash in re.findall(r"^(\S.*?)  ([0-9a-f]{64})$", summary.read_text(errors="replace"), re.M):
             hashes.add(sample_hash)
             seen.add(family.lower())
+    wrong = {}
+    record = work / "results" / WRONG_KIND_RECORD
+    if record.is_file():
+        for sample_hash, family in re.findall(r"^([0-9a-f]{64})  (\S.*)$", record.read_text(errors="replace"), re.M):
+            hashes.add(sample_hash)
+            wrong[family.lower()] = wrong.get(family.lower(), 0) + 1
+    seen |= {family for family, n in wrong.items() if n >= WRONG_KIND_LIMIT}
     return hashes, seen
+
+
+# the samples that proved not to be 64-bit x86 programs: "<sha256>  <family>", one per line
+WRONG_KIND_RECORD = "not-x86-64.txt"
 
 
 def series(work, key, count, users, seconds, avoid=()):
@@ -621,6 +637,7 @@ def series(work, key, count, users, seconds, avoid=()):
     # families not tried yet first, each kind in the order found
     groups.sort(key=lambda group: bool(group) and family_of(group[0]).lower() in seen)
     lines, ran, downloads, most = [], 0, 0, count * MOST_TRIES
+    wrong_kind = {}
 
     def tell():
         text = "\n".join([f"{ran} of {count} wanted samples ran ({downloads} downloaded).", *lines]) + "\n"
@@ -645,6 +662,11 @@ def series(work, key, count, users, seconds, avoid=()):
                        "not-linux": "was made for another system", None: "was not found in the machine"}.get(kind, "is not a Linux program")
                 print(f"Not counted: this file {why}; trying another.")
                 sample.unlink(missing_ok=True)
+                # remembered, so that no later series fetches it again
+                if kind is not None:
+                    with open(work / "results" / WRONG_KIND_RECORD, "a") as record:
+                        record.write(f"{sample_hash}  {family}\n")
+                    wrong_kind[family.lower()] = wrong_kind.get(family.lower(), 0) + 1
                 return False
             said.append(f"  as {'root' if as_root else 'a normal user'}: {summarise(outcome)}\n    {outcome['result']}")
         lines.append("\n".join([f"{family}  {sample_hash}", *said]))
@@ -655,6 +677,11 @@ def series(work, key, count, users, seconds, avoid=()):
         for group in groups:
             tries = 0
             while group and ran < count and downloads < most and tries < TRIES:
+                family = family_of(group[0])
+                if wrong_kind.get(family.lower(), 0) >= WRONG_KIND_LIMIT:
+                    print(f"\nLeaving out {family} for this series: {WRONG_KIND_LIMIT} of its samples were not 64-bit x86 programs.")
+                    group.clear()
+                    break
                 tries += 1
                 downloads += 1
                 if attempt(group.pop(0)):

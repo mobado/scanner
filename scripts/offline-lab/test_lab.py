@@ -190,6 +190,22 @@ class Fetching(unittest.TestCase):
         for digit in "976":
             self.assertNotIn(digit * 64, self.asked)
 
+    def test_a_family_of_32_bit_programs_is_left_out_and_not_fetched_again(self):
+        row = self.row
+        # like XorDDoS: many samples, none of them for 64-bit x86, though their names do not say so
+        rows = [row(d, "Xor", f"s{d}") for d in "98765"] + [row("1", "Good", "a.x64")]
+        ran, printed = self.series(rows, {d: "x86" for d in "98765"}, 2, [False])
+        tried_xor = [r for r in ran if r[0] in "98765"]
+        self.assertEqual(len(tried_xor), lab.WRONG_KIND_LIMIT, ran)
+        self.assertIn("Leaving out Xor for this series", printed)
+        self.assertIn(("1", False), ran)
+        # remembered: a later series fetches neither those samples nor, first, that family
+        record = (self.work / "results" / lab.WRONG_KIND_RECORD).read_text()
+        self.assertEqual(record.count("  Xor\n"), lab.WRONG_KIND_LIMIT)
+        hashes, seen = lab.tried_before(self.work)
+        self.assertIn("9" * 64, hashes)
+        self.assertIn("xor", seen)
+
     def test_families_take_turns_until_there_are_enough(self):
         row = self.row
         rows = [row("9", "A", "a.x64"), row("8", "A", "b.x64"), row("7", "A", "c.x64"), row("6", "B", "d.x64")]
