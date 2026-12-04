@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.36.0
+* **A program in the download folder that calls the internet is High** (`CORR-DOWNLOAD-CALLS-OUT`).
+  In the offline lab, five samples of the Snowlight dropper ran from the download folder and
+  tried to reach addresses on the internet, and every finding about them was only Medium.
+  AppImages, and applications kept elsewhere in the home folder, are not reported this way.
+  The lab's false-alarm test (`as-scanlab.sh clean`) is to pass before this is released.
+
 ## 0.35.0
 * **No more false High alarm after an update.** A scan from the window or with `sudo scanner`
   brought verified apt upgrades into the automatic baseline. The next nightly scan then reported
