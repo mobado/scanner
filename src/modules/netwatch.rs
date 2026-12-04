@@ -1,10 +1,11 @@
 //! More network checks (part of net_proc): unusual outgoing connections, DNS resolvers and
 //! direct DNS traffic, /etc/hosts overrides, ARP spoofing, default routes and sniffing.
 
+use crate::verify::Verify;
 use super::net_proc::{Connection, MODULE};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, is_steam_port, shq};
+use crate::modules::common::{clip, is_steam_port};
 use crate::modules::correlate::removed_itself;
 use crate::modules::persistence::keys::in_writable_place;
 use crate::procinfo::ProcInfo;
@@ -232,7 +233,7 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
                 .description("With a raw socket a program writes packets itself, and the connections it makes that way appear in no list of connections. Botnets such as Mirai scan for new victims like this; ping, network tools and VPNs use raw sockets too. Check the program.")
                 .verify("ss -w -a -p")
                 .verify("cat /proc/net/raw /proc/net/raw6")
-                .verify(format!("ls -l /proc/{}/exe", first.pid)),
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/exe", first.pid))),
         );
     }
     if !unowned.is_empty() {
@@ -294,7 +295,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
                     .about([p.subject(ctx)])
                     .description("A raw packet socket sees every frame on the network card, including unencrypted logins. tcpdump and Wireshark do that when you run them; anything else doing it needs an explanation.")
                     .verify("ss -f link -a -p")
-                    .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid)),
+                    .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid)),
             );
         }
     }
@@ -496,8 +497,8 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
                 } else {
                     "The program connects, or tries to connect, to computers on the internet on ports that normal web, mail, SSH and time services don't use. Games and chat programs do this; so do botnets and remote-control backdoors. Check the program and the address."
                 })
-                .verify(format!("ss -tunap | grep -F -- {}", shq(&name)))
-                .verify(format!("getent hosts {}", list.first().map(|c| c.remote_addr.as_str()).unwrap_or(""))),
+                .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep -F --").arg(&name)))
+                .verify(Verify::cmd("getent hosts").arg(list.first().map(|c| c.remote_addr.as_str()).unwrap_or(""))),
         );
     }
     for (name, list) in dns {
@@ -506,7 +507,7 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
                 .evidence(list.iter().take(12).map(|c| describe(c)).collect::<Vec<_>>().join("\n"))
                 .about(list.iter().map(|c| format!("{} asks {} port {}", whose(ctx, c, &name), c.remote_addr, c.remote_port)))
                 .description("A program talks DNS to a server that is not the system's resolver. Some programs do this on purpose, but it is also how DNS tunnelling hides data and commands in DNS queries.")
-                .verify(format!("ss -tunap | grep -F -- {}", shq(&name)))
+                .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep -F --").arg(&name)))
                 .verify("resolvectl status 2>/dev/null; cat /etc/resolv.conf"),
         );
     }
@@ -675,7 +676,7 @@ fn check_promiscuous(ctx: &ScanCtx, col: &mut Collector) {
                 Finding::new(Severity::Medium, MODULE, "NET-PROMISC", format!("Network card {name} is in promiscuous (listening) mode"))
                     .evidence(format!("{base}/flags = {flags:#x}"))
                     .description("The card passes all traffic it sees to a program. Packet sniffers, virtual machine bridges and some tools need this; a hidden sniffer also does.")
-                    .verify(format!("ip -d link show {}", shq(&name)))
+                    .verify(Verify::cmd("ip -d link show").arg(&name))
                     .verify("ss -f link -p 2>/dev/null"),
             );
         }

@@ -1,7 +1,8 @@
 //! Services a desktop has and a server usually not (part of `net_proc`): paired Bluetooth
 //! devices, shared folders, where DNS questions go, and DNS that slips past a VPN.
 
-use super::common::{clip, shq};
+use crate::verify::Verify;
+use super::common::clip;
 use super::net_proc::MODULE;
 use super::netwatch::{default_routes, is_public};
 use super::persistence::parse_unit;
@@ -10,9 +11,9 @@ use crate::finding::{Finding, Severity};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
-fn finding(col: &mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: &str) {
+fn finding(col: &mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: impl Into<crate::verify::Line>) {
     // every line of the evidence is a thing of its own
-    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify.to_string()));
+    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify));
 }
 
 // ---------------------------------------------------------------- Bluetooth
@@ -165,7 +166,7 @@ fn check_dns_settings(ctx: &ScanCtx, col: &mut Collector) {
         let text = ctx.sys.read_string(&path).unwrap_or_default();
         let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with("address=/") && ["debian.org", "github.com", "kernel.org", "pypi.org"].iter().any(|d| l.contains(d))).collect();
         if !lines.is_empty() {
-            finding(col, Severity::High, "NET-DNS-CONFIG", "DNS settings redirect update or developer sites".into(), format!("{path}\n{}", lines.join("\n")), "Names of update and developer sites are answered with a fixed address, which can serve fake software.", &format!("cat {}", shq(&path)));
+            finding(col, Severity::High, "NET-DNS-CONFIG", "DNS settings redirect update or developer sites".into(), format!("{path}\n{}", lines.join("\n")), "Names of update and developer sites are answered with a fixed address, which can serve fake software.", Verify::cmd("cat").arg(&path));
         }
     }
 }

@@ -1,9 +1,10 @@
 //! Machine-wide hooks that matter on servers too: network and sleep scripts, and polkit rules.
 //! The script helpers are shared with the desktop_session module.
 
+use crate::verify::Verify;
 use super::{check_perms, record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, shq, CmdIssue};
+use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 
@@ -49,8 +50,8 @@ pub(crate) fn session_finding(severity: Severity, title: String, evidence: Strin
     Finding::new(severity, MODULE, "PERS-SESSION-SCRIPT", title)
         .evidence(evidence)
         .description(description)
-        .verify(format!("cat {}", shq(path)))
-        .verify(format!("dpkg -S {}", shq(path)))
+        .verify(Verify::cmd("cat").arg(path))
+        .verify(Verify::cmd("dpkg -S").arg(path))
 }
 
 /// Scripts in system folders that run by themselves: suspicious ones, and ones from no package.
@@ -140,8 +141,8 @@ fn check_polkit(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Strin
                 .evidence(format!("{path}: {why}\n{}", clip(text.trim(), 600)))
                 .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
                 .description(format!("polkit decides who may do administrator tasks from the desktop. This rule {why}. Attackers add such rules to get root back without a password."))
-                .verify(format!("cat {}", shq(&path)))
-                .verify(format!("dpkg -S {}", shq(&path))),
+                .verify(Verify::cmd("cat").arg(&path))
+                .verify(Verify::cmd("dpkg -S").arg(&path)),
         );
     }
     for (_, _, home) in homes {
@@ -158,7 +159,7 @@ fn check_polkit(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Strin
                     .evidence(clip(&found.join("\n"), 600))
                     .about(&found)
                     .description("polkit does not read rules from home folders, so these have no effect there. Something put them there anyway; check what.")
-                    .verify(format!("ls -laR {}", shq(&format!("{home}/{place}")))),
+                    .verify(Verify::cmd("ls -laR").arg(format!("{home}/{place}"))),
             );
         }
     }

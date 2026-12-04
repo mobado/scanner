@@ -362,7 +362,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         // an approved one that is listed as Low is subject to the lowest severity asked for
         .filter(|f| f.severity >= opts.min_severity)
         .map(|mut f| {
-            f.verify = f.verify.iter().map(|c| crate::finding::sudoize(c)).collect();
+            f.verify = f.verify.iter().map(|c| c.sudoized()).collect();
             f
         })
         .collect();
@@ -403,6 +403,16 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         inventory: col.inventory,
     };
     report.finalize();
+    // In tests (debug builds), every check-it-yourself command of every finding must read, in a
+    // shell, as exactly the words it was built from: a name from the system is one word.
+    #[cfg(debug_assertions)]
+    for finding in &report.findings {
+        for line in &finding.verify {
+            if let Some(meant) = line.intended_words() {
+                assert_eq!(crate::verify::words(line).as_deref(), Some(meant), "{}: the command {line:?} does not read as built", finding.rule);
+            }
+        }
+    }
     progress("Done.");
     report
 }

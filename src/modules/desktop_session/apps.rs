@@ -1,9 +1,10 @@
 //! Applications outside apt and ways to see the screen: remote-desktop programs, Flatpak
 //! permissions and sources, Snap packages and AppImages.
 
+use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{capped, clip, shq};
+use crate::modules::common::{capped, clip};
 use crate::modules::homefiles::download_folders;
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::{Collector, ScanCtx};
@@ -29,8 +30,8 @@ pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
                 .about([p.subject(ctx)])
                 .description("It lets another computer see, and usually control, this one – under Wayland too. Support tools like AnyDesk are also what scammers ask people to install. Remove it or switch it off if you do not use it.")
-                .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid))
-                .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),
+                .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid))
+                .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", p.pid)))),
         );
     }
 }
@@ -43,7 +44,7 @@ fn check_krfb(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             Finding::new(Severity::Medium, MODULE, "DESK-REMOTE-SCREEN", format!("KDE screen sharing allows access without asking: {path}"))
                 .evidence(format!("{path}\nallowUnattendedAccess=true"))
                 .description("Someone with the password can see and control the screen while nobody is there. Switch it off in Krfb if you did not set this up.")
-                .verify(format!("cat {}", shq(&path))),
+                .verify(Verify::cmd("cat").arg(&path)),
         );
     }
 }
@@ -102,7 +103,7 @@ fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                     .about(grants.iter().map(|g| format!("{path}: {}", g.1)))
                     .evidence(format!("{path}\n{}", grants.into_iter().map(|g| g.1).collect::<Vec<_>>().join("\n")))
                     .description("An override gives an app more than it asked for, past its sandbox. Flatseal and 'flatpak override' do this; check that you meant it.")
-                    .verify(format!("cat {}", shq(&path)))
+                    .verify(Verify::cmd("cat").arg(&path))
                     .verify("flatpak override --show"),
             );
         }
@@ -224,7 +225,7 @@ fn check_appimages(ctx: &ScanCtx, col: &mut Collector, user: &str, home: &str) {
             .about(found.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(path, _)| path)))
             .evidence(clip(&found.join("\n"), 1500))
             .description("AppImages are programs that apt neither installed nor updates, and nothing checks who made them. Keep the ones you fetched from their maker, and update them yourself.")
-            .verify(format!("sha256sum {}", shq(&first))),
+            .verify(Verify::cmd("sha256sum").arg(&first)),
     );
 }
 

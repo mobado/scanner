@@ -1,7 +1,8 @@
 //! Debian's own integrity (part of `fs_perms`): the merged /usr layout, and diversions that
 //! quietly put another file where a program was.
 
-use super::common::{clip, shq};
+use crate::verify::Verify;
+use super::common::clip;
 use super::fs_perms::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -59,7 +60,7 @@ fn check_diversions(ctx: &ScanCtx, col: &mut Collector) {
                 .about(&local)
                 .description("A diversion makes apt install the real file under another name, so another file can sit in its place and stay there through upgrades. Administrators do this on purpose; check that you did.")
                 .verify("dpkg-divert --list")
-                .verify(format!("ls -l {}", shq(&first))),
+                .verify(Verify::cmd("ls -l").arg(&first)),
         );
     }
 }

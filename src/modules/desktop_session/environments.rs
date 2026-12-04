@@ -3,10 +3,11 @@
 //! start something from an odd place are reported, plus settings that reroute traffic, open
 //! the screen to others or switch the screen lock off.
 
+use crate::verify::Verify;
 use super::gvdb::{self, Setting};
 use super::{addons, desktops, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip_id, analyze_user_command, clip, shq};
+use crate::modules::common::{clip_id, analyze_user_command, clip};
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
@@ -42,8 +43,8 @@ pub(super) fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, ki
             .evidence(format!("{path}\n{}", lines.join("\n")))
             .about(about)
             .description(format!("{kind} runs this as you, without asking first. Check that you set it up; remove it if not."))
-            .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
-            .verify(format!("less {}", shq(path))),
+            .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
+            .verify(Verify::cmd("less").arg(path)),
     );
 }
 
@@ -53,7 +54,7 @@ pub(super) fn setting_finding(col: &mut Collector, severity: Severity, rule: &st
             .about(evidence.iter().map(|line| format!("{path}: {line}")))
             .evidence(format!("{path}\n{}", clip(&evidence.join("\n"), 800)))
             .description(description.to_string())
-            .verify(format!("ls -l --time-style=full-iso {}", shq(path))),
+            .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path)),
     );
 }
 

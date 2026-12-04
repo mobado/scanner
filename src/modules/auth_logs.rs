@@ -5,11 +5,12 @@
 //! lines from the programs that write them (see [`super::journal`]); a mounted disk or test root
 //! is read from the files.
 
+use crate::verify::Verify;
 use crate::sys::LARGE_READ;
 use super::{journal, Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, recent_lines, shq};
+use crate::modules::common::{clip, recent_lines};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MODULE: &str = "auth_logs";
@@ -429,7 +430,7 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
 }
 
 /// Logins that succeeded from an address on the internet.
-fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &dyn Fn(&str) -> String) {
+fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &dyn Fn(&str) -> Verify) {
     if !source.parse().map(|ip| super::netwatch::is_public(&ip)).unwrap_or(false) {
         return;
     }
@@ -459,7 +460,7 @@ fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &d
 /// Turn the events into findings.
 pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
     // sshd logs as root; _UID=0 leaves out lines that other programs wrote under its name
-    let journal = |filter: &str| format!("sudo journalctl --since=-28days _UID=0 SYSLOG_FACILITY=4 SYSLOG_FACILITY=10 | grep -F -- {}", shq(filter));
+    let journal = |filter: &str| Verify::cmd("sudo journalctl --since=-28days _UID=0 SYSLOG_FACILITY=4 SYSLOG_FACILITY=10").pipe(Verify::cmd("grep -F --").arg(filter));
 
     // SSH, per source address, in order of time.
     let mut by_source: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
@@ -502,7 +503,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
                     .description("An address that kept guessing eventually got in. Unless this was you mistyping, treat the account as taken over: change the password, check authorized_keys, and look at what the session did.")
                     .verify(journal(source))
                     .verify("sudo last -x | head -40")
-                    .verify(format!("sudo grep -rn . /root/.ssh/authorized_keys /home/{}/.ssh/authorized_keys", shq(&e.user))),
+                    .verify(Verify::cmd("sudo grep -rn . /root/.ssh/authorized_keys").arg(format!("/home/{}/.ssh/authorized_keys", e.user))),
             );
         }
         public_logins(source, list, col, &journal);
@@ -563,14 +564,14 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
                 Finding::new(Severity::Low, MODULE, "AUTH-NEW-USER", format!("A user account was created: {}", e.user))
                     .evidence(clip(&e.line, 300))
                     .description("Packages create system accounts when they are installed. If you did not add this account, find out who did.")
-                    .verify(format!("getent passwd {}", shq(&e.user)))
+                    .verify(Verify::cmd("getent passwd").arg(&e.user))
                     .verify("sudo journalctl _UID=0 -t useradd --since=-28days"),
             ),
             Kind::GroupAdded { group } if crate::modules::persistence::extra::PRIVILEGED_GROUPS.contains(&group.as_str()) => col.push(
                 Finding::new(Severity::Medium, MODULE, "AUTH-GROUP-ADD", format!("{} was added to the powerful group {group}", e.user))
                     .evidence(clip(&e.line, 300))
                     .description("Members of this group have root or near-root power. Make sure this was intended.")
-                    .verify(format!("id {}", shq(&e.user)))
+                    .verify(Verify::cmd("id").arg(&e.user))
                     .verify("sudo journalctl -t usermod -t gpasswd --since=-28days -o verbose   # check _UID and _EXE"),
             ),
             _ => {}

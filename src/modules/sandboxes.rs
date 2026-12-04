@@ -2,7 +2,8 @@
 //! programs that pose as installed ones inside a mount namespace, and processes in their own
 //! user, network or mount namespace that no known sandbox explains.
 
-use super::common::{clip_id, clip, is_steam_path, shq};
+use crate::verify::Verify;
+use super::common::{clip_id, clip, is_steam_path};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -113,9 +114,9 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
                     if processes.len() > 6 { format!("\n… and {} more", processes.len() - 6) } else { String::new() }
                 ))
                 .description("These processes have a mount namespace of their own in which another file lies at that path, so they look like that program to anyone who reads the path. Any program of yours can arrange this without root, with bwrap or unshare, to be mistaken for a browser, a key program or a system tool. The scanner compares the real files and gives such a program no exception. Containers (podman, docker), Steam and Flatpak bring files of their own: if you did not start such a thing, treat this as hostile.")
-                .verify(format!("stat -L -c '%d:%i %U %n' /proc/{}/exe {}", first.pid, shq(claimed)))
-                .verify(format!("sha256sum /proc/{}/exe", first.pid))
-                .verify(format!("pstree -asp {}", first.pid)),
+                .verify(Verify::cmd("stat -L -c '%d:%i %U %n'").arg(format!("/proc/{}/exe", first.pid)).arg(claimed))
+                .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", first.pid)))
+                .verify(Verify::cmd("pstree -asp").arg(first.pid)),
         );
     }
 }
@@ -219,9 +220,9 @@ pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nholds anon_inode:[io_uring]", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
                 .about([p.subject(ctx)])
                 .description("io_uring does file and network work without the usual system calls, so monitoring tools may not see it. Databases and modern runtimes use it; some new rootkits do too. Check that you know this program.")
-                .verify(format!("ls -l /proc/{}/fd | grep io_uring", p.pid))
-                .verify(format!("sha256sum /proc/{}/exe", p.pid))
-                .verify(format!("ls -l {}", shq(exe))),
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep io_uring")))
+                .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", p.pid)))
+                .verify(Verify::cmd("ls -l").arg(exe)),
         );
     }
 }
@@ -323,9 +324,9 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
                 } else {
                     "These processes have their own user, network or mount namespace, and no known sandbox, container or service explains what runs in it. Any user may create such a space on Debian (unshare, bwrap) to mount things or run a network that others do not see."
                 })
-                .verify(format!("ls -l /proc/{}/ns", first.pid))
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/ns", first.pid)))
                 .verify("lsns")
-                .verify(format!("pstree -asp {}", first.pid)),
+                .verify(Verify::cmd("pstree -asp").arg(first.pid)),
         );
     }
 }

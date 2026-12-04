@@ -1,11 +1,12 @@
 //! Installed packages that no software source offers: a `.deb` installed from a file, or a
 //! version newer than anything the sources have. Compared with apt's package lists.
 
+use crate::verify::Verify;
 use crate::sys::LARGE_READ;
 use super::{apt, MODULE};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, shq};
+use crate::modules::common::clip;
 use crate::modules::{Collector, ScanCtx};
 use crate::sys::SysRoot;
 use jiff::Timestamp;
@@ -630,7 +631,7 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
                 .about(&names)
                 .description("Packages with a Debian maintainer that apt installed and no source offers any more, usually left over from an upgrade to a new Debian release. They get no more updates; apt autoremove or apt purge removes the ones you do not need.")
                 .verify("apt list '~o'")
-                .verify(format!("apt-cache policy {}", shq(&retired[0].name))),
+                .verify(Verify::cmd("apt-cache policy").arg(&retired[0].name)),
         );
     }
     if !unknown.is_empty() {
@@ -641,7 +642,7 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
                 // a new version from a file is a new thing
                 .about(unknown.iter().map(|p| format!("{} {}", p.name, p.version)))
                 .description("These were installed from a .deb file, or their source has been removed. apt never updates them and nothing checks who made them. Their install scripts ran as root: check that you know each one.")
-                .verify(format!("apt-cache policy {}", shq(&unknown[0].name)))
+                .verify(Verify::cmd("apt-cache policy").arg(&unknown[0].name))
                 .verify("grep ' install ' /var/log/dpkg.log | tail -30"),
         );
     }
@@ -657,7 +658,7 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
                 } else {
                     "These versions come from a file or from a source that is gone, so apt does not update them."
                 })
-                .verify(format!("apt-cache policy {}", shq(&newer[0].0.name))),
+                .verify(Verify::cmd("apt-cache policy").arg(&newer[0].0.name)),
         );
     }
 }

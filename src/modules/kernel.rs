@@ -1,9 +1,10 @@
 //! kernel: loaded and hidden modules, module taint, dangerous kernel settings and
 //! modprobe commands – places rootkits and container escapes use.
 
+use crate::verify::Verify;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, max_severity, reasons, shq};
+use crate::modules::common::{analyze_command, max_severity, reasons};
 use std::collections::BTreeMap;
 
 pub const MODULE: &str = "kernel";
@@ -71,8 +72,8 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
             Finding::new(Severity::High, MODULE, "KERN-MODULE-HIDDEN", format!("Kernel module hidden from the module list: {m}"))
                 .evidence(format!("/sys/module/{m} says the module is loaded, but /proc/modules (lsmod) does not list it"))
                 .description("Kernel rootkits remove themselves from the module list to hide. Check this module; if it is unknown, treat the machine as compromised and investigate from trusted boot media.")
-                .verify(format!("ls /sys/module/{}", shq(&m)))
-                .verify(format!("modinfo {}", shq(&m)))
+                .verify(Verify::cmd("ls").arg(format!("/sys/module/{m}")))
+                .verify(Verify::cmd("modinfo").arg(&m))
                 .verify("lsmod"),
         );
     }
@@ -84,7 +85,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
                 Finding::new(Severity::Critical, MODULE, "KERN-ROOTKIT-NAME", format!("Known rootkit kernel module loaded: {name}"))
                     .evidence(format!("/proc/modules: {name} ({taint})"))
                     .description("The name matches a known kernel rootkit. Do not trust anything this system reports; investigate from trusted boot media.")
-                    .verify(format!("modinfo {}", shq(name))),
+                    .verify(Verify::cmd("modinfo").arg(name)),
             );
         }
         // O = built outside the kernel, E = not signed, F = forced
@@ -115,8 +116,8 @@ fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
             Finding::new(sev, MODULE, "KERN-SYSCTL", format!("Dangerous kernel setting: {key}"))
                 .evidence(format!("{key} = {value}"))
                 .description(text)
-                .verify(format!("sysctl {key}"))
-                .verify(format!("grep -rn {} /etc/sysctl.d /etc/sysctl.conf /usr/lib/sysctl.d 2>/dev/null", shq(key))),
+                .verify(Verify::cmd("sysctl").arg(key))
+                .verify(Verify::cmd("grep -rn").arg(key).fixed("/etc/sysctl.d /etc/sysctl.conf /usr/lib/sysctl.d 2>/dev/null")),
         );
     };
     if let Some(v) = sysctl(ctx, "kernel.modprobe") {
@@ -178,7 +179,7 @@ fn check_modprobe_config(ctx: &ScanCtx, col: &mut Collector) {
                             .evidence(format!("{path}:{}: {t}", i + 1))
                             .about([format!("{path}: {t}")])
                             .description(format!("modprobe runs this command as root when the module is loaded. Suspicious: {}.", reasons(&issues)))
-                            .verify(format!("cat {}", shq(&path))),
+                            .verify(Verify::cmd("cat").arg(&path)),
                     );
                 }
             }

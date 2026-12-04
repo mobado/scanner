@@ -1,10 +1,10 @@
 //! integrity: signs that logs were cleared or logging stopped, damaged login records, and a
 //! clock that can't be trusted (which breaks the timeline of an investigation).
 
+use crate::verify::Verify;
 use super::{Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::shq;
 use jiff::Timestamp;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, SystemTime};
@@ -45,7 +45,7 @@ fn check_silenced_logs(ctx: &ScanCtx, col: &mut Collector) {
                     Finding::new(sev, MODULE, "INT-LOG-DEVNULL", format!("Log or history thrown away: {path}"))
                         .evidence(format!("{path} -> /dev/null"))
                         .description("The file points to /dev/null, so nothing is saved. Intruders do this to hide what they did (some people do it for privacy).")
-                        .verify(format!("ls -l {}", shq(&path))),
+                        .verify(Verify::cmd("ls -l").arg(&path)),
                 );
             }
         }
@@ -68,7 +68,7 @@ fn check_empty_logs(ctx: &ScanCtx, col: &mut Collector) {
                 Finding::new(Severity::Medium, MODULE, "INT-LOG-EMPTY", format!("Log is empty and has stayed so: {log}"))
                     .evidence(format!("{log} is 0 bytes (last changed {} days ago), {log}.1 has content", since.as_secs() / 86_400))
                     .description("The log was emptied or logging stopped. Check that rsyslog runs and whether someone truncated it.")
-                    .verify(format!("ls -l --time-style=full-iso {log}*"))
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(format!("{log}*")))
                     .verify("systemctl status rsyslog systemd-journald"),
             );
         }
@@ -162,7 +162,7 @@ fn check_time_order(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(evidence)
                     .about(jumps.iter().map(|jump| format!("{log}: {jump}")))
                     .description("Later lines carry an earlier time. The clock was set back (or lines were inserted), so the order of events can't be trusted around these points.")
-                    .verify(format!("grep -n . {log} | head -50"))
+                    .verify(Verify::cmd("grep -n .").arg(log).pipe(Verify::cmd("head -50")))
                     .verify("journalctl -u systemd-timesyncd --since=-28days"),
             );
         }

@@ -2,10 +2,11 @@
 //! desklets and extensions. One's own are listed (and weigh more when they came after the
 //! baseline); those in system folders must come from a package.
 
+use crate::verify::Verify;
 use super::gvdb::Setting;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{capped, clip, shq};
+use crate::modules::common::{capped, clip};
 use crate::modules::persistence::record;
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::{verify_paths, Verdict};
@@ -56,7 +57,7 @@ pub(super) fn check_own(ctx: &ScanCtx, col: &mut Collector, home: &str, database
                 .evidence(format!("{database}\n{}", clip(&lines.join("\n"), 800)))
                 .about(&addons)
                 .description(format!("These are programs (JavaScript) that run inside {shell} as you and see everything on screen. Check that you installed each of them."))
-                .verify(format!("ls -l --time-style=full-iso {}", shq(&format!("{home}/.local/share")))),
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(format!("{home}/.local/share"))),
         );
     }
 }
@@ -88,8 +89,8 @@ pub(super) fn check_system(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{folder}\n{}", clip(&odd.join("\n"), 800)))
                     .about(about)
                     .description("Code here runs inside the desktop shell of every user who switches it on, and only packages put files here. Software installed by hand for all users does this; so does a planted program.")
-                    .verify(format!("ls -l --time-style=full-iso {}", shq(&folder)))
-                    .verify(format!("dpkg -S {}", shq(&odd[0]))),
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&folder))
+                    .verify(Verify::cmd("dpkg -S").arg(&odd[0])),
             );
         }
     }

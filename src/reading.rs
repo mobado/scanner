@@ -1,8 +1,9 @@
 //! Says in the report what reading left out (see [`crate::sys::SysRoot::take_read_log`]): files
 //! cut short because of their size, and files not read for a person who may not read them.
 
+use crate::verify::Verify;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, shq};
+use crate::modules::common::clip;
 use crate::modules::Collector;
 use crate::sys::ReadLog;
 use std::collections::BTreeSet;
@@ -59,7 +60,7 @@ impl Reported {
                     .about(links.iter().map(|(path, _)| path))
                     .evidence(clip(&format!("{}{}", lines.join("\n"), more(links.len())), 1500))
                     .description("The scanner runs as root and was led to a file that the person who controls this path may not read. It was not read. Programs do not make such links; one may be an attempt to get root to copy a secret into the report.")
-                    .verify(format!("namei -l {}", shq(&first))),
+                    .verify(Verify::cmd("namei -l").arg(&first)),
             );
         }
         if let Some((first, _)) = padded.first().cloned() {
@@ -69,8 +70,8 @@ impl Reported {
                     .about(padded.iter().map(|(path, _)| path))
                     .evidence(clip(&format!("{}{}", lines.join("\n"), more(padded.len())), 1500))
                     .description("Settings files and scripts are small. This one is so large that its end was not checked, where commands can be hidden behind padding. Look at what it holds.")
-                    .verify(format!("ls -ls {}", shq(&first)))
-                    .verify(format!("tail -c 4096 {}", shq(&first))),
+                    .verify(Verify::cmd("ls -ls").arg(&first))
+                    .verify(Verify::cmd("tail -c 4096").arg(&first)),
             );
         }
     }

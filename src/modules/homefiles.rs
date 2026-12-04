@@ -1,7 +1,8 @@
 //! Files in home folders (part of `fs_perms`): what lies in the download folder, scripts in
 //! `~/.local/bin` and program files hidden in dot folders. Nothing is executed or changed.
 
-use super::common::{analyze_user_command, capped, clip, reasons, shq};
+use crate::verify::Verify;
+use super::common::{analyze_user_command, capped, clip, reasons};
 use super::filemarks::program_kind;
 use super::fs_perms::MODULE;
 use super::persistence::history::judge_command;
@@ -102,8 +103,8 @@ fn suspicious_script(path: &str, line: &str) -> Finding {
         .evidence(format!("{path}\n{line}"))
         .about([format!("{path}: {line}")])
         .description("The script contains a command typical of a break-in (a reverse shell, deleting logs, switching off the history …). Do not run it. If you did not put it there, find out when it appeared.")
-        .verify(format!("less {}", shq(path)))
-        .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
+        .verify(Verify::cmd("less").arg(path))
+        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
 }
 
 fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
@@ -151,7 +152,7 @@ fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
             .evidence(clip(&programs.join("\n"), 1500))
             .about(about)
             .description("These downloaded files are allowed to run. Installers and AppImages you fetched yourself are normal; remove what you do not recognise.")
-            .verify(format!("find {} -maxdepth 3 -type f -perm /111 -exec file {{}} +", shq(folder))),
+            .verify(Verify::cmd("find").arg(folder).fixed("-maxdepth 3 -type f -perm /111 -exec file {} +")),
     );
 }
 
@@ -159,9 +160,9 @@ fn hidden_program(path: &str, size: u64) -> Finding {
     Finding::new(Severity::Medium, MODULE, "FS-HOME-HIDDEN-PROGRAM", format!("Program file hidden in a home folder: {path}"))
         .evidence(format!("{path} (ELF program, {size} bytes)"))
         .description("A compiled program with a hidden name, or lying loose in a settings or cache folder. Programs normally have their own folder or come from a package; miners and backdoors installed without root often hide like this.")
-        .verify(format!("file {}", shq(path)))
-        .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
-        .verify(format!("sha256sum {}", shq(path)))
+        .verify(Verify::cmd("file").arg(path))
+        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
+        .verify(Verify::cmd("sha256sum").arg(path))
 }
 
 fn check_hidden(ctx: &ScanCtx, col: &mut Collector, home: &str) {
@@ -223,7 +224,7 @@ fn check_desktop_folder(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                             .about([format!("{path}: Exec={}", crate::modules::common::clip_id(command, 300))])
                             .evidence(format!("{path}\nExec={}  ← {}", clip(command, 300), reasons(&worst)))
                             .description("Clicking this icon runs a command typical of a break-in. Do not click it; find out where it came from.")
-                            .verify(format!("cat {}", shq(&path))),
+                            .verify(Verify::cmd("cat").arg(&path)),
                     );
                 }
             } else if looks_like_script(&name, None) {
@@ -240,8 +241,8 @@ fn disguised(path: &str, entry: &DirEntry) -> Finding {
     Finding::new(Severity::Medium, MODULE, "FS-DOWNLOAD-DISGUISED", format!("File that pretends to be a document: {path}"))
         .evidence(format!("{path} ({size} bytes)"))
         .description("The name looks like a document or picture, but the last ending makes it something that runs. That is how malicious downloads trick people into starting them. Do not open it.")
-        .verify(format!("file {}", shq(path)))
-        .verify(format!("less {}", shq(path)))
+        .verify(Verify::cmd("file").arg(path))
+        .verify(Verify::cmd("less").arg(path))
 }
 
 /// Most programs recorded for the baseline, and the most bytes hashed for it.

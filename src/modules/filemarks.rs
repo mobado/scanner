@@ -1,7 +1,8 @@
 //! File checks beyond permissions (part of `fs_perms`): programs in temporary folders, file
 //! capabilities, locked (immutable) files and system programs that differ from their package.
 
-use super::common::{clip, mode_string, shq};
+use crate::verify::Verify;
+use super::common::{clip, mode_string};
 use super::fs_perms::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -117,8 +118,8 @@ pub fn judge_capabilities(ctx: &ScanCtx, path: &str, caps: &[&str], detail: &str
             } else {
                 "The program has extra rights (capabilities). Check that it comes from a package and is intended, then add it to allowed_capability_files."
             })
-            .verify(format!("/usr/sbin/getcap {}   # package libcap2-bin", shq(path)))
-            .verify(format!("dpkg -S {}", shq(path))),
+            .verify(Verify::cmd("/usr/sbin/getcap").arg(path).comment("package libcap2-bin"))
+            .verify(Verify::cmd("dpkg -S").arg(path)),
     );
 }
 
@@ -152,8 +153,8 @@ pub fn immutable_finding(path: &str) -> Finding {
     Finding::new(severity, MODULE, "FS-IMMUTABLE", format!("Locked (immutable) file: {path}"))
         .evidence(format!("{path} has the immutable attribute (chattr +i)"))
         .description("Not even root can change or delete the file until the lock is removed. Debian does not lock files; attackers do it so their keys, jobs and programs cannot be cleaned away. If you locked it yourself, hide this finding.")
-        .verify(format!("lsattr -d {}", shq(path)))
-        .verify(format!("dpkg -S {}", shq(path)))
+        .verify(Verify::cmd("lsattr -d").arg(path))
+        .verify(Verify::cmd("dpkg -S").arg(path))
 }
 
 pub(crate) fn check_immutable(col: &mut Collector, path: &str, real: &Path) {
@@ -272,8 +273,8 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
                 .evidence(clip(&files.join("\n"), 1500))
                 .about(about)
                 .description("Programs do not normally live in temporary folders. Installers and developers put them there for a short time; malware does it because everyone may write there. Check what created them (owner and time) before you delete anything.")
-                .verify(format!("ls -laR {}", shq(&top)))
-                .verify(format!("find {} -type f -perm /111 -exec file {{}} +", shq(&top))),
+                .verify(Verify::cmd("ls -laR").arg(&top))
+                .verify(Verify::cmd("find").arg(&top).fixed("-type f -perm /111 -exec file {} +")),
         );
     }
     if total > 40 {
@@ -402,8 +403,8 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
                     .evidence(format!("{path}\npackage {package}: the file was changed after the package was installed, and its content does not match the package's checksum"))
                     .about([content_of(ctx, &path)])
                     .description("A program that apt installed has been rewritten since. Investigate, then reinstall the package.")
-                    .verify(format!("stat {}", shq(&path)))
-                    .verify(format!("dpkg --verify {}", shq(package.split(':').next().unwrap_or(&package)))),
+                    .verify(Verify::cmd("stat").arg(&path))
+                    .verify(Verify::cmd("dpkg --verify").arg(package.split(':').next().unwrap_or(&package))),
             );
         }
     }
@@ -445,16 +446,16 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
                     .evidence(format!("{path}\npackage {package}: the content does not match the checksum the package ships"))
                     .about([content_of(ctx, &path)])
                     .description("This program handles logins or shows what runs on the machine, and it is not the file Debian installed. A replaced version can steal passwords or hide an attacker. Investigate, then reinstall the package.")
-                    .verify(format!("dpkg --verify {}", shq(package.split(':').next().unwrap_or(&package))))
-                    .verify(format!("apt-get install --reinstall {}", shq(package.split(':').next().unwrap_or(&package)))),
+                    .verify(Verify::cmd("dpkg --verify").arg(package.split(':').next().unwrap_or(&package)))
+                    .verify(Verify::cmd("apt-get install --reinstall").arg(package.split(':').next().unwrap_or(&package))),
             ),
             Verdict::NotPackaged if path.starts_with(pam_dir) => col.push(
                 Finding::new(Severity::High, MODULE, "FS-SYSTEM-UNPACKAGED", format!("PAM module that no package installed: {path}"))
                     .evidence(path.clone())
                     .about([content_of(ctx, &path)])
                     .description("PAM modules take part in every login. One that no package owns was copied there by hand or by a program outside apt; a malicious one can accept a secret password or record yours.")
-                    .verify(format!("dpkg -S {}", shq(&path)))
-                    .verify(format!("grep -rn {} /etc/pam.d", shq(crate::procinfo::basename(&path)))),
+                    .verify(Verify::cmd("dpkg -S").arg(&path))
+                    .verify(Verify::cmd("grep -rn").arg(crate::procinfo::basename(&path)).fixed("/etc/pam.d")),
             ),
             _ => {}
         }

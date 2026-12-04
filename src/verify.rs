@@ -1,0 +1,461 @@
+//! The commands a finding offers for checking it by hand ("Check it yourself").
+//!
+//! They are built from parts, never by pasting text together: fixed text can only be a
+//! `&'static str` written in this source, and everything that comes from the scanned system (a
+//! path, a user name, a package name, a process name) goes in with [`Verify::arg`], which always
+//! quotes it as one word. A file called `x; rm -rf ~` therefore stays one harmless argument in a
+//! copied command.
+//!
+//! ```
+//! use scanner::verify::Verify;
+//! let line = Verify::cmd("stat -c '%a %U'").arg("/etc/sudoers.d/my file")
+//!     .pipe(Verify::cmd("grep -F --").arg("0440"));
+//! assert_eq!(line.text(), "stat -c '%a %U' '/etc/sudoers.d/my file' | grep -F -- 0440");
+//! ```
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// One part of a command.
+#[derive(Clone, Debug)]
+enum Part {
+    /// Fixed text from this source: command names, options, file names that never change.
+    Fixed(&'static str),
+    /// A value from the system: always one quoted word.
+    Arg(String),
+    /// The output of another command, as one word: `"$(…)"`.
+    Output(Verify),
+    /// `|`, `&&` or `;` between two commands.
+    Join(&'static str),
+    /// A note after the command, from `#` on.
+    Comment(&'static str),
+}
+
+/// A command built from parts (see the module's documentation).
+#[derive(Clone, Debug)]
+pub struct Verify {
+    parts: Vec<Part>,
+}
+
+impl Verify {
+    /// Start with fixed text: the command and its fixed options.
+    pub fn cmd(fixed: &'static str) -> Self {
+        Verify { parts: vec![Part::Fixed(fixed)] }
+    }
+
+    /// Start with a program named by the system (a path found on disk), quoted as one word.
+    pub fn run(program: impl fmt::Display) -> Self {
+        Verify { parts: vec![Part::Arg(program.to_string())] }
+    }
+
+    /// More fixed text (options, a fixed file name) after what is there.
+    pub fn fixed(mut self, fixed: &'static str) -> Self {
+        self.parts.push(Part::Fixed(fixed));
+        self
+    }
+
+    /// A value from the system, quoted as exactly one word.
+    pub fn arg(mut self, value: impl fmt::Display) -> Self {
+        self.parts.push(Part::Arg(value.to_string()));
+        self
+    }
+
+    /// Several values, each its own quoted word.
+    pub fn args<I, S>(mut self, values: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: fmt::Display,
+    {
+        self.parts.extend(values.into_iter().map(|v| Part::Arg(v.to_string())));
+        self
+    }
+
+    /// The output of `inner` as one word: `"$(inner)"`.
+    pub fn output_of(mut self, inner: Verify) -> Self {
+        self.parts.push(Part::Output(inner));
+        self
+    }
+
+    /// `self | next`
+    pub fn pipe(self, next: Verify) -> Self {
+        self.join("|", next)
+    }
+
+    /// `self && next`
+    pub fn and(self, next: Verify) -> Self {
+        self.join("&&", next)
+    }
+
+    /// `self; next`
+    pub fn then(self, next: Verify) -> Self {
+        self.join(";", next)
+    }
+
+    fn join(mut self, how: &'static str, next: Verify) -> Self {
+        self.parts.push(Part::Join(how));
+        self.parts.extend(next.parts);
+        self
+    }
+
+    /// A note for the reader after the command (`   # note`).
+    pub fn comment(mut self, note: &'static str) -> Self {
+        self.parts.push(Part::Comment(note));
+        self
+    }
+
+    /// The command as it is shown and copied.
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for part in &self.parts {
+            let piece = match part {
+                Part::Fixed(text) => text.to_string(),
+                Part::Arg(value) => crate::modules::common::shq(value),
+                Part::Output(inner) => format!("\"$({})\"", inner.text()),
+                Part::Join(";") => {
+                    out.push(';');
+                    continue;
+                }
+                Part::Join(how) => how.to_string(),
+                Part::Comment(note) => {
+                    out.push_str("   # ");
+                    out.push_str(note);
+                    continue;
+                }
+            };
+            if piece.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&piece);
+        }
+        out
+    }
+
+    /// The words a shell reads in [`Verify::text`], worked out from the parts: the fixed text
+    /// split as a shell splits it, and every value as exactly one word. `None` when the fixed
+    /// text itself cannot be read (a mistake in this source).
+    pub fn intended_words(&self) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for part in &self.parts {
+            match part {
+                Part::Fixed(text) => out.extend(words(text)?),
+                Part::Arg(value) => out.push(value.clone()),
+                Part::Output(inner) => {
+                    out.push("$(".to_string());
+                    out.extend(inner.intended_words()?);
+                    out.push(")".to_string());
+                }
+                Part::Join(how) => out.push(how.to_string()),
+                Part::Comment(note) => out.push(format!("# {note}")),
+            }
+        }
+        Some(out)
+    }
+
+    /// The values from the system in it, in order.
+    pub fn values(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for part in &self.parts {
+            match part {
+                Part::Arg(value) => out.push(value.clone()),
+                Part::Output(inner) => out.extend(inner.values()),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+impl From<&'static str> for Verify {
+    /// A command that is fixed text from start to end.
+    fn from(fixed: &'static str) -> Self {
+        Verify::cmd(fixed)
+    }
+}
+
+/// A finished command, as it is stored in a finding and its report.
+///
+/// Made only from a [`Verify`] (or fixed text), or read back from a saved report. The words it
+/// was meant to have go with it, so tests can check that a shell reads it the same way.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Line {
+    text: String,
+    #[serde(skip)]
+    intended: Option<Vec<String>>,
+}
+
+impl Line {
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// The words it was built from; `None` for one read back from a saved report.
+    pub fn intended_words(&self) -> Option<&[String]> {
+        self.intended.as_deref()
+    }
+
+    /// The same command with `sudo` in front of the parts that need root (see
+    /// [`crate::finding::sudoize`]). The words it was meant to have stay with it.
+    pub fn sudoized(&self) -> Line {
+        let text = crate::finding::sudoize(&self.text);
+        // sudoize only puts the word "sudo" in front of commands: if the line read as meant
+        // before, the new one does too, with those words added
+        let intended = self.intended.as_ref().and_then(|meant| {
+            let before = words(&self.text)?;
+            let after = words(&text)?;
+            let without_sudo = |w: &Vec<String>| w.iter().filter(|w| *w != "sudo").cloned().collect::<Vec<_>>();
+            (before == *meant && without_sudo(&after) == without_sudo(&before)).then_some(after)
+        });
+        Line { text, intended }
+    }
+
+    /// Replace hidden characters by visible ones (see [`crate::display::line`]). A command built
+    /// here has none: every value with one is written as `$'…'`.
+    pub fn make_visible(&mut self) {
+        let shown = crate::display::line(&self.text);
+        if shown != self.text {
+            self.text = shown;
+            self.intended = None;
+        }
+    }
+}
+
+impl From<Verify> for Line {
+    fn from(command: Verify) -> Self {
+        Line { text: command.text(), intended: command.intended_words() }
+    }
+}
+
+impl From<&'static str> for Line {
+    fn from(fixed: &'static str) -> Self {
+        Verify::cmd(fixed).into()
+    }
+}
+
+impl std::ops::Deref for Line {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl AsRef<str> for Line {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for Line {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl PartialEq for Line {
+    fn eq(&self, other: &Line) -> bool {
+        self.text == other.text
+    }
+}
+
+impl PartialEq<str> for Line {
+    fn eq(&self, other: &str) -> bool {
+        self.text == other
+    }
+}
+
+impl PartialEq<&str> for Line {
+    fn eq(&self, other: &&str) -> bool {
+        self.text == *other
+    }
+}
+
+impl PartialEq<String> for Line {
+    fn eq(&self, other: &String) -> bool {
+        &self.text == other
+    }
+}
+
+/// Split a command into the words a POSIX shell (bash, dash) reads, the way this module writes
+/// them: `'…'`, `"…"`, `$'…'` with `\\ \' \n \t \r \xHH`, a backslash before one character,
+/// `"$(…)"` as the words `$(`, the inner words and `)`, the separators `|`, `&&` and `;` as
+/// words of their own, and a `#` at the start of a word as a note up to the end, written
+/// `# note`. `None` for a command it cannot read (an open quote, a `$(` that never closes).
+pub fn words(line: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = line.chars().collect();
+    let (out, end) = words_until(&chars, 0, false)?;
+    (end == chars.len()).then_some(out)
+}
+
+fn words_until(chars: &[char], mut i: usize, inner: bool) -> Option<(Vec<String>, usize)> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let finish = |out: &mut Vec<String>, word: &mut String, in_word: &mut bool| {
+        if *in_word {
+            out.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        match c {
+            ' ' | '\t' => {
+                finish(&mut out, &mut word, &mut in_word);
+                i += 1;
+            }
+            ')' if inner => {
+                finish(&mut out, &mut word, &mut in_word);
+                return Some((out, i));
+            }
+            '#' if !in_word => {
+                let note: String = chars[i + 1..].iter().collect();
+                out.push(format!("# {}", note.trim()));
+                return (!inner).then_some((out, chars.len()));
+            }
+            '|' | ';' => {
+                finish(&mut out, &mut word, &mut in_word);
+                if c == '|' && chars.get(i + 1) == Some(&'|') {
+                    out.push("||".into());
+                    i += 2;
+                } else {
+                    out.push(c.to_string());
+                    i += 1;
+                }
+            }
+            '&' if chars.get(i + 1) == Some(&'&') => {
+                finish(&mut out, &mut word, &mut in_word);
+                out.push("&&".into());
+                i += 2;
+            }
+            '\'' => {
+                in_word = true;
+                let close = chars[i + 1..].iter().position(|&q| q == '\'')? + i + 1;
+                word.extend(&chars[i + 1..close]);
+                i = close + 1;
+            }
+            '$' if chars.get(i + 1) == Some(&'\'') => {
+                in_word = true;
+                i += 2;
+                let mut bytes = Vec::new();
+                loop {
+                    let c = *chars.get(i)?;
+                    match c {
+                        '\'' => break,
+                        '\\' => {
+                            let e = *chars.get(i + 1)?;
+                            i += 2;
+                            match e {
+                                'n' => bytes.push(b'\n'),
+                                't' => bytes.push(b'\t'),
+                                'r' => bytes.push(b'\r'),
+                                'x' => {
+                                    let hex: String = chars.get(i..i + 2)?.iter().collect();
+                                    bytes.push(u8::from_str_radix(&hex, 16).ok()?);
+                                    i += 2;
+                                }
+                                other => bytes.extend(other.to_string().bytes()),
+                            }
+                            continue;
+                        }
+                        other => bytes.extend(other.to_string().bytes()),
+                    }
+                    i += 1;
+                }
+                word.push_str(&String::from_utf8(bytes).ok()?);
+                i += 1;
+            }
+            '"' if chars.get(i + 1) == Some(&'$') && chars.get(i + 2) == Some(&'(') => {
+                finish(&mut out, &mut word, &mut in_word);
+                out.push("$(".into());
+                let (inside, close) = words_until(chars, i + 3, true)?;
+                out.extend(inside);
+                out.push(")".into());
+                if chars.get(close + 1) != Some(&'"') {
+                    return None;
+                }
+                i = close + 2;
+            }
+            '"' => {
+                in_word = true;
+                i += 1;
+                loop {
+                    let c = *chars.get(i)?;
+                    match c {
+                        '"' => break,
+                        '\\' if matches!(chars.get(i + 1), Some('"' | '\\' | '$' | '`')) => {
+                            word.push(chars[i + 1]);
+                            i += 2;
+                            continue;
+                        }
+                        other => word.push(other),
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            '\\' => {
+                in_word = true;
+                word.push(*chars.get(i + 1)?);
+                i += 2;
+            }
+            other => {
+                in_word = true;
+                word.push(other);
+                i += 1;
+            }
+        }
+    }
+    finish(&mut out, &mut word, &mut in_word);
+    (!inner).then_some((out, i))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_value_is_one_word_whatever_it_holds() {
+        for name in ["plain", "with space", "it's", "a;b", "$(id)", "`id`", "a|b", "new\nline", "back\\slash", "*", "-rf", "", "tab\there", "ä ö", "\u{202e}rtl", "x' ; id ; '"] {
+            let line: Line = Verify::cmd("stat -c '%a'").arg(name).pipe(Verify::cmd("grep -F --").arg(name)).into();
+            let read = words(line.as_str()).unwrap_or_else(|| panic!("unreadable: {line}"));
+            assert_eq!(read, ["stat", "-c", "%a", name, "|", "grep", "-F", "--", name], "{line}");
+            assert_eq!(line.intended_words().unwrap(), read.as_slice());
+            assert!(!line.contains('\n'), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_output_of_a_command_is_one_word() {
+        let line: Line = Verify::cmd("debsums -s").output_of(Verify::cmd("dpkg -S").arg("/usr/bin/a b").pipe(Verify::cmd("cut -d: -f1"))).comment("only changed files").into();
+        assert_eq!(line.as_str(), "debsums -s \"$(dpkg -S '/usr/bin/a b' | cut -d: -f1)\"   # only changed files");
+        assert_eq!(words(&line).unwrap(), line.intended_words().unwrap());
+    }
+
+    #[test]
+    fn separators_are_written_as_a_shell_expects() {
+        let line: Line = Verify::cmd("ls -l").arg("a").then(Verify::cmd("cat").arg("b")).and(Verify::cmd("id")).into();
+        assert_eq!(line.as_str(), "ls -l a; cat b && id");
+        assert_eq!(words(&line).unwrap(), ["ls", "-l", "a", ";", "cat", "b", "&&", "id"]);
+    }
+
+    #[test]
+    fn sudo_keeps_the_words() {
+        let line: Line = Verify::cmd("cat /proc/1/environ").pipe(Verify::cmd("grep -F --").arg("a b")).into();
+        let root = line.sudoized();
+        assert_eq!(root.as_str(), "sudo cat /proc/1/environ | grep -F -- 'a b'");
+        assert_eq!(words(&root).unwrap(), root.intended_words().unwrap());
+    }
+
+    #[test]
+    fn a_saved_line_reads_back_as_text() {
+        let line: Line = Verify::cmd("cat").arg("x y").into();
+        let json = serde_json::to_string(&line).unwrap();
+        assert_eq!(json, "\"cat 'x y'\"");
+        let back: Line = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, line);
+        assert!(back.intended_words().is_none());
+    }
+}

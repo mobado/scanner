@@ -2,9 +2,10 @@
 //! browsers and VPNs load (p11-kit, NSS, SSH and OpenVPN settings), and libraries from odd
 //! places inside running key programs.
 
+use crate::verify::Verify;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, clip, max_severity, reasons, risky_home_place, shq};
+use crate::modules::common::{analyze_command, clip, max_severity, reasons, risky_home_place};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use std::collections::BTreeSet;
@@ -99,8 +100,8 @@ fn report(ctx: &ScanCtx, col: &mut Collector, rule: &str, what: &str, found: Vec
                 .evidence(format!("{}\n{}\n{path}: {why}", n.file, clip(&n.line, 300)))
                 .about([format!("{}: {path}", n.file)])
                 .description(text.to_string())
-                .verify(format!("cat {}", shq(&n.file)))
-                .verify(format!("ls -l {}; dpkg -S {}", shq(&path), shq(&path))),
+                .verify(Verify::cmd("cat").arg(&n.file))
+                .verify(Verify::cmd("ls -l").arg(&path).then(Verify::cmd("dpkg -S").arg(&path))),
         );
     }
 }
@@ -144,7 +145,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                         .evidence(format!("{path}\nremote: {}\n{}", clip(&command, 300), reasons(&issues)))
                         .about([format!("{path}: remote: {command}")])
                         .description("Every program that uses key modules (browsers, SSH, VPNs) starts this command.")
-                        .verify(format!("cat {}", shq(&path))),
+                        .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
         }
@@ -231,7 +232,7 @@ pub(crate) fn check_loaded(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("PID {} UID {} exe={}\n{}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&odd.join("\n"), 700)))
                     .about(odd.iter().map(|code| format!("{} runs {code}", p.subject(ctx))))
                     .description("A program that handles keys or passwords runs code from a temporary or home folder or from memory, or, in a mount namespace somebody made, a file that is not the one its path names. Unless you built it yourself, treat your keys and passwords as read.")
-                    .verify(format!("grep -E ' r.x. .*(/tmp/|/shm/|/run/user/|/home/|/root/|/memfd:)' /proc/{}/maps", p.pid)),
+                    .verify(Verify::cmd("grep -E ' r.x. .*(/tmp/|/shm/|/run/user/|/home/|/root/|/memfd:)'").arg(format!("/proc/{}/maps", p.pid))),
             );
         }
     }

@@ -22,7 +22,8 @@ pub mod rules;
 pub mod ssh;
 pub mod system;
 
-use super::common::{analyze_command, analyze_user_command, clip,max_severity, mode_string, reasons, shq, writable_by_others, CmdIssue};
+use crate::verify::Verify;
+use super::common::{analyze_command, analyze_user_command, clip,max_severity, mode_string, reasons, writable_by_others, CmdIssue};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::Account;
@@ -148,7 +149,7 @@ pub(crate) fn check_perms(ctx: &ScanCtx, col: &mut Collector, abs: &str, rule: &
                 Finding::new(Severity::High, MODULE, rule, format!("{what} can be changed by others than the owner: {abs}"))
                     .evidence(format!("{abs} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                     .description("The file controls what runs automatically. If the group or everyone can write to it, anyone can add their own commands.")
-                    .verify(format!("stat {}", shq(abs))),
+                    .verify(Verify::cmd("stat").arg(abs)),
             );
         }
     }
@@ -366,8 +367,8 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                                     .evidence(format!("{abs} -> {t}"))
                                     .about([format!("{abs} -> {t}")])
                                     .description("The unit is enabled through a symlink pointing outside systemd's normal directories. That way a unit file can be hidden in e.g. /tmp or /opt.")
-                                    .verify(format!("ls -l {}", shq(&abs)))
-                                    .verify(format!("systemctl cat {}", shq(&name))),
+                                    .verify(Verify::cmd("ls -l").arg(&abs))
+                                    .verify(Verify::cmd("systemctl cat").arg(&name)),
                             );
                             units.push(UnitRef { abs: target, name: name.clone(), scope, local: true });
                         }
@@ -467,9 +468,9 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             }
             col.push(
                 f.about(&about)
-                    .verify(format!("systemctl cat {}", shq(&u.name)))
-                    .verify(format!("systemctl status {}", shq(&u.name)))
-                    .verify(format!("dpkg -S {}", shq(&read_from))),
+                    .verify(Verify::cmd("systemctl cat").arg(&u.name))
+                    .verify(Verify::cmd("systemctl status").arg(&u.name))
+                    .verify(Verify::cmd("dpkg -S").arg(&read_from)),
             );
         } else if real_local && u.scope == "system" && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
             // timers and file triggers run things later; a socket lets the network start them
@@ -479,8 +480,8 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                     .evidence(evidence.clone())
                     .about(&about)
                     .description("The unit file is in /etc/systemd/system (or /usr/local) and does not come from a package. Check that it is intended and otherwise add it to allowed_systemd_units.")
-                    .verify(format!("systemctl cat {}", shq(&u.name)))
-                    .verify(format!("dpkg -S {}", shq(&u.abs)))
+                    .verify(Verify::cmd("systemctl cat").arg(&u.name))
+                    .verify(Verify::cmd("dpkg -S").arg(&u.abs))
                     .verify("systemctl list-timers --all"),
             );
         } else if (real_local || runtime_link) && u.scope == "user" && !u.abs.starts_with("/etc/") && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
@@ -496,7 +497,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                     .evidence(evidence.clone())
                     .about(&about)
                     .description("User units start when the user logs in (or at boot with lingering) and need no root privileges – a common way to survive reboots.")
-                    .verify(format!("cat {}", shq(&u.abs)))
+                    .verify(Verify::cmd("cat").arg(&u.abs))
                     .verify("loginctl list-users; ls /var/lib/systemd/linger"),
             );
         }
@@ -590,14 +591,14 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 format!("{path}: {}\n(runs as {who}, schedule {sched})", line.trim()),
                 "The cron job looks like it starts a backdoor or a downloaded script.",
             ) {
-                col.push(f.about([format!("{path}: {}", line.trim())]).verify(format!("cat {}", shq(&path))).verify(format!("crontab -l -u {}", shq(&who))));
+                col.push(f.about([format!("{path}: {}", line.trim())]).verify(Verify::cmd("cat").arg(&path)).verify(Verify::cmd("crontab -l -u").arg(&who)));
             } else if sched == "@reboot" && !allowed {
                 col.push(
                     Finding::new(Severity::Medium, MODULE, "PERS-CRON-REBOOT", format!("Cron job that runs at every boot ({path})"))
                         .evidence(format!("{path}: {}", line.trim()))
                         .about([format!("{path}: {}", line.trim())])
                         .description("@reboot jobs start automatically at every reboot and are an easy way to keep a foothold.")
-                        .verify(format!("cat {}", shq(&path))),
+                        .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
         }
@@ -610,7 +611,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
                     .about(&about)
                     .description("The user has their own scheduled jobs. Check that they are known and otherwise add \"crontabs/<user>\" to allowed_cron_files.")
-                    .verify(format!("crontab -l -u {}", shq(&fname))),
+                    .verify(Verify::cmd("crontab -l -u").arg(&fname)),
             );
         } else if system && path != "/etc/crontab" && !allowed {
             col.push(
@@ -619,8 +620,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                     .about([&path])
                     .about(&about)
                     .description("The file is not among the known Debian default files. Check which package it belongs to.")
-                    .verify(format!("dpkg -S {}", shq(&path)))
-                    .verify(format!("cat {}", shq(&path))),
+                    .verify(Verify::cmd("dpkg -S").arg(&path))
+                    .verify(Verify::cmd("cat").arg(&path)),
             );
         }
     }
@@ -648,15 +649,15 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 issues.retain(|i| i.severity >= Severity::High);
             }
             if let Some(f) = issue_finding("PERS-CRON-CMD", format!("Suspicious content in cron script: {path}"), &issues, format!("{path}\n{}", clip(&lines.join("\n"), 800)), "The script runs automatically from cron/anacron.") {
-                col.push(f.about(lines.iter().map(|l| format!("{path}: {l}"))).verify(format!("cat {}", shq(&path))).verify(format!("dpkg -S {}", shq(&path))));
+                col.push(f.about(lines.iter().map(|l| format!("{path}: {l}"))).verify(Verify::cmd("cat").arg(&path)).verify(Verify::cmd("dpkg -S").arg(&path)));
             } else if !known {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown cron script: {path}"))
                         .evidence(path.clone())
                         .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
                         .description("The script runs regularly but is not among the known Debian default scripts.")
-                        .verify(format!("dpkg -S {}", shq(&path)))
-                        .verify(format!("cat {}", shq(&path))),
+                        .verify(Verify::cmd("dpkg -S").arg(&path))
+                        .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
         }
@@ -709,7 +710,7 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
             } else {
                 format!("rc.local runs as root at boot. Suspicious: {}.", reasons(&issues))
             })
-            .verify(format!("cat {path}"))
+            .verify(Verify::cmd("cat").arg(path))
             .verify("systemctl status rc-local.service"),
     );
 }
@@ -733,8 +734,8 @@ fn check_ld_conf(ctx: &ScanCtx, col: &mut Collector) {
                     Finding::new(Severity::High, MODULE, "PERS-LDCONF", format!("Library search path in an unusual place: {dir}"))
                         .evidence(format!("{path}:{}: {dir}", i + 1))
                         .description("ld.so.conf lists folders where the system looks for shared libraries. A temporary or home folder here lets an attacker's library replace a real one for every program – a rootkit technique.")
-                        .verify(format!("cat {}", shq(&path)))
-                        .verify(format!("ls -la {}", shq(dir)))
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("ls -la").arg(dir))
                         .verify("ldconfig -p | grep -v ' /usr/lib\\| /lib'"),
                 );
             }
@@ -764,7 +765,7 @@ fn check_ld_preload(ctx: &ScanCtx, col: &mut Collector) {
             .evidence(format!("{path}:\n{}", libs.join("\n")))
             .about(about)
             .description("Libraries in /etc/ld.so.preload are loaded into every dynamically linked program. It is the most common method for user-mode rootkits to hide files, processes and connections.")
-            .verify(format!("cat {path}"))
-            .verify_all(libs.iter().map(|l| format!("ls -l {} && dpkg -S {}", shq(l), shq(l)))),
+            .verify(Verify::cmd("cat").arg(path))
+            .verify_all(libs.iter().map(|l| Verify::cmd("ls -l").arg(l).and(Verify::cmd("dpkg -S").arg(l)))),
     );
 }

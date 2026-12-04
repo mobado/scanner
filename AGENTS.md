@@ -34,3 +34,10 @@ was run.
   the person's own account. `--own-account` needs the person's yes every time.
 * If `as-scanlab.sh` stops with **ALARM** (exit 3), do not try to fix or clean anything: tell the
   person what it printed.
+
+## Check-it-yourself commands
+
+* Build every command a finding offers with `scanner::verify::Verify`
+  (`Verify::cmd("stat").arg(path).pipe(...)`). Fixed text is a `&'static str` written in the
+  source; every value from the system goes in with `.arg()`, which always quotes it as one word.
+  Never paste a value into command text with `format!`: it does not compile, on purpose.

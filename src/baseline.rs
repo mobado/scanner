@@ -2,9 +2,9 @@
 //! persistence files. A later scan is compared against it and new
 //! SUID/SGID files are flagged as `Critical`.
 
+use crate::verify::Verify;
 use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::shq;
 use crate::modules::desktop_session::is_desktop_path;
 use crate::modules::firewall::comparable_rule;
 use crate::modules::fs_perms::SuidEntry;
@@ -112,8 +112,8 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
                     .evidence(format!("{key}\n(compared with {src})"))
                     .about([key_identity(key)].map(|(file, key)| format!("{file}: {key}")))
                     .description("Whoever holds the private half of this key can log in as this user without a password. Unless you added it, remove the line and treat the machine as broken into.")
-                    .verify(format!("ssh-keygen -lf {}", shq(&file)))
-                    .verify(format!("ls -l --time-style=full-iso {}", shq(&file))),
+                    .verify(Verify::cmd("ssh-keygen -lf").arg(&file))
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&file)),
             );
         }
     }
@@ -157,8 +157,8 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
                 Finding::new(Severity::Medium, MODULE, "BASE-LOCAL-PACKAGE", format!("New package from outside the software sources since the baseline: {package}"))
                     .evidence(format!("{package}\n(compared with {src})"))
                     .description(format!("A .deb from a file runs its install scripts as root, and apt never checks or updates it. Check that you installed it.{claims}"))
-                    .verify(format!("apt-cache policy {}", shq(&package)))
-                    .verify(format!("grep ' install {}:' /var/log/dpkg.log", package)),
+                    .verify(Verify::cmd("apt-cache policy").arg(&package))
+                    .verify(Verify::cmd("grep").arg(format!(" install {package}:")).fixed("/var/log/dpkg.log")),
             );
         }
     }
@@ -216,7 +216,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
                         .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {before}\n(compared with {src})"))
                         .about([format!("{path} sha256 {hash}")])
                         .description("grub-install writes this file again after a GRUB update. If GRUB was not updated, something else changed what starts before the operating system.")
-                        .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
+                        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
                         .verify("grep -E ' (upgrade|install) grub' /var/log/dpkg.log | tail"),
                 );
             }
@@ -275,9 +275,9 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
                 } else {
                     "The list of files, the checksums or the install scripts that dpkg keeps for this package are different, but the version is the same. Installing another build of the package does this, and so does editing dpkg's records to hide a changed file."
                 })
-                .verify(format!("dpkg -V {}", shq(package)))
-                .verify(format!("grep -E ' (install|upgrade) {}:' /var/log/dpkg.log", package))
-                .verify(format!("sudo apt install --reinstall {}   # restores the source's build, if a source offers it", shq(package))),
+                .verify(Verify::cmd("dpkg -V").arg(package))
+                .verify(Verify::cmd("grep -E").arg(format!(" (install|upgrade) {package}:")).fixed("/var/log/dpkg.log"))
+                .verify(Verify::cmd("sudo apt install --reinstall").arg(package).comment("restores the source's build, if a source offers it")),
         );
     }
 }
@@ -312,9 +312,9 @@ fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
                 .evidence(format!("{path}\n{now}\n(compared with {src})"))
                 .about([format!("{path} {now}")])
                 .description("A program lies where you keep your own files, and it was not there, or was different, when the baseline was made. Downloads, builds and updates of your own do this; so does malware. Check that you know it, and look the hash up on VirusTotal or MalwareBazaar if not.")
-                .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
-                .verify(format!("file {}", shq(path)))
-                .verify(format!("sha256sum {}", shq(path))),
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
+                .verify(Verify::cmd("file").arg(path))
+                .verify(Verify::cmd("sha256sum").arg(path)),
         );
     }
 }
@@ -341,9 +341,9 @@ fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
                 .evidence(format!("{link}\n-> {target}{was}\n(compared with {src})"))
                 .about([format!("{link} -> {target}")])
                 .description("A switched-on unit starts by itself, at boot or at login. No apt install or upgrade since the baseline explains this one: check that you switched it on.")
-                .verify(format!("ls -l {}", shq(link)))
-                .verify(format!("systemctl cat {}", shq(name)))
-                .verify(format!("dpkg -S {}", shq(target))),
+                .verify(Verify::cmd("ls -l").arg(link))
+                .verify(Verify::cmd("systemctl cat").arg(name))
+                .verify(Verify::cmd("dpkg -S").arg(target)),
         );
     }
 }
@@ -366,8 +366,8 @@ fn compare_local_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut
                 .evidence(format!("{path}\n{now}\n(compared with {src})"))
                 .about([format!("{path} {now}")])
                 .description("/usr/local holds what was installed by hand, outside apt. Check that you or an administrator put it there.")
-                .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
-                .verify(format!("sha256sum {}", shq(path))),
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
+                .verify(Verify::cmd("sha256sum").arg(path)),
         );
     }
 }
@@ -419,8 +419,8 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
                 .about([format!("{name} {}", list(versions))])
                 .evidence(format!("{name}\nbefore: {was}  now: {}{arch}\n{source}\n(compared with {src})", list(versions)))
                 .description("The installed package is not the one the baseline recorded.")
-                .verify(format!("apt-cache policy {}", shq(name)))
-                .verify(format!("grep -E ' (install|upgrade) {name}:' /var/log/dpkg.log")),
+                .verify(Verify::cmd("apt-cache policy").arg(name))
+                .verify(Verify::cmd("grep -E").arg(format!(" (install|upgrade) {name}:")).fixed("/var/log/dpkg.log")),
         );
     }
 }
@@ -661,9 +661,9 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         for (path, e) in &new {
             let ev = format!("{path} mode {} owner {}:{} sha256 {}", e.mode, e.uid, e.gid, e.sha256.as_deref().unwrap_or("(content not checked)"));
             let verify = vec![
-                format!("stat {}", shq(path)),
-                format!("dpkg -S {}", shq(path)),
-                format!("sha256sum {}", shq(path)),
+                Verify::cmd("stat").arg(path),
+                Verify::cmd("dpkg -S").arg(path),
+                Verify::cmd("sha256sum").arg(path),
             ];
             match old.get(path) {
                 None => out.push(
@@ -696,7 +696,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 Finding::new(Severity::Low, MODULE, "BASE-SUID-REMOVED", format!("SUID/SGID file gone since the baseline: {path}"))
                     .evidence(format!("{path} was in {src}"))
                     .description("The file was removed or lost SUID/SGID – usually an uninstall.")
-                    .verify(format!("ls -l {}", shq(path))),
+                    .verify(Verify::cmd("ls -l").arg(path)),
             );
         }
     } else {
@@ -773,7 +773,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                     }
                 ))
                 // the program chose its name itself, so it is quoted
-                .verify(format!("ss -tulpn | grep -F -- {}", shq(&process))),
+                .verify(Verify::cmd("ss -tulpn").pipe(Verify::cmd("grep -F --").arg(&process))),
             );
         }
     } else {
@@ -795,16 +795,16 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                         .evidence(format!("{path} sha256 {hash}\n(missing from {src})"))
                         .about([format!("{path} sha256 {hash}")])
                         .description("A file that controls automatic execution (systemd, cron, ssh, pam, shell files …) has appeared.")
-                        .verify(format!("cat {}", shq(path)))
-                        .verify(format!("dpkg -S {}", shq(path))),
+                        .verify(Verify::cmd("cat").arg(path))
+                        .verify(Verify::cmd("dpkg -S").arg(path)),
                 ),
                 Some(old) if old != hash => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-CHANGED", format!("Persistence file changed since the baseline: {path}"))
                         .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {old}"))
                         .about([format!("{path} sha256 {hash}")])
                         .description("The file controls automatic execution or login and has changed. Check the change.")
-                        .verify(format!("cat {}", shq(path)))
-                        .verify(format!("ls -l --time-style=full-iso {}", shq(path))),
+                        .verify(Verify::cmd("cat").arg(path))
+                        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path)),
                 ),
                 _ => {}
             }
@@ -814,7 +814,7 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
                 Finding::new(Severity::Low, MODULE, "BASE-PERSIST-REMOVED", format!("Persistence file gone since the baseline: {path}"))
                     .evidence(format!("{path} was in {src}"))
                     .description("The file has been removed since the baseline.")
-                    .verify(format!("ls -l {}", shq(path))),
+                    .verify(Verify::cmd("ls -l").arg(path)),
             );
         }
     } else {
@@ -961,7 +961,7 @@ fn compare_accounts(old: &[AccountEntry], new: &[AccountEntry], src: &str, out: 
             .about([&evidence])
             .evidence(format!("{evidence}\n(compared with {src})"))
             .description(text)
-            .verify(format!("getent passwd {}; id {}", shq(name), shq(name)))
+            .verify(Verify::cmd("getent passwd").arg(name).then(Verify::cmd("id").arg(name)))
             .verify("grep -E 'useradd|usermod|groupadd|gpasswd|chsh|passwd' /var/log/auth.log; journalctl -t useradd -t usermod -t groupadd")
     };
     for a in new {

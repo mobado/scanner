@@ -1,6 +1,7 @@
 //! Special rights of running programs (part of `proc_audit`): a program that is not root but
 //! holds root-like capabilities, which no look at files would show.
 
+use crate::verify::Verify;
 use super::common::{clip, risky_home_place};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
@@ -76,7 +77,7 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\ncapabilities: {}{waiting}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), held.iter().map(|c| format!("cap_{c}")).collect::<Vec<_>>().join(", ")))
                 .about(held.iter().map(|c| format!("{} holds cap_{c}", p.subject(ctx))))
                 .description("Capabilities give parts of root's power: reading any file, watching the network, tracing other programs or loading kernel code. Some services need one; an unknown program or a shell holding them is a way to stay in control without being root.")
-                .verify(format!("grep Cap /proc/{}/status", p.pid))
+                .verify(Verify::cmd("grep Cap").arg(format!("/proc/{}/status", p.pid)))
                 .verify("capsh --decode=<value>   # package libcap2-bin"),
         );
     }

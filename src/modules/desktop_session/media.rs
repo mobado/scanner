@@ -2,9 +2,10 @@
 //! over the network or add virtual devices; programs recording right now; programs holding the
 //! camera or microphone device; and the standing permissions of the desktop portals.
 
+use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_user_command, capped, clip, max_severity, reasons, risky_home_place, shq};
+use crate::modules::common::{analyze_user_command, capped, clip, max_severity, reasons, risky_home_place};
 use crate::modules::persistence::record;
 use crate::modules::{wallet, Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
@@ -16,7 +17,7 @@ type Homes = [(String, u32, String)];
 
 /// Make a finding. It is about each line of its evidence; where a line holds something that
 /// changes between scans, such as a process number, the caller says what it is about instead.
-fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: String) -> &'a mut Finding {
+fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: impl Into<crate::verify::Line>) -> &'a mut Finding {
     let at = col.findings.len();
     col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 1200)).description(description.to_string()).verify(verify));
     &mut col.findings[at]
@@ -111,7 +112,7 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             continue;
         }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let verify = format!("cat {}", shq(&path));
+        let verify = Verify::cmd("cat").arg(&path);
         if path.ends_with(".lua") {
             finding(col, Severity::Low, "DESK-AUDIO-SCRIPT", format!("Own sound server script: {path}"), path.clone(),
                 "WirePlumber runs this script whenever the desktop's sound starts. Check that you added it.", verify.clone())
@@ -207,13 +208,13 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
             let about = format!("{program} records {}", r.kind);
             let who = process.as_ref().map(|p| format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300))).unwrap_or_else(|| format!("application {}", r.app));
             finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-RECORDING", format!("{name} is recording {} right now", r.kind),
-                who, "A program is taking sound or pictures at this moment. If you did not start it, someone may be listening or watching.", "pw-top -b -n 1; pw-dump | grep -B5 -A20 'Stream/Input'".to_string())
+                who, "A program is taking sound or pictures at this moment. If you did not start it, someone may be listening or watching.", "pw-top -b -n 1; pw-dump | grep -B5 -A20 'Stream/Input'")
                 .subjects = vec![about];
         }
     }
     if !normal.is_empty() {
         finding(col, Severity::Info, "DESK-RECORDING", "Programs recording right now".into(), normal.into_iter().collect::<Vec<_>>().join("\n"),
-            "Calls, voice chat and screen sharing look like this.", "pw-top -b -n 1".to_string());
+            "Calls, voice chat and screen sharing look like this.", "pw-top -b -n 1");
     }
 }
 
@@ -250,12 +251,12 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         }
         finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-DEVICE-OPEN", format!("{name} holds the camera or microphone"),
             format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{list}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)),
-            "A program from outside the system folders has the camera or microphone open.", format!("ls -l /proc/{}/fd | grep -E 'video|snd'", p.pid))
+            "A program from outside the system folders has the camera or microphone open.", Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep -E 'video|snd'")))
             .subjects = about;
     }
     if !normal.is_empty() {
         finding(col, Severity::Info, "DESK-DEVICE-OPEN", "Programs holding the camera or microphone".into(), normal.into_iter().collect::<Vec<_>>().join("\n"),
-            "Installed programs that use the devices directly, such as video calls.", "fuser -v /dev/video* /dev/snd/*".to_string());
+            "Installed programs that use the devices directly, such as video calls.", "fuser -v /dev/video* /dev/snd/*");
     }
 }
 
@@ -322,7 +323,7 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
                 lines.sort();
                 let about = lines.iter().map(|line| format!("user {uid}, {table}: {line}")).collect();
                 finding(col, severity, "DESK-PORTAL-GRANT", format!("Apps with standing permission to {what} (user {uid})"), lines.join("\n"),
-                    "The desktop remembers this answer and does not ask again. Take back what you do not want in the system settings, or with 'flatpak permissions'.", format!("flatpak permissions {table}"))
+                    "The desktop remembers this answer and does not ask again. Take back what you do not want in the system settings, or with 'flatpak permissions'.", Verify::cmd("flatpak permissions").arg(table))
                     .subjects = about;
             }
         }

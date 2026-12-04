@@ -4,8 +4,9 @@
 //! Reads /proc/net/{tcp,tcp6,udp,udp6} directly, converts hex to IP/port and
 //! maps socket inodes to /proc/<pid>/fd/* for the exact PID, UID and command line.
 
+use crate::verify::Verify;
 use crate::sys::LARGE_READ;
-use super::common::{clip, is_steam_port, shq};
+use super::common::{clip, is_steam_port};
 use super::sandboxes::is_steam_client;
 use super::correlate;
 use super::{Collector, ScanCtx};
@@ -395,13 +396,13 @@ fn show_all_sockets(findings: &mut [Finding], sockets: &[SocketEntry], by_pid: &
     }
 }
 
-fn proc_verify(p: &ProcInfo) -> Vec<String> {
+fn proc_verify(p: &ProcInfo) -> Vec<Verify> {
     vec![
-        format!("ls -l /proc/{}/exe /proc/{}/cwd", p.pid, p.pid),
-        format!("tr '\\0' ' ' < /proc/{}/cmdline; echo", p.pid),
-        format!("ss -tunap | grep 'pid={},'", p.pid),
-        format!("ls -l /proc/{}/fd", p.pid),
-        format!("pstree -asp {}", p.pid),
+        Verify::cmd("ls -l").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/proc/{}/cwd", p.pid)),
+        Verify::cmd("tr '\\0' ' ' <").arg(format!("/proc/{}/cmdline", p.pid)).then(Verify::cmd("echo")),
+        Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", p.pid))),
+        Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)),
+        Verify::cmd("pstree -asp").arg(p.pid),
     ]
 }
 
@@ -487,8 +488,8 @@ fn check_socket_owner(
             Finding::new(severity, MODULE, "NET-LOCAL-EXPOSED", format!("{what} is open to the network: {} on port {}", p.display_name(), s.local.port()))
                 .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
                 .description("Such services are meant for this computer only and often have no password. Make it listen on 127.0.0.1 (and ::1) instead, or close the port in the firewall.")
-                .verify(format!("ss -tulpn | grep ':{} '", s.local.port()))
-                .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid)),
+                .verify(Verify::cmd("ss -tulpn").pipe(Verify::cmd("grep").arg(format!(":{} ", s.local.port()))))
+                .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid)),
             col,
         );
     } else if s.is_listening() {
@@ -548,9 +549,9 @@ fn check_socket_owner(
                     } else {
                         "The port is not in the whitelist. Check that the service is intended and otherwise add it to allowed_listen_ports."
                     })
-                    .verify(format!("ss -tulpn | grep ':{} '", s.local.port()))
-                    .verify(format!("dpkg -S {}", shq(p.exe_path().unwrap_or("?"))))
-                    .verify(format!("systemctl status {}", p.pid)),
+                    .verify(Verify::cmd("ss -tulpn").pipe(Verify::cmd("grep").arg(format!(":{} ", s.local.port()))))
+                    .verify(Verify::cmd("dpkg -S").arg(p.exe_path().unwrap_or("?")))
+                    .verify(Verify::cmd("systemctl status").arg(p.pid)),
             );
         }
     }
@@ -564,7 +565,7 @@ fn check_socket_owner(
                     .evidence(proc_evidence(p, s))
                     .description("Binaries in /tmp, /var/tmp, /dev/shm or /run do not belong in a service. It is a common pattern for downloaded malware.")
                     .verify_all(proc_verify(p))
-                    .verify(format!("sha256sum /proc/{}/exe", p.pid)),
+                    .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", p.pid))),
                 col,
             );
         }
@@ -588,7 +589,7 @@ fn check_socket_owner(
                     "The binary is gone from disk while the process runs and holds a network socket – typical of malware that removes itself after starting."
                 })
                 .verify_all(proc_verify(p))
-                .verify(format!("cp /proc/{}/exe /root/pid{}-exe.bin   # keep a copy for analysis", p.pid, p.pid)),
+                .verify(Verify::cmd("cp").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/root/pid{}-exe.bin", p.pid)).comment("keep a copy for analysis")),
             col,
         );
     }
@@ -674,8 +675,8 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
             ))
             .description(desc)
             .verify("cat /sys/module/nfs/parameters/callback_tcpport; grep nfs /proc/mounts; rpcinfo -p")
-            .verify(format!("ss -tulpne | grep ':{} '", s.local.port()))
-            .verify(format!("find /proc/[0-9]*/fd -lname 'socket:\\[{}\\]' 2>/dev/null", s.inode)),
+            .verify(Verify::cmd("ss -tulpne").pipe(Verify::cmd("grep").arg(format!(":{} ", s.local.port()))))
+            .verify(Verify::cmd("find /proc/[0-9]*/fd -lname").arg(format!("socket:\\[{}\\]", s.inode)).fixed("2>/dev/null")),
     );
 }
 
@@ -789,8 +790,8 @@ fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
             Finding::new(Severity::High, MODULE, "NET-SS-MISMATCH", format!("Port {proto}/{port} is visible in ss but not in /proc/net"))
                 .evidence(format!("ss (netlink) showed a listening {proto} socket on port {port} in {SS_LOOKS} comparisons in a row, each time missing from /proc/net/{proto}*"))
                 .description("ss reads through netlink while /proc/net is read as a file. A rootkit that filters /proc can hide ports that are still visible through netlink. Sockets that only live for a moment are ruled out by comparing several times.")
-                .verify(format!("ss -tulpne | grep ':{port} '"))
-                .verify(format!("grep -i ':{port:04X} ' /proc/net/{proto} /proc/net/{proto}6")),
+                .verify(Verify::cmd("ss -tulpne").pipe(Verify::cmd("grep").arg(format!(":{port} "))))
+                .verify(Verify::cmd("grep -i").arg(format!(":{port:04X} ")).arg(format!("/proc/net/{proto}")).arg(format!("/proc/net/{proto}6"))),
         );
     }
 }
@@ -909,8 +910,8 @@ fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(evidence)
                 .about([info.as_ref().map_or_else(|| format!("a process that cannot be read {}", crate::finding::UNKNOWN), |p| p.subject(ctx))])
                 .description("The process is visible to the kernel scheduler but not in the /proc listing. That is a typical sign of a rootkit filtering readdir() on /proc.")
-                .verify(format!("cat /proc/{pid}/status"))
-                .verify(format!("ls -l /proc/{pid}/exe"))
+                .verify(Verify::cmd("cat").arg(format!("/proc/{pid}/status")))
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{pid}/exe")))
                 .verify("ps -eLf | wc -l; ls -d /proc/[0-9]* | wc -l")
                 .verify("unhide proc   # if the unhide package is installed"),
         );
@@ -950,7 +951,7 @@ fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("PID {pid}: {what}\n{command}"))
                     .about([about])
                     .description("Two ways of listing processes give different answers. A replaced ps program or a rootkit that filters one of the lists causes this.")
-                    .verify(format!("ps -p {pid} -f; ls -d /proc/{pid}"))
+                    .verify(Verify::cmd("ps -p").arg(pid).fixed("-f").then(Verify::cmd("ls -d").arg(format!("/proc/{pid}"))))
                     .verify("dpkg --verify procps"),
             );
         }
@@ -998,7 +999,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
                     Finding::new(Severity::Low, MODULE, "NET-KTHREAD-NAME", format!("Unusual kernel thread name: [{}]", p.comm))
                         .evidence(format!("PID {} PPID {} namn [{}]", p.pid, p.ppid, p.comm))
                         .description("The kernel thread has a name that is not among the known prefixes. Often a driver missing from the list, but rootkit modules can start their own threads.")
-                        .verify(format!("cat /proc/{}/stack", p.pid))
+                        .verify(Verify::cmd("cat").arg(format!("/proc/{}/stack", p.pid)))
                         .verify("lsmod; dmesg | tail -50"),
                 );
             }
@@ -1122,11 +1123,11 @@ const KTHREAD_DISGUISES: [&str; 18] = [
     "watchdog/", "cpuhp/", "khugepaged", "kdevtmpfs", "jbd2/", "irq/", "kauditd", "kcompactd", "kblockd", "kintegrityd",
 ];
 
-fn proc_verify_basic(pid: u32) -> Vec<String> {
+fn proc_verify_basic(pid: u32) -> Vec<Verify> {
     vec![
-        format!("ls -l /proc/{pid}/exe"),
-        format!("tr '\\0' ' ' < /proc/{pid}/cmdline; echo"),
-        format!("cat /proc/{pid}/status | head -12"),
-        format!("dpkg -S \"$(readlink -f /proc/{pid}/exe)\""),
+        Verify::cmd("ls -l").arg(format!("/proc/{pid}/exe")),
+        Verify::cmd("tr '\\0' ' ' <").arg(format!("/proc/{pid}/cmdline")).then(Verify::cmd("echo")),
+        Verify::cmd("cat").arg(format!("/proc/{pid}/status")).pipe(Verify::cmd("head -12")),
+        Verify::cmd("dpkg -S").output_of(Verify::cmd("readlink -f").arg(format!("/proc/{pid}/exe"))),
     ]
 }

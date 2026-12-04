@@ -2,9 +2,10 @@
 //! executed) and `sitecustomize.py` / `usercustomize.py`. Looked for in the system folders,
 //! `/usr/local`, each user's own packages and virtual environments in home folders.
 
+use crate::verify::Verify;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, shq, clip_id};
+use crate::modules::common::{clip, clip_id};
 use crate::modules::{homeindex, Collector, ScanCtx};
 use crate::pkgverify::{tidy, verify_paths, Verdict};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -355,8 +356,8 @@ fn check_writable(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &
             .about(about)
             .evidence(clip(&lines.join("\n"), 1500))
             .description(format!("Whoever can write to a folder Python loads from can put a path file or code there, which then runs {who}. A chmod -R 777 or a package installation gone wrong leaves this behind. Remove the extra rights, for example with chmod go-w, setfacl -b or chown."))
-            .verify(format!("namei -l {}", shq(&first)))
-            .verify(format!("getfacl {}", shq(&first))),
+            .verify(Verify::cmd("namei -l").arg(&first))
+            .verify(Verify::cmd("getfacl").arg(&first)),
     );
 }
 
@@ -409,8 +410,8 @@ fn added_folders(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &A
                     .evidence(format!("{pth}\n{}", clip(&odd.join("\n"), 800)))
                     .about(odd.iter().map(|o| format!("{pth}: {}", o.trim())))
                     .description("Python adds this folder to the places it loads code from and runs a sitecustomize.py or usercustomize.py found there at every start. Whoever can write to the folder runs code in your Python programs.")
-                    .verify(format!("cat {}", shq(pth)))
-                    .verify(format!("dpkg -S {}", shq(pth))),
+                    .verify(Verify::cmd("cat").arg(pth))
+                    .verify(Verify::cmd("dpkg -S").arg(pth)),
             );
         }
     }
@@ -480,8 +481,8 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 .evidence(format!("{path}\n{origin}\n{}", clip(&shown.join("\n"), 800)))
                 .about(about)
                 .description("Every Python program, including system tools that use Python, runs this code before its own. Development tools add such files; it is also a quiet way to stay on a machine.")
-                .verify(format!("cat {}", shq(&path)))
-                .verify(format!("dpkg -S {}", shq(&path))),
+                .verify(Verify::cmd("cat").arg(&path))
+                .verify(Verify::cmd("dpkg -S").arg(&path)),
         );
     }
 }

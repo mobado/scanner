@@ -2,10 +2,11 @@
 //! Nautilus, Nemo, Caja, Thunar, PCManFM-Qt), and the Python extensions that Nautilus, Nemo and
 //! Caja load every time they start.
 
+use crate::verify::Verify;
 use super::environments::{judge_desktop_command, report_commands};
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{capped, shq};
+use crate::modules::common::capped;
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::{Collector, ScanCtx};
 
@@ -96,7 +97,7 @@ fn check_extension(ctx: &ScanCtx, col: &mut Collector, path: &str, manager: &str
             .evidence(path.to_string())
             .about([format!("{path} content {}", crate::finding::fingerprint(text))])
             .description(format!("{manager} runs this code as you each time it starts, so it works like an autostart entry. Some programs add one (cloud sync, version control menus). Check that you know it."))
-            .verify(format!("less {}", shq(path))),
+            .verify(Verify::cmd("less").arg(path)),
     );
 }
 

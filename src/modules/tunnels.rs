@@ -1,7 +1,8 @@
 //! Ways around the firewall (part of `net_proc`): tunnel interfaces and WireGuard peers that
 //! no configuration declares, tunnelling programs and reverse SSH tunnels.
 
-use super::common::{clip, shq};
+use crate::verify::Verify;
+use super::common::clip;
 use super::net_proc::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -88,7 +89,7 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
             Finding::new(severity, MODULE, "NET-TUNNEL-IFACE", format!("Tunnel interface that no configuration declares: {name}"))
                 .evidence(format!("/sys/class/net/{name}: {kind}{note}"))
                 .description("A tunnel carries traffic past the firewall. This one is not in the network, NetworkManager, systemd-networkd, WireGuard or OpenVPN settings. A VPN app of your own can do this; so can a hidden back channel.")
-                .verify(format!("ip -d addr show {}", shq(&name)))
+                .verify(Verify::cmd("ip -d addr show").arg(&name))
                 .verify("nmcli connection show 2>/dev/null; networkctl list 2>/dev/null"),
         );
     }
@@ -107,7 +108,7 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
                 .about([format!("{iface}: peer {key}, allowed {allowed}")])
                 .description("The peer was added while the tunnel was running and is not written down. It can reach this machine until the next restart of the tunnel.")
                 .verify("wg show")
-                .verify(format!("grep -rl -F -- {} /etc/wireguard /etc/NetworkManager /etc/systemd/network", shq(&key))),
+                .verify(Verify::cmd("grep -rl -F --").arg(&key).fixed("/etc/wireguard /etc/NetworkManager /etc/systemd/network")),
         );
     }
 }
@@ -138,8 +139,8 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(describe(p))
                     .about([format!("{} {}: {}]", p.subject(ctx), crate::procinfo::CLAIM, crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
                     .description("This program makes the machine, or a service on it, reachable from outside through another server, without opening a port here. Developers use such tools on purpose; if you did not start it, stop and investigate.")
-                    .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid))
-                    .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),
+                    .verify(Verify::cmd("ps -o pid,user,etime,cmd -p").arg(p.pid))
+                    .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", p.pid)))),
             );
         }
         let ssh = ["ssh", "autossh"].contains(&p.display_name().as_str()) || p.comm == "autossh";
@@ -149,8 +150,8 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(describe(p))
                     .about([format!("{} {}: {}]", p.subject(ctx), crate::procinfo::CLAIM, crate::modules::common::clip_id(&p.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" "), 200))])
                     .description("ssh -R lets the other computer connect back into this one (or your network) through the encrypted connection, past any firewall. Check that you set it up.")
-                    .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid))
-                    .verify(format!("ss -tunap | grep 'pid={},'", p.pid)),
+                    .verify(Verify::cmd("ps -o pid,user,etime,cmd -p").arg(p.pid))
+                    .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", p.pid)))),
             );
         }
     }
@@ -167,7 +168,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                     .about(lines.iter().map(|l| format!("{path}: {l}")))
                     .description("Every connection that uses this setting lets the other computer connect back. Check that you added it.")
-                    .verify(format!("grep -in remoteforward {}", shq(&path))),
+                    .verify(Verify::cmd("grep -in remoteforward").arg(&path)),
             );
         }
     }
@@ -201,7 +202,7 @@ fn check_agent_forwarding(col: &mut Collector, path: &str, text: &str) {
             .evidence(format!("{path}\nForwardAgent yes for: {}", clip(&hosts.join(", "), 400)))
             .about(hosts.iter().map(|host| format!("{path}: Host {host}")))
             .description("A server you log in to can use your keys while the connection is open. With 'Host *' every server can, including a compromised one. Forward only to hosts you trust, or use ProxyJump.")
-            .verify(format!("grep -n -i -B3 forwardagent {}", shq(path))),
+            .verify(Verify::cmd("grep -n -i -B3 forwardagent").arg(path)),
     );
 }
 

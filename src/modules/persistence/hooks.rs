@@ -2,10 +2,11 @@
 //! (binfmt_misc), git hooks, installer settings (dpkg, pip, npm) and the boot image
 //! (initramfs). Files are only read; `lsinitramfs` only lists what is in a boot image.
 
+use crate::verify::Verify;
 use super::{parse_unit, record, EXEC_KEYS, MODULE};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, shq, CmdIssue, clip_id};
+use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, CmdIssue, clip_id};
 use crate::modules::secrets::{hide_secrets, is_proxy_variable, judge_proxy, judge_variable};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
@@ -60,8 +61,8 @@ fn simple(severity: Severity, rule: &str, title: String, path: &str, about: &[St
         .evidence(evidence)
         .about(std::iter::once(path.to_string()).chain(about.iter().map(|line| format!("{path}: {line}"))))
         .description(description)
-        .verify(format!("cat {}", shq(path)))
-        .verify(format!("dpkg -S {}", shq(path)))
+        .verify(Verify::cmd("cat").arg(path))
+        .verify(Verify::cmd("dpkg -S").arg(path))
 }
 
 // ---------------------------------------------------------------- systemd generators and drop-ins
@@ -169,7 +170,7 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             &body,
             evidence,
             format!("A drop-in changes a service without touching its file, so the service looks untouched. This one adds a command or loads a library, and no package accounts for it.{why}"),
-        ).verify(format!("systemctl cat {}", shq(&unit))));
+        ).verify(Verify::cmd("systemctl cat").arg(&unit)));
     }
 }
 
@@ -472,8 +473,8 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
                 .evidence(format!("{base}/{name}\ninterpreter {interpreter}\nflags: {flags}"))
                 .about([format!("{name}: interpreter {interpreter}, flags {flags}")])
                 .description("The kernel starts this interpreter automatically whenever a matching file is run. Registering one is a quiet way to have your code started by other people's programs; check where the interpreter came from.")
-                .verify(format!("cat {base}/{}", shq(&name)))
-                .verify(format!("dpkg -S {}", shq(&interpreter)))
+                .verify(Verify::cmd("cat").arg(format!("{base}/{name}")))
+                .verify(Verify::cmd("dpkg -S").arg(&interpreter))
                 .verify("grep -r . /etc/binfmt.d /usr/lib/binfmt.d 2>/dev/null"),
         );
     }
@@ -646,7 +647,7 @@ fn check_package_tools(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dp
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Packages installed with this tool come from another server, skip the certificate check or run an extra script. Company and test setups do this; an attacker does it to slip in their own code.")
                 // only the settings, never the lines that hold tokens
-                .verify(format!("grep -vi -E 'token|auth|password' {}", shq(&path))),
+                .verify(Verify::cmd("grep -vi -E 'token|auth|password'").arg(&path)),
         );
     }
     let mut dpkg = vec!["/etc/dpkg/dpkg.cfg".to_string()];
@@ -767,7 +768,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{path} was written {}; /var/log/dpkg.log shows nothing within two days of that", time.strftime("%Y-%m-%d %H:%M")))
                     .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 512 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))])
                     .description("The boot image is normally rebuilt when a kernel or a driver package is installed. Running update-initramfs by hand also does this; if nobody did, find out what changed it.")
-                    .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
                     .verify("grep -E ' (install|upgrade|trigproc) ' /var/log/dpkg.log | tail -20"),
             );
         }
@@ -805,8 +806,8 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(clip(&unknown.join("\n"), 1500))
                     .about(unknown.iter().map(|u| format!("{path}: {u}")))
                     .description("These scripts or programs are inside the boot image but have no source on the system. A removed package can leave an old image like this; a file planted in the image runs before anything else. Rebuilding with update-initramfs -u removes foreign files, so keep a copy first.")
-                    .verify(format!("lsinitramfs {}", shq(path)))
-                    .verify(format!("unmkinitramfs {} /root/initramfs-copy   # unpack a copy to look at", shq(path))),
+                    .verify(Verify::cmd("lsinitramfs").arg(path))
+                    .verify(Verify::cmd("unmkinitramfs").arg(path).fixed("/root/initramfs-copy").comment("unpack a copy to look at")),
             );
         }
     }

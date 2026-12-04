@@ -1,6 +1,7 @@
 //! Merges the one-finding-per-port noise from net_proc: all unknown ports of one program
 //! become a single finding, and all NFS-explained ownerless sockets become a single finding.
 
+use crate::verify::Verify;
 use super::Collector;
 use crate::finding::{Finding, Severity};
 
@@ -99,9 +100,13 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
         }
         let pid = pids[0].clone();
         first.verify = vec![
-            if pids.len() == 1 { format!("ss -tulpn | grep 'pid={pid},'") } else { format!("ss -tulpn | grep -E 'pid=({}),'", pids.join("|")) },
-            format!("dpkg -S $(readlink -f /proc/{pid}/exe)"),
-            format!("systemctl status {pid}"),
+            if pids.len() == 1 {
+                Verify::cmd("ss -tulpn").pipe(Verify::cmd("grep").arg(format!("pid={pid},"))).into()
+            } else {
+                Verify::cmd("ss -tulpn").pipe(Verify::cmd("grep -E").arg(format!("pid=({}),", pids.join("|")))).into()
+            },
+            Verify::cmd("dpkg -S").output_of(Verify::cmd("readlink -f").arg(format!("/proc/{pid}/exe"))).into(),
+            Verify::cmd("systemctl status").arg(&pid).into(),
         ];
         keep.push(first);
     }

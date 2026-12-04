@@ -4,6 +4,7 @@
 //! reads the answer. It only knows what the package lists say, so it also reports
 //! how old the lists are.
 
+use crate::verify::Verify;
 use crate::sys::LARGE_READ;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -127,7 +128,7 @@ fn check_firmware(ctx: &ScanCtx, col: &mut Collector) {
             Finding::new(Severity::Medium, MODULE, "UPD-MICROCODE", format!("Processor microcode updates are missing: {package}"))
                 .evidence(format!("{package} is not installed"))
                 .description("The processor gets fixes for security flaws through this package (in Debian's non-free-firmware section). Install it and reboot.")
-                .verify(format!("apt-cache policy {package}"))
+                .verify(Verify::cmd("apt-cache policy").arg(package))
                 .verify("grep -r . /sys/devices/system/cpu/vulnerabilities/"),
         );
     }

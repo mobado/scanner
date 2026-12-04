@@ -11,6 +11,7 @@
 //! Only a file that passes all three is accepted as "changed by an upgrade". Everything else is
 //! still reported, with the reason.
 
+use crate::verify::Verify;
 use crate::sys::{Unproven, LARGE_READ};
 use crate::baseline::{FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REPLACED, UNIT_ENABLED};
 use crate::clock;
@@ -447,9 +448,9 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
                 .evidence(format!("{path}\n{what}\n{content}"))
                 .about([format!("{path} {content}")])
                 .description("One of dpkg's lists of files says this file came with a package, but nothing else bears that out: apt writes a package's list, checksums and entry together. Someone who has root can write such a list to make a planted file look installed. The scanner treats it as a file of no package.")
-                .verify(format!("grep -x -l -F {} /var/lib/dpkg/info/*.list", crate::modules::common::shq(&path)))
-                .verify(format!("dpkg --verify {}", crate::modules::common::shq(&package)))
-                .verify(format!("sha256sum {}", crate::modules::common::shq(&path))),
+                .verify(Verify::cmd("grep -x -l -F").arg(&path).fixed("/var/lib/dpkg/info/*.list"))
+                .verify(Verify::cmd("dpkg --verify").arg(&package))
+                .verify(Verify::cmd("sha256sum").arg(&path)),
         );
     }
     if let Some((first, _)) = rest.first() {
@@ -458,7 +459,7 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
                 .evidence(rest.iter().take(30).map(|(path, (package, _))| format!("{path} (listed by {package})")).collect::<Vec<_>>().join("\n"))
                 .about(rest.iter().map(|(path, (package, _))| format!("{path} listed by {package}")))
                 .description("Many files that packages list have no checksum. Check a few of them.")
-                .verify(format!("sha256sum {}", crate::modules::common::shq(first))),
+                .verify(Verify::cmd("sha256sum").arg(first)),
         );
     }
 }
@@ -535,13 +536,13 @@ fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemT
         if let Some((_, change, _)) = &own {
             let version = versions(change).first().cloned().unwrap_or_default();
             let file = format!("scanner_{version}_amd64.deb");
-            finding = finding.verify(format!("gh attestation verify {} --repo mobado/scanner", crate::modules::common::shq(&file)));
+            finding = finding.verify(Verify::cmd("gh attestation verify").arg(&file).fixed("--repo mobado/scanner"));
         }
         kept.push(
             finding
-                .verify(format!("apt-cache policy {}", crate::modules::common::shq(&first.0)))
-                .verify(format!("grep -B4 -A2 '{}:' /var/log/apt/history.log", first.0))
-                .verify(format!("dpkg -V {}", crate::modules::common::shq(&first.0))),
+                .verify(Verify::cmd("apt-cache policy").arg(&first.0))
+                .verify(Verify::cmd("grep -B4 -A2").arg(format!("{}:", first.0)).fixed("/var/log/apt/history.log"))
+                .verify(Verify::cmd("dpkg -V").arg(&first.0)),
         );
     }
     *findings = kept;
@@ -678,7 +679,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
             Some(Verdict::Differs { package }) => {
                 f.severity = Severity::Critical;
                 f.description = format!("Checked: the file does NOT match what package {} ships. It was changed outside apt – an upgrade does not explain this. Reinstalling the package restores the original, but investigate first.", bare(package));
-                f.verify.push(format!("debsums -s {}", bare(package)));
+                f.verify.push(Verify::cmd("debsums -s").arg(bare(package)).into());
                 kept.push(f);
             }
             Some(Verdict::NotPackaged) | None if new_kind && unchanged(&path) => watched.push(path.clone()),

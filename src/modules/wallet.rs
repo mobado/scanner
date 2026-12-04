@@ -3,6 +3,7 @@
 //! KeePassXC) and to KWallet. `dbus-monitor --profile` prints only who asked for what, so
 //! passwords never pass through the scanner.
 
+use crate::verify::Verify;
 use super::common::{clip, risky_home_place};
 use super::proc_audit::MODULE;
 use super::secrets::{foreign_note, without_exception};
@@ -196,8 +197,8 @@ pub fn judge_holder(ctx: &ScanCtx, uid: u32, name: &str, p: &ProcInfo) -> Option
             .about([format!("{} answers as {name}", p.subject(ctx))])
             .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nholds {name} on the session bus of user {uid}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
             .description("Programs send passwords to whoever holds this name, or ask it for files and screen pictures. Another wallet program you chose looks like this; so does an impostor, or code slipped into the usual program.")
-            .verify(format!("busctl --user status {name}"))
-            .verify(format!("grep -E ' r.x. ' /proc/{}/maps", p.pid)),
+            .verify(Verify::cmd("busctl --user status").arg(name))
+            .verify(Verify::cmd("grep -E ' r.x. '").arg(format!("/proc/{}/maps", p.pid))),
     )
 }
 
@@ -280,8 +281,8 @@ pub(crate) fn watch(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nasked: {}\n{why}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&asked, 400)))
                     .about([p.subject(ctx)])
                     .description("While the wallet is unlocked, any program in your session can ask it for saved passwords. If you do not know this program, disconnect from the network and change your passwords from another computer.")
-                    .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid))
-                    .verify(format!("pstree -asp {}", p.pid)),
+                    .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid))
+                    .verify(Verify::cmd("pstree -asp").arg(p.pid)),
             );
         }
         let who = if normal.is_empty() { "none".to_string() } else { normal.into_iter().collect::<Vec<_>>().join(", ") };

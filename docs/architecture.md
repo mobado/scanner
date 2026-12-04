@@ -65,6 +65,7 @@ src/
 │   └── common.rs       assessment of command lines (base64, /dev/tcp, curl|sh, nc -e …)
 ├── external_tools.rs   debsums -c and lynis; tools only from system folders, with a timeout
 ├── trust.rs            only root may be able to change sudo, what runs as root and its whitelist
+├── verify.rs           the check-it-yourself commands: built from parts, every value from the system quoted as one word
 ├── saving.rs           root writes only where root alone can; elsewhere as the person
 ├── baseline.rs         baseline in JSON and diff (new SUID/SGID files = Critical)
 ├── autobaseline.rs     the automatic baseline: save, complete, take in verified upgrades

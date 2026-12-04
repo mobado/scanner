@@ -108,7 +108,7 @@ pub struct Finding {
     pub description: String,
     /// Concrete commands for manual verification.
     #[serde(default)]
-    pub verify: Vec<String>,
+    pub verify: Vec<crate::verify::Line>,
     /// About a user's own files (autostart, shell files, settings): something to review,
     /// not a change to the system.
     #[serde(default)]
@@ -271,7 +271,9 @@ impl Finding {
         self
     }
 
-    pub fn verify(mut self, cmd: impl Into<String>) -> Self {
+    /// A command to check it by hand: a [`crate::verify::Verify`] (values from the system
+    /// always quoted) or fixed text.
+    pub fn verify(mut self, cmd: impl Into<crate::verify::Line>) -> Self {
         self.verify.push(cmd.into());
         self
     }
@@ -283,7 +285,7 @@ impl Finding {
         self.evidence = crate::display::text(&self.evidence);
         self.description = crate::display::text(&self.description);
         for command in &mut self.verify {
-            *command = crate::display::line(command);
+            command.make_visible();
         }
         for subject in self.subjects.iter_mut().chain(&mut self.new_since_approval) {
             *subject = crate::display::line(subject);
@@ -297,7 +299,7 @@ impl Finding {
     pub fn verify_all<I, S>(mut self, cmds: I) -> Self
     where
         I: IntoIterator<Item = S>,
-        S: Into<String>,
+        S: Into<crate::verify::Line>,
     {
         self.verify.extend(cmds.into_iter().map(Into::into));
         self

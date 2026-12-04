@@ -1,9 +1,10 @@
 //! Software sources (apt): sources that skip signature checks, sources outside Debian, and
 //! commands that apt runs by itself.
 
+use crate::verify::Verify;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, clip, max_severity, reasons, shq, CmdIssue};
+use crate::modules::common::{analyze_command, clip, max_severity, reasons, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::{owned_paths, verify_paths, Verdict};
 use std::collections::BTreeMap;
@@ -191,7 +192,7 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(line.clone())
                     .about([without_line_number(&line)])
                     .description("trusted=yes or allow-insecure=yes makes apt install packages from here without checking who made them. Whoever controls the server or the network can install anything as root.")
-                    .verify(format!("cat {}", shq(s.origin.rsplit_once(':').map(|(p, _)| p).unwrap_or(&s.origin))))
+                    .verify(Verify::cmd("cat").arg(s.origin.rsplit_once(':').map(|(p, _)| p).unwrap_or(&s.origin)))
                     .verify("apt-cache policy"),
             );
         }
@@ -311,7 +312,7 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("These settings weaken the checks on what apt installs as root, or send the downloads through another server. Company mirrors and caches use some of them; check that you set it.")
-                .verify(format!("grep -vi -E 'password|auth' {}", shq(&path))),
+                .verify(Verify::cmd("grep -vi -E 'password|auth'").arg(&path)),
         );
     }
 }
@@ -347,7 +348,7 @@ fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(clip(&files.join("\n"), 900))
                 .about(&files)
                 .description(text)
-                .verify(format!("gpg --show-keys {}", shq(&first))),
+                .verify(Verify::cmd("gpg --show-keys").arg(&first)),
         );
     }
 }
@@ -391,8 +392,8 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                     .about(lines.iter().map(|l| format!("{path}: {l}")))
                     .description(format!("apt runs this as root on every update or install. Suspicious: {}.", reasons(&issues)))
-                    .verify(format!("cat {}", shq(&path)))
-                    .verify(format!("dpkg -S {}", shq(&path))),
+                    .verify(Verify::cmd("cat").arg(&path))
+                    .verify(Verify::cmd("dpkg -S").arg(&path)),
             );
         }
     }

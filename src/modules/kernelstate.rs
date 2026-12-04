@@ -2,10 +2,11 @@
 //! "tainted", Secure Boot and lockdown, and the firmware's boot entries. Everything is read
 //! from /proc, /sys and, when installed, `bpftool` (list commands only).
 
+use crate::verify::Verify;
 use super::kernel::{parse_modules, MODULE};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{capped, clip, shq};
+use crate::modules::common::{capped, clip};
 use crate::pkgverify::{verify_paths, Verdict};
 use crate::procinfo::ProcInfo;
 use serde_json::Value;
@@ -367,7 +368,7 @@ fn check_boot(ctx: &ScanCtx, col: &mut Collector) {
                 .about(&unfamiliar)
                 .description("These entries start something other than Debian's, Windows' or the standard loader. Other operating systems and vendor tools add such entries; the baseline reports when one appears or changes.")
                 .verify("efibootmgr -v   # package efibootmgr")
-                .verify(format!("ls -l {}", shq(EFI_DIR))),
+                .verify(Verify::cmd("ls -l").arg(EFI_DIR)),
         );
     }
 }

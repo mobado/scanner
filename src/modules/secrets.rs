@@ -2,7 +2,8 @@
 //! that others can read, settings in the environment that load code into programs, and tokens
 //! carried by running programs. Secret values are never read into a report.
 
-use super::common::{analyze_command, clip, risky_home_place, shq};
+use crate::verify::Verify;
+use super::common::{analyze_command, clip, risky_home_place};
 use super::{Collector, ScanCtx};
 use crate::config::Config;
 use crate::finding::{Finding, Severity};
@@ -107,7 +108,7 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("{path}\n{hash}\n{} process(es): {}", processes.len(), clip(&processes.join(", "), 300)))
                 .about([format!("{file}: {hash}")])
                 .description("Chrome and browsers built like it download the Widevine module for protected video (Netflix, Spotify) into your profile and run it. It is accepted at exactly this place in the browser's own profile. A program of yours could replace the file there, so it is listed: it should change only when the browser updates it.")
-                .verify(format!("ls -l --time-style=full-iso {}", shq(file))),
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(file)),
         );
     }
 }
@@ -190,8 +191,8 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&files.into_iter().collect::<Vec<_>>().join("\n"), 600)))
                     .about(std::iter::once(format!("{} opens the {store}", p.subject(ctx))).chain(p.foreign_code(ctx).unwrap_or_default().into_iter().map(|code| format!("{} runs {code} and opens the {store}", p.subject(ctx)))))
                     .description("Only the browser (or the wallet program) should read these files. Password-stealing malware copies them, or slips its code into a program that may read them. If you do not know this program, or the code listed for it, disconnect from the network and change your passwords from another computer.")
-                    .verify(format!("ls -l /proc/{}/fd", p.pid))
-                    .verify(format!("ps -o pid,user,lstart,cmd -p {}", p.pid)),
+                    .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)))
+                    .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid)),
             );
         }
     }
@@ -371,7 +372,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("{name}={value}\n{why}\n{}", list(&users)))
                 .about(held(&format!("{name}={value}")))
                 .description("A variable in the environment makes programs run extra code when they start. Development tools set some of these; malware uses them to stay and to get into other programs without changing them.")
-                .verify(format!("grep -rn {name} /etc/environment /etc/environment.d ~/.config/environment.d ~/.profile ~/.bashrc 2>/dev/null")),
+                .verify(Verify::cmd("grep -rn").arg(&name).fixed("/etc/environment /etc/environment.d ~/.config/environment.d ~/.profile ~/.bashrc 2>/dev/null")),
         );
     }
     for (socket, users) in sockets {
@@ -380,7 +381,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("SSH_AUTH_SOCK={socket}\n{}", list(&users)))
                 .about(held(&format!("SSH_AUTH_SOCK={socket}")))
                 .description("Programs hand their SSH signing requests to whatever listens on this socket. A planted agent can record or misuse them. Password managers with their own agent also look like this.")
-                .verify(format!("ls -l {}", shq(&socket))),
+                .verify(Verify::cmd("ls -l").arg(&socket)),
         );
     }
     if let Some(severity) = proxies.values().map(|p| p.0).max() {
@@ -488,8 +489,8 @@ pub(crate) fn check_files(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
                 .about(&files)
                 .evidence(clip(&files.join("\n"), 1500))
                 .description(text.to_string())
-                .verify(format!("ls -l {}", shq(&first)))
-                .verify(format!("namei -l {}", shq(&first))),
+                .verify(Verify::cmd("ls -l").arg(&first))
+                .verify(Verify::cmd("namei -l").arg(&first)),
         );
     };
     report(Severity::High, "Private keys that other users can read", keys, "Other accounts on this computer, and anything running as them, can copy these keys. Run chmod 600 on each and consider making new keys.");

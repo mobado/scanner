@@ -1,9 +1,10 @@
 //! services: web shells in web folders, and risky container setups.
 
+use crate::verify::Verify;
 use crate::sys::LARGE_READ;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip_id, clip, mode_string, shq};
+use crate::modules::common::{clip_id, clip, mode_string};
 use crate::modules::net_proc::{parse_proc_net, Proto};
 use crate::procinfo::status_field;
 use std::io::Read;
@@ -74,8 +75,8 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
                         .evidence(format!("{shown}: contains {pattern}\n{}", clip(line.trim(), 240)))
                         .about([format!("{shown}: {pattern}: {}", clip_id(line.trim(), 200))])
                         .description("The file runs commands or code that a web visitor sends – the way attackers keep control of a web server. Some obfuscated plug-ins look similar; compare with a clean copy of the application.")
-                        .verify(format!("ls -l --time-style=full-iso {}", shq(&shown)))
-                        .verify(format!("grep -nE 'eval|system|exec|base64_decode' {}", shq(&shown))),
+                        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&shown))
+                        .verify(Verify::cmd("grep -nE 'eval|system|exec|base64_decode'").arg(&shown)),
                 );
             }
         }
@@ -95,7 +96,7 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
                     Finding::new(Severity::Critical, MODULE, "SVC-CONTAINER-SOCKET", format!("Everyone can control the container engine: {sock}"))
                         .evidence(format!("{sock} mode {}", mode_string(m.mode())))
                         .description("Access to this socket is the same as root on the whole machine.")
-                        .verify(format!("stat {sock}")),
+                        .verify(Verify::cmd("stat").arg(&sock)),
                 );
             }
         }
@@ -108,7 +109,7 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("PID {} UID {}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300)))
                     .about([format!("{} {}: {}]", p.subject(ctx), crate::procinfo::CLAIM, crate::modules::common::clip_id(&p.cmdline_str(), 200))])
                     .description("Anyone who reaches this port can start containers as this user, and as root when root runs it. It has no password.")
-                    .verify(format!("ss -tlnp | grep 'pid={},'", p.pid)),
+                    .verify(Verify::cmd("ss -tlnp").pipe(Verify::cmd("grep").arg(format!("pid={},", p.pid)))),
             );
         }
     }

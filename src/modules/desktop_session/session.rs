@@ -1,9 +1,10 @@
 //! Getting into a session without a password and reaching into it: automatic login, lingering
 //! users, current login sessions, XWayland exposure and programs that can type for you.
 
+use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, risky_home_place, shq};
+use crate::modules::common::{clip, risky_home_place};
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::secrets::foreign_note;
 use crate::modules::{Collector, ScanCtx};
@@ -17,9 +18,9 @@ type Homes = [(String, u32, String)];
 
 /// Make a finding. It is about each line of its evidence; where a line holds something that
 /// changes between scans, such as a process number, the caller says what it is about instead.
-fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: &str) -> &'a mut Finding {
+fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: impl Into<crate::verify::Line>) -> &'a mut Finding {
     let at = col.findings.len();
-    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify.to_string()));
+    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify));
     &mut col.findings[at]
 }
 
@@ -63,7 +64,7 @@ fn check_autologin(ctx: &ScanCtx, col: &mut Collector) {
         let logins = automatic_logins(&path, &text);
         if !logins.is_empty() {
             finding(col, Severity::Medium, "DESK-AUTOLOGIN", format!("The computer logs in by itself: {path}"), format!("{path}\n{}", logins.join("\n")),
-                "Whoever switches the computer on gets this user's desktop without a password. Switch automatic login off if you did not choose it.", &format!("cat {}", shq(&path)));
+                "Whoever switches the computer on gets this user's desktop without a password. Switch automatic login off if you did not choose it.", Verify::cmd("cat").arg(&path));
         }
     }
 }
@@ -98,13 +99,13 @@ fn check_sessions(ctx: &ScanCtx, col: &mut Collector) {
         let about = vec![line.split_once(": ").map_or(line.as_str(), |(_, who)| who).to_string()];
         if remote && (graphical || get("SERVICE").contains("xrdp")) {
             finding(col, Severity::Medium, "DESK-SESSION-REMOTE", format!("A graphical session from another computer: {}", get("USER")), line,
-                "Someone is using a desktop on this machine over the network. Check that it is you.", &format!("loginctl session-status {id}")).subjects = about;
+                "Someone is using a desktop on this machine over the network. Check that it is you.", Verify::cmd("loginctl session-status").arg(&id)).subjects = about;
         } else if remote {
             finding(col, Severity::Info, "DESK-SESSION-REMOTE", format!("Logged in from another computer right now: {}", get("USER")), line,
-                "A remote login is open at the moment.", &format!("loginctl session-status {id}")).subjects = about;
+                "A remote login is open at the moment.", Verify::cmd("loginctl session-status").arg(&id)).subjects = about;
         } else if graphical && get("USER") == "root" {
             finding(col, Severity::Medium, "DESK-SESSION-ROOT", "root is logged in to a graphical desktop".into(), line,
-                "A whole desktop running as root gives every program in it full control. Log in as yourself and use sudo.", &format!("loginctl session-status {id}")).subjects = about;
+                "A whole desktop running as root gives every program in it full control. Log in as yourself and use sudo.", Verify::cmd("loginctl session-status").arg(&id)).subjects = about;
         }
     }
 }
@@ -135,7 +136,7 @@ fn check_x_servers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             lines.extend(all_keys.then(|| "XwaylandEavesdrops=All (every key)".to_string()));
             lines.extend(mouse.then(|| "XwaylandEavesdropsMouse=true".to_string()));
             finding(col, if all_keys { Severity::Medium } else { Severity::Low }, "DESK-XWAYLAND-KEYS", format!("Old X11 programs may listen to {}: {path}", if all_keys { "all typing" } else { "the mouse" }), lines.join("\n"),
-                "Under Wayland, this KDE setting lets X11 programs see input meant for other windows, passwords included. Choose a stricter level in System Settings, Legacy X11 App Support.", &format!("cat {}", shq(&path)));
+                "Under Wayland, this KDE setting lets X11 programs see input meant for other windows, passwords included. Choose a stricter level in System Settings, Legacy X11 App Support.", Verify::cmd("cat").arg(&path));
         }
     }
 }
@@ -205,7 +206,7 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
             finding(col, Severity::Info, "DESK-INPUT-INJECT", format!("A virtual machine's guest agent can type and click for you: {name}"),
                 format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"\n{exe} is exactly what package {package} ships", p.pid, p.uid, clip(&p.cmdline_str(), 300)),
                 "This helper lets the computer that runs a virtual machine share its mouse, clipboard and screen size with it, and that includes typing and clicking. Virtual machine programs such as virt-manager, GNOME Boxes, VMware and VirtualBox expect it. If this computer is not a virtual machine, remove the package.",
-                &format!("dpkg --verify {}", shq(package.split(':').next().unwrap_or(""))))
+                Verify::cmd("dpkg --verify").arg(package.split(':').next().unwrap_or("")))
                 .subjects = vec![p.subject(ctx)];
             continue;
         }
@@ -217,7 +218,7 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         let foreign = unexcused.as_ref().map(foreign_note).unwrap_or_else(|| p.mount_note());
         finding(col, severity, "DESK-INPUT-INJECT", format!("A program can type and click for you: {name}"),
             format!("PID {} UID {} exe={}\ncmdline=\"{}\"{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), if uinput { "\nholds /dev/uinput (a virtual keyboard)" } else { "" }),
-            "It can send key presses and mouse clicks, also under Wayland. Automation and remote-control tools do this; a program you do not know could run commands as you. A tool written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.",&format!("ls -l /proc/{}/fd | grep uinput", p.pid))
+            "It can send key presses and mouse clicks, also under Wayland. Automation and remote-control tools do this; a program you do not know could run commands as you. A tool written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.",Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep uinput")))
             .subjects = std::iter::once(p.subject(ctx)).chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject(ctx)))).collect();
     }
     let people: Vec<String> = ctx

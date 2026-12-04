@@ -9,7 +9,8 @@
 //! [`raise_unpackaged_starts`] needs no baseline: what starts a program of no package by itself
 //! is High. [`raise_new_reboot_jobs`] needs one: an `@reboot` job that starts a new program.
 
-use super::common::{clip, is_appimage_mount, program_words, risky_home_place, shq, split_quoted};
+use crate::verify::Verify;
+use super::common::{clip, is_appimage_mount, program_words, risky_home_place, split_quoted};
 use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, names_match, Connection};
 use super::netwatch::{is_public, SENDING};
 use super::persistence::keys::in_writable_place;
@@ -607,11 +608,11 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                 } else {
                     "Root runs this program from a place users can write to, no package installed it, and it talks to the internet. Each of these happens; all four at once hardly ever do, except after a break-in. Malware such as Mirai sets up nothing to start it again and lives only until the next restart. Disconnect the computer from the network. Before you restart or delete anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you built or fetched and run as root yourself, approve this finding."
                 })
-                .verify(format!("ls -l --time-style=full-iso {}", shq(program)))
-                .verify(format!("sha256sum /proc/{}/exe", first.pid))
-                .verify(format!("cp /proc/{0}/exe /root/pid{0}-exe.bin   # keep a copy for analysis", first.pid))
-                .verify(format!("grep -rnF {} /var/spool/cron /etc/cron* /etc/systemd /home/*/.config 2>/dev/null", shq(basename(program))))
-                .verify(format!("ss -tunap | grep 'pid={},'", first.pid)),
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(program))
+                .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", first.pid)))
+                .verify(Verify::cmd("cp").arg(format!("/proc/{}/exe", first.pid)).arg(format!("/root/pid{}-exe.bin", first.pid)).comment("keep a copy for analysis"))
+                .verify(Verify::cmd("grep -rnF").arg(basename(program)).fixed("/var/spool/cron /etc/cron* /etc/systemd /home/*/.config 2>/dev/null"))
+                .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", first.pid)))),
         );
     }
     col.findings.extend(found);
@@ -781,9 +782,9 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{file}: {}\nthe program: {content}{poses}", clip(line, 300)))
                     .about([format!("{file}: {line}"), subject])
                     .description("Something starts this program by itself, and no package installed it. Programs you install by hand are started like this; so is malware that wants to survive a restart. Check that you know both the line and the program, and look the hash up on VirusTotal or MalwareBazaar if not.")
-                    .verify(format!("cat {}", shq(file)))
-                    .verify(format!("sha256sum {}", shq(program)))
-                    .verify(format!("dpkg -S {}", shq(target))),
+                    .verify(Verify::cmd("cat").arg(file))
+                    .verify(Verify::cmd("sha256sum").arg(program))
+                    .verify(Verify::cmd("dpkg -S").arg(target)),
             );
         }
     }

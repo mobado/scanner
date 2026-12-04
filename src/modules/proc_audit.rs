@@ -1,6 +1,7 @@
 //! proc_audit: running processes and suspicious run paths.
 
-use super::common::{clip, is_appimage_mount, risky_home_place, shq};
+use crate::verify::Verify;
+use super::common::{clip, is_appimage_mount, risky_home_place};
 use super::persistence::keys::in_writable_place;
 use super::{Collector, ScanCtx};
 use crate::config::Config;
@@ -23,13 +24,13 @@ fn evidence(p: &ProcInfo) -> String {
     )
 }
 
-fn verify(p: &ProcInfo) -> Vec<String> {
+fn verify(p: &ProcInfo) -> Vec<Verify> {
     vec![
-        format!("ls -l /proc/{}/exe /proc/{}/cwd", p.pid, p.pid),
-        format!("tr '\\0' ' ' < /proc/{}/cmdline; echo", p.pid),
-        format!("cat /proc/{}/maps | awk '{{print $6}}' | sort -u", p.pid),
-        format!("pstree -asp {}", p.pid),
-        format!("sha256sum /proc/{}/exe", p.pid),
+        Verify::cmd("ls -l").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/proc/{}/cwd", p.pid)),
+        Verify::cmd("tr '\\0' ' ' <").arg(format!("/proc/{}/cmdline", p.pid)).then(Verify::cmd("echo")),
+        Verify::cmd("cat").arg(format!("/proc/{}/maps", p.pid)).pipe(Verify::cmd("awk '{print $6}'")).pipe(Verify::cmd("sort -u")),
+        Verify::cmd("pstree -asp").arg(p.pid),
+        Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", p.pid)),
     ]
 }
 
@@ -90,7 +91,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                         .about([p.subject(ctx)])
                         .description("The process has kept the processor busy for a long time. Games, video encoding and compilers do that; so do crypto miners, which is why unknown programs outside the system folders are worth a look.")
                         .verify_all(verify(p))
-                        .verify(format!("ps -o pid,user,%cpu,etime,cmd -p {}", p.pid)),
+                        .verify(Verify::cmd("ps -o pid,user,%cpu,etime,cmd -p").arg(p.pid)),
                 );
             }
         }
@@ -102,7 +103,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                     .about([p.subject(ctx)])
                     .description("The binary was loaded from a memfd (an anonymous memory area) and does not exist on disk. Fileless malware uses this to avoid file scanning.")
                     .verify_all(verify(p))
-                    .verify(format!("cp /proc/{}/exe /root/pid{}-memfd.bin   # keep a copy for analysis", p.pid, p.pid)),
+                    .verify(Verify::cmd("cp").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/root/pid{}-memfd.bin", p.pid)).comment("keep a copy for analysis")),
             );
             continue;
         }
@@ -171,8 +172,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), pre))
                     .about(libs.iter().map(|lib| format!("{} loads {lib}", p.subject(ctx))))
                     .description("LD_PRELOAD loads a library before all others and is used by user-mode rootkits to hide files and processes.")
-                    .verify(format!("tr '\\0' '\\n' < /proc/{}/environ | grep LD_PRELOAD", p.pid))
-                    .verify(format!("ls -l {}", shq(pre))),
+                    .verify(Verify::cmd("tr '\\0' '\\n' <").arg(format!("/proc/{}/environ", p.pid)).pipe(Verify::cmd("grep LD_PRELOAD")))
+                    .verify(Verify::cmd("ls -l").arg(pre)),
             );
         }
 
@@ -196,7 +197,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                     .about([p.subject(ctx)])
                     .description("The process runs as root from a place outside /usr, /opt and similar package directories. Check that the program is known.")
                     .verify_all(verify(p))
-                    .verify(format!("dpkg -S {}", shq(exe))),
+                    .verify(Verify::cmd("dpkg -S").arg(exe)),
             );
         }
     }
@@ -220,8 +221,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("LD_LIBRARY_PATH contains {dir}\n{} process(es): {}", users.len(), list.join(", ")))
                 .about(users.iter().map(|p| format!("{} loads libraries from {dir}", p.subject(ctx))))
                 .description("LD_LIBRARY_PATH makes programs load libraries from this folder first. In a folder where others can write, a malicious library is loaded instead of the real one.")
-                .verify(format!("tr '\\0' '\\n' < /proc/{}/environ | grep LD_LIBRARY_PATH", users.first().map(|p| p.pid).unwrap_or(1)))
-                .verify(format!("ls -la {}", shq(&dir))),
+                .verify(Verify::cmd("tr '\\0' '\\n' <").arg(format!("/proc/{}/environ", users.first().map(|p| p.pid).unwrap_or(1))).pipe(Verify::cmd("grep LD_LIBRARY_PATH")))
+                .verify(Verify::cmd("ls -la").arg(&dir)),
         );
     }
     one_for_each_program(col, first_finding);
@@ -305,7 +306,7 @@ the program: {}", facts.as_ref().map(Facts::line).unwrap_or_else(|| "(content no
                     .about([&subject])
                     .description("The program belongs to no package and runs from a home folder. Something you downloaded, built or installed for yourself looks like this; so does malware that arrived as a download. Check that you know it.")
                     .verify_all(verify(first))
-                    .verify(format!("ls -l --time-style=full-iso {}", shq(exe))),
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(exe)),
             );
         }
         if packed {

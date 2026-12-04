@@ -98,7 +98,7 @@ fn hidden_characters_are_written_out_everywhere_a_person_reads() {
     assert_eq!(display::text("one\r\ntwo\tthree\r"), "one\ntwo\tthree\\r");
     assert_eq!(display::line("Räksmörgås 🙂"), "Räksmörgås 🙂");
     let mut report = Report { hostname: SLY.into(), notes: vec![SLY.into()], ..Report::default() };
-    report.findings.push(Finding::new(Severity::High, "m", "R", SLY).evidence(format!("{SLY}\nsecond")).description(SLY).verify(format!("cat {SLY}")));
+    report.findings.push(Finding::new(Severity::High, "m", "R", SLY).evidence(format!("{SLY}\nsecond")).description(SLY).verify(scanner::verify::Verify::cmd("cat").arg(SLY)));
     report.finalize();
     for shown in [report.to_text(false), report.to_html(), report.summary_line()] {
         assert!(clean(&shown), "{shown:?}");

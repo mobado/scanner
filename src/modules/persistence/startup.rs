@@ -2,10 +2,11 @@
 //! scripts, proxy settings of command line tools, proxy auto-config files, and programs and
 //! units in system folders that no package installed.
 
+use crate::verify::Verify;
 use super::hooks::serious_lines;
 use super::{is_any_unit, parse_unit, record, EXEC_KEYS, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{capped, clip, cut_short, max_severity, reasons, shq};
+use crate::modules::common::{capped, clip, cut_short, max_severity, reasons};
 use crate::modules::secrets::{hide_secrets, judge_proxy};
 use crate::modules::{debianfs, homeindex, Collector, ScanCtx};
 use crate::pkgverify::{owners, tidy, verify_paths, Check, Verdict};
@@ -55,8 +56,8 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
                 .evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&lines.join("\n"), 600)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")).chain([format!("{path} content {}", crate::finding::fingerprint(&text))]))
                 .description("The scripts in /etc/update-motd.d build the login message and run as root whenever someone logs in on the console or over SSH.")
-                .verify(format!("cat {}", shq(&path)))
-                .verify(format!("dpkg -S {}", shq(&path))),
+                .verify(Verify::cmd("cat").arg(&path))
+                .verify(Verify::cmd("dpkg -S").arg(&path)),
         );
     }
 }
@@ -106,8 +107,8 @@ fn check_logrotate(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
                 .evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&script.join("\n"), 600)))
                 .about(script.iter().map(|l| format!("{path}: {}", l.trim())))
                 .description("logrotate runs these commands as root, usually once a day. Check that they belong to a program you installed.")
-                .verify(format!("cat {}", shq(&path)))
-                .verify(format!("dpkg -S {}", shq(&path))),
+                .verify(Verify::cmd("cat").arg(&path))
+                .verify(Verify::cmd("dpkg -S").arg(&path)),
         );
     }
 }
@@ -160,7 +161,7 @@ fn check_proxy_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 500)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Downloads and uploads of this tool pass through the named server, which can watch or change them. Company networks and debugging tools use proxies; check that you set it.")
-                .verify(format!("grep -i proxy {} | sed -E 's#//[^@/]*@#//#'", shq(&path))),
+                .verify(Verify::cmd("grep -i proxy").arg(&path).pipe(Verify::cmd("sed -E 's#//[^@/]*@#//#'"))),
         );
     }
 }
@@ -196,7 +197,7 @@ fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 .evidence(clip(&found.join("\n"), 700))
                 .about(&found)
                 .description("Such a file tells browsers which server to send each address through. It only acts where a browser or the desktop is set to use it; check that you know why it is here.")
-                .verify(format!("cat {}", shq(&found[0]))),
+                .verify(Verify::cmd("cat").arg(&found[0])),
         );
     }
 }
@@ -339,8 +340,8 @@ impl EachProgram {
                 .about(about)
                 .evidence(lines.join("\n"))
                 .description(self.description)
-                .verify(format!("ls -l --time-style=full-iso {}", shq(&told[0].0)))
-                .verify(format!("dpkg -S {}", shq(&told[0].0)))
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&told[0].0))
+                .verify(Verify::cmd("dpkg -S").arg(&told[0].0))
         };
         let facts = |path: String| {
             let facts = programs::at(ctx.sys, &path);
@@ -401,9 +402,9 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
                 .about([format!("{path}{link} {content}")])
                 .about(runs.iter().map(|line| format!("{path}: {line}")))
                 .description("Packages put their units in this folder, and no package installed this one. Units you write belong in /etc/systemd. Malware that gains root puts its service here to look like part of the system. Check what it starts.")
-                .verify(format!("systemctl cat {}", shq(&name)))
-                .verify(format!("dpkg -S {}", shq(&path)))
-                .verify(format!("ls -l --time-style=full-iso {}", shq(&path)));
+                .verify(Verify::cmd("systemctl cat").arg(&name))
+                .verify(Verify::cmd("dpkg -S").arg(&path))
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&path));
             col.push(finding);
         }
     }
@@ -483,8 +484,8 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
                 // all of them, also those the evidence only counts
                 .about(others)
                 .description("apt did not put these files in the system's library folder, and apt never checks or updates them. Software installed by hand does this; so does a planted program.")
-                .verify(format!("ls -l --time-style=full-iso {}", shq(&first)))
-                .verify(format!("dpkg -S {}", shq(&first))),
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&first))
+                .verify(Verify::cmd("dpkg -S").arg(&first)),
         );
     }
     let each = EachProgram {
@@ -518,7 +519,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(clip(&lines.join("\n"), 800))
                 .about(&lines)
                 .description("Mount units, targets and scripts here change what the system starts. Check that you or an administrator added them.")
-                .verify(format!("ls -l --time-style=full-iso {}", shq(&added[0].1))),
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&added[0].1)),
         );
     }
 }

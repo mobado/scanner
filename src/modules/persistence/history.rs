@@ -1,9 +1,10 @@
 //! Shell command histories: commands an intruder typically types. Only the lines that match
 //! are shown; nothing else from a history is stored or reported.
 
+use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, clip_id, shq, MINER_REASON};
+use crate::modules::common::{analyze_command, clip_id, MINER_REASON};
 use crate::modules::{Collector, ScanCtx};
 
 const FILES: [&str; 4] = [".bash_history", ".zsh_history", ".sh_history", ".local/share/fish/fish_history"];
@@ -115,7 +116,7 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
                     .evidence(format!("{path}\n{}", lines.join("\n")))
                     .about(about)
                     .description("These commands were typed in a shell. If you or an installer you trust ran them, that is fine; if you do not recognise them, someone else has used the account.")
-                    .verify(format!("less {}", shq(&path)))
+                    .verify(Verify::cmd("less").arg(&path))
                     .verify("last -F | head -20"),
             );
         }

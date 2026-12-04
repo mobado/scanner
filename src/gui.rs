@@ -1199,13 +1199,13 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
         ui.horizontal(|ui| {
             ui.label(RichText::new("Check it yourself (run in a terminal)").strong().color(MUTED));
             if ui.small_button("Copy all").clicked() {
-                ctx.copy_text(f.verify.join("\n"));
+                ctx.copy_text(f.verify.iter().map(|v| v.as_str()).collect::<Vec<_>>().join("\n"));
             }
         });
         for v in &f.verify {
             ui.horizontal(|ui| {
                 if ui.small_button("Copy").clicked() {
-                    ctx.copy_text(v.clone());
+                    ctx.copy_text(v.to_string());
                 }
                 ui.label(RichText::new(format!("$ {v}")).monospace().size(12.0).color(ACCENT));
             });

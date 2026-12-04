@@ -4,10 +4,11 @@
 //! a note is logged and the scan continues. The tools run with a timeout
 //! and their output is turned into [`Finding`] entries.
 
+use crate::verify::Verify;
 use crate::config::Config;
 use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, shq};
+use crate::modules::common::clip;
 use crate::modules::Collector;
 use crate::offspring;
 use serde::{Deserialize, Serialize};
@@ -352,10 +353,10 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
             Finding::new(sev, &module, "EXT-DEBSUMS-CHANGED", format!("Changed package file: {path}"))
                 .evidence(format!("debsums -c: {path}{}", pkg.map(|p| format!(" (package {p})")).unwrap_or_default()))
                 .description("The file's checksum does not match the installed .deb package. System binaries and libraries changed outside apt are a strong sign of intrusion (or a local change that should be documented).")
-                .verify(format!("dpkg -S {}", shq(path)))
-                .verify(format!("debsums -s \"$(dpkg -S {} | cut -d: -f1)\"", shq(path)))
-                .verify(format!("ls -l --time-style=full-iso {}", shq(path)))
-                .verify(format!("apt-get download \"$(dpkg -S {} | cut -d: -f1)\"   # compare with the original", shq(path))),
+                .verify(Verify::cmd("dpkg -S").arg(path))
+                .verify(Verify::cmd("debsums -s").output_of(Verify::cmd("dpkg -S").arg(path).pipe(Verify::cmd("cut -d: -f1"))))
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
+                .verify(Verify::cmd("apt-get download").output_of(Verify::cmd("dpkg -S").arg(path).pipe(Verify::cmd("cut -d: -f1"))).comment("compare with the original")),
         );
     };
     for line in stdout.lines().map(|l| l.trim()) {
@@ -378,7 +379,7 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
                 Finding::new(Severity::Low, &module, "EXT-DEBSUMS-MISSING", format!("Missing package file: {path}"))
                     .evidence(line.to_string())
                     .description("A file the package installed no longer exists. Usually removed documentation (dpkg path-exclude), but a removed system file can also be a trace of an intrusion.")
-                    .verify(format!("dpkg -S {}", shq(path))),
+                    .verify(Verify::cmd("dpkg -S").arg(path)),
             );
         }
     }
@@ -438,7 +439,7 @@ pub fn parse_lynis(stdout: &str, report_dat: &str) -> Vec<Finding> {
             Finding::new(Severity::Medium, &module, "EXT-LYNIS-WARN", format!("Lynis: {}", clip(&text, 120)))
                 .evidence(format!("{id}: {text}"))
                 .description(lynis_note(&id))
-                .verify(format!("sudo lynis show details {}", shq(&id)))
+                .verify(Verify::cmd("sudo lynis show details").arg(&id))
         })
         .collect();
     if suggestions > 0 {

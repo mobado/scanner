@@ -1,5 +1,6 @@
 //! Who reads the keyboard, and what kind of session (Wayland or X11) is running.
 
+use crate::verify::Verify;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 use crate::modules::secrets::foreign_note;
@@ -55,8 +56,8 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
                 ))
                 .about(std::iter::once(p.subject(ctx)).chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject(ctx)))))
                 .description("A program that reads the input devices sees everything typed, passwords included, under both Wayland and X11. Key remappers and game or mouse tools do this on purpose; check that you installed this one. A program written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.")
-                .verify(format!("ls -l /proc/{}/fd | grep input", p.pid))
-                .verify(format!("ps -o pid,user,etime,cmd -p {}", p.pid)),
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep input")))
+                .verify(Verify::cmd("ps -o pid,user,etime,cmd -p").arg(p.pid)),
         );
     }
 }

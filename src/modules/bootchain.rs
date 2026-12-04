@@ -2,8 +2,9 @@
 //! configured kernel, GRUB scripts, the kernel file against its package, and disk errors that
 //! look like damaged files.
 
+use crate::verify::Verify;
 use crate::sys::LARGE_READ;
-use super::common::{analyze_command, clip, max_severity, reasons, shq};
+use super::common::{analyze_command, clip, max_severity, reasons};
 use super::integrity::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -124,7 +125,7 @@ fn check_grub_scripts(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(path.clone())
                 .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
                 .description(format!("GRUB runs these scripts as root when the boot menu is rebuilt and puts their output in the menu.{why}"))
-                .verify(format!("cat {}", shq(&path))),
+                .verify(Verify::cmd("cat").arg(&path)),
         );
     }
 }
@@ -148,7 +149,7 @@ fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("{path}\n{text}"))
                 .about([with_content(ctx, &path)])
                 .description("The kernel controls everything on the machine. A changed one can hide anything; a kernel you built yourself also shows up here.")
-                .verify(format!("dpkg -S {}", shq(&path)))
+                .verify(Verify::cmd("dpkg -S").arg(&path))
                 .verify("dpkg --verify $(dpkg -S /boot/vmlinuz-* | cut -d: -f1)"),
         );
     }
@@ -296,8 +297,8 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
                 .about(about)
                 .evidence(lines.join("\n"))
                 .description(text)
-                .verify(format!("sha256sum {esp}/debian/*.efi /usr/lib/shim/*.signed /usr/lib/grub/*-signed/*.signed"))
-                .verify(format!("ls -l --time-style=full-iso {esp}/debian {esp}/BOOT")),
+                .verify(Verify::cmd("sha256sum").arg(format!("{esp}/debian/*.efi")).fixed("/usr/lib/shim/*.signed /usr/lib/grub/*-signed/*.signed"))
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(format!("{esp}/debian")).arg(format!("{esp}/BOOT"))),
         );
     }
 }

@@ -1,7 +1,8 @@
 //! More process checks (part of `proc_audit`): processes that are being traced (code
 //! injection, password theft) and mounts that hide processes or replace system files.
 
-use super::common::{clip_id, clip, shq};
+use crate::verify::Verify;
+use super::common::{clip_id, clip};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -59,9 +60,9 @@ pub(crate) fn check_tracing(ctx: &ScanCtx, col: &mut Collector) {
                 ))
                 .about([format!("{} traced by {}", p.subject(ctx), tracer.map_or_else(|| format!("{name} {}", crate::finding::UNKNOWN), |t| t.subject(ctx)))])
                 .description("A tracing process can read everything the other one handles (passwords, keys) and change what it does. Developers do this with debuggers; attackers inject code into sshd, sudo or browsers this way.")
-                .verify(format!("grep TracerPid /proc/{}/status", p.pid))
-                .verify(format!("ps -o pid,user,etime,cmd -p {tracer_pid}"))
-                .verify(format!("ls -l /proc/{tracer_pid}/exe")),
+                .verify(Verify::cmd("grep TracerPid").arg(format!("/proc/{}/status", p.pid)))
+                .verify(Verify::cmd("ps -o pid,user,etime,cmd -p").arg(tracer_pid))
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{tracer_pid}/exe"))),
         );
     }
 }
@@ -107,8 +108,8 @@ pub(crate) fn check_app_spawns(ctx: &ScanCtx, col: &mut Collector) {
                         .evidence(format!("PID {} exe={}\ncmdline=\"{}\"\nstarted below PID {} ({})", p.pid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), app.pid, app.display_name()))
                         .about([format!("{} started {} {}: {}]", app.subject(ctx), p.subject(ctx), crate::procinfo::CLAIM, clip_id(&p.cmdline_str(), 200))])
                         .description("A browser, mail program or document viewer does not normally run shells or download tools. A malicious page, attachment or macro does exactly that.")
-                        .verify(format!("pstree -asp {}", p.pid))
-                        .verify(format!("ps -o pid,ppid,user,lstart,cmd -p {},{}", p.pid, app.pid)),
+                        .verify(Verify::cmd("pstree -asp").arg(p.pid))
+                        .verify(Verify::cmd("ps -o pid,ppid,user,lstart,cmd -p").arg(format!("{},{}", p.pid, app.pid))),
                 );
                 break;
             }
@@ -160,8 +161,8 @@ pub(crate) fn check_mounts(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("{source}: {}", clip(line, 300)))
                 .about([format!("{point}: {kind} from {from}, part {root}")])
                 .description(format!("A mount from {from} ({kind}, part {root}) {why}. This needs root and is a way to hide or swap files without a rootkit."))
-                .verify(format!("findmnt {}", shq(&point)))
-                .verify(format!("grep -F -- {} /proc/1/mountinfo", shq(&point))),
+                .verify(Verify::cmd("findmnt").arg(&point))
+                .verify(Verify::cmd("grep -F --").arg(&point).fixed("/proc/1/mountinfo")),
         );
     }
 }

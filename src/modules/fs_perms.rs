@@ -3,7 +3,8 @@
 //! Virtual file systems are skipped both by path (/proc, /sys, /dev, /run …)
 //! and by `st_dev`: only devices of local file systems in /proc/mounts are walked.
 
-use super::common::{mode_string, shq};
+use crate::verify::Verify;
+use super::common::mode_string;
 use super::{browsers, filemarks, homefiles};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -160,8 +161,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                             Finding::new(Severity::High, MODULE, "FS-WORLD-WRITABLE", format!("World-writable {} in a system location: {shown}", if ft.is_dir() { "directory" } else { "file" }))
                                 .evidence(format!("{shown} mode {} owner {}:{}", mode_string(mode), meta.uid(), meta.gid()))
                                 .description("Every user can change this file or directory. In system locations that can be used to replace programs or configuration and gain root.")
-                                .verify(format!("stat {}", shq(&shown)))
-                                .verify(format!("dpkg -S {}", shq(&shown))),
+                                .verify(Verify::cmd("stat").arg(&shown))
+                                .verify(Verify::cmd("dpkg -S").arg(&shown)),
                         );
                     } else {
                         ww_extra += 1;
@@ -231,10 +232,10 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
     // the file as it is now: other content, owner or mode is something else than what was approved
     let about = format!("{} sha256 {} mode {} owner {}:{}", e.path, e.sha256.as_deref().unwrap_or("(content not checked)"), e.mode, e.uid, e.gid);
     let verify = vec![
-        format!("stat {}", shq(&e.path)),
-        format!("dpkg -S {}", shq(&e.path)),
-        format!("debsums -s \"$(dpkg -S {} | cut -d: -f1)\"", shq(&e.path)),
-        format!("sha256sum {}", shq(&e.path)),
+        Verify::cmd("stat").arg(&e.path),
+        Verify::cmd("dpkg -S").arg(&e.path),
+        Verify::cmd("debsums -s").output_of(Verify::cmd("dpkg -S").arg(&e.path).pipe(Verify::cmd("cut -d: -f1"))),
+        Verify::cmd("sha256sum").arg(&e.path),
     ];
 
     if mode & 0o002 != 0 {
@@ -307,7 +308,7 @@ fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
                     Finding::new(if bad_owner { Severity::Critical } else { sev }, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {path}"))
                         .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                         .description(format!("The file {what}{}. The Debian default is root-owned and 0644 (passwd/group), 0640 (shadow/gshadow) or 0440 (sudoers).", if bad_owner { " and is not owned by root" } else { "" }))
-                        .verify(format!("stat {path}"))
+                        .verify(Verify::cmd("stat").arg(path))
                         .verify("dpkg --verify passwd sudo"),
                 );
             }
@@ -321,7 +322,7 @@ fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
                     Finding::new(Severity::Critical, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {p}"))
                         .evidence(format!("{p} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                         .description("A sudoers file that others than root can change gives full root access.")
-                        .verify(format!("stat {p}"))
+                        .verify(Verify::cmd("stat").arg(&p))
                         .verify("visudo -c"),
                 );
             }

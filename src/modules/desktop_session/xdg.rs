@@ -1,8 +1,9 @@
 //! Shared XDG standards: autostart entries, session scripts and display manager hooks.
 
+use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, program_words, reasons, risky_home_place, shq, CmdIssue};
+use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, program_words, reasons, risky_home_place, CmdIssue};
 use crate::modules::persistence::record;
 use crate::modules::persistence::rules::{check_system_scripts, files_at, script_issues, session_finding};
 use crate::modules::{Collector, ScanCtx};
@@ -85,8 +86,8 @@ fn check_display_manager(ctx: &ScanCtx, col: &mut Collector) {
                     .evidence(format!("{path}:{}: {}", i + 1, clip(line.trim(), 300)))
                     .about([format!("{path}: {}", line.trim())])
                     .description("The display manager runs this command, often as root, every time the login screen starts or someone logs in. An unusual program here is a way to survive reboots.")
-                    .verify(format!("cat {}", shq(&path)))
-                    .verify(format!("ls -l {}", shq(program))),
+                    .verify(Verify::cmd("cat").arg(&path))
+                    .verify(Verify::cmd("ls -l").arg(program)),
             );
         }
     }
@@ -249,7 +250,7 @@ pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(Stri
             _ => continue,
         };
         let about = [format!("{path}: Exec={}", crate::modules::common::clip_id(&exec, 400))];
-        col.push(Finding::new(severity, MODULE, "PERS-AUTOSTART", title).about(about).evidence(evidence).description(description).verify(format!("cat {}", shq(&path))));
+        col.push(Finding::new(severity, MODULE, "PERS-AUTOSTART", title).about(about).evidence(evidence).description(description).verify(Verify::cmd("cat").arg(&path)));
     }
 }
 
@@ -293,7 +294,7 @@ pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[
                     .about([format!("{path}: Exec={}", crate::modules::common::clip_id(&exec, 400))])
                     .evidence(evidence)
                     .description("This file in your own folder decides what starts when you click the entry or open a file with it. Programs you installed by hand add such entries; so can malware.")
-                    .verify(format!("cat {}", shq(&path))),
+                    .verify(Verify::cmd("cat").arg(&path)),
             );
         }
     }
@@ -364,7 +365,7 @@ pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(
                 .evidence(format!("{list}\n{}", clip(&lines.join("\n"), 900)))
                 .about(lines.iter().map(|line| format!("{list}: {line}")))
                 .description("Clicking a link or opening a file of these types starts a program from your own menu entries, not an installed one. Installers add such handlers for sign-in links; a planted one sees every link you open.")
-                .verify(format!("cat {}", shq(&list)))
+                .verify(Verify::cmd("cat").arg(&list))
                 .verify("xdg-mime query default x-scheme-handler/https"),
         );
     }

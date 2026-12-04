@@ -2,10 +2,11 @@
 //! scripts that start shell commands, and VS Code-family extensions that did not come from the
 //! marketplace. The extensions are recorded so that the baseline notices new ones.
 
+use crate::verify::Verify;
 use super::history::judge_command;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, capped, clip, clip_id, shq};
+use crate::modules::common::{analyze_command, capped, clip, clip_id};
 use crate::modules::{homeindex, Collector, ScanCtx};
 use serde_json::Value;
 
@@ -83,7 +84,7 @@ fn check_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Vim and Neovim run their scripts whenever you open them, also with sudo if you kept your settings. Check that you added this.")
-                .verify(format!("cat {}", shq(&path))),
+                .verify(Verify::cmd("cat").arg(&path)),
         );
     }
 }
@@ -163,7 +164,7 @@ fn check_extensions(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                         .evidence(format!("{root}\n{}", clip(&lines.join("\n"), 800)))
                         .about(lines.iter().map(|l| format!("{root}: {l}")))
                         .description("An extension can read your files, run programs and use your keys. Check that you installed each of these.")
-                        .verify(format!("ls -l --time-style=full-iso {}", shq(&root))),
+                        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&root)),
                 );
             }
         }
@@ -313,7 +314,7 @@ fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowe
             .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
             .about(lines.iter().map(|l| format!("{path}: {l}")))
             .description(text)
-            .verify(format!("cat {}", shq(path))),
+            .verify(Verify::cmd("cat").arg(path)),
     );
 }
 
@@ -333,7 +334,7 @@ fn check_folder_tasks(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                     .evidence(allowed.join("\n"))
                     .about(&allowed)
                     .description("With task.allowAutomaticTasks \"on\", a trusted project can run commands the moment you open it, with no question. Set it to \"off\" unless you need it.")
-                    .verify(format!("grep -n allowAutomaticTasks {}", shq(first))),
+                    .verify(Verify::cmd("grep -n allowAutomaticTasks").arg(first)),
             );
         }
         let allowed = allowed.first().map(String::as_str);

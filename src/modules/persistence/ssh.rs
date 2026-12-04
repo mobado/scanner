@@ -1,7 +1,8 @@
 //! SSH: sshd_config (with Include) and authorized_keys.
 
+use crate::verify::Verify;
 use super::{record, check_perms, MODULE};
-use crate::modules::common::{analyze_command, base64_decode, clip, max_severity, mode_string, reasons, shq, writable_by_others};
+use crate::modules::common::{analyze_command, base64_decode, clip, max_severity, mode_string, reasons, writable_by_others};
 use crate::modules::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use std::collections::HashSet;
@@ -106,7 +107,7 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
             ))
             .description(desc.to_string())
             .verify("sshd -T | grep -Ei 'permitrootlogin|authorizedkeys|passwordauth|permitempty|subsystem'")
-            .verify(format!("grep -n -i {} {}", shq(&s.key), shq(&s.file)))
+            .verify(Verify::cmd("grep -n -i").arg(&s.key).arg(&s.file))
     };
     // sshd uses the first occurrence – only report the effective one (or Match blocks)
     let mut seen_keys = HashSet::new();
@@ -151,7 +152,7 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
                 .evidence(clip(&text, 600))
                 .about([format!("{rc} content {}", crate::finding::fingerprint(&text))])
                 .description("sshrc runs for every user at login and is rarely used on Debian.")
-                .verify(format!("cat {rc}")),
+                .verify(Verify::cmd("cat").arg(rc)),
         );
     }
     sshd_effective(&settings, "authorizedkeysfile")
@@ -316,8 +317,8 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                 // the key by its fingerprint, with what it may do
                 let about = [format!("{path}: {} {fp}{}", k.key_type, if k.options.is_empty() { String::new() } else { format!(" [{}]", k.options.join(",")) })];
                 let verify = vec![
-                    format!("ssh-keygen -lf {}", shq(&path)),
-                    format!("sed -n '{}p' {}", lineno + 1, shq(&path)),
+                    Verify::cmd("ssh-keygen -lf").arg(&path),
+                    Verify::cmd("sed -n").arg(format!("{}p", lineno + 1)).arg(&path),
                 ];
 
                 if let Some(cmd) = k.option("command") {
@@ -386,7 +387,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                         // each key, with its comment and options
                         .about(inventory.iter().map(|key| format!("{path}: {key}")))
                         .description("Overview of keys that can log in. Fill allowed_ssh_key_comments with known comments and only unknown keys will be reported.")
-                        .verify(format!("ssh-keygen -lf {}", shq(&path))),
+                        .verify(Verify::cmd("ssh-keygen -lf").arg(&path)),
                 );
             }
         }
@@ -399,7 +400,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     .evidence(clip(&text, 600))
                     .about([format!("{rc} content {}", crate::finding::fingerprint(&text))])
                     .description("~/.ssh/rc runs at every login for the user and is a known persistence method.")
-                    .verify(format!("cat {}", shq(&rc))),
+                    .verify(Verify::cmd("cat").arg(&rc)),
             );
         }
     }
@@ -413,7 +414,7 @@ fn check_key_file_perms(ctx: &ScanCtx, col: &mut Collector, path: &str, uid: u32
                 Finding::new(Severity::High, MODULE, "PERS-SSH-PERMS", format!("Unsafe permissions on {path}"))
                     .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                     .description("If others can write to authorized_keys they can add their own keys and log in as the user.")
-                    .verify(format!("stat {}", shq(path))),
+                    .verify(Verify::cmd("stat").arg(path)),
             );
         }
     }
