@@ -292,7 +292,7 @@ class Closing(unittest.TestCase):
     def series_users(self, *words):
         asked = []
         self.account(1000, [1000])
-        self.pretend(lab, "series", lambda work, key, count, users, seconds, avoid: asked.append(users))
+        self.pretend(lab, "series", lambda work, key, count, users, seconds, avoid, later=(): asked.append(users))
         self.pretend(lab, "read_key", lambda path: "k")
         self.pretend(lab, "check_host", lambda: None)
         self.pretend(lab.shutil, "which", lambda tool: "/usr/bin/" + tool)

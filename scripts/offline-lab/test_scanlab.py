@@ -1043,14 +1043,17 @@ class Summary(Scripts):
         newest = sorted(p for p in self.results() if p.is_dir())[-1]
         self.assertIn(f"sample {HASH} family Gafgyt ran as", (newest / "summary.txt").read_text())
 
-    def test_the_families_and_samples_of_earlier_summaries_are_left_out_next_time(self):
+    def test_the_samples_of_earlier_summaries_are_left_out_and_their_families_come_last(self):
         self.set_up()
         self.fixture([{"rule": "NET-X", "severity": "high", "title": "t"}])
         self.run_script("as-scanlab.sh")
         time.sleep(1.1)
         _, asked = self.run_script("as-scanlab.sh")
         (line,) = [l for l in asked.splitlines() if " series --count 1 " in l]
-        self.assertEqual(sorted(line.split(" --not ")[1:]), sorted(["Gafgyt", HASH]))
+        # a family left out for good would soon leave no sample to try
+        self.assertEqual(line.count(" --not "), 1)
+        self.assertIn(f" --not {HASH}", line)
+        self.assertIn(" --later Gafgyt", line)
 
 
 if __name__ == "__main__":

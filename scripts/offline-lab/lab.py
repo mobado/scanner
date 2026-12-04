@@ -619,12 +619,12 @@ def tried_before(work):
 WRONG_KIND_RECORD = "not-x86-64.txt"
 
 
-def series(work, key, count, users, seconds, avoid=()):
+def series(work, key, count, users, seconds, avoid=(), later=()):
     """Fetch samples until `count` of them proved to be 64-bit x86 Linux programs and ran, each
     in fresh machines: one for each of `users` (False: a normal user, True: root). Families
     take turns, so the samples are of as many families as can be found. A sample an earlier
     series ran is left out and its family comes last; so is nothing named in `avoid` (families
-    or hashes)."""
+    or hashes), and the families named in `later` come last too."""
     if not (work / "images" / "golden.qcow2").exists():
         stop("prepare the lab first")
     (work / "results").mkdir(exist_ok=True)
@@ -635,7 +635,11 @@ def series(work, key, count, users, seconds, avoid=()):
                if entry["sha256_hash"] not in hashes | avoid and family_of(entry).lower() not in avoid]
               for group in families(key)]
     # families not tried yet first, each kind in the order found
+    seen |= {word.lower() for word in later}
     groups.sort(key=lambda group: bool(group) and family_of(group[0]).lower() in seen)
+    if not any(groups):
+        print("No sample left to try: MalwareBazaar's recent Linux samples were all run before, tried and not 64-bit x86, "
+              "or left out with --not. Try again in a day or two, when there are new ones.")
     lines, ran, downloads, most = [], 0, 0, count * MOST_TRIES
     wrong_kind = {}
 
@@ -951,6 +955,8 @@ def main():
     many.add_argument("--seconds", type=int, default=180)
     many.add_argument("--not", dest="avoid", action="append", default=[], metavar="FAMILY_OR_SHA256",
                       help="leave this family or sample out (may be given again); what earlier series in the work folder ran is left out by itself")
+    many.add_argument("--later", action="append", default=[], metavar="FAMILY",
+                      help="try this family only after the others (may be given again); families earlier series ran come last by themselves")
     honest = commands.add_parser("clean", help="the false-alarm test: ordinary programs that must give no Critical or High finding")
     honest.add_argument("--list", type=pathlib.Path, default=HERE / "clean-programs.txt")
     honest.add_argument("--seconds", type=int, default=120)
@@ -1000,7 +1006,7 @@ def main():
     elif args.command == "series":
         check_host()
         users = {"both": [False, True], "normal": [False], "root": [True]}[args.users]
-        series(work, read_key(args.key_file), max(1, min(args.count, 20)), users, args.seconds, args.avoid)
+        series(work, read_key(args.key_file), max(1, min(args.count, 20)), users, args.seconds, args.avoid, args.later)
     elif not detonate(work, args.sample, args.as_root, args.seconds)["reported"]:
         sys.exit(1)
 

@@ -497,8 +497,9 @@ elif [ "$mode" = clean ]; then
 else
     # at most this many runs per sample wanted (MOST_TRIES in lab.py)
     max=$((count * 8))
-    # what was run before, here or as you: left out, and its families too. Only forms that can be
-    # checked are taken from the earlier summaries.
+    # what was run before, here or as you: the samples are left out, and their families come last
+    # (left out altogether, they would soon leave nothing to try). Only forms that can be checked
+    # are taken from the earlier summaries.
     seen=$({
         cat "$app"/target/scanlab-results/*/summary.txt 2>/dev/null |
             sed -n 's/^sample \([0-9a-f]\{64\}\) family \([A-Za-z0-9._-]\{1,40\}\) ran as .*$/\1\n\2/p'
@@ -507,9 +508,11 @@ else
     } | sort -u)
     set --
     while IFS= read -r word; do
-        if [ -n "$word" ] && [ "$word" != "not-known" ]; then
-            set -- "$@" --not "$word"
-        fi
+        case "$word" in
+        "" | not-known) ;;
+        *[!0-9a-f]*) set -- "$@" --later "$word" ;;
+        *) if [ ${#word} = 64 ]; then set -- "$@" --not "$word"; else set -- "$@" --later "$word"; fi ;;
+        esac
     done <<END
 $seen
 END
