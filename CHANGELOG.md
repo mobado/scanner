@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.32.0
+* **The window runs as you.** It no longer starts itself again as root. To see everything it
+  asks a small helper to scan as root, started with `pkexec`, so your desktop's own password
+  dialog asks for an administrator's password. A second scan within a few minutes needs none.
+* The helper does only a few checked things: a scan, saving the whitelist in `/etc/scanner`,
+  reading the nightly report, and saving a baseline in `/var/lib/scanner`. Anything else in a
+  request is refused. The design and its threat model are in `docs/privilege-separation.md`.
+* *Restart with sudo* is now *Scan as administrator*. The scanner's own password window is only
+  used where `pkexec` is not installed; the package now recommends `pkexec` and `polkitd`.
+  In a terminal, sudo asks as before.
+
 ## 0.31.0
 * **Check-it-yourself commands quote every name.** They are built from parts: fixed text from
   the scanner's source, and every path, user, package or process name as one quoted word. Some
