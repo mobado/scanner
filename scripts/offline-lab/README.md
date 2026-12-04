@@ -224,6 +224,10 @@ it for root alone. For each desktop, without a network:
    back without root and the helper did nothing for him; `window-says-why` when the window said
    why.
 
+Two more checks say where it stopped, when it does: `password-dialog` (the desktop's dialog
+came up: pkexec waited for it) and `window-report` (the window wrote what it got). The password
+is typed again every 20 seconds while the dialog is still up, at most five times.
+
 `summary.txt` says only `passed` or `failed` for each desktop and check, and the test passes
 (exit 0) only if all of them passed. Run it before releasing a change to the helper, the window
 or the polkit policy (docs/development.md).

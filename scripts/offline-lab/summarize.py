@@ -40,6 +40,11 @@ IN_A_SERIES = re.compile(r"^([A-Za-z0-9._-]{1,40})  ([0-9a-f]{64})$", re.M)
 MOST = 40 * 1024 * 1024
 MOST_DEEP = 32
 WHO = {b"anna": "a normal user", b"root": "root"}
+# what the machine found the file to be, when it started nothing (guest-detonate.sh, kind())
+FILE_KIND = re.compile(rb"^LAB: file ([0-9a-f]{64}) is (x86-64|x86|another-processor|not-linux|not-elf|not-a-program)\r?$", re.M)
+NOTHING_RUN = re.compile(rb"^LAB: nothing to run\r?$", re.M)
+KIND_WORDS = {b"x86-64": "a 64-bit x86 program", b"x86": "a 32-bit program", b"another-processor": "a program for another processor",
+              b"not-linux": "a program for another system", b"not-elf": "not a program", b"not-a-program": "not a program"}
 
 
 def too_deep(value):
@@ -386,6 +391,12 @@ def lines_for(folder, clean=None):
             out.append(f"program {name} ran as a normal user  folder {run.name}")
         else:
             started = STARTED.search(log)
+            if not started and NOTHING_RUN.search(log):
+                # an attempt of a series that did not count: nothing was started, nothing to judge
+                kind = FILE_KIND.search(log)
+                what = f"sample {kind.group(1).decode()} is {KIND_WORDS[kind.group(2)]}" if kind else "the sample held no program to start"
+                out.append(f"not run: {what}; the series tried another  folder {run.name}")
+                continue
             sample = started.group(1).decode() if started else None
             who = WHO[started.group(2)] if started else "unknown"
             family = families.get(sample, "not-known") if sample else "not-known"
@@ -483,8 +494,8 @@ def desktop_lines(folder, desktops):
 
 HELPER_DESKTOPS = ["kde", "gnome", "xfce"]
 # the checks of the helper test, in order (guest-detonate.sh, HELPER_TEST)
-HELPER_CHECKS = ["root-scan", "window-not-root", "non-admin-refused", "window-says-why"]
-HELPER_LINE = re.compile(rb"^LAB: helper check (root-scan|window-not-root|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
+HELPER_CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "non-admin-refused", "window-says-why"]
+HELPER_LINE = re.compile(rb"^LAB: helper check (password-dialog|window-report|root-scan|window-not-root|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
 
 
 def helper_lines(folder, desktops):

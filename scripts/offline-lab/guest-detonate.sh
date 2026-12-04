@@ -126,16 +126,24 @@ if [ -n "${HELPER_TEST:-}" ]; then
         --setenv=SCANNER_LAB_REPORT=/home/anna/lab-window.json /usr/bin/scanner --gui
     # the desktop's dialog: wait for pkexec, then type anna's password where the dialog has focus
     ydotoold >/dev/null 2>&1 &
-    typed=no
+    dialog=no
+    typed=0
+    last=0
     root_window=no
     waited=0
     while [ $waited -lt 900 ] && [ ! -s /home/anna/lab-window.json ]; do
-        if [ $typed = no ] && pgrep -x pkexec >/dev/null; then
-            sleep 4
-            YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool type --file /root/lab-anna-password
-            YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool key 28:1 28:0
-            typed=yes
-            echo "LAB: the password was typed into the dialog"
+        # pkexec waits while the desktop's dialog is up; type again if it is still waiting 20 s
+        # later (the dialog may not have had the focus yet), at most 5 times
+        if pgrep -x pkexec >/dev/null; then
+            dialog=yes
+            if [ $typed -lt 5 ] && [ $((waited - last)) -ge 20 -o $typed = 0 ]; then
+                sleep 4
+                YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool type --file /root/lab-anna-password
+                YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool key 28:1 28:0
+                typed=$((typed + 1))
+                last=$waited
+                echo "LAB: the password was typed into the dialog ($typed)"
+            fi
         fi
         # no process of the window may run as root; the helper (--scan-helper=…) does
         if ps -eo user=,args= | awk '$1 == "root" && $2 == "/usr/bin/scanner" && $0 !~ /--scan-helper=/' | grep -q .; then
@@ -148,8 +156,11 @@ if [ -n "${HELPER_TEST:-}" ]; then
     grep -Eq '"running_as_root": *true' /home/anna/lab-window.json 2>/dev/null && as_root=yes
     logged=no
     journalctl -t scanner-helper --no-pager 2>/dev/null | grep -q "request=scan mode=read caller_uid=$(id -u anna) done" && logged=yes
+    check password-dialog $dialog
+    if [ -s /home/anna/lab-window.json ]; then check window-report yes; else check window-report no; fi
     [ $as_root = yes ] && [ $logged = yes ] && check root-scan yes || check root-scan no
-    [ -s /home/anna/lab-window.json ] && [ $root_window = no ] && check window-not-root yes || check window-not-root no
+    # judged on its own: a root process of the window, whether a report came or not
+    if [ $root_window = no ]; then check window-not-root yes; else check window-not-root no; fi
 
     # bo: not an administrator, no session of his own
     Xvfb :98 -screen 0 1360x900x24 -nolisten tcp >/dev/null 2>&1 &

@@ -729,7 +729,7 @@ class Helper(Scripts):
     summary says only passed or failed per desktop and check."""
 
     ALL = ["kde", "gnome", "xfce"]
-    CHECKS = ["root-scan", "window-not-root", "non-admin-refused", "window-says-why"]
+    CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "non-admin-refused", "window-says-why"]
 
     def helper_fixture(self, failed=(), desktop=None, extra=b""):
         folder = self.root / "helper-fixture" / (desktop or "")
@@ -764,7 +764,7 @@ class Helper(Scripts):
         self.assertIn("desktop gnome window-says-why: failed", text)
         self.assertIn("desktop xfce root-scan: passed", text)
         self.assertIn("desktop xfce non-admin-refused: failed", text)
-        self.assertTrue(text.endswith("helper test: FAILED: gnome/window-says-why xfce/window-not-root xfce/non-admin-refused xfce/window-says-why\n"), text)
+        self.assertTrue(text.endswith("helper test: FAILED: gnome/window-says-why xfce/password-dialog xfce/window-report xfce/window-not-root xfce/non-admin-refused xfce/window-says-why\n"), text)
 
     def test_a_check_said_twice_passes_only_if_it_passed_both_times(self):
         folder = self.root / "made-up"
@@ -793,6 +793,7 @@ class Summary(Scripts):
         r"^# .*$",
         r"^sample ([0-9a-f]{64}|unknown) family [A-Za-z0-9._-]{1,40} ran as (a normal user|root|unknown)  folder [A-Za-z0-9-]+$",
         r"^  no report came back$",
+        r"^not run: (sample [0-9a-f]{64} is (a 64-bit x86 program|a 32-bit program|a program for another processor|a program for another system|not a program)|the sample held no program to start); the series tried another  folder [A-Za-z0-9-]+$",
         r"^  findings now \d+, new since before the sample ran \d+$",
         r"^  new (critical|high|medium|low|info) [A-Z0-9-]{1,40} \d+(  about: [A-Za-z0-9 ,._;-]{1,300})?$",
         r"^  new connection (tcp|tcp6|udp|udp6|raw|raw6) [A-Z_]{1,12} (listening on port \d+|to [0-9a-f.:]{3,45} port \d+ \((public|private or reserved) address\)) by a program \([A-Za-z0-9 ,._-]{1,80}\), its command line is (empty|its own file|a system path|something else)$",
@@ -810,6 +811,18 @@ class Summary(Scripts):
     def only_allowed(self, text):
         for line in text.splitlines():
             self.assertTrue(any(re.fullmatch(p, line) for p in self.ALLOWED), repr(line))
+
+    def test_an_attempt_that_started_nothing_is_told_as_not_run(self):
+        self.set_up()
+        bad = self.INJECTION
+        self.fixture([], console=f"LAB: file {HASH} is x86\n{bad}\nLAB: file {OTHER} is x86 really\nLAB: nothing to run\n".encode())
+        done, _ = self.run_script("as-scanlab.sh")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.only_allowed(text)
+        self.assertIn(f"not run: sample {HASH} is a 32-bit program; the series tried another  folder {back.name}-1", text)
+        self.assertNotIn("no report came back", text)
 
     def test_what_the_sample_writes_never_gets_into_the_summary(self):
         self.set_up()
