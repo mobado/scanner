@@ -5,6 +5,9 @@
 #   stable   a release that has been in testing for STABLE_AFTER_DAYS days, or every release in
 #            testing when the workflow is started by hand with promote:
 #              gh workflow run apt-repo.yml --repo mobado/scanner -f promote=true
+#            and in either case, from LAB_REQUIRED_FROM on, only one whose lab test passed:
+#            docs/lab-passed/<version>.txt must be on main (docs/development.md). Without it a
+#            version stays in testing, also with promote.
 # Installed computers follow stable (packaging/deb/scanner.sources); docs/install.md says how to
 # follow testing instead.
 #
@@ -57,6 +60,10 @@ env:
   STABLE_AFTER_DAYS: "3"
   # every suite the repository offers
   SUITES: "testing stable"
+  # from this version on, a release goes to stable only with docs/lab-passed/<version>.txt on
+  # main (the lab's test of the pkexec helper on KDE, GNOME and Xfce passed); older ones were
+  # released before that test existed
+  LAB_REQUIRED_FROM: "0.32.0"
 
 jobs:
   build:
@@ -75,6 +82,13 @@ jobs:
       - name: Tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
 
+      # the main branch, for docs/lab-passed/: which versions passed the lab's helper test
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.repository.default_branch }}
+          path: source
+
       - name: Fetch and check the released .deb files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -86,14 +100,23 @@ jobs:
           gh release list --repo "$REPO" --limit "$KEEP" --exclude-drafts --exclude-pre-releases \
             --json tagName,publishedAt --jq '.[] | "\(.tagName) \(.publishedAt)"' > releases
           test -s releases || { echo "no releases"; exit 1; }
-          # testing: every release kept; stable: those published STABLE_AFTER_DAYS days ago or
-          # earlier, or all of them when the workflow was started by hand with promote
+          # testing: every release kept. stable: those published STABLE_AFTER_DAYS days ago or
+          # earlier (or at once when started by hand with promote), and, from LAB_REQUIRED_FROM
+          # on, only those whose lab test passed: docs/lab-passed/<version>.txt on main.
+          # Otherwise a version stays in testing.
           cutoff="$(date -u -d "$STABLE_AFTER_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)"
           : > tags-testing
           : > tags-stable
           while read -r tag published; do
             echo "$tag" >> tags-testing
-            if [ "$PROMOTE" = true ] || [[ ! "$published" > "$cutoff" ]]; then
+            version="${tag#v}"
+            needs_lab=no
+            if [ "$(printf '%s\n%s\n' "$LAB_REQUIRED_FROM" "$version" | sort -V | head -n 1)" = "$LAB_REQUIRED_FROM" ]; then
+              needs_lab=yes
+            fi
+            if [ "$needs_lab" = yes ] && [ ! -f "source/docs/lab-passed/$version.txt" ]; then
+              echo "$tag stays in testing: no docs/lab-passed/$version.txt"
+            elif [ "$PROMOTE" = true ] || [[ ! "$published" > "$cutoff" ]]; then
               echo "$tag" >> tags-stable
             fi
             gh release download "$tag" --repo "$REPO" --pattern '*.deb' --dir repo/pool/main

@@ -49,7 +49,9 @@ sudo apt install scanner
 #### Choosing a suite: stable or testing
 
 * **stable** (the default): a new version arrives after it has been in testing for 3 days
-  without being withdrawn. Choose this unless you want to help try new versions.
+  without being withdrawn, and only after it has passed the lab test of its administrator
+  helper on KDE, GNOME and Xfce ([development.md](development.md#from-testing-to-stable-the-lab-test-of-the-helper)).
+  Choose this unless you want to help try new versions.
 * **testing**: every new version, as soon as it is released.
 
 The suite is the `Suites:` line of `/etc/apt/sources.list.d/scanner.sources`. To follow
@@ -172,8 +174,10 @@ sh scripts/publish-to-github.sh        # tags the version, pushes it; CI builds 
 ```
 
 The tag starts the release; the new version goes into the **testing** suite of the apt
-repository at once, and into **stable** 3 days later (the repository is rebuilt every day). To
-move it to stable sooner, for example for an urgent fix:
+repository at once. It goes into **stable** 3 days later (the repository is rebuilt every day),
+but only once `docs/lab-passed/<version>.txt` is on `main`: see
+[From testing to stable](development.md#from-testing-to-stable-the-lab-test-of-the-helper).
+To move a version that passed the lab test to stable sooner, for example for an urgent fix:
 
 ```sh
 gh workflow run apt-repo.yml --repo mobado/scanner -f promote=true

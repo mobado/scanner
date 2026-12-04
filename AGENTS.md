@@ -35,6 +35,15 @@ Cinnamon, MATE and LXQt, and scans each right after login, after a restart and a
 `apt-get upgrade`; it fails when any scan of any desktop gets a Critical or High finding. Read
 `summary.txt` (and `summary-<desktop>.txt`) only, as for every lab run.
 
+## No stable release without the lab test of the helper
+
+From 0.32.0 on, a version goes from the apt repository's testing suite to stable only when
+`docs/lab-passed/<version>.txt` is on `main`. Create that file only by copying, unchanged, the
+`summary.txt` of a passing run of `sh scripts/offline-lab/as-scanlab.sh helper --desktop all`
+made with that version's `.deb`. Never write or edit it by hand, and never add it for a run that
+failed or was not made. CI checks its form (`scripts/check-lab-passed.py`), not whether the run
+happened: that is on you. See docs/development.md.
+
 ## The lab
 
 * The lab is run as the user `scanlab` with `sh scripts/offline-lab/as-scanlab.sh`, never under
