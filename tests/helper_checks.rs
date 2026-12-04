@@ -48,18 +48,22 @@ fn anything_but_a_known_request_with_plain_values_is_refused() {
         r#"{"request":"save-baseline","name":"baseline","replace":true}"#,
         r#"{"request":"save-baseline","name":"x","replace":"yes"}"#,
         r#"{"request":"nightly-report","path":"/etc/shadow"}"#,
-        r#"{"request":"save-whitelist","text":"no_such_key = true\n"}"#,
-        r#"{"request":"save-whitelist","text":"[[approved_findings]]\nrule = \"X\"\nscript = \"id\"\n"}"#,
-        r#"{"request":"save-whitelist","text":"ignore_rules = [ not toml"}"#,
-        r#"{"request":"save-whitelist","text":"ignore_rules = 5\n"}"#,
+        r#"{"request":"hide-rule","rule":"net-revshell"}"#,
+        r#"{"request":"hide-rule","rule":"INT-CLOCK","extra":true}"#,
+        r#"{"request":"trust-listen-process","name":"../bin/sh"}"#,
+        r#"{"request":"trust-listen-process","name":"a b"}"#,
+        r#"{"request":"approve-finding","rule":"INT-CLOCK","title":"","severity":"Medium"}"#,
+        r#"{"request":"approve-finding","rule":"INT-CLOCK","title":"t","severity":"Huge"}"#,
+        r#"{"request":"show-finding","key":"no bar here"}"#,
+        r#"{"request":"show-everything","all":true}"#,
         "not json",
         r#"[{"request":"nightly-report"}]"#,
         "",
     ] {
         assert!(parse_request(bad.as_bytes()).is_err(), "accepted: {bad}");
     }
-    let big = serde_json::to_vec(&Request::SaveWhitelist { text: format!("# {}\n", "x".repeat(1024 * 1024 + 10)) }).expect("json");
-    assert!(parse_request(&big).is_err(), "a whitelist over 1 MiB");
+    let many = Request::ApproveFinding { rule: "INT-CLOCK".into(), title: "t".into(), severity: scanner::Severity::Medium, subjects: vec!["x".into(); 201] };
+    assert!(parse_request(&serde_json::to_vec(&many).expect("json")).is_err(), "too many subjects");
     assert!(parse_request(&vec![b' '; 3 * 1024 * 1024]).is_err(), "a request over 2 MiB");
 }
 
@@ -72,13 +76,66 @@ fn the_requests_the_window_sends_are_taken() {
         r#"{"request":"nightly-report"}"#,
         r#"{"request":"save-baseline","name":"after-updates-2"}"#,
         r#"{"request":"save-baseline","name":"after-updates-2","replace":true}"#,
+        r#"{"request":"hide-rule","rule":"INT-CLOCK"}"#,
+        r#"{"request":"hide-rule","rule":"NET-REVSHELL","confirm_rule_id":"NET-REVSHELL"}"#,
+        r#"{"request":"show-rule","rule":"NET-REVSHELL"}"#,
+        r#"{"request":"approve-finding","rule":"NET-LISTEN-UNKNOWN","title":"Unknown listening port tcp/8080 (node)","severity":"High","subjects":["tcp/8080 node"]}"#,
+        r#"{"request":"unapprove-finding","rule":"NET-LISTEN-UNKNOWN","title":"Unknown listening port tcp/8080 (node)"}"#,
+        r#"{"request":"trust-listen-process","name":"kdeconnectd"}"#,
+        r#"{"request":"untrust-listen-process","name":"kdeconnectd"}"#,
+        r#"{"request":"show-finding","key":"NET-X|a port"}"#,
+        r#"{"request":"show-everything"}"#,
     ] {
         parse_request(good.as_bytes()).unwrap_or_else(|e| panic!("{good}: {e}"));
     }
-    // what the window writes is what the helper reads
-    let text = Config::default().to_toml().expect("toml");
-    let request = Request::SaveWhitelist { text };
-    assert_eq!(parse_request(&serde_json::to_vec(&request).expect("json")).expect("taken"), request);
+}
+
+#[test]
+fn a_whole_whitelist_is_never_taken() {
+    // the request that took the whole file is gone: in any form, it is refused
+    let text = Config { ignore_rules: vec!["NET-REVSHELL".into()], ..Config::default() }.to_toml().expect("toml");
+    for request in [
+        serde_json::json!({"request": "save-whitelist", "text": text}),
+        serde_json::json!({"request": "hide-rule", "rule": "INT-CLOCK", "text": text}),
+        serde_json::json!({"request": "show-everything", "whitelist": text}),
+    ] {
+        assert!(parse_request(request.to_string().as_bytes()).is_err(), "{request}");
+    }
+}
+
+#[test]
+fn only_rules_that_checks_md_lists_are_taken() {
+    for rule in ["NO-SUCH-RULE", "PERS-CRON-NOPE", "CFG-WHITELIST-CHANGED", "CFG-BASELINE-CHANGED"] {
+        let request = Request::HideRule { rule: rule.into(), confirm_rule_id: Some(rule.into()) };
+        assert!(parse_request(&serde_json::to_vec(&request).expect("json")).is_err(), "{rule}");
+        let approve = Request::ApproveFinding { rule: rule.into(), title: "t".into(), severity: scanner::Severity::Low, subjects: vec![] };
+        assert!(parse_request(&serde_json::to_vec(&approve).expect("json")).is_err(), "{rule}");
+    }
+    // ids, suffixes (INT-JOURNAL-CORRUPT / -VOLATILE) and prefixes (PERS-SSHD-*) of the tables
+    for rule in ["INT-CLOCK", "INT-JOURNAL-VOLATILE", "PERS-SSH-ENV", "PERS-SSHD-ROOT-LOGIN", "BASE-BOOT-ENTRY-CHANGED", "KERN-EBPF-PINNED"] {
+        assert!(scanner::helper::rule_known(rule), "{rule}");
+    }
+    assert!(!scanner::helper::rule_needs_confirmation("INT-CLOCK"));
+    assert!(scanner::helper::rule_needs_confirmation("NET-REVSHELL"));
+    assert!(scanner::helper::rule_needs_confirmation("NET-LISTEN-UNKNOWN"), "High–Info can be High");
+}
+
+#[test]
+fn hiding_a_rule_that_can_be_high_needs_its_id_typed() {
+    let dir = folder();
+    let places = places(dir.path());
+    for confirm in [None, Some("NET-REVSHEL"), Some("net-revshell"), Some("INT-CLOCK")] {
+        let request = Request::HideRule { rule: "NET-REVSHELL".into(), confirm_rule_id: confirm.map(Into::into) };
+        let reply = handle(&request, Mode::Change, Some(1000), &places);
+        assert!(!reply.ok, "{confirm:?}");
+        assert!(reply.error.as_deref().unwrap_or("").contains("confirm_rule_id"), "{:?}", reply.error);
+    }
+    assert!(!places.whitelist.exists(), "nothing written");
+    let reply = handle(&Request::HideRule { rule: "NET-REVSHELL".into(), confirm_rule_id: Some("NET-REVSHELL".into()) }, Mode::Change, Some(1000), &places);
+    assert!(reply.ok, "{:?}", reply.error);
+    // a rule that is at most Medium needs no confirmation
+    assert!(handle(&Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None }, Mode::Change, Some(1000), &places).ok);
+    assert_eq!(Config::load(&places.whitelist).expect("load").ignore_rules, ["NET-REVSHELL", "INT-CLOCK"]);
 }
 
 #[test]
@@ -86,7 +143,7 @@ fn a_request_in_the_wrong_mode_is_refused_and_nothing_is_done() {
     let dir = folder();
     let places = places(dir.path());
     // the reading helper changes nothing
-    for request in [Request::SaveWhitelist { text: "ignore_rules = [\"PERS-A\"]\n".into() }, save_baseline("mine", false)] {
+    for request in [Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None }, Request::ShowEverything {}, save_baseline("mine", false)] {
         let reply = handle(&request, Mode::Read, Some(1000), &places);
         assert!(!reply.ok, "{request:?}");
         assert!(reply.error.as_deref().unwrap_or("").contains("change helper"), "{:?}", reply.error);
@@ -104,26 +161,42 @@ fn a_request_in_the_wrong_mode_is_refused_and_nothing_is_done() {
 }
 
 #[test]
-fn a_refused_whitelist_writes_nothing_and_a_good_one_is_written_whole_logged_with_a_backup() {
+fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup() {
     let dir = folder();
     let places = places(dir.path());
-    let reply = handle(&Request::SaveWhitelist { text: "unknown = 1\n".into() }, Mode::Change, Some(1000), &places);
-    assert!(!reply.ok);
-    assert!(!places.whitelist.exists());
+    // what is in the whitelist already stays: the helper reads it, the window never sends it
+    fs::create_dir_all(places.whitelist.parent().expect("folder")).expect("mkdir");
+    let mine = Config { ignore_evidence_containing: vec!["my own note".into()], ..Config::default() };
+    fs::write(&places.whitelist, mine.to_toml().expect("toml")).expect("write");
 
-    let mut cfg = Config { ignore_rules: vec!["PERS-A".into()], ..Config::default() };
-    let first = handle(&Request::SaveWhitelist { text: cfg.to_toml().expect("toml") }, Mode::Change, Some(1000), &places);
-    assert!(first.ok, "{:?}", first.error);
-    cfg.ignore_rules = vec!["PERS-B".into()];
-    cfg.ignore_findings = vec!["NET-X|a port".into()];
-    let second = handle(&Request::SaveWhitelist { text: cfg.to_toml().expect("toml") }, Mode::Change, Some(1001), &places);
-    assert!(second.ok, "{:?}", second.error);
-    let log = second.logged.expect("logged");
-    assert!(log.starts_with("request=save-whitelist mode=change caller_uid=1001 done"), "{log}");
-    assert!(log.contains("hidden now: ignore_findings: NET-X|a port, ignore_rules: PERS-B"), "{log}");
-    assert!(log.contains("shown again: ignore_rules: PERS-A"), "{log}");
-    assert_eq!(Config::load(&places.whitelist).expect("load").ignore_rules, ["PERS-B"]);
-    assert_eq!(Config::load(&places.whitelist.with_extension("toml.bak")).expect("backup").ignore_rules, ["PERS-A"]);
+    let hide = handle(&Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None }, Mode::Change, Some(1001), &places);
+    assert!(hide.ok, "{:?}", hide.error);
+    let log = hide.logged.expect("logged");
+    assert!(log.starts_with("request=hide-rule mode=change caller_uid=1001 done"), "{log}");
+    assert!(log.contains("hidden now: ignore_rules: INT-CLOCK; shown again: nothing"), "{log}");
+
+    let finding = Request::ApproveFinding { rule: "NET-LISTEN-UNKNOWN".into(), title: "Unknown listening port tcp/8080 (node)".into(), severity: scanner::Severity::High, subjects: vec!["tcp/8080 node".into()] };
+    assert!(handle(&finding, Mode::Change, Some(1001), &places).ok);
+    assert!(handle(&Request::TrustListenProcess { name: "my-dev-server".into() }, Mode::Change, Some(1001), &places).ok);
+    let cfg = Config::load(&places.whitelist).expect("load");
+    assert_eq!(cfg.ignore_rules, ["INT-CLOCK"]);
+    assert_eq!(cfg.ignore_evidence_containing, ["my own note"]);
+    assert_eq!(cfg.approved_findings.len(), 1);
+    assert_eq!(cfg.approved_findings[0].severity, Some(scanner::Severity::High));
+    assert!(cfg.trusted_by_you().contains(&"my-dev-server".to_string()));
+
+    // and each one comes back alone
+    assert!(handle(&Request::ShowRule { rule: "INT-CLOCK".into() }, Mode::Change, None, &places).ok);
+    assert!(handle(&Request::UnapproveFinding { rule: "NET-LISTEN-UNKNOWN".into(), title: "Unknown listening port tcp/8080 (node)".into() }, Mode::Change, None, &places).ok);
+    let cfg = Config::load(&places.whitelist).expect("load");
+    assert!(cfg.ignore_rules.is_empty() && cfg.approved_findings.is_empty());
+    assert!(cfg.trusted_by_you().contains(&"my-dev-server".to_string()));
+    assert!(handle(&Request::ShowEverything {}, Mode::Change, None, &places).ok);
+    let cfg = Config::load(&places.whitelist).expect("load");
+    assert!(cfg.trusted_by_you().is_empty());
+    assert_eq!(cfg.ignore_evidence_containing, ["my own note"], "not a hiding of the window's");
+
+    assert!(places.whitelist.with_extension("toml.bak").exists());
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(fs::metadata(&places.whitelist).expect("meta").permissions().mode() & 0o777, 0o644);
     assert!(!places.whitelist.with_extension("toml.new").exists());
@@ -234,4 +307,38 @@ fn the_package_has_two_actions_each_asking_every_time() {
         assert_eq!(run, [format!("exec /usr/bin/scanner --scan-helper={}", mode.word())], "the wrapper passes no argument of the caller on");
         assert!(build.contains(&format!("\"$PKG{}\"", mode.wrapper())));
     }
+}
+
+/// Every rule id the scanner's source writes is one docs/CHECKS.md lists, so that the window can
+/// hide (and the helper accept) any rule the scanner reports.
+#[test]
+fn every_rule_in_the_source_is_listed_in_checks_md() {
+    fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut all = Vec::new();
+    files(Path::new("src"), &mut all);
+    let prefixes = ["PERS", "NET", "PROC", "FS", "BASE", "KERN", "DESK", "AUTH", "INT", "UPD", "SVC", "EXT", "CFG", "CORR"];
+    let mut missing = std::collections::BTreeSet::new();
+    for path in all {
+        let text = fs::read_to_string(&path).expect("read");
+        for piece in text.split('"').skip(1).step_by(2) {
+            let shaped = piece.len() > 4
+                && !piece.ends_with('-')
+                && piece.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+                && prefixes.iter().any(|p| piece.strip_prefix(p).is_some_and(|rest| rest.starts_with('-')));
+            // "RULE-ORDINARY" is a key of src/context.rs for a rule's ordinary form, not a rule
+            if shaped && !piece.ends_with("-ORDINARY") && !scanner::helper::rule_known(piece) {
+                missing.insert(format!("{piece} ({})", path.display()));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "rules not in docs/CHECKS.md:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
 }

@@ -26,8 +26,11 @@ scanner --root /mnt/disk --cli                # scan a mounted disk (e.g. from a
 **The window stays yours.** The window always runs as you. To see everything, it asks a small
 helper to scan as root. That helper is started with `pkexec`, so your desktop's own password
 dialog asks for an administrator's password, every time. The helper only does a few narrow,
-checked things. To look, it scans or reads the nightly report. To change something, it saves
-the whitelist in `/etc/scanner` or a baseline in `/var/lib/scanner/saved/`, and its dialog then
+checked things. To look, it scans or reads the nightly report. To change something, it changes
+one entry of the whitelist in `/etc/scanner` (one approval, one hidden rule, one trusted
+program, or showing something again), or saves a baseline in `/var/lib/scanner/saved/`. The window sends
+only that one change, never the whole whitelist; to edit the file freely, do it as root in a
+terminal. Hiding a rule that can be High or Critical needs its id typed. The dialog then
 says *"Change what the scanner hides or compares with, also in the nightly check"*. It answers
 the window and exits, and writes what it did to the journal (`journalctl -t scanner-helper`).
 If you cancel, the scan runs without root, and *Scan as administrator* in the window asks

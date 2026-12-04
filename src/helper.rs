@@ -6,9 +6,16 @@
 //!
 //! * **read** (`/usr/libexec/scanner/scan-helper-read`, `org.scanner.helper.scan`): `scan` and
 //!   `nightly-report`. They change nothing.
-//! * **change** (`/usr/libexec/scanner/scan-helper-change`, `org.scanner.helper.change`):
-//!   `save-whitelist` and `save-baseline`. They change what the scanner hides or compares with,
-//!   also in the nightly check.
+//! * **change** (`/usr/libexec/scanner/scan-helper-change`, `org.scanner.helper.change`): one
+//!   small change to the whitelist at a time, or `save-baseline`. They change what the scanner
+//!   hides or compares with, also in the nightly check.
+//!
+//! The window may be compromised: Debian lets a program of the user attach to the user's other
+//! processes (`kernel.yama.ptrace_scope = 0`), so malware of the user's can change what the
+//! window sends. So a request never carries the whole whitelist: the helper reads the whitelist
+//! itself, makes the one change the request names, and writes it. One password typed for one
+//! change can then hide one thing, never silence every rule at once. Whoever wants to edit the
+//! file freely does it as root in a terminal.
 //!
 //! A wrapper runs `/usr/bin/scanner --scan-helper=read` (or `=change`), whatever arguments the
 //! caller gave. The helper reads one request as JSON on stdin, refuses it unless it belongs to
@@ -22,8 +29,12 @@
 //!   baseline to compare with by name: `baseline` for the automatic one, any other name from the
 //!   saved ones in `/var/lib/scanner/saved/`;
 //! * `nightly-report`: the newest nightly report;
-//! * `save-whitelist`: new text for `/etc/scanner/whitelist.toml`, parsed as the whitelist first
-//!   (unknown keys refused), at most 1 MiB, written whole, the old file kept as `.bak`;
+//! * `approve-finding` (a rule, title, severity and subjects) and `unapprove-finding` (rule and
+//!   title); `hide-rule` and `show-rule` (a rule id that `docs/CHECKS.md` lists; hiding a rule
+//!   that can be High or Critical there needs `confirm_rule_id` equal to it);
+//!   `trust-listen-process` and `untrust-listen-process` (a program name); `show-finding` (a
+//!   finding hidden by name) and `show-everything` (everything hidden shown again). Each changes
+//!   `/etc/scanner/whitelist.toml` by that one thing, written whole, the old file kept as `.bak`;
 //! * `save-baseline`: a baseline made from a scan of the helper's own, saved under a name in
 //!   `/var/lib/scanner/saved/`. Never the automatic baseline (the name `baseline` is refused),
 //!   and an existing one only with `replace: true`.
@@ -41,8 +52,6 @@ use std::time::{Duration, Instant};
 pub const PKEXEC: &str = "/usr/bin/pkexec";
 /// The largest request read.
 pub const MOST_REQUEST: usize = 2 * 1024 * 1024;
-/// The largest whitelist accepted.
-pub const MOST_WHITELIST: usize = 1024 * 1024;
 /// The largest reply the window reads.
 pub const MOST_REPLY: usize = 128 * 1024 * 1024;
 /// How long the window waits for a reply (a full scan with every tool can take a while).
@@ -113,9 +122,43 @@ pub enum Request {
         baseline: Option<String>,
     },
     NightlyReport {},
-    SaveWhitelist {
-        text: String,
+    /// Approve one finding as it is now (`Hide this finding`).
+    ApproveFinding {
+        rule: String,
+        title: String,
+        severity: Severity,
+        #[serde(default)]
+        subjects: Vec<String>,
     },
+    /// Take back the approvals of one finding.
+    UnapproveFinding {
+        rule: String,
+        title: String,
+    },
+    /// Hide every finding of one rule. A rule that can be High or Critical (docs/CHECKS.md)
+    /// needs `confirm_rule_id` equal to it: the id the person typed in the window.
+    HideRule {
+        rule: String,
+        #[serde(default)]
+        confirm_rule_id: Option<String>,
+    },
+    /// Show the findings of one hidden rule again.
+    ShowRule {
+        rule: String,
+    },
+    /// Trust the listening ports of one program installed under /usr.
+    TrustListenProcess {
+        name: String,
+    },
+    UntrustListenProcess {
+        name: String,
+    },
+    /// Show a finding hidden by its name ("RULE|title") again.
+    ShowFinding {
+        key: String,
+    },
+    /// Show everything you hid again; the defaults stay.
+    ShowEverything {},
     SaveBaseline {
         name: String,
         /// Replace a saved baseline of that name (the window asks first).
@@ -129,16 +172,23 @@ impl Request {
     pub fn mode(&self) -> Mode {
         match self {
             Request::Scan { .. } | Request::NightlyReport {} => Mode::Read,
-            Request::SaveWhitelist { .. } | Request::SaveBaseline { .. } => Mode::Change,
+            _ => Mode::Change,
         }
     }
 
-    /// Its name, as in the request (`save-whitelist`).
+    /// Its name, as in the request (`hide-rule`).
     pub fn name(&self) -> &'static str {
         match self {
             Request::Scan { .. } => "scan",
             Request::NightlyReport {} => "nightly-report",
-            Request::SaveWhitelist { .. } => "save-whitelist",
+            Request::ApproveFinding { .. } => "approve-finding",
+            Request::UnapproveFinding { .. } => "unapprove-finding",
+            Request::HideRule { .. } => "hide-rule",
+            Request::ShowRule { .. } => "show-rule",
+            Request::TrustListenProcess { .. } => "trust-listen-process",
+            Request::UntrustListenProcess { .. } => "untrust-listen-process",
+            Request::ShowFinding { .. } => "show-finding",
+            Request::ShowEverything {} => "show-everything",
             Request::SaveBaseline { .. } => "save-baseline",
         }
     }
@@ -241,8 +291,42 @@ pub fn check(request: &Request) -> Result<(), String> {
             }
             Ok(())
         }
-        Request::SaveWhitelist { text } => whitelist_from(text).map(|_| ()),
-        Request::NightlyReport {} => Ok(()),
+        Request::NightlyReport {} | Request::ShowEverything {} => Ok(()),
+        Request::ApproveFinding { rule, title, subjects, .. } => {
+            hideable_rule(rule)?;
+            plain_text("the title", title, 500)?;
+            if subjects.len() > MOST_SUBJECTS {
+                return Err(format!("a finding is about at most {MOST_SUBJECTS} things"));
+            }
+            subjects.iter().try_for_each(|s| plain_text("a subject", s, 2000))
+        }
+        Request::UnapproveFinding { rule, title } => {
+            rule_shaped(rule)?;
+            plain_text("the title", title, 500)
+        }
+        Request::HideRule { rule, confirm_rule_id } => {
+            hideable_rule(rule)?;
+            if rule_needs_confirmation(rule) && confirm_rule_id.as_deref() != Some(rule.as_str()) {
+                return Err(format!("{rule} can be High or Critical: hiding it needs confirm_rule_id equal to the rule's id, as the person typed it"));
+            }
+            Ok(())
+        }
+        Request::ShowRule { rule } => rule_shaped(rule),
+        Request::TrustListenProcess { name } | Request::UntrustListenProcess { name } => {
+            if (1..=64).contains(&name.chars().count()) && name.chars().all(|c| c.is_alphanumeric() || "._+-:@".contains(c)) {
+                Ok(())
+            } else {
+                Err("a program is named with letters, digits and . _ + - : @ (at most 64)".into())
+            }
+        }
+        Request::ShowFinding { key } => {
+            plain_text("the finding", key, 1000)?;
+            if key.contains('|') {
+                Ok(())
+            } else {
+                Err("a finding hidden by name is RULE|title".into())
+            }
+        }
         Request::SaveBaseline { name, .. } => {
             if !valid_name(name) {
                 Err(bad_name.into())
@@ -255,28 +339,112 @@ pub fn check(request: &Request) -> Result<(), String> {
     }
 }
 
-/// The text as a whitelist: TOML whose every key is one the whitelist has.
-pub fn whitelist_from(text: &str) -> Result<Config, String> {
-    if text.len() > MOST_WHITELIST {
-        return Err("the whitelist is larger than 1 MiB".into());
+/// The most subjects an approval may hold.
+pub const MOST_SUBJECTS: usize = 200;
+
+/// Text of at most `most` characters without control characters.
+fn plain_text(what: &str, text: &str, most: usize) -> Result<(), String> {
+    if text.is_empty() || text.chars().count() > most || text.chars().any(char::is_control) {
+        Err(format!("{what} must be 1 to {most} characters without control characters"))
+    } else {
+        Ok(())
     }
-    let value: toml::Table = toml::from_str(text).map_err(|e| format!("the whitelist is not valid TOML: {e}"))?;
-    let known: toml::Table = toml::from_str(&Config::default().to_toml().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    for key in value.keys() {
-        if !known.contains_key(key) && key != "approved_findings" {
-            return Err(format!("the whitelist has a key it does not know: {key:?}"));
-        }
+}
+
+/// Something shaped like a rule id: `PERS-CRON-CMD`.
+fn rule_shaped(rule: &str) -> Result<(), String> {
+    let ok = (3..=60).contains(&rule.len())
+        && rule.contains('-')
+        && rule.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+        && !rule.starts_with('-')
+        && !rule.ends_with('-');
+    if ok {
+        Ok(())
+    } else {
+        Err("a rule id is written like PERS-CRON-CMD".into())
     }
-    if let Some(approvals) = value.get("approved_findings") {
-        let list = approvals.as_array().ok_or("approved_findings must be a list of tables")?;
-        for entry in list {
-            let table = entry.as_table().ok_or("approved_findings must be a list of tables")?;
-            if let Some(key) = table.keys().find(|k| !["rule", "title", "severity", "subjects"].contains(&k.as_str())) {
-                return Err(format!("an approved finding has a key it does not know: {key:?}"));
+}
+
+/// A rule docs/CHECKS.md lists, that the whitelist may hide.
+fn hideable_rule(rule: &str) -> Result<(), String> {
+    rule_shaped(rule)?;
+    if !rule_known(rule) {
+        return Err(format!("{rule} is not a rule docs/CHECKS.md lists"));
+    }
+    if !crate::config::can_be_hidden(rule) {
+        return Err(format!("{rule} reports changes to the whitelist or baseline and cannot be hidden"));
+    }
+    Ok(())
+}
+
+/// The rules of docs/CHECKS.md (built into the program): each id, or a prefix ending in `*`,
+/// and whether its usual level can be High or Critical.
+struct KnownRule {
+    id: String,
+    serious: bool,
+}
+
+fn known_rules() -> &'static [KnownRule] {
+    static RULES: std::sync::OnceLock<Vec<KnownRule>> = std::sync::OnceLock::new();
+    RULES.get_or_init(|| rules_of(include_str!("../docs/CHECKS.md")))
+}
+
+/// The rule table rows of CHECKS.md: `| `ID` / `-SUFFIX` / `OTHER-ID` | level | meaning |`. The
+/// tables write a suffix two ways: replacing the last part of the id before it
+/// (`PERS-SSH-COMMAND` / `-ENV` is `PERS-SSH-ENV`) or added to it (`KERN-EBPF` / `-PINNED` is
+/// `KERN-EBPF-PINNED`); both are taken.
+fn rules_of(text: &str) -> Vec<KnownRule> {
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| l.starts_with("| `")) {
+        let cells: Vec<&str> = line.split('|').collect();
+        let (Some(names), Some(level)) = (cells.get(1), cells.get(2)) else { continue };
+        let serious = level.contains("High") || level.contains("Critical");
+        let mut last: Option<String> = None;
+        for (i, part) in names.split('`').enumerate() {
+            if i % 2 == 0 {
+                continue;
+            }
+            let ids = match (part.strip_prefix('-'), &last) {
+                (Some(suffix), Some(full)) => {
+                    let mut both = vec![format!("{full}-{suffix}")];
+                    if let Some((stem, _)) = full.rsplit_once('-') {
+                        both.push(format!("{stem}-{suffix}"));
+                    }
+                    both
+                }
+                (Some(_), None) => continue,
+                (None, _) => vec![part.to_string()],
+            };
+            for id in ids {
+                let shaped = id.split('-').count() >= 2 && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'*');
+                if shaped {
+                    if part.strip_prefix('-').is_none() {
+                        last = Some(id.clone());
+                    }
+                    out.push(KnownRule { id, serious });
+                }
             }
         }
     }
-    toml::from_str::<Config>(text).map_err(|e| format!("the whitelist could not be read: {e}"))
+    out
+}
+
+fn matching(rule: &str) -> impl Iterator<Item = &'static KnownRule> + '_ {
+    known_rules().iter().filter(move |k| match k.id.strip_suffix('*') {
+        Some(prefix) => rule.starts_with(prefix),
+        None => k.id == rule,
+    })
+}
+
+/// Does docs/CHECKS.md list this rule?
+pub fn rule_known(rule: &str) -> bool {
+    matching(rule).next().is_some()
+}
+
+/// Can findings of this rule be High or Critical, by docs/CHECKS.md? Hiding such a rule needs the
+/// rule's id typed by the person (`confirm_rule_id`).
+pub fn rule_needs_confirmation(rule: &str) -> bool {
+    matching(rule).any(|k| k.serious)
 }
 
 /// Do what a request asks, if it belongs to `mode` and passes its checks. `caller` is the user
@@ -342,19 +510,62 @@ fn perform(request: &Request, places: &Places) -> Reply {
             Ok((_, report)) => Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() },
             Err(why) => Reply::refused(why),
         },
-        Request::SaveWhitelist { text } => {
-            let before = load_whitelist(places).unwrap_or_default();
-            match save_whitelist(places, text) {
+        Request::SaveBaseline { .. } => save_baseline(request, places),
+        change => {
+            // the whitelist as it is, read here, never sent by the window
+            let before = match load_whitelist(places) {
+                Ok(cfg) => cfg,
+                Err(why) => return Reply::refused(why),
+            };
+            let mut after = before.clone();
+            apply(change, &mut after);
+            match save_whitelist(places, &after) {
                 Ok(path) => {
-                    let after = whitelist_from(text).unwrap_or_default();
                     let changes = crate::config::whitelist_changes(&before, &after);
                     let list = |items: &[String]| if items.is_empty() { "nothing".to_string() } else { items.join(", ") };
-                    let logged = format!("hidden now: {}; shown again: {}; settings: {}", list(&changes.hidden_now), list(&changes.shown_again), list(&changes.settings));
+                    let logged = format!("hidden now: {}; shown again: {}", list(&changes.hidden_now), list(&changes.shown_again));
                     Reply { ok: true, saved: Some(path.display().to_string()), logged: Some(logged), ..Reply::default() }
                 }
                 Err(why) => Reply::refused(why),
             }
         }
+    }
+}
+
+/// The one change a request names, made to `cfg` (also by the window, for a whitelist of its own).
+pub fn apply(request: &Request, cfg: &mut Config) {
+    match request {
+        Request::ApproveFinding { rule, title, severity, subjects } => {
+            let finding = crate::finding::Finding::new(*severity, "window", rule.as_str(), title.as_str()).about(subjects);
+            cfg.approve(&finding);
+        }
+        Request::UnapproveFinding { rule, title } => cfg.approved_findings.retain(|a| !(a.rule == *rule && a.title == *title)),
+        Request::HideRule { rule, .. } => {
+            if !cfg.ignore_rules.contains(rule) {
+                cfg.ignore_rules.push(rule.clone());
+            }
+        }
+        Request::ShowRule { rule } => {
+            cfg.show_rule_again(rule);
+        }
+        Request::TrustListenProcess { name } => {
+            if !cfg.allowed_listen_processes.contains(name) {
+                cfg.allowed_listen_processes.push(name.clone());
+            }
+        }
+        Request::UntrustListenProcess { name } => {
+            cfg.untrust_process(name);
+        }
+        Request::ShowFinding { key } => {
+            cfg.show_finding_again(key);
+        }
+        Request::ShowEverything {} => cfg.show_everything_again(),
+        Request::Scan { .. } | Request::NightlyReport {} | Request::SaveBaseline { .. } => {}
+    }
+}
+
+fn save_baseline(request: &Request, places: &Places) -> Reply {
+    match request {
         Request::SaveBaseline { name, replace } => {
             let path = places.saved_baseline(name);
             if path.exists() && !replace {
@@ -372,6 +583,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 Err(e) => Reply::refused(format!("the baseline could not be saved: {e}")),
             }
         }
+        _ => Reply::refused("not a baseline request"),
     }
 }
 
@@ -397,9 +609,10 @@ fn load_whitelist(places: &Places) -> Result<Config, String> {
 
 /// Write the whitelist whole: a temporary file beside it, then a rename; the old one stays as
 /// `.bak`. Refused when others could change the folder.
-fn save_whitelist(places: &Places, text: &str) -> Result<PathBuf, String> {
+fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    whitelist_from(text)?;
+    let body = cfg.to_toml().map_err(|e| e.to_string())?;
+    let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"). Changed one entry at a time by the window's\n# administrator helper; edit it freely as root in a terminal.\n\n{body}");
     let path = &places.whitelist;
     let folder = path.parent().ok_or("the whitelist has no folder")?;
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;

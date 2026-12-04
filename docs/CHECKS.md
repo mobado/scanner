@@ -269,6 +269,7 @@ is hidden.
 | `NET-SS-MISMATCH` | High | `ss` sees a listening port that `/proc/net` hides, in three comparisons in a row (short-lived sockets only get a note) |
 | `NET-HIDDEN-PID` | High | A PID the scheduler knows but `/proc` does not list |
 | `NET-KTHREAD-FAKE` | Critical | A normal process disguised as a kernel thread (`[kworker/…]`) |
+| `NET-NAME-ERASED` | High | A process wiped both its name and its command line, so that a process list shows nothing to know it by (Gafgyt does this) |
 | `NET-KTHREAD-NAME` | Low | A kernel thread with an unknown name (NVIDIA's `vidmem lazy free` is known while its driver is loaded) |
 | `NET-ARGV0-MASK` | High/Medium | `argv[0]` does not match the real binary in `/proc/<pid>/exe`. `/proc/self/exe` (how Chromium, Electron and Steam start helpers) is accepted when the process shows `exe` or the program's own name, or runs from `/usr`, `/opt` or `/app`; so are `(udev-worker)` and `(sd-pam)` from systemd's own programs |
 | `NET-OUTBOUND-UNUSUAL` | High–Low | An outgoing internet connection on a port that is not in `common_remote_ports`. High for a program of no package that root runs (a whitelisted program name does not hide it), and for one that removed its own file from a place users can write to or runs from memory; Medium for other programs outside the system folders or run by root; Low for Steam's client on Steam's ports |
@@ -442,6 +443,7 @@ scan, and then compared with.
 | `PERS-SHELLRC` | High+ | Suspicious shell start files |
 | `PERS-SESSION-SCRIPT` | Critical–Low | Network (NetworkManager) and sleep scripts: suspicious commands, or not installed by a package |
 | `PERS-POLKIT` | Critical–Low | polkit rules that no package installed (above all ones that allow actions without a password), polkit files in home folders |
+| `PERS-POLKIT-PERMS` / `PERS-SESSION-PERMS` | High | A polkit file or a session script that others than its owner can change: anyone could add their own rules or commands |
 | `PERS-UDEV` | Critical–Medium | A udev rule runs a suspicious command or a program outside the system folders |
 | `PERS-SYSTEMD-GENERATOR` | Critical/High | A systemd generator that no package installed |
 | `PERS-SYSTEMD-DROPIN` | Critical–Medium | A `*.d/*.conf` drop-in with a suspicious command, or one from no package that adds `Exec…=` or `LD_PRELOAD` to a unit |

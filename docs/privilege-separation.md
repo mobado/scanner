@@ -1,6 +1,7 @@
 # Design note: privilege separation for the window
 
-Status: **approved and implemented in 0.32.0** (`src/helper.rs`, `packaging/deb/`), **and
+Status: **approved and implemented in 0.32.0** (`src/helper.rs`, `packaging/deb/`), changed in
+0.34.0 (save-whitelist replaced by one small change at a time: see "Changed in 0.34.0"), **and
 changed in 0.33.0** after a hole was found: see "Changed in 0.33.0". The proposal below is kept
 as it was approved; where the implementation differs, the last sections say so.
 
@@ -99,6 +100,9 @@ files only root can list), which is what the scan is for, and it never holds sec
 1. ~~`auth_admin_keep` is used: a second scan within a few minutes needs no password.~~
    **Changed in 0.33.0: every use of the helper asks for the password (`auth_admin`), and there
    are two actions instead of one.** See "Changed in 0.33.0" below for why.
+3. ~~`save-whitelist` takes the whole new whitelist from the window.~~ **Changed in 0.34.0: the
+   window sends one small change at a time, and the helper makes it to the whitelist it reads
+   itself.** See "Changed in 0.34.0".
 2. A user who is not an administrator can still start the window and scan without root, with a
    note that root sees more.
 
@@ -147,6 +151,43 @@ without root. It must not get root's help through the scanner, and here it did.
   `CFG-BASELINE-CHANGED` (High): the automatic baseline is not what the last nightly scan left.
   Nothing in the whitelist can hide either, so a change cannot silence its own report.
 
+## Changed in 0.34.0
+
+### Why sending the whole whitelist was wrong
+
+The threat model's attacker is a program of the user's. **Debian sets
+`kernel.yama.ptrace_scope = 0`**, so such a program may attach to any other process of the same
+user, the window included, and change what it does: rewrite the request it is about to send,
+or send its own while a polkit dialog the person expects is open. The window must therefore be
+treated as possibly compromised. With `save-whitelist`, a request carried the whole whitelist, so
+**one password the person typed for hiding one finding could silence every rule in the nightly
+scan** at once, and the dialog could not show what would really change.
+
+### What changed
+
+* `save-whitelist` is gone. The change helper takes only small changes, each naming one thing:
+
+  | request | what it changes | checked |
+  |---|---|---|
+  | `approve-finding` / `unapprove-finding` | one approval (rule, title, severity, subjects) | the rule must be one `docs/CHECKS.md` lists and may be hidden; title at most 500 characters, at most 200 subjects of at most 2000, no control characters |
+  | `hide-rule` / `show-rule` | one entry of `ignore_rules` | the rule must be one `docs/CHECKS.md` lists; a rule whose usual level there can be High or Critical needs `confirm_rule_id` equal to it, the id the person typed in the window |
+  | `trust-listen-process` / `untrust-listen-process` | one program in `allowed_listen_processes` | letters, digits and `. _ + - : @`, at most 64 |
+  | `show-finding` | one entry of `ignore_findings` (only taken away) | `RULE|title`, at most 1000 characters |
+  | `show-everything` | shows everything hidden again; the defaults stay | no fields |
+
+  The helper reads `/etc/scanner/whitelist.toml` itself, makes the one change, and writes it
+  whole (the old file kept as `.bak`). A request never holds the whitelist. The journal says
+  what is hidden now and what is shown again. `docs/CHECKS.md` is built into the program, so a
+  rule it does not list cannot be hidden from the window, and a test keeps every rule of the
+  source listed there.
+* Every other setting of the whitelist (allowed files, ports, evidence filters…) is not changed
+  through the helper at all. **Whoever wants to edit the file freely does it as root in a
+  terminal**, where nothing between them and the file can rewrite what they type.
+* The window marks itself not dumpable (`PR_SET_DUMPABLE`), so with `ptrace_scope = 0` a program
+  of the same user can no longer attach to it. That only narrows the way in: a program of the
+  user's can still start a window of its own, so the narrow requests, the password every time
+  and the nightly `CFG-WHITELIST-CHANGED` report are what keep the whitelist safe.
+
 ## As implemented
 
 * The window asks for the administrator scan at its first scan, and again with *Scan as
@@ -157,8 +198,9 @@ without root. It must not get root's help through the scanner, and here it did.
   asks in the terminal as before.
 * `nightly-report` takes no argument at all; a request with an extra field is refused.
 * `save-baseline` scans the core modules itself and saves that.
-* The window reads the whitelist itself (everyone may read it); only writing it goes through
-  the helper. Writing is refused when anyone but root could change a folder on the way.
+* The window reads the whitelist itself (everyone may read it), sends one change to the helper,
+  and reads the whitelist again afterwards. Writing is refused when anyone but root could change
+  a folder on the way.
 * `tests/helper_checks.rs` covers the request parser, the modes, writing the whitelist and its
   log, saved baselines and replacing them, the nightly report, and the policy and wrappers in
   the package. `tests/watch_checks.rs` covers the two nightly rules.
