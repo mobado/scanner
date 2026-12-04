@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.33.0
+**Security fix for the administrator helper of 0.32.0. Upgrade from 0.32.0.**
+
+The hole: in 0.32.0 all the helper's requests shared one polkit action, which kept the
+administrator's "yes" for a few minutes (`auth_admin_keep`) for the whole session, not just the
+window. In those minutes after a scan, any program running as you could, without a password,
+rewrite the system whitelist to hide its own traces (also from the nightly scan), save a
+baseline over the automatic one the nightly scan compares with, and read root's nightly report.
+
+The fix:
+* **Two polkit actions, each asking for the password every time.** Looking (a scan, the nightly
+  report) and changing (the whitelist, a saved baseline) are separate actions with separate
+  helpers, and the helper refuses any request that is not of its kind. Changing says so in the
+  dialog: *"Change what the scanner hides or compares with, also in the nightly check"*.
+* **Saved baselines have a folder of their own**, `/var/lib/scanner/saved/`. A baseline saved
+  from the window never replaces the automatic one, and replaces a saved one only after you
+  confirm it.
+* **Every request to the helper is logged** to the journal (`journalctl -t scanner-helper`), with
+  the user who asked; a saved whitelist also logs what is hidden now and what is shown again.
+* **Two new nightly rules that nothing can hide:** `CFG-WHITELIST-CHANGED` (High) when the
+  whitelist changed since the last nightly scan, listing what is hidden now that was not, and
+  `CFG-BASELINE-CHANGED` (High) when the automatic baseline was changed outside the nightly scan.
+  Neither can be switched off, matched away or approved, and the window offers no button to
+  hide them.
+
+Not in the package: the offline lab tests the helper on KDE, GNOME and Xfce
+(`as-scanlab.sh helper --desktop all`), and from 0.32.0 on a version reaches the stable apt suite
+only after that test passed (`docs/lab-passed/<version>.txt`).
+
 ## 0.32.0
 * **The window runs as you.** It no longer starts itself again as root. To see everything it
   asks a small helper to scan as root, started with `pkexec`, so your desktop's own password
