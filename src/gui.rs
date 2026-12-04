@@ -3,7 +3,6 @@
 //! baselines, export reports and run the self-test.
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
-use scanner::baseline::Baseline;
 use scanner::external_tools::{self, Tool};
 use scanner::nightly;
 use scanner::report::{Report, VerdictLevel};
@@ -69,7 +68,6 @@ pub struct ScannerApp {
     deep_pid: bool,
     root_path: String,
     baseline_compare: String,
-    baseline_save: String,
     export_path: String,
     /// Save the report automatically when the scan is done ("Full scan + save report").
     auto_export: bool,
@@ -101,8 +99,6 @@ pub struct ScannerApp {
     selected: Option<usize>,
     /// "Hide every … finding" waiting for the person to confirm it.
     rule_confirm: Option<RuleConfirm>,
-    /// A saved baseline of this name is there already: replace it? (asked in a dialog)
-    replace_confirm: Option<String>,
     /// The administrator helper at work: the desktop's password dialog, then what was asked.
     /// It runs in a thread of its own, so that the window goes on drawing (a baseline takes a
     /// scan of the helper's own, which can take minutes).
@@ -145,8 +141,6 @@ impl ScannerApp {
             deep_pid: false,
             root_path: "/".into(),
             baseline_compare: String::new(),
-            // a baseline saved from the window goes beside the automatic one, never over it
-            baseline_save: if !scanner::sys::is_root() && scanner::helper::available() { SAVED_EXAMPLE.into() } else { scanner::autobaseline::DEFAULT_PATH.into() },
             export_path: default_report_path().display().to_string(),
             auto_export: false,
             rx: None,
@@ -169,7 +163,6 @@ impl ScannerApp {
             scan_warning: None,
             selected: None,
             rule_confirm: None,
-            replace_confirm: None,
             helper_job: None,
             lab_report: std::env::var_os(LAB_REPORT_ENV).map(PathBuf::from),
             close_now: false,
@@ -563,39 +556,11 @@ impl ScannerApp {
             let which = if self.is_root { "Compare with another file that only root can change, e.g. in /var/lib/scanner (empty = the automatic baseline)" } else { "Compare with another file (empty = the automatic baseline)" };
             ui.label(RichText::new(which).small().color(MUTED));
             ui.add(egui::TextEdit::singleline(&mut self.baseline_compare).hint_text(scanner::autobaseline::DEFAULT_PATH).desired_width(f32::INFINITY));
-            ui.label(RichText::new("Save the latest scan as the new baseline (e.g. after updates)").small().color(MUTED));
-            ui.add(egui::TextEdit::singleline(&mut self.baseline_save).desired_width(f32::INFINITY));
-            let can_save = self.report.is_some() && !self.baseline_save.trim().is_empty();
-            if ui.add_enabled(can_save, egui::Button::new("Save baseline")).clicked() {
-                let target = Path::new(self.baseline_save.trim()).to_path_buf();
-                if self.helper && target.starts_with("/var/lib/scanner") {
-                    // root's folder: the helper scans and saves it itself, only among the saved ones
-                    match saved_baseline_name(&target) {
-                        Some(name) => self.save_baseline_as_admin(name, false),
-                        None => {
-                            self.status = format!(
-                                "Not saved: a baseline from the window goes in /var/lib/scanner/saved/NAME.json (a-z, 0-9 and -), such as {SAVED_EXAMPLE}. The automatic baseline is the nightly scan's own."
-                            )
-                        }
-                    }
-                } else if let Some(r) = &self.report {
-                    let path = PathBuf::from(self.baseline_save.trim());
-                    self.status = match Baseline::from_report(r).save(&path) {
-                        Ok(_) => {
-                            let missing: Vec<&str> = ModuleId::CORE.iter().filter(|m| !r.modules.iter().any(|x| x == m.id())).map(|m| m.id()).collect();
-                            let others = if scanner::baseline::distrust(&path).is_some() { " – others can change that file, so a scan as root will not compare against it; save it in /var/lib/scanner/ for that" } else { "" };
-                            format!(
-                                "Baseline saved to {} ({} SUID/SGID files, {} persistence files){}{others}",
-                                path.display(),
-                                r.inventory.suid.len(),
-                                r.inventory.persistence_files.len(),
-                                if missing.is_empty() { String::new() } else { format!(" – note: {} was not included", missing.join(", ")) }
-                            )
-                        }
-                        Err(e) => format!("Could not save the baseline: {e}"),
-                    };
-                }
-            }
+            ui.label(
+                RichText::new("The nightly scan keeps the baseline up to date by itself, also after updates. To save another one to compare with, do it as root in a terminal: sudo scanner --cli --baseline-save /var/lib/scanner/saved/NAME.json")
+                    .small()
+                    .color(MUTED),
+            );
 
             ui.add_space(8.0);
             section(ui, "Whitelist");
@@ -908,13 +873,6 @@ impl ScannerApp {
         self.close_now = true;
     }
 
-    /// Save a baseline in /var/lib/scanner/saved through the helper. One of that name that is
-    /// there already is replaced only after the person said yes.
-    fn save_baseline_as_admin(&mut self, name: String, replace: bool) {
-        let request = scanner::helper::Request::SaveBaseline { name: name.clone(), replace };
-        self.start_helper(request, AfterHelper::Baseline { name }, "saving the baseline (the helper scans first; this takes a few minutes)");
-    }
-
     /// Ask the helper in a thread of its own. False when another request is still going on.
     fn start_helper(&mut self, request: scanner::helper::Request, after: AfterHelper, doing: &'static str) -> bool {
         if self.helper_job.is_some() {
@@ -936,16 +894,6 @@ impl ScannerApp {
         let Ok(answer) = job.rx.try_recv() else { return };
         let Some(job) = self.helper_job.take() else { return };
         match job.after {
-            AfterHelper::Baseline { name } => {
-                self.status = match answer {
-                    Ok(reply) if reply.already_there => {
-                        self.replace_confirm = Some(name);
-                        "A saved baseline of that name is there already.".to_string()
-                    }
-                    Ok(reply) => format!("Baseline saved by the administrator helper to {}", reply.saved.unwrap_or_default()),
-                    Err(why) => format!("Could not save the baseline: {why}"),
-                };
-            }
             AfterHelper::Nightly => {
                 let read = answer.and_then(|reply| reply.report.map(|r| (PathBuf::from(nightly::REPORT_DIR), *r)).ok_or_else(|| "the helper sent no report".to_string()));
                 self.show_nightly_report(read);
@@ -993,38 +941,6 @@ impl ScannerApp {
         }
         self.selected = None;
         self.status = format!("{what}. Saved in {} – later scans and the nightly timer use it too.", saved.display());
-    }
-
-    /// Ask before a saved baseline is replaced.
-    fn replace_dialog(&mut self, ctx: &egui::Context) {
-        let Some(name) = self.replace_confirm.clone() else { return };
-        let mut answer = None;
-        egui::Modal::new(egui::Id::unique("replace-baseline")).show(ctx, |ui| {
-            ui.set_max_width(440.0);
-            ui.label(RichText::new(format!("Replace the saved baseline \"{name}\"?")).size(17.0).strong());
-            ui.add_space(6.0);
-            ui.label("A saved baseline of that name is there already. Scans that compare with it will then show only what changed after now.");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Replace it").clicked() {
-                    answer = Some(true);
-                }
-                if ui.button("Cancel").clicked() {
-                    answer = Some(false);
-                }
-            });
-        });
-        match answer {
-            Some(true) => {
-                self.replace_confirm = None;
-                self.save_baseline_as_admin(name, true);
-            }
-            Some(false) => {
-                self.replace_confirm = None;
-                self.status = "The saved baseline was left as it was.".into();
-            }
-            None => {}
-        }
     }
 
     /// Everything you hid, each with its own "Show again", and a button for all of it.
@@ -1387,7 +1303,6 @@ impl ScannerApp {
             }
         });
         self.rule_dialog(ui.ctx());
-        self.replace_dialog(ui.ctx());
     }
 
     /// Confirm hiding a whole rule (see [`RuleConfirm`]).
@@ -1448,9 +1363,6 @@ fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request> {
 /// The offline lab's test of the helper sets this (see `ScannerApp::lab_report`).
 const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
 
-/// What the window offers to save a baseline as, when the helper saves it.
-const SAVED_EXAMPLE: &str = "/var/lib/scanner/saved/my-baseline.json";
-
 /// A baseline to compare with, by the name the helper takes: the automatic one
 /// (/var/lib/scanner/baseline.json) is `baseline`, a saved one
 /// (/var/lib/scanner/saved/NAME.json) is NAME.
@@ -1487,8 +1399,6 @@ struct HelperJob {
 
 /// What the window does with the helper's answer.
 enum AfterHelper {
-    /// Saving a baseline: say where it went, or ask about replacing one of that name.
-    Baseline { name: String },
     /// Opening the nightly report.
     Nightly,
     /// A change to the whitelist: from a hide button (`action`) or a "Show again".

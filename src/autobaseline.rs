@@ -71,7 +71,7 @@ fn auto_save_new(report: &Report, path: &std::path::Path) -> (AutoBaseline, Opti
     }
     if report.summary.critical > 0 || report.summary.high > 0 {
         return skipped(
-            "No baseline saved automatically because this scan found critical or high findings – a baseline taken now would treat them as normal. Check them first, then use \"Save baseline\".".into(),
+            "No baseline saved automatically because this scan found critical or high findings – a baseline taken now would treat them as normal. Check them first; the nightly scan saves it once a scan is clean, or save one as root with --baseline-save.".into(),
         );
     }
     if let Some(dir) = path.parent() {

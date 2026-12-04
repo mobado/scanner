@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.36.3
+* **The window no longer saves baselines.** The nightly scan keeps the automatic baseline up to
+  date by itself, also after updates, so *Save baseline* and its *Replace it* question are gone.
+  Comparing with another saved baseline is still there; to save one, do it as root in a
+  terminal (`sudo scanner --cli --baseline-save /var/lib/scanner/saved/NAME.json`).
+
 ## 0.36.2
 * **Git's sample hooks in a temporary folder are no longer reported** (`FS-TMP-EXEC`). Every
   `git init` copies them into the new repository as executable scripts, but git never runs a

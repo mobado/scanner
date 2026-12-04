@@ -36,9 +36,10 @@ the window and exits, and writes what it did to the journal (`journalctl -t scan
 If you cancel, the scan runs without root, and *Scan as administrator* in the window asks
 again. The design and its threat model are in [privilege-separation.md](privilege-separation.md).
 
-A baseline saved from the window goes to `/var/lib/scanner/saved/NAME.json`, never over the
-automatic one, which only the nightly scan saves. If one of that name is there already, the
-window asks before replacing it. To compare with it, give that path under *Baseline*.
+The window does not save baselines: the nightly scan keeps the automatic one up to date by
+itself, also after updates. To keep another one to compare with, save it as root in a terminal,
+for example `sudo scanner --cli --baseline-save /var/lib/scanner/saved/after-updates.json`, and
+give that path under *Baseline* in the window.
 
 **sudo in a terminal:** in terminal mode, or where `pkexec` is not installed, a scanner
 started as a normal user asks for your sudo password (in the terminal; only without `pkexec`
@@ -113,8 +114,8 @@ commands for manual verification*, e.g. `ls -l /proc/1234/exe`, `dpkg -S`,
 * **Full scan + save report** runs everything (all modules, the deep PID scan and every
   installed tool) and saves the report as JSON and text.
 * **Export** as text, JSON or a self-contained **HTML** page.
-* The **Baseline** box shows whether the automatic baseline is in use; *Save baseline* replaces
-  it with the latest scan (for example after updates).
+* The **Baseline** box shows whether the automatic baseline is in use, and can compare with
+  another saved one instead. Only the nightly scan writes the automatic baseline.
 
 Run as **root** – otherwise the scanner cannot read other users' processes,
 `/var/spool/cron/crontabs`, `/root/.ssh` or `/sys/kernel/debug/sched/debug`.
@@ -244,8 +245,8 @@ scan writes it**; a scan from the window or with `sudo scanner` only compares. S
 change of the file is reported the next night as `CFG-BASELINE-CHANGED`.
 
 * It is **not** saved when the first scan has critical or high findings – a baseline taken
-  on a compromised system would make the intrusion look normal. Check the findings, then
-  use *Save baseline* in the window (or `--baseline-save`).
+  on a compromised system would make the intrusion look normal. Check the findings; the
+  nightly scan saves it once a scan is clean (or save one as root with `--baseline-save`).
 * **apt upgrades are checked automatically.** For every changed or new SUID/persistence file the
   scanner looks up the owning package in dpkg's records, compares the file with the package's
   checksum, and checks `/var/log/dpkg.log` for an install/upgrade after the baseline. Verified
