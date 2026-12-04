@@ -194,6 +194,7 @@ caught by the baseline's package fingerprints (`BASE-PACKAGE-REPLACED`), not by 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
 | `CORR-SAME-PROGRAM` | **Critical** | One program shows one of the four sets of signs below. The report's conclusion then says that the computer is probably compromised |
+| `CORR-DOWNLOAD-CALLS-OUT` | High | A program of no package runs straight from the download folder and connects, or tries to connect, to an address on the internet. Not for AppImages, or for applications kept elsewhere in the home folder. Snowlight and many droppers look like this when they start. Found by the lab: five Snowlight samples were Medium only |
 
 **Pretending to be another program** — a process whose program file is not the one at the path it
 shows (`PROC-FAKE-PROGRAM` at High: Flatpaks of your own, containers and Steam's runtime are not

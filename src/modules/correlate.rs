@@ -32,6 +32,8 @@ pub const MODULE: &str = "correlation";
 pub const SAME_PROGRAM: &str = "CORR-SAME-PROGRAM";
 /// Something starts a program of no package by itself, and no other finding is about that.
 pub const STARTS_UNOWNED: &str = "PERS-STARTS-UNOWNED";
+/// A program of no package runs from the download folder and reaches out to the internet.
+pub const DOWNLOAD_CALLS_OUT: &str = "CORR-DOWNLOAD-CALLS-OUT";
 
 /// Processes started this close to each other started together (the kernel counts in
 /// hundredths of a second).
@@ -532,6 +534,14 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             ties.insert(0, (format!("PID {pid} calls itself {name}, which is not the program it runs"), None));
         }
         if !persisted && loose_root.is_none() && disguised.is_none() && erased.is_none() && borrowed.is_none() && copies.is_empty() && !vanished && dropped.is_none() {
+            // Not all of an intrusion, but its start: a program run straight from the download
+            // folder, of no package, that reaches out to an address on the internet. People keep
+            // the applications they download elsewhere (~/Applications, ~/.local, ~/bin), and an
+            // AppImage is left out. Snowlight and many droppers look like this when they start.
+            let from_downloads = !program.to_ascii_lowercase().ends_with(".appimage") && risky_home_place(program, ctx.cfg) == Some("the download folder");
+            if from_downloads && !internet.is_empty() {
+                found.push(download_calls_out(ctx, program, group, &internet));
+            }
             continue;
         }
         if let Some((pid, starter)) = dropped {
@@ -617,6 +627,32 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     }
     col.findings.extend(found);
     col.linked = folds;
+}
+
+/// [`DOWNLOAD_CALLS_OUT`]: a program run from the download folder that reaches the internet.
+fn download_calls_out(ctx: &ScanCtx, program: &str, group: &[&ProcInfo], internet: &BTreeSet<String>) -> Finding {
+    let first = group[0];
+    let facts = group.iter().find_map(|p| programs::of_process(ctx.sys, p));
+    let mut evidence = format!("PID {} runs {program}\ncmdline=\"{}\"", first.pid, clip(&first.cmdline_str(), 300));
+    evidence.push_str(&format!("\nthe program: {}", facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into())));
+    for socket in internet.iter().take(8) {
+        evidence.push_str(&format!("\non the network: {socket}"));
+    }
+    let content = facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into());
+    Finding::new(Severity::High, MODULE, DOWNLOAD_CALLS_OUT, format!("A program in the download folder reaches out to the internet: {program}"))
+        .evidence(evidence)
+        .about([format!("{program} {content}")])
+        .about(internet.iter().map(|socket| format!("{program} {socket}")))
+        .description(
+            "This program belongs to no package, runs straight from the download folder, and connects (or tries to connect) to an address on the internet. \
+             Installed applications are rarely started from there; malware that was downloaded and run often is, and its first step is to call home. \
+             Check what the program is and where it came from: look up its hash on VirusTotal or MalwareBazaar. If you do not know it, disconnect the computer \
+             from the network and copy the program (cp /proc/PID/exe, as root) before you stop it. If it is a program you trust, move it out of the download \
+             folder, or approve this finding.",
+        )
+        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(program))
+        .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", first.pid)))
+        .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", first.pid))))
 }
 
 /// Scripts that run by themselves: where they lie.
