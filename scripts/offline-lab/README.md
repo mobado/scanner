@@ -225,8 +225,8 @@ it for root alone. For each desktop, without a network:
    why.
 
 `summary.txt` says only `passed` or `failed` for each desktop and check, and the test passes
-(exit 0) only if all of them passed. A passing summary is what `docs/lab-passed/<version>.txt`
-must be for that version to reach the stable apt suite (docs/development.md).
+(exit 0) only if all of them passed. Run it before releasing a change to the helper, the window
+or the polkit policy (docs/development.md).
 
 ## The computer under the lab
 

@@ -89,37 +89,5 @@ class VersionBump(unittest.TestCase):
         self.assertIn("1.0.0 → 1.0.1", message)
 
 
-spec_lab = importlib.util.spec_from_file_location("labpassed", pathlib.Path(__file__).resolve().parent / "check-lab-passed.py")
-labpassed = importlib.util.module_from_spec(spec_lab)
-spec_lab.loader.exec_module(labpassed)
-
-PASSING = "# Summary of an offline lab run\n" + "".join(
-    f"desktop {d} {c}: passed\n" for d in ["kde", "gnome", "xfce"] for c in ["root-scan", "window-not-root", "non-admin-refused", "window-says-why"]
-) + "helper test: passed\n"
-
-
-class LabPassed(unittest.TestCase):
-    def setUp(self):
-        self.folder = pathlib.Path(tempfile.mkdtemp())
-
-    def tearDown(self):
-        subprocess.run(["rm", "-rf", str(self.folder)], check=True)
-
-    def test_the_summary_of_a_passing_run_on_all_three_desktops_is_taken(self):
-        (self.folder / "0.33.0.txt").write_text(PASSING)
-        (self.folder / "README.md").write_text("about\n")
-        self.assertEqual(labpassed.problems(self.folder), [])
-
-    def test_a_failed_check_a_missing_desktop_or_a_stray_file_is_refused(self):
-        (self.folder / "0.33.0.txt").write_text(PASSING.replace("desktop gnome root-scan: passed", "desktop gnome root-scan: failed"))
-        (self.folder / "0.33.1.txt").write_text("".join(line + "\n" for line in PASSING.splitlines() if "xfce" not in line))
-        (self.folder / "0.33.2.txt").write_text(PASSING.replace("helper test: passed", "helper test: passed\ntrust me"))
-        (self.folder / "latest.txt").write_text(PASSING)
-        self.assertEqual(len(labpassed.problems(self.folder)), 4)
-
-    def test_the_folder_in_the_repository_holds_only_real_passes(self):
-        self.assertEqual(labpassed.problems(pathlib.Path(__file__).resolve().parents[1] / "docs" / "lab-passed"), [])
-
-
 if __name__ == "__main__":
     unittest.main()

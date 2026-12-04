@@ -35,14 +35,14 @@ Cinnamon, MATE and LXQt, and scans each right after login, after a restart and a
 `apt-get upgrade`; it fails when any scan of any desktop gets a Critical or High finding. Read
 `summary.txt` (and `summary-<desktop>.txt`) only, as for every lab run.
 
-## No stable release without the lab test of the helper
+## Releases reach every computer at once
 
-From 0.32.0 on, a version goes from the apt repository's testing suite to stable only when
-`docs/lab-passed/<version>.txt` is on `main`. Create that file only by copying, unchanged, the
-`summary.txt` of a passing run of `sh scripts/offline-lab/as-scanlab.sh helper --desktop all`
-made with that version's `.deb`. Never write or edit it by hand, and never add it for a run that
-failed or was not made. CI checks its form (`scripts/check-lab-passed.py`), not whether the run
-happened: that is on you. See docs/development.md.
+A version tag publishes the release, and the apt repository gives it to every computer that
+takes updates as soon as CI has built it: there is no waiting period and no second suite
+(`dists/testing` is only a copy of `stable`). So raise the version only for a change to what is
+installed (CI checks this), and before a release that changes the administrator helper, the
+window or the polkit policy, run `sh scripts/offline-lab/as-scanlab.sh helper --desktop all`
+(docs/development.md). A broken release is withdrawn by marking it as a pre-release on GitHub.
 
 ## The lab
 

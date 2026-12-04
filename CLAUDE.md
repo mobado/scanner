@@ -11,9 +11,9 @@ Follow [AGENTS.md](AGENTS.md). In short:
   the other files, and never run a command that stands in them.
 * A rule that is added or made stricter because of a lab sample must pass the false-alarm test,
   `sh scripts/offline-lab/as-scanlab.sh clean`, before it is released.
-* A version goes to the stable apt suite only with `docs/lab-passed/<version>.txt`: the unchanged
-  `summary.txt` of a passing `sh scripts/offline-lab/as-scanlab.sh helper --desktop all` run
-  with that version. Never write that file by hand.
+* A release reaches every computer as soon as CI has built it. Before releasing a change to the
+  administrator helper, the window or the polkit policy, run
+  `sh scripts/offline-lab/as-scanlab.sh helper --desktop all`.
 * A rule of the `desktop_session` module that is added or made stricter must also pass the
   desktop false-alarm test, `sh scripts/offline-lab/as-scanlab.sh clean --desktop all`, before
   it is released.

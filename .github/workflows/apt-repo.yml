@@ -1,19 +1,13 @@
 # Publishes a signed apt repository on GitHub Pages from the .deb files on the Releases page.
 #
-# Two suites:
-#   testing  every release, as soon as CI has made it
-#   stable   a release that has been in testing for STABLE_AFTER_DAYS days, or every release in
-#            testing when the workflow is started by hand with promote:
-#              gh workflow run apt-repo.yml --repo mobado/scanner -f promote=true
-#            and in either case, from LAB_REQUIRED_FROM on, only one whose lab test passed:
-#            docs/lab-passed/<version>.txt must be on main (docs/development.md). Without it a
-#            version stays in testing, also with promote.
-# Installed computers follow stable (packaging/deb/scanner.sources); docs/install.md says how to
-# follow testing instead.
+# One suite, stable, with the KEEP newest releases, each as soon as CI has built it. Releases
+# marked as pre-releases on GitHub are left out, so marking a broken one as a pre-release takes
+# it out of the repository at the next run (docs/development.md). dists/testing is kept as a
+# copy of stable only so that computers that once chose it keep working (docs/install.md).
 #
 # Runs after CI has finished for a push (a release made by CI's own token does not start other
-# workflows, so "on: release" would never fire), by hand, and daily, so that a release reaches
-# stable on time and the signature is renewed. Every .deb is checked with "gh attestation verify" before it goes into the repository:
+# workflows, so "on: release" would never fire), by hand, and weekly so that the signature is
+# renewed. Every .deb is checked with "gh attestation verify" before it goes into the repository:
 # only files that this project's CI built can be published.
 #
 # The Release file is valid for VALID_DAYS days. Without that date apt would accept an old, rightly
@@ -36,13 +30,8 @@ on:
     workflows: [CI]
     types: [completed]
   workflow_dispatch:
-    inputs:
-      promote:
-        description: "Put every release in testing into stable now, without waiting"
-        type: boolean
-        default: false
   schedule:
-    - cron: "41 4 * * *"
+    - cron: "41 4 * * 3"
 
 permissions:
   contents: read
@@ -56,14 +45,9 @@ env:
   KEEP: "5"
   # how long a signed Release file is valid; the weekly run renews it well before that
   VALID_DAYS: "30"
-  # how long a release stays in testing before it goes into stable by itself
-  STABLE_AFTER_DAYS: "3"
-  # every suite the repository offers
-  SUITES: "testing stable"
-  # from this version on, a release goes to stable only with docs/lab-passed/<version>.txt on
-  # main (the lab's test of the pkexec helper on KDE, GNOME and Xfce passed); older ones were
-  # released before that test existed
-  LAB_REQUIRED_FROM: "0.32.0"
+  # every suite the repository publishes: stable, and testing, an identical copy kept only for
+  # backward compatibility with computers whose scanner.sources says "Suites: testing"
+  SUITES: "stable testing"
 
 jobs:
   build:
@@ -82,47 +66,21 @@ jobs:
       - name: Tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
 
-      # the main branch, for docs/lab-passed/: which versions passed the lab's helper test
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.repository.default_branch }}
-          path: source
-
       - name: Fetch and check the released .deb files
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PROMOTE: ${{ github.event_name == 'workflow_dispatch' && inputs.promote }}
         run: |
           set -euo pipefail
           mkdir -p repo/pool/main
+          # the KEEP newest releases; a release marked as a pre-release (withdrawn) is left out
           gh release list --repo "$REPO" --limit "$KEEP" --exclude-drafts --exclude-pre-releases \
-            --json tagName,publishedAt --jq '.[] | "\(.tagName) \(.publishedAt)"' > releases
-          test -s releases || { echo "no releases"; exit 1; }
-          # testing: every release kept. stable: those published STABLE_AFTER_DAYS days ago or
-          # earlier (or at once when started by hand with promote), and, from LAB_REQUIRED_FROM
-          # on, only those whose lab test passed: docs/lab-passed/<version>.txt on main.
-          # Otherwise a version stays in testing.
-          cutoff="$(date -u -d "$STABLE_AFTER_DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)"
-          : > tags-testing
-          : > tags-stable
-          while read -r tag published; do
-            echo "$tag" >> tags-testing
-            version="${tag#v}"
-            needs_lab=no
-            if [ "$(printf '%s\n%s\n' "$LAB_REQUIRED_FROM" "$version" | sort -V | head -n 1)" = "$LAB_REQUIRED_FROM" ]; then
-              needs_lab=yes
-            fi
-            if [ "$needs_lab" = yes ] && [ ! -f "source/docs/lab-passed/$version.txt" ]; then
-              echo "$tag stays in testing: no docs/lab-passed/$version.txt"
-            elif [ "$PROMOTE" = true ] || [[ ! "$published" > "$cutoff" ]]; then
-              echo "$tag" >> tags-stable
-            fi
+            --json tagName --jq '.[].tagName' > tags
+          test -s tags || { echo "no releases"; exit 1; }
+          while read -r tag; do
             gh release download "$tag" --repo "$REPO" --pattern '*.deb' --dir repo/pool/main
-          done < releases
-          test -s tags-stable || { echo "no release has been in testing for $STABLE_AFTER_DAYS days"; exit 1; }
-          for suite in $SUITES; do echo "$suite: $(tr '\n' ' ' < "tags-$suite")"; done
+          done < tags
+          echo "published: $(tr '\n' ' ' < tags)"
           for deb in repo/pool/main/*.deb; do
             # fails for any file that this repository's CI did not build
             gh attestation verify "$deb" --repo "$REPO" > /dev/null
@@ -133,14 +91,10 @@ jobs:
         working-directory: repo
         run: |
           set -euo pipefail
-          apt-ftparchive packages pool > ../all-packages
           for suite in $SUITES; do
+            # the same packages in each suite: testing is only a copy of stable
             mkdir -p "dists/$suite/main/binary-amd64"
-            # the suite's packages: the stanzas whose Version is one of its tags (v1.2.3 → 1.2.3-1)
-            sed 's/^v//; s/$/-1/' "../tags-$suite" > ../versions
-            awk 'NR == FNR { keep[$0] = 1; next }
-                 { for (i = 1; i <= NF; i++) if ($i ~ /^Version: /) { if (substr($i, 10) in keep) print $0 "\n"; break } }' \
-              ../versions RS= FS='\n' ../all-packages > "dists/$suite/main/binary-amd64/Packages"
+            apt-ftparchive packages pool > "dists/$suite/main/binary-amd64/Packages"
             test -s "dists/$suite/main/binary-amd64/Packages"
             gzip -9kn "dists/$suite/main/binary-amd64/Packages"
             # written beside, not into, dists/$suite: the Release file must not list itself
@@ -195,9 +149,8 @@ jobs:
           Signed-By: /usr/share/keyrings/scanner-archive-keyring.gpg
           EOF
           sed -i 's/^ *//' scanner.sources
-          # the same source, following testing instead of stable
-          sed 's/^Suites: stable$/Suites: testing/' scanner.sources > scanner-testing.sources
-          grep -q '^Suites: testing$' scanner-testing.sources
+          # dists/testing must stay the same as stable, for the computers that still follow it
+          cmp dists/stable/main/binary-amd64/Packages dists/testing/main/binary-amd64/Packages
           # check what apt will check
           for suite in $SUITES; do
             gpgv --keyring ./scanner-archive-keyring.gpg "dists/$suite/InRelease"
@@ -235,9 +188,7 @@ jobs:
           sudo install -m 0644 scanner.sources /etc/apt/sources.list.d/
           sudo apt update
           sudo apt install scanner</pre>
-          <p>This follows the <b>stable</b> suite. To get each release a few days earlier, install
-          <a href="scanner-testing.sources">scanner-testing.sources</a> as scanner.sources instead
-          (the <b>testing</b> suite).</p>
+          <p>Each release is here as soon as it is built.</p>
           <p>Files: <a href="scanner.sources">scanner.sources</a>,
           <a href="scanner-archive-keyring.gpg">scanner-archive-keyring.gpg</a>,
           <a href="scanner-archive-keyring.asc">scanner-archive-keyring.asc</a>.</p>

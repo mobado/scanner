@@ -42,24 +42,19 @@ sudo apt install scanner
   address, signed by the unchanged key of the installed package. Any other use of `github.io` is
   reported as before.
 * The repository's signed lists of packages are valid for 30 days and are signed again every
-  day, so nobody between you and the server can hold your computer on an old version unnoticed.
-  If `apt update` says that the `Release` file has expired, the daily run has stopped.
-* The repository has two suites; see [Choosing a suite](#choosing-a-suite-stable-or-testing).
+  week, so nobody between you and the server can hold your computer on an old version unnoticed.
+  If `apt update` says that the `Release` file has expired, the weekly run has stopped.
+* Each new version reaches the repository as soon as it is built. The repository has one suite,
+  `stable`.
 
-#### Choosing a suite: stable or testing
+#### If your source says "Suites: testing"
 
-* **stable** (the default): a new version arrives after it has been in testing for 3 days
-  without being withdrawn, and only after it has passed the lab test of its administrator
-  helper on KDE, GNOME and Xfce ([development.md](development.md#from-testing-to-stable-the-lab-test-of-the-helper)).
-  Choose this unless you want to help try new versions.
-* **testing**: every new version, as soon as it is released.
+Versions 0.31.0 to 0.34.0 of these instructions offered a second suite, `testing`, which got
+each version a few days before `stable`. That is no longer needed: every version now goes to
+`stable` at once. `testing` is still published, as an exact copy of `stable`, so a computer that
+follows it keeps getting updates. To switch back, change the line `Suites: testing` in
+`/etc/apt/sources.list.d/scanner.sources` to `Suites: stable` and run `sudo apt update`.
 
-The suite is the `Suites:` line of `/etc/apt/sources.list.d/scanner.sources`. To follow
-testing, change that line to `Suites: testing` and run `sudo apt update`. The file
-[scanner-testing.sources](https://mobado.github.io/scanner/scanner-testing.sources) is the
-same file with that line changed. Upgrades of the package keep your choice. To go back, change
-the line to `Suites: stable` again; apt then waits until stable has caught up with the version
-you have.
 * If you added this repository by hand before, with a key in `/etc/apt/keyrings/scanner.gpg`,
   remove that source file and that key first: two entries for one repository that name different
   keys make `apt update` fail.
@@ -173,15 +168,9 @@ git commit -am "Release 0.12.0" -m "What changed for the user, and why."
 sh scripts/publish-to-github.sh        # tags the version, pushes it; CI builds the .deb
 ```
 
-The tag starts the release; the new version goes into the **testing** suite of the apt
-repository at once. It goes into **stable** 3 days later (the repository is rebuilt every day),
-but only once `docs/lab-passed/<version>.txt` is on `main`: see
-[From testing to stable](development.md#from-testing-to-stable-the-lab-test-of-the-helper).
-To move a version that passed the lab test to stable sooner, for example for an urgent fix:
-
-```sh
-gh workflow run apt-repo.yml --repo mobado/scanner -f promote=true
-```
+The tag starts the release. Once CI has built and checked it, the apt repository is rebuilt
+and every computer that takes updates gets the new version. To take back a broken release, see
+[Withdrawing a broken release](development.md#withdrawing-a-broken-release).
 
 ## Build
 

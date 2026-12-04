@@ -205,5 +205,4 @@ scan** at once, and the dialog could not show what would really change.
   log, saved baselines and replacing them, the nightly report, and the policy and wrappers in
   the package. `tests/watch_checks.rs` covers the two nightly rules.
 * The lab test on KDE, GNOME and Xfce is `sh scripts/offline-lab/as-scanlab.sh helper --desktop
-  all` (see the lab's README). A version goes from the apt repository's testing suite to stable
-  only once it has passed (`docs/lab-passed/<version>.txt`, see docs/development.md).
+  all` (see the lab's README and docs/development.md).

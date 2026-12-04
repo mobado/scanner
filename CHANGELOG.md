@@ -20,6 +20,11 @@ The fix:
 * `docs/CHECKS.md` now also lists `NET-NAME-ERASED`, `PERS-POLKIT-PERMS` and
   `PERS-SESSION-PERMS`.
 
+Not in the package: the apt repository has one suite again, `stable`, which gets each release as
+soon as CI has built it; the 3-day wait in `testing` is gone. `testing` stays as an exact copy of
+`stable` for computers that chose it; switch back with `Suites: stable` (docs/install.md). A
+broken release is withdrawn by marking it as a pre-release on GitHub (docs/development.md).
+
 ## 0.33.0
 **Security fix for the administrator helper of 0.32.0. Upgrade from 0.32.0.**
 
