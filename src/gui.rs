@@ -103,6 +103,10 @@ pub struct ScannerApp {
     rule_confirm: Option<RuleConfirm>,
     /// A saved baseline of this name is there already: replace it? (asked in a dialog)
     replace_confirm: Option<String>,
+    /// The administrator helper at work: the desktop's password dialog, then what was asked.
+    /// It runs in a thread of its own, so that the window goes on drawing (a baseline takes a
+    /// scan of the helper's own, which can take minutes).
+    helper_job: Option<HelperJob>,
     /// For the offline lab's test of the helper (SCANNER_LAB_REPORT): after the first scan, the
     /// report is written here as JSON and what the window said about root beside it
     /// (`FILE.note`), and the window closes. Written as the user who runs the window.
@@ -166,6 +170,7 @@ impl ScannerApp {
             selected: None,
             rule_confirm: None,
             replace_confirm: None,
+            helper_job: None,
             lab_report: std::env::var_os(LAB_REPORT_ENV).map(PathBuf::from),
             close_now: false,
             unfolded: Default::default(),
@@ -192,12 +197,14 @@ impl ScannerApp {
     /// Show the last nightly report. If it cannot be read, the status line says why. Without
     /// root it is read by the helper, which asks for the password.
     fn load_nightly(&mut self) -> bool {
-        let read = if self.helper {
-            scanner::helper::call(&scanner::helper::Request::NightlyReport {})
-                .and_then(|reply| reply.report.map(|r| (PathBuf::from(nightly::REPORT_DIR), *r)).ok_or_else(|| "the helper sent no report".to_string()))
-        } else {
-            nightly::latest_report(Path::new(nightly::REPORT_DIR))
-        };
+        if self.helper {
+            // the answer comes in poll_helper; the window goes on meanwhile
+            return self.start_helper(scanner::helper::Request::NightlyReport {}, AfterHelper::Nightly, "opening the nightly report");
+        }
+        self.show_nightly_report(nightly::latest_report(Path::new(nightly::REPORT_DIR)))
+    }
+
+    fn show_nightly_report(&mut self, read: Result<(PathBuf, Report), String>) -> bool {
         match read {
             Ok((path, report)) => {
                 self.status = format!("Showing the nightly report of {} ({}).", report.generated_at, scanner::display::line(&path.display().to_string()));
@@ -484,6 +491,13 @@ impl ScannerApp {
         });
         for note in self.sudo_note.iter().chain(&self.scan_warning) {
             ui.label(RichText::new(scanner::display::text(note)).color(WARN));
+        }
+        // the helper works in the background: say so, so that nobody thinks the window hangs
+        if let Some(job) = &self.helper_job {
+            ui.horizontal(|ui| {
+                ui.add(egui::Spinner::new());
+                ui.label(RichText::new(format!("Administrator helper: waiting for the password, then {} …", job.doing)).color(ACCENT));
+            });
         }
         self.nightly_line(ui);
         ui.add_space(6.0);
@@ -859,15 +873,21 @@ impl ScannerApp {
     /// Make one change to the whitelist and save it. Root's whitelist, as yourself, is changed by
     /// the helper: the window sends only the change (never the whole file), the helper reads the
     /// whitelist itself, and the window reads the result back.
-    fn change_whitelist(&mut self, change: scanner::helper::Request) -> Result<PathBuf, String> {
+    fn change_whitelist(&mut self, change: scanner::helper::Request, after: AfterHelper) {
         let path = self.whitelist_target();
         if !self.is_root && self.helper && path == Path::new(scanner::config::SYSTEM_WHITELIST) {
-            scanner::helper::call(&change)?;
-            self.cfg = scanner::config::load_whitelist(&path).map_err(|e| format!("it was changed, but could not be read again: {e}"))?;
-            self.cfg_path = path.display().to_string();
-            return Ok(path);
+            // answered in poll_helper, which then reads the whitelist again
+            self.start_helper(change, after, "changing the whitelist");
+            return;
         }
-        scanner::helper::apply(&change, &mut self.cfg);
+        let saved = self.change_own_whitelist(&change, &path);
+        self.whitelist_changed(after, saved);
+    }
+
+    /// A whitelist of the window's own (or root's, when the window runs as root): changed here.
+    fn change_own_whitelist(&mut self, change: &scanner::helper::Request, path: &Path) -> Result<PathBuf, String> {
+        let path = path.to_path_buf();
+        scanner::helper::apply(change, &mut self.cfg);
         let body = self.cfg.to_toml().map_err(|e| e.to_string())?;
         let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n\n{body}");
         // a personal whitelist is written as the person, also from the window running as root
@@ -891,14 +911,88 @@ impl ScannerApp {
     /// Save a baseline in /var/lib/scanner/saved through the helper. One of that name that is
     /// there already is replaced only after the person said yes.
     fn save_baseline_as_admin(&mut self, name: String, replace: bool) {
-        self.status = match scanner::helper::call(&scanner::helper::Request::SaveBaseline { name: name.clone(), replace }) {
-            Ok(reply) if reply.already_there => {
-                self.replace_confirm = Some(name);
-                "A saved baseline of that name is there already.".to_string()
+        let request = scanner::helper::Request::SaveBaseline { name: name.clone(), replace };
+        self.start_helper(request, AfterHelper::Baseline { name }, "saving the baseline (the helper scans first; this takes a few minutes)");
+    }
+
+    /// Ask the helper in a thread of its own. False when another request is still going on.
+    fn start_helper(&mut self, request: scanner::helper::Request, after: AfterHelper, doing: &'static str) -> bool {
+        if self.helper_job.is_some() {
+            self.status = "The administrator helper is still busy with the last request: wait for it to finish.".into();
+            return false;
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(scanner::helper::call(&request));
+        });
+        self.status = format!("Waiting for the administrator password, then {doing} …");
+        self.helper_job = Some(HelperJob { rx, after, doing });
+        true
+    }
+
+    /// The helper's answer, when it has come.
+    fn poll_helper(&mut self) {
+        let Some(job) = &self.helper_job else { return };
+        let Ok(answer) = job.rx.try_recv() else { return };
+        let Some(job) = self.helper_job.take() else { return };
+        match job.after {
+            AfterHelper::Baseline { name } => {
+                self.status = match answer {
+                    Ok(reply) if reply.already_there => {
+                        self.replace_confirm = Some(name);
+                        "A saved baseline of that name is there already.".to_string()
+                    }
+                    Ok(reply) => format!("Baseline saved by the administrator helper to {}", reply.saved.unwrap_or_default()),
+                    Err(why) => format!("Could not save the baseline: {why}"),
+                };
             }
-            Ok(reply) => format!("Baseline saved by the administrator helper to {}", reply.saved.unwrap_or_default()),
-            Err(why) => format!("Could not save the baseline: {why}"),
+            AfterHelper::Nightly => {
+                let read = answer.and_then(|reply| reply.report.map(|r| (PathBuf::from(nightly::REPORT_DIR), *r)).ok_or_else(|| "the helper sent no report".to_string()));
+                self.show_nightly_report(read);
+            }
+            after @ AfterHelper::Whitelist { .. } => {
+                let path = PathBuf::from(scanner::config::SYSTEM_WHITELIST);
+                let saved = answer.and_then(|_| {
+                    // read back what the helper wrote
+                    self.cfg = scanner::config::load_whitelist(&path).map_err(|e| format!("it was changed, but could not be read again: {e}"))?;
+                    self.cfg_path = path.display().to_string();
+                    Ok(path)
+                });
+                self.whitelist_changed(after, saved);
+            }
+        }
+    }
+
+    /// After a change to the whitelist: what it hides is taken out of the report shown, and the
+    /// status line says what happened.
+    fn whitelist_changed(&mut self, after: AfterHelper, saved: Result<PathBuf, String>) {
+        let AfterHelper::Whitelist { action, what } = after else { return };
+        let saved = match saved {
+            Ok(path) => path,
+            Err(e) => {
+                self.status = if action.is_some() { format!("Nothing was hidden: the whitelist could not be changed: {e}") } else { format!("{what} for now, but the whitelist could not be saved: {e}") };
+                return;
+            }
         };
+        let Some(action) = action else {
+            self.status = format!("{what} ({}). Run a scan to see it.", saved.display());
+            return;
+        };
+        if let Some(r) = &mut self.report {
+            let cfg = &self.cfg;
+            // trust covers the installed program: while another one of the same name listens,
+            // its finding has to stay
+            let connections = &r.inventory.connections;
+            let installed_only = |name: &str| connections.iter().filter(|c| c.listening && c.process.as_deref() == Some(name)).all(|c| cfg.is_listen_process_allowed(name, c.exe.as_deref()));
+            r.findings.retain_mut(|f| {
+                let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
+                // hidden, or marked at once with what the approvals now leave of it
+                cfg.judge(f) && !trusted_process
+            });
+            r.finalize();
+        }
+        self.selected = None;
+        self.status = format!("{what}. Saved in {} – later scans and the nightly timer use it too.", saved.display());
     }
 
     /// Ask before a saved baseline is replaced.
@@ -984,10 +1078,7 @@ impl ScannerApp {
             Undo::Process(name) => (format!("{name}'s listening ports are no longer trusted"), Request::UntrustListenProcess { name }),
             Undo::Everything => ("Nothing is hidden any more".to_string(), Request::ShowEverything {}),
         };
-        self.status = match self.change_whitelist(change) {
-            Ok(p) => format!("{what} ({}). Run a scan to see it.", p.display()),
-            Err(e) => format!("{what} for now, but the whitelist could not be saved: {e}"),
-        };
+        self.change_whitelist(change, AfterHelper::Whitelist { action: None, what });
     }
 
     fn apply_hide(&mut self, action: HideAction) {
@@ -998,7 +1089,6 @@ impl ScannerApp {
             HideAction::Rule { rule, confirmed } => Request::HideRule { rule: rule.clone(), confirm_rule_id: confirmed.clone() },
             HideAction::Process(name) => Request::TrustListenProcess { name: name.clone() },
         };
-        let saved = self.change_whitelist(change);
         let what = match &action {
             HideAction::One(finding) => {
                 if finding.severity >= Severity::High && finding.rests_on_claim() {
@@ -1013,29 +1103,8 @@ impl ScannerApp {
             HideAction::Rule { .. } => "Every finding of that rule is hidden",
             HideAction::Process(_) => "The program's listening ports are trusted",
         };
-        // refused, or not saved: nothing is hidden
-        let saved = match saved {
-            Ok(path) => path,
-            Err(e) => {
-                self.status = format!("Nothing was hidden: the whitelist could not be changed: {e}");
-                return;
-            }
-        };
-        if let Some(r) = &mut self.report {
-            let cfg = &self.cfg;
-            // trust covers the installed program: while another one of the same name listens,
-            // its finding has to stay
-            let connections = &r.inventory.connections;
-            let installed_only = |name: &str| connections.iter().filter(|c| c.listening && c.process.as_deref() == Some(name)).all(|c| cfg.is_listen_process_allowed(name, c.exe.as_deref()));
-            r.findings.retain_mut(|f| {
-                let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
-                // hidden, or marked at once with what the approvals now leave of it
-                cfg.judge(f) && !trusted_process
-            });
-            r.finalize();
-        }
-        self.selected = None;
-        self.status = format!("{what}. Saved in {} – later scans and the nightly timer use it too.", saved.display());
+        // refused, or not saved: nothing is hidden (whitelist_changed says so)
+        self.change_whitelist(change, AfterHelper::Whitelist { action: Some(action), what: what.to_string() });
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
@@ -1268,6 +1337,10 @@ impl eframe::App for ScannerApp {
         let ctx = ui.ctx().clone();
         self.poll();
         self.poll_sudo(&ctx);
+        self.poll_helper();
+        if self.helper_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         if self.close_now {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1402,6 +1475,24 @@ enum HideAction {
     /// can be High or Critical (the helper refuses such a rule without it).
     Rule { rule: String, confirmed: Option<String> },
     Process(String),
+}
+
+/// A request to the administrator helper that is going on, and what to do with its answer.
+struct HelperJob {
+    rx: Receiver<Result<scanner::helper::Reply, String>>,
+    after: AfterHelper,
+    /// What it is doing, for the window to say.
+    doing: &'static str,
+}
+
+/// What the window does with the helper's answer.
+enum AfterHelper {
+    /// Saving a baseline: say where it went, or ask about replacing one of that name.
+    Baseline { name: String },
+    /// Opening the nightly report.
+    Nightly,
+    /// A change to the whitelist: from a hide button (`action`) or a "Show again".
+    Whitelist { action: Option<HideAction>, what: String },
 }
 
 /// The question before a whole rule is hidden.
