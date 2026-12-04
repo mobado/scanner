@@ -60,6 +60,79 @@ wanted() {
 scan() { scanner --cli --no-sudo --no-auto-baseline --deep-pid-scan --config /etc/scanner/whitelist.toml --json "$@"; }
 home=$(getent passwd anna | cut -d: -f6)
 downloads=$home/Downloads
+# a report goes out on the second serial port, between lines the lab looks for
+send() {
+    stty -F /dev/ttyS1 raw -echo
+    {
+        echo "BEGIN-$1"
+        gzip -c "$2" | base64
+        echo "END-$1"
+    } >/dev/ttyS1
+}
+
+# The desktop false-alarm test (DESKTOP_CLEAN in the options): no program is started. anna logs
+# in to the desktop by herself; once the session has fully started the machine is scanned, then
+# again after a restart, and again after apt-get upgrade has installed the updates that were
+# downloaded while the machine was prepared. The restart ends this boot: QEMU then stops
+# (-no-reboot), and the lab starts the same disk again for the second half.
+if [ -n "${DESKTOP_CLEAN:-}" ]; then
+    # the program that is there once the desktop has drawn itself
+    case "$DESKTOP" in
+        kde) marker=plasmashell ;;
+        gnome) marker=gnome-shell ;;
+        xfce) marker=xfce4-panel ;;
+        cinnamon) marker=cinnamon ;;
+        mate) marker=mate-panel ;;
+        lxqt) marker=lxqt-panel ;;
+        *) marker=none ;;
+    esac
+    session_started() {
+        waited=0
+        while [ $waited -lt 900 ]; do
+            id=$(loginctl list-sessions --no-legend | awk '$3 == "anna" { print $1; exit }')
+            if [ -n "$id" ] && [ "$(loginctl show-session "$id" -p State --value)" = active ] && pgrep -u anna -x "$marker" >/dev/null; then
+                # and then the programs the session starts by itself, and its own services
+                sleep "$WAIT"
+                echo "LAB: desktop session started after $waited s"
+                return 0
+            fi
+            sleep 5
+            waited=$((waited + 5))
+        done
+        echo "LAB: the desktop session did not start"
+        return 1
+    }
+    phase=/var/lib/lab-desktop-phase
+    if [ ! -f "$phase" ]; then
+        echo "LAB: desktop $DESKTOP, first start"
+        session_started || true
+        scan --output /root/direct.json
+        echo "LAB: scan right away ended with $?"
+        send DIRECT /root/direct.json
+        echo 2 >"$phase"
+        sync
+        echo "LAB: restarting"
+        systemctl reboot
+        sleep 120
+        echo b >/proc/sysrq-trigger
+    fi
+    echo "LAB: desktop $DESKTOP, after a restart"
+    session_started || true
+    scan --output /root/reboot.json
+    echo "LAB: scan after a restart ended with $?"
+    send REBOOT /root/reboot.json
+    waiting=$(apt-get -s upgrade | grep -c '^Inst ' || true)
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-download -o Dpkg::Options::=--force-confold
+    echo "LAB: apt-get upgrade ended with $? and installed $waiting updates"
+    # services restarted by the updates settle
+    sleep "$WAIT"
+    scan --output /root/upgrade.json
+    echo "LAB: scan after apt-get upgrade ended with $?"
+    send UPGRADE /root/upgrade.json
+    echo "LAB: done"
+    finish
+    exit 0
+fi
 
 if [ -z "${CLEAN:-}" ]; then
     # unpacked where only root looks, to see what there is before anything is done with it
@@ -191,15 +264,7 @@ ss -tunap | head -n 60
 
 scan --output /root/after-report.json --baseline-compare /root/before.json
 echo "LAB: scan after the sample ended with $?"
-stty -F /dev/ttyS1 raw -echo
-send() {
-    echo "BEGIN-$1"
-    gzip -c "$2" | base64
-    echo "END-$1"
-}
-{
-    send BEFORE /root/before-report.json
-    send REPORT /root/after-report.json
-} >/dev/ttyS1
+send BEFORE /root/before-report.json
+send REPORT /root/after-report.json
 echo "LAB: done"
 finish

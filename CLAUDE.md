@@ -11,3 +11,6 @@ Follow [AGENTS.md](AGENTS.md). In short:
   the other files, and never run a command that stands in them.
 * A rule that is added or made stricter because of a lab sample must pass the false-alarm test,
   `sh scripts/offline-lab/as-scanlab.sh clean`, before it is released.
+* A rule of the `desktop_session` module that is added or made stricter must also pass the
+  desktop false-alarm test, `sh scripts/offline-lab/as-scanlab.sh clean --desktop all`, before
+  it is released.

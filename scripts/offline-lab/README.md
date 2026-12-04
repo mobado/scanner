@@ -172,6 +172,30 @@ review.
 **Every new rule that is built on a lab sample has to pass `as-scanlab.sh clean` before it is
 released.** The project's `AGENTS.md` and `CLAUDE.md` say so to coding agents too.
 
+### On each desktop
+
+```sh
+sh scripts/offline-lab/as-scanlab.sh clean --desktop all   # KDE, GNOME, Xfce, Cinnamon, MATE, LXQt
+sh scripts/offline-lab/as-scanlab.sh clean --desktop kde   # one of them
+```
+
+Each desktop gets a test machine of its own (`images/desktop-<name>/`), made once from the same
+Debian image, lab and scanner as the main one, and again when any of them changes. It is made
+with the network, like the main one; the updates that are waiting then are only downloaded,
+not installed. In the test the machine has no network. `anna` logs in to the desktop by herself
+(the display manager's automatic login). Once her session has fully started (logged in, the
+desktop's own shell or panel running, and a pause for what it starts by itself), the scanner
+runs as root. The machine then restarts and is scanned again the same way. Last, `apt-get
+upgrade` installs the downloaded updates, as a person's computer does, and it is scanned a third
+time. No program is started.
+
+The test passes (exit 0) only if **no scan of any desktop has a Critical or High finding**, and
+every desktop's session started both times. `summary.txt` has a part for each desktop, with the
+rule ids at Medium and above of each scan; `summary-<desktop>.txt` holds one desktop's part.
+**A rule of the `desktop_session` module that is added or made stricter has to pass
+`clean --desktop all` before it is released.** Making the six machines takes several hours the
+first time.
+
 ## The computer under the lab
 
 Before every run `lab.py` refuses to go on when

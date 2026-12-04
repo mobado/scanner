@@ -28,6 +28,13 @@ a Go program, a self-updating application) and fails when any of them gets a Cri
 finding. Fix the rule (and add a test of the case) until it passes; say in the changelog that it
 was run.
 
+A rule of the `desktop_session` module that is added or made stricter (for any reason) must also
+pass the desktop false-alarm test before it is released:
+`sh scripts/offline-lab/as-scanlab.sh clean --desktop all`. It logs in to KDE, GNOME, Xfce,
+Cinnamon, MATE and LXQt, and scans each right after login, after a restart and after
+`apt-get upgrade`; it fails when any scan of any desktop gets a Critical or High finding. Read
+`summary.txt` (and `summary-<desktop>.txt`) only, as for every lab run.
+
 ## The lab
 
 * The lab is run as the user `scanlab` with `sh scripts/offline-lab/as-scanlab.sh`, never under

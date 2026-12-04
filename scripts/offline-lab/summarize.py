@@ -12,6 +12,12 @@ counts. No text of the reports is ever copied: no titles, no evidence, no comman
 
 is the false-alarm test: the runs are those of ordinary programs, in the order of the list, and
 the test passes only when none of them got a Critical or High finding (exit code 1 otherwise).
+
+    python3 -I summarize.py --desktops kde,gnome FOLDER
+
+is the desktop false-alarm test: one run per desktop, in that order, each with a scan right
+after login, one after a restart and one after apt-get upgrade. It passes only when no scan of
+any desktop has a Critical or High finding. Each desktop also gets summary-<desktop>.txt.
 """
 import ipaddress
 import json
@@ -415,8 +421,77 @@ def lines_for(folder, clean=None):
     return out
 
 
+DESKTOP_NAMES = ["kde", "gnome", "xfce", "cinnamon", "mate", "lxqt"]
+# the scans of one desktop's run, in the order they ran
+DESKTOP_SCANS = [("direct", "right after login"), ("reboot", "after a restart"), ("upgrade", "after apt-get upgrade")]
+SESSION = re.compile(rb"LAB: desktop session started after (\d{1,4}) s")
+UPGRADED = re.compile(rb"LAB: apt-get upgrade ended with (\d{1,3}) and installed (\d{1,5}) updates")
+
+
+def desktop_lines(folder, desktops):
+    """{desktop: its lines}, and the closing line of the whole test."""
+    runs = sorted(p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)) if (folder / "raw").is_dir() else []
+    runs.sort(key=lambda p: int(p.name.rsplit("-", 1)[1]) if p.name.rsplit("-", 1)[-1].isdigit() else 0)
+    sections, failed = {}, []
+    for index, desktop in enumerate(desktops):
+        if index >= len(runs):
+            sections[desktop] = [f"desktop {desktop}", "  did not run", "  verdict: NOT TESTED"]
+            failed.append(f"{desktop}-did-not-run")
+            continue
+        run = runs[index]
+        log = (regular(run / "console.log") or b"") + b"\n" + (regular(run / "console-2.log") or b"")
+        out = [f"desktop {desktop}  folder {run.name}"]
+        starts = SESSION.findall(log)
+        out.append(f"  session started: {len(starts)} of 2 starts" + (f", after {', '.join(s.decode() for s in starts)} s" if starts else ""))
+        upgraded = UPGRADED.search(log)
+        serious = False
+        for when, words in DESKTOP_SCANS:
+            report = load(run / f"report-{when}.json")
+            if report is None:
+                out.append(f"  scan {words}: no report came back")
+                serious = True
+                continue
+            counts = counted(report["findings"])
+            extra = f"  (apt-get ended with {upgraded.group(1).decode()}, {upgraded.group(2).decode()} updates)" if when == "upgrade" and upgraded else ""
+            out.append(f"  scan {words}: findings {len(report['findings'])}{extra}")
+            shown = False
+            for severity in SEVERITIES[:3]:
+                for (level, rule), number in sorted(counts.items()):
+                    if level == severity:
+                        out.append(f"    {severity} {rule} {number}")
+                        shown = True
+                        serious = serious or severity in ("critical", "high")
+            if not shown:
+                out.append("    nothing at medium or above")
+        if len(starts) < 2:
+            out.append("  verdict: NOT TESTED, the desktop session did not start every time")
+            failed.append(f"{desktop}-no-session")
+        elif serious:
+            out.append("  verdict: FALSE ALARM, a scan got a critical or high finding (or no report)")
+            failed.append(desktop)
+        else:
+            out.append("  verdict: clean (medium findings, if any, are listed for review)")
+        sections[desktop] = out
+    closing = "desktop clean test: " + ("passed" if not failed and desktops else "FAILED: " + " ".join(failed))
+    return sections, closing
+
+
 def main():
     args = sys.argv[1:]
+    header = ["# Summary of an offline lab run, made by as-scanlab.sh from values it could check.",
+              "# Everything else in this folder (raw/) is untrusted data from a machine that ran malware."]
+    if args[:1] == ["--desktops"]:
+        desktops = [d for d in args[1].split(",") if d]
+        if not desktops or any(d not in DESKTOP_NAMES for d in desktops):
+            sys.exit("summarize: --desktops takes names from: " + " ".join(DESKTOP_NAMES))
+        folder = pathlib.Path(args[2])
+        sections, closing = desktop_lines(folder, desktops)
+        for desktop, lines in sections.items():
+            verdict = lines[-1].removeprefix("  verdict: ")
+            (folder / f"summary-{desktop}.txt").write_text("\n".join(header + lines + [f"desktop {desktop}: {verdict}"]) + "\n")
+        everything = [line for lines in sections.values() for line in lines]
+        (folder / "summary.txt").write_text("\n".join(header + everything + [closing]) + "\n")
+        return 0 if closing.endswith("passed") else 1
     clean = None
     if args[:1] == ["--clean"]:
         only = args[3].split(",") if args[2:3] == ["--only"] else ()

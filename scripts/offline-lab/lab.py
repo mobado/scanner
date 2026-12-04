@@ -54,6 +54,8 @@ MOST_SAMPLE = 100 * 1024 * 1024
 IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
 BASE = "debian-13-generic-amd64.qcow2"
 DESKTOPS = ["none", "gnome", "kde", "xfce", "cinnamon", "mate", "lxde", "lxqt"]
+# the desktops of the desktop false-alarm test (as-scanlab.sh clean --desktop all)
+TESTED_DESKTOPS = ["kde", "gnome", "xfce", "cinnamon", "mate", "lxqt"]
 MOST_REPORT = 40 * 1024 * 1024
 MOST_LOG = 20 * 1024 * 1024
 # no file the machine with the sample writes grows past this: the run stops instead
@@ -150,7 +152,10 @@ def fetch_base(base, work, pin, known=None):
         print(f"To build from exactly this image again, add:  --base-sha512 {digest}")
 
 
-def prepare(work, desktop, deb, pin=None, known=None):
+def prepare(work, desktop, deb, pin=None, known=None, folder=None, hold=False):
+    """The test machine, made from the Debian image: images/golden.qcow2, or with `folder`
+    (desktop-<name>) images/<folder>/golden.qcow2 beside the main one. With `hold` the waiting
+    updates are only downloaded, for the desktop false-alarm test's apt-get upgrade."""
     if pin and not re.fullmatch(r"[0-9a-fA-F]{128}", pin):
         stop("--base-sha512 takes the 128 hexadecimal characters of a SHA-512")
     if known and not re.fullmatch(r"[0-9a-fA-F]{64}", known):
@@ -158,14 +163,19 @@ def prepare(work, desktop, deb, pin=None, known=None):
     if deb is None:
         found = sorted([*HERE.glob("scanner_*_amd64.deb"), *HERE.parents[1].glob("dist/scanner_*_amd64.deb")], key=lambda p: p.stat().st_mtime)
         deb = found[-1] if found else stop("no scanner .deb found: build one with scripts/build-deb.sh or give --deb")
+    if folder is not None and folder not in [f"desktop-{d}" for d in TESTED_DESKTOPS]:
+        stop("--folder takes desktop-<name> for a desktop of the desktop false-alarm test")
     images = work / "images"
     images.mkdir(parents=True, exist_ok=True)
     base = images / "base.qcow2"
     fetch_base(base, work, pin, known)
-    golden = images / "golden.qcow2"
+    place = images / folder if folder else images
+    place.mkdir(exist_ok=True)
+    golden = place / "golden.qcow2"
     golden.unlink(missing_ok=True)
     # the backing file is named relative to the folder, so it also works inside the sandbox
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", "base.qcow2", str(golden), "30G"], check=True)
+    backing = "../base.qcow2" if folder else "base.qcow2"
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", backing, str(golden), "30G"], check=True)
     with tempfile.TemporaryDirectory(dir=work) as seed:
         seed = pathlib.Path(seed)
         (seed / "meta-data").write_text(f"instance-id: lab-{int(time.time())}\nlocal-hostname: lab\n")
@@ -182,7 +192,7 @@ runcmd:
   - systemctl mask --now serial-getty@ttyS0.service
   - mkdir -p /mnt/cidata
   - mount -o ro /dev/disk/by-label/cidata /mnt/cidata
-  - sh /mnt/cidata/prepare.sh {desktop} > /dev/ttyS0 2>&1
+  - sh /mnt/cidata/prepare.sh {desktop}{" hold" if hold else ""} > /dev/ttyS0 2>&1
 power_state:
   mode: poweroff
 """)
@@ -190,7 +200,7 @@ power_state:
         iso(disc, "cidata", [("meta-data", seed / "meta-data"), ("user-data", seed / "user-data"), ("scanner.deb", deb.resolve()),
                              ("prepare.sh", HERE / "guest-prepare.sh"), ("detonate.sh", HERE / "guest-detonate.sh"),
                              ("lab-detonate.service", HERE / "lab-detonate.service")])
-        console = images / "prepare.log"
+        console = place / "prepare.log"
         print(f"Preparing a machine ({desktop}); it takes a few minutes, longer with a desktop. Log: {console}")
         # this machine has the network (to install packages); no sample is anywhere near it
         # a screen here in any case: the image as it comes does not boot without one
@@ -203,7 +213,7 @@ power_state:
         stop(f"the preparation failed, see {console}")
     golden.chmod(0o400)
     base.chmod(0o400)
-    (images / "desktop").write_text(desktop)
+    (place / "desktop").write_text(desktop)
     print("Prepared.")
 
 
@@ -785,6 +795,53 @@ def detonate(work, sample, as_root, seconds, only="any", program=None):
     return outcome
 
 
+def desktop_clean(work, desktops, settle):
+    """The desktop false-alarm test: in a fresh machine for each desktop, anna logs in by herself
+    and the scanner runs as root once the session has started, again after a restart, and again
+    after apt-get upgrade (see guest-detonate.sh). No program is started and there is no network."""
+    images = work / "images"
+    for desktop in desktops:
+        if not (images / f"desktop-{desktop}" / "golden.qcow2").exists():
+            stop(f"prepare the {desktop} machine first: prepare --desktop {desktop} --folder desktop-{desktop} --hold-upgrades")
+    for desktop in desktops:
+        print(f"\n=== {desktop}")
+        check_host()
+        result = next_result_folder(work)
+        result.mkdir(parents=True)
+        (result / "desktop.txt").write_text(f"{desktop}\n")
+        run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
+        reports = {}
+        try:
+            options = run / "options"
+            options.write_text(f"DESKTOP_CLEAN=1\nDESKTOP={desktop}\nWAIT={settle}\nRUN_AS=anna\nONLY=any\n")
+            iso(run / "sample.iso", "SAMPLE", [("options", options)])
+            box = sandbox(images, run)
+            check_isolation(box)
+            subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
+            # two starts of the same disk: the machine restarts itself in between, which ends the first
+            for start in (1, 2):
+                print(f"Start {start} of 2: the {desktop} desktop as anna, the scanner as root, without a network …")
+                subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(2 * settle + 2400),
+                                *box, *MACHINE, *SCREEN, "-nic", "none",
+                                "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
+                                "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
+                                "-serial", f"file:/run-dir/console-{start}.log", "-serial", f"file:/run-dir/report-{start}.b64"], check=False)
+            reports = {"direct": read_report(run / "report-1.b64", "DIRECT"), "reboot": read_report(run / "report-2.b64", "REBOOT"),
+                       "upgrade": read_report(run / "report-2.b64", "UPGRADE")}
+            for start, name in ((1, "console.log"), (2, "console-2.log")):
+                if (run / f"console-{start}.log").exists():
+                    clean_log(run / f"console-{start}.log", result / name)
+        finally:
+            shutil.rmtree(run, ignore_errors=True)
+        for when, report in reports.items():
+            if report is None:
+                print(f"  {when}: no readable report came back")
+                continue
+            (result / f"report-{when}.json").write_text(json.dumps(report, indent=2))
+            serious = [f for f in report.get("findings", []) if str(f.get("severity", "")).lower() in ("critical", "high")]
+            print(f"  {when}: {len(report.get('findings', []))} findings, {len(serious)} critical or high")
+
+
 class Parser(argparse.ArgumentParser):
     """What was typed wrong is not repeated: someone who reads "key" as "your key" has put the
     Auth-Key there, and it should not be shown on the screen again."""
@@ -810,6 +867,8 @@ def main():
     ready.add_argument("--deb", type=pathlib.Path)
     ready.add_argument("--base-sha512", help="build only from the Debian image with this SHA-512")
     ready.add_argument("--base-known", help="the SHA-256 of the Debian image recorded when the machine was last built: one that is there is used only if it has it")
+    ready.add_argument("--folder", help="desktop-<name>: make the machine in images/<folder>/, beside the main one")
+    ready.add_argument("--hold-upgrades", action="store_true", help="only download the waiting updates (for the desktop false-alarm test)")
     go = commands.add_parser("run")
     go.add_argument("sample", type=pathlib.Path)
     go.add_argument("--as-root", action="store_true", help="run the sample as root in the machine: riskier, see README.md")
@@ -830,7 +889,10 @@ def main():
     honest.add_argument("--list", type=pathlib.Path, default=HERE / "clean-programs.txt")
     honest.add_argument("--seconds", type=int, default=120)
     honest.add_argument("--only", action="append", default=[], metavar="NAME", help="only this program of the list (may be given again)")
-    for command in (go, many, honest):
+    screens = commands.add_parser("desktop-clean", help="the desktop false-alarm test: log in to each desktop and scan, restart, upgrade")
+    screens.add_argument("--desktop", action="append", required=True, choices=TESTED_DESKTOPS, help="a desktop to test (may be given again)")
+    screens.add_argument("--settle", type=int, default=90, help="seconds to wait once the session is up, and after the upgrade")
+    for command in (go, many, honest, screens):
         command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
@@ -843,7 +905,7 @@ def main():
         if not RUN_NAME.fullmatch(args.run_name):
             parser.error("--run-name takes letters, digits and - (at most 40)")
         RUN["name"] = args.run_name
-    if args.command in ("run", "series", "clean"):
+    if args.command in ("run", "series", "clean", "desktop-clean"):
         # before anything is downloaded or touched
         check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
@@ -856,7 +918,10 @@ def main():
     if sys.platform != "linux" or any(shutil.which(t) is None for t in tools):
         stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap, curl and util-linux")
     if args.command == "prepare":
-        prepare(work, args.desktop, args.deb, args.base_sha512, args.base_known)
+        prepare(work, args.desktop, args.deb, args.base_sha512, args.base_known, args.folder, args.hold_upgrades)
+    elif args.command == "desktop-clean":
+        check_host()
+        desktop_clean(work, list(dict.fromkeys(args.desktop)), max(30, min(args.settle, 900)))
     elif args.command == "clean":
         check_host()
         clean(work, args.list, max(30, min(args.seconds, 1800)), args.only)

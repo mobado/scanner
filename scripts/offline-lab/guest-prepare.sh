@@ -1,13 +1,20 @@
 #!/bin/sh
 # Runs once inside the new lab machine, as root, while it still has the network and before any
-# sample exists: guest-prepare.sh <desktop|none>
+# sample exists: guest-prepare.sh <desktop|none> [hold]
+#
+# With "hold" (the desktop false-alarm test) the updates that are waiting are not installed but
+# only downloaded, so the test can install them later with apt-get upgrade in a machine without
+# a network, as a person's computer installs its updates.
 set -u
 desktop=$1
+hold=${2:-}
 export DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
 fail() { echo "LAB-FAILED: $1"; exit 1; }
 
 apt-get update || fail "apt update"
-apt-get dist-upgrade -y || fail "upgrade"
+if [ "$hold" != hold ]; then
+    apt-get dist-upgrade -y || fail "upgrade"
+fi
 apt-get purge -y openssh-server
 apt-get install -y 7zip netcat-openbsd || fail "tools"
 # for the false-alarm test: a screen without a monitor, FUSE for AppImages, and the libraries that
@@ -50,6 +57,12 @@ if [ "$desktop" = none ]; then
     update-grub || fail "boot loader"
 fi
 touch /etc/cloud/cloud-init.disabled
-apt-get clean
+if [ "$hold" = hold ]; then
+    # kept in apt's cache for the test's apt-get upgrade, which has no network
+    apt-get upgrade -y --download-only || fail "downloading the updates"
+    echo "LAB: updates waiting: $(apt-get -s upgrade | grep -c '^Inst ' || true)"
+else
+    apt-get clean
+fi
 sync
 echo "LAB-PREPARED"

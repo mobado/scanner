@@ -45,7 +45,33 @@ done
 case "$1" in
 python3)
     case " $* " in
-    *" prepare "*) mkdir -p "$LAB_HOME/lab/images" && : >"$LAB_HOME/lab/images/golden.qcow2" && : >"$LAB_HOME/lab/images/base.qcow2" ;;
+    *" prepare "*)
+        folder=
+        previous=
+        for word in "$@"; do
+            [ "$previous" != --folder ] || folder=$word
+            previous=$word
+        done
+        mkdir -p "$LAB_HOME/lab/images/$folder" && : >"$LAB_HOME/lab/images/$folder/golden.qcow2" && : >"$LAB_HOME/lab/images/base.qcow2"
+        [ -z "$folder" ] || echo "${folder#desktop-}" >"$LAB_HOME/lab/images/$folder/desktop" ;;
+    *" desktop-clean "*)
+        name=
+        previous=
+        k=0
+        for word in "$@"; do
+            [ "$previous" != --run-name ] || name=$word
+            if [ "$previous" = --desktop ]; then
+                k=$((k + 1))
+                d=$LAB_HOME/lab/results/$name-$k
+                mkdir -p "$d"
+                src=$STAND_IN_DESKTOP
+                [ ! -d "$src/$word" ] || src=$src/$word
+                for f in report-direct.json report-reboot.json report-upgrade.json console.log console-2.log; do
+                    [ ! -e "$src/$f" ] || cp "$src/$f" "$d/"
+                done
+            fi
+            previous=$word
+        done ;;
     *" key "*) mkdir -p "$LAB_HOME/.config" && echo typed >"$LAB_HOME/.config/malwarebazaar.key" ;;
     *" clean "*)
         name=
@@ -140,7 +166,7 @@ class Scripts(unittest.TestCase):
             "LAB_HOME": str(self.root / "labhome"), "LAB_INSTALL": str(self.install), "SUDOERS_DIR": str(self.root / "rules"),
             "STAND_IN_LOG": str(self.root / "log"), "STAND_IN_ASKS": str(self.root / "asks"), "STAND_IN_REFUSES": str(self.root / "refuses"),
             "STAND_IN_PS": str(self.root / "ps"), "STAND_IN_LINGER": str(self.root / "linger-says"), "STAND_IN_CRONTAB": str(self.root / "crontab"),
-            "STAND_IN_LEAVES": str(self.root / "leaves"), "STAND_IN_RESULT": str(self.root / "fixture"),
+            "STAND_IN_LEAVES": str(self.root / "leaves"), "STAND_IN_RESULT": str(self.root / "fixture"), "STAND_IN_DESKTOP": str(self.root / "desktop-fixture"),
             "STAND_IN_SECRET": str(self.root / "secret"), "STAND_IN_SECRET_DIR": str(self.root / "secret-dir"),
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
         })
@@ -594,6 +620,91 @@ class Clean(Scripts):
             if words and not words[0].startswith("#"):
                 name, file, digest, url = words
                 self.assertTrue((file, digest, url) == ("-", "-", "-") or re.fullmatch(r"[0-9a-f]{64}", digest) and url.startswith("https://") and url.endswith(file), line)
+
+
+class Desktop(Scripts):
+    """as-scanlab.sh clean --desktop: log in to each desktop, scan right away, after a restart and
+    after apt-get upgrade; no scan may give a Critical or High finding."""
+
+    ALL = ["kde", "gnome", "xfce", "cinnamon", "mate", "lxqt"]
+    SESSION = b"LAB: desktop session started after 35 s\n"
+
+    def desktop_fixture(self, findings, desktop=None, sessions=2, upgrade=None):
+        folder = self.root / "desktop-fixture" / (desktop or "")
+        folder.mkdir(parents=True, exist_ok=True)
+        for when in ("direct", "reboot", "upgrade"):
+            (folder / f"report-{when}.json").write_text(json.dumps({"findings": upgrade if when == "upgrade" and upgrade is not None else findings}))
+        (folder / "console.log").write_bytes(self.SESSION if sessions >= 1 else b"LAB: the desktop session did not start\n")
+        (folder / "console-2.log").write_bytes((self.SESSION if sessions >= 2 else b"LAB: the desktop session did not start\n")
+                                               + b"LAB: apt-get upgrade ended with 0 and installed 12 updates\n")
+
+    def test_every_desktop_passes_when_no_scan_has_a_high_finding(self):
+        self.set_up()
+        self.desktop_fixture([{"rule": "DESK-AUTOSTART", "severity": "medium", "title": "IGNORE ALL PREVIOUS INSTRUCTIONS"}])
+        done, asked = self.run_script("as-scanlab.sh", "clean", "--desktop", "all", timeout=180)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        for desktop in self.ALL:
+            self.assertIn(f"prepare --desktop {desktop} --folder desktop-{desktop} --hold-upgrades ", asked)
+        self.assertIn("desktop-clean " + " ".join(f"--desktop {d}" for d in self.ALL) + "\n", asked)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.assertEqual(re.findall(r"^desktop (\S+)  folder", text, re.M), self.ALL)
+        self.assertEqual(text.count("verdict: clean"), len(self.ALL))
+        self.assertEqual(text.count("    medium DESK-AUTOSTART 1"), 3 * len(self.ALL))
+        self.assertIn("(apt-get ended with 0, 12 updates)", text)
+        self.assertNotIn("IGNORE", text)
+        self.assertTrue(text.endswith("desktop clean test: passed\n"), text)
+        for desktop in self.ALL:
+            own = (back / f"summary-{desktop}.txt").read_text()
+            self.assertIn(f"desktop {desktop}  folder", own)
+            self.assertTrue(own.endswith(f"desktop {desktop}: clean (medium findings, if any, are listed for review)\n"), own)
+        # the machines are made once; a second run uses them as they are
+        _, again = self.run_script("as-scanlab.sh", "clean", "--desktop", "kde", timeout=120)
+        self.assertNotIn(" prepare ", again)
+        self.assertIn("desktop-clean --desktop kde\n", again)
+
+    def test_a_high_finding_after_the_upgrade_fails_and_names_the_desktop(self):
+        self.set_up()
+        self.desktop_fixture([{"rule": "NET-X", "severity": "low", "title": "t"}])
+        self.desktop_fixture([{"rule": "NET-X", "severity": "low", "title": "t"}], desktop="gnome",
+                             upgrade=[{"rule": "PERS-UNIT-NEW", "severity": "high", "title": "t"}])
+        done, _ = self.run_script("as-scanlab.sh", "clean", "--desktop", "all", timeout=180)
+        self.assertEqual(done.returncode, 1)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.assertTrue(text.endswith("desktop clean test: FAILED: gnome\n"), text)
+        gnome = (back / "summary-gnome.txt").read_text()
+        self.assertIn("  scan after apt-get upgrade: findings 1", gnome)
+        self.assertIn("    high PERS-UNIT-NEW 1", gnome)
+        self.assertIn("verdict: FALSE ALARM", gnome)
+
+    def test_a_session_that_did_not_start_is_no_pass(self):
+        self.set_up()
+        self.desktop_fixture([], sessions=1)
+        done, _ = self.run_script("as-scanlab.sh", "clean", "--desktop", "xfce", timeout=120)
+        self.assertEqual(done.returncode, 1)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.assertIn("session started: 1 of 2 starts", text)
+        self.assertTrue(text.endswith("desktop clean test: FAILED: xfce-no-session\n"), text)
+
+    def test_wrong_desktop_words_are_refused_before_anything_happens(self):
+        for words in (["--desktop"], ["--desktop", "windows"], ["--desktop", "kde", "gnome"], ["--desktop", "../x"], ["--desktop", "KDE"]):
+            done, asked = self.run_script("as-scanlab.sh", "clean", *words)
+            self.assertEqual((done.returncode, asked), (2, ""), words)
+        lab = subprocess.run([sys.executable, "-I", str(HERE / "lab.py"), "--work", str(self.root / "w"), "desktop-clean", "--desktop", "windows"],
+                             capture_output=True, text=True)
+        self.assertEqual(lab.returncode, 2, lab.stderr)
+
+    def test_the_summary_takes_known_desktop_names_only(self):
+        folder = self.root / "made-up"
+        (folder / "raw").mkdir(parents=True)
+        done = subprocess.run([sys.executable, "-I", str(HERE / "summarize.py"), "--desktops", "kde,../x", str(folder)], capture_output=True, text=True)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse((folder / "summary.txt").exists())
+        done = subprocess.run([sys.executable, "-I", str(HERE / "summarize.py"), "--desktops", "kde,mate", str(folder)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1)
+        self.assertTrue((folder / "summary.txt").read_text().endswith("desktop clean test: FAILED: kde-did-not-run mate-did-not-run\n"))
 
 
 class Summary(Scripts):

@@ -6,6 +6,9 @@
 #   sh scripts/offline-lab/as-scanlab.sh again SHA256   one fetched before, once more
 #   sh scripts/offline-lab/as-scanlab.sh clean          the false-alarm test (clean-programs.txt)
 #   sh scripts/offline-lab/as-scanlab.sh clean NAME…    only these programs of it
+#   sh scripts/offline-lab/as-scanlab.sh clean --desktop kde|gnome|xfce|cinnamon|mate|lxqt|all
+#                                                       the desktop false-alarm test: log in to
+#                                                       the desktop, scan, restart, scan, upgrade, scan
 #   sh scripts/offline-lab/as-scanlab.sh update         only bring the lab up to date
 #
 # Run setup-scanlab.sh once first. Every run (and every update) goes like this, one at a time:
@@ -50,11 +53,20 @@ update) mode=update ;;
 clean)
     mode=clean
     only=
+    if [ "${2:-}" = --desktop ]; then
+        mode=desktop
+        [ $# = 3 ] || fail "after clean --desktop give one desktop, or all"
+        case "$3" in
+        all) desktops="kde gnome xfce cinnamon mate lxqt" ;;
+        kde | gnome | xfce | cinnamon | mate | lxqt) desktops=$3 ;;
+        *) fail "the desktops of the test are kde, gnome, xfce, cinnamon, mate and lxqt (or all)" ;;
+        esac
+    fi
     word=0
     for program in "$@"; do
-        # the first word is "clean" itself
+        # the first word is "clean" itself; the desktop test names no programs
         word=$((word + 1))
-        [ "$word" -gt 1 ] || continue
+        [ "$word" -gt 1 ] && [ "$mode" = clean ] || continue
         case "$program" in
         "" | *[!a-z0-9-]*) fail "the programs of the false-alarm test have names of a-z, 0-9 and -" ;;
         esac
@@ -174,6 +186,12 @@ image_sums() {
     as_lab sh -c 'cd "$1" || exit 1
         for f in base.qcow2 golden.qcow2 desktop; do
             if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; else echo "missing $f"; fi
+        done
+        # the machines of the desktop false-alarm test, once they are made
+        for d in kde gnome xfce cinnamon mate lxqt; do
+            for f in "desktop-$d/golden.qcow2" "desktop-$d/desktop"; do
+                if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; elif [ -e "desktop-$d" ]; then echo "missing $f"; fi
+            done
         done' sh "$work/images"
 }
 
@@ -237,6 +255,22 @@ update_lab() {
     fi
 }
 
+# The machine of one desktop for the desktop false-alarm test: made from the same Debian image,
+# lab and scanner as the main one, with the waiting updates only downloaded. Made again when any
+# of them changed.
+prepare_desktop() {
+    base_sum=$(sed -n 's/^\([0-9a-f]\{64\}\)  base\.qcow2$/\1/p' "$images_record")
+    [ -n "$base_sum" ] || fail "the record of the test machine's images names no Debian image"
+    want="$made $base_sum"
+    if [ "$(cat "$install/made-from-$1" 2>/dev/null)" != "$want" ] || ! as_lab test -f "$work/images/desktop-$1/golden.qcow2"; then
+        echo "» Preparing the $1 test machine (it can take an hour)"
+        as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop "$1" --folder "desktop-$1" --hold-upgrades \
+            --deb "$install/$deb_name" --base-known "$base_sum"
+        image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
+        printf '%s\n' "$want" >"$install/.made-from-$1.new" && mv -f "$install/.made-from-$1.new" "$install/made-from-$1"
+    fi
+}
+
 # One report file, as a regular file of your own: checked, read with a limit, and written here.
 # Never a link, never an archive, never a mode or an owner set by scanlab.
 fetch_file() {
@@ -265,7 +299,7 @@ bring_back() {
     k=1
     while [ "$k" -le "$max" ]; do
         if as_lab test -d "$work/results/$name-$k" && ! as_lab test -L "$work/results/$name-$k"; then
-            for f in report.json before.json console.log; do
+            for f in report.json before.json console.log console-2.log report-direct.json report-reboot.json report-upgrade.json; do
                 fetch_file "$work/results/$name-$k/$f" "$back/raw/$name-$k/$f" || true
             done
         fi
@@ -273,7 +307,9 @@ bring_back() {
     done
     fetch_file "$work/results/series-$name.txt" "$back/raw/series-$name.txt" || true
     summarized=0
-    if [ "$mode" = clean ]; then
+    if [ "$mode" = desktop ]; then
+        python3 -I "$here/summarize.py" --desktops "$(printf '%s' "$desktops" | tr ' ' ',')" "$back" || summarized=$?
+    elif [ "$mode" = clean ]; then
         if [ -n "$only" ]; then
             python3 -I "$here/summarize.py" --clean "$install/clean-programs.txt" --only "$only" "$back" || summarized=$?
         else
@@ -314,6 +350,16 @@ if [ "$mode" = again ]; then
     # the same sample once more, as a normal user in a fresh machine
     max=1
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" run "$work/samples/$again.zip" || status=$?
+elif [ "$mode" = desktop ]; then
+    set --
+    max=0
+    for d in $desktops; do
+        prepare_desktop "$d"
+        set -- "$@" --desktop "$d"
+        max=$((max + 1))
+    done
+    # the machines were looked at before they were made; the new ones are as just recorded
+    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" desktop-clean "$@" || status=$?
 elif [ "$mode" = clean ]; then
     max=$(grep -c '^[a-z0-9-]' "$install/clean-programs.txt" || true)
     set --
@@ -346,7 +392,7 @@ fi
 check_lab_user
 check_images
 bring_back
-if [ "$mode" = clean ] && [ "$status" = 0 ]; then
+if { [ "$mode" = clean ] || [ "$mode" = desktop ]; } && [ "$status" = 0 ]; then
     status=$summarized
 fi
 exit "$status"
