@@ -311,9 +311,17 @@ def activity(text):
 ABOUT_THE_FILE = {"BASE-HOME-PROGRAM-NEW", "FS-DOWNLOAD-PROGRAM"}
 
 
+def own_copy_only(made):
+    """Is the only file made the copy of the sample the lab put in the download folder? (Runs
+    before the lab marked the start after placing it counted that copy.)"""
+    return bool(made) and sum(made.values()) == 1 and all(kind.startswith("download folder") for kind in made)
+
+
 def verdict(new, connections, log):
     """Did the sample do anything that lasted, and did the scanner say so?"""
     made, left = activity(log.decode("utf-8", "replace").replace("\r", ""))
+    if own_copy_only(made):
+        made = {}
     worst = [str(f.get("severity", "")).lower() for f in new if not (isinstance(f.get("rule"), str) and f["rule"] in ABOUT_THE_FILE)]
     did = bool(connections) or bool(made) or bool(left) or any(level in SEVERITIES[:3] for level in worst)
     if not did:

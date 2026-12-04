@@ -322,6 +322,8 @@ else
     for file in "$downloads"/*; do
         [ -f "$file" ] && wanted "$file" && chmod +x "$file"
     done
+    # what the sample makes counts from here: the copy the lab put in the download folder does not
+    touch /root/lab-started
     for file in "$downloads"/*; do
         [ -f "$file" ] && wanted "$file" || continue
         echo "LAB: starting $(sha256sum "$file" | cut -c1-64) as $RUN_AS"

@@ -998,9 +998,13 @@ class Summary(Scripts):
         self.set_up()
         quiet = f"LAB: starting {HASH} as anna\nLAB: what the program complained about:\nLAB: crashes the kernel saw:\nLAB: files made or changed since the start:\nLAB: processes and sockets after 180 s:\nroot 1 0 /sbin/init\nLAB: done\n"
         busy = f"LAB: starting {HASH} as anna\nLAB: files made or changed since the start:\n/home/anna/.cache/.x\nLAB: processes and sockets after 180 s:\nanna 9 1 /home/anna/.cache/.x\nLAB: done\n"
+        # what 13 of 50 samples did: crashed or ended at once; the only file "made" was the copy the
+        # lab itself put in the download folder
+        own_copy = f"LAB: starting {HASH} as anna\nLAB: crashes the kernel saw:\nx[1]: segfault at 0\nLAB: files made or changed since the start:\n/home/anna/Downloads/{HASH}\nLAB: processes and sockets after 180 s:\nroot 1 0 /sbin/init\nLAB: done\n"
         about_the_file = [{"rule": "BASE-HOME-PROGRAM-NEW", "severity": "medium", "title": "a"}, {"rule": "FS-DOWNLOAD-PROGRAM", "severity": "info", "title": "b"}]
         for console, findings, expected in [
             (quiet, about_the_file, "verdict: the sample left nothing behind"),
+            (own_copy, about_the_file, "verdict: the sample left nothing behind"),
             (busy, about_the_file, "verdict: the sample did something the scanner did not report"),
             (busy, about_the_file + [{"rule": "FS-HOME-HIDDEN-PROGRAM", "severity": "medium", "title": "c"}], "verdict: found, the worst is medium"),
         ]:
