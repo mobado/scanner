@@ -189,6 +189,9 @@ class Scripts(unittest.TestCase):
         self.user = pwd.getpwuid(os.getuid()).pw_name
         self.group = grp.getgrgid(os.getgid()).gr_name
         self.git("init", "-q")
+        # as in the project: what the lab writes in target/ (reports, status files written by
+        # renaming) is never part of a commit, so `git add -A` does not race with it
+        (self.app / ".gitignore").write_text("/target/\n")
 
     def tearDown(self):
         shutil.rmtree(self.root)
@@ -770,7 +773,7 @@ class Status(Scripts):
         holder = subprocess.Popen(["flock", str(self.install / ".lock"), "sleep", "30"])
         try:
             time.sleep(0.5)
-            waiting = subprocess.Popen(["sh", str(self.scripts / "as-scanlab.sh")], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            waiting = subprocess.Popen(["sh", str(self.scripts / "as-scanlab.sh")], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.assertTrue(self.wait_for_status("state: waiting"), [f.read_text() for f in self.status_files()])
             shown, _ = self.run_script("as-scanlab.sh", "status", timeout=10)
             self.assertIn("   waiting: another run of the lab is going on", shown.stdout)
