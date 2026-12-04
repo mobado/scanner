@@ -579,11 +579,13 @@ class Reports(Scripts):
         self.assertEqual([p.name for p in back.rglob("*") if p.is_file() and p.name != "summary.txt"], ["before.json"])
         self.assertEqual((back / "raw" / f"{back.name}-1" / "before.json").stat().st_size, 1000)
         self.assertFalse((back / "raw" / f"{back.name}-2").exists())
-        # nothing was made anywhere else than in the folder of this run (and the two notes)
+        # nothing was made anywhere else than in the folder of this run (and the two notes, and
+        # the run's own status file, which this script writes)
         after = {p for p in self.root.rglob("*") if "labhome" not in p.parts and "opt" not in p.parts}
         made = {p for p in after - before if ".git" not in p.parts and "scanlab-update.log" not in p.name}
+        status = self.app / "target" / "scanlab-status"
         for path in made:
-            inside = back in path.parents or path == back
+            inside = back in path.parents or path == back or path == status or status in path.parents
             self.assertTrue(inside or path.name in ("AGENTS.md", "CLAUDE.md", "log") or path in (self.app / "target", self.app / "target" / "scanlab-results"), path)
         # a total limit: more files than it allows are not fetched
         done, _ = self.run_script("as-scanlab.sh", env={"STAND_IN_HOSTILE": "1", "LAB_FILE_MAX": "1000", "LAB_TOTAL_MAX": "10"}, timeout=60)
@@ -722,6 +724,69 @@ class Desktop(Scripts):
         done = subprocess.run([sys.executable, "-I", str(HERE / "summarize.py"), "--desktops", "kde,mate", str(folder)], capture_output=True, text=True)
         self.assertEqual(done.returncode, 1)
         self.assertTrue((folder / "summary.txt").read_text().endswith("desktop clean test: FAILED: kde-did-not-run mate-did-not-run\n"))
+
+
+class Status(Scripts):
+    """as-scanlab.sh status: what each run is doing, how far it has come, and how it ended."""
+
+    def status_files(self):
+        return sorted((self.app / "target" / "scanlab-status").glob("*.txt"))
+
+    def test_a_run_tells_how_it_ended_and_status_shows_it(self):
+        self.set_up()
+        done, _ = self.run_script("as-scanlab.sh", "status")
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("No run of the lab has been started from here yet.", done.stdout)
+        self.fixture([{"rule": "NET-X", "severity": "high", "title": "t"}])
+        ran, _ = self.run_script("as-scanlab.sh", timeout=120)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        (file,) = self.status_files()
+        text = file.read_text()
+        self.assertIn("what: 1 new sample(s)\nstate: done\nstep: finished; summary: ", text)
+        shown, asked = self.run_script("as-scanlab.sh", "status")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("== 1 new sample(s)\n   done: finished; summary: ", shown.stdout)
+        self.assertNotIn("python3", asked, "status runs nothing in the lab")
+
+    def test_status_answers_while_a_run_holds_the_lab_and_a_lost_run_is_called_gone(self):
+        self.set_up()
+        folder = self.app / "target" / "scanlab-status"
+        folder.mkdir(parents=True)
+        # a run that was running when the computer stopped: its process is not there any more
+        (folder / "20260101-000000-999999.txt").write_text("what: 15 new sample(s)\nstate: running\nstep: running: 15 new sample(s)\nstarted: x\nupdated: y\nrun: 20260101-000000\nmachines: 120\n")
+        holder = subprocess.Popen(["flock", str(self.install / ".lock"), "sleep", "20"])
+        try:
+            time.sleep(0.5)
+            shown, _ = self.run_script("as-scanlab.sh", "status", timeout=10)
+        finally:
+            holder.kill()
+            holder.wait()
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("== 15 new sample(s)\n   gone (it ended without saying how", shown.stdout)
+
+    def test_a_run_that_waits_says_so(self):
+        self.set_up()
+        self.fixture([])
+        holder = subprocess.Popen(["flock", str(self.install / ".lock"), "sleep", "30"])
+        try:
+            time.sleep(0.5)
+            waiting = subprocess.Popen(["sh", str(self.scripts / "as-scanlab.sh")], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertTrue(self.wait_for_status("state: waiting"), [f.read_text() for f in self.status_files()])
+            shown, _ = self.run_script("as-scanlab.sh", "status", timeout=10)
+            self.assertIn("   waiting: another run of the lab is going on", shown.stdout)
+        finally:
+            holder.kill()
+            holder.wait()
+            waiting.kill()
+            waiting.wait()
+
+    def wait_for_status(self, text, seconds=10):
+        end = time.time() + seconds
+        while time.time() < end:
+            if any(text in f.read_text() for f in self.status_files()):
+                return True
+            time.sleep(0.1)
+        return False
 
 
 class Helper(Scripts):

@@ -78,6 +78,23 @@ cannot change it. It is **never part of the scanner's `.deb`**.
 * `scripts/build-deb.sh` starts the same update after a build, but only if `/opt/scanner-lab`
   exists and is yours, and never in CI.
 
+## What the lab is doing now
+
+```sh
+sh scripts/offline-lab/as-scanlab.sh status
+```
+
+Every run started from here (also the updates after a commit or a build) keeps a small status
+file in `target/scanlab-status/`, written by `as-scanlab.sh` itself, never by `scanlab`. `status`
+shows each run, oldest first: what it is (`15 new sample(s)`, `false-alarm test`, `helper test:
+kde gnome xfce`…), whether it is **waiting** for another run, **running**, **done** (with its
+summary), **stopped** (with its exit code), or stopped with an **ALARM**, and the step it is at:
+preparing a test machine, running, looking at `scanlab` afterwards, bringing the reports back.
+For a running one it adds how many test machines have started so far, the series' own count
+(`3 of 15 wanted samples ran (7 downloaded).`) and how long the current machine has run. A run
+that disappeared without a word (the computer was switched off) is called *gone*. `status` takes
+no lock, so it answers at once while a run goes on; finished runs are kept for two days.
+
 ## The reports come back safely
 
 `scanlab` may have been taken over by a sample, so what it sends back is data it controls. The

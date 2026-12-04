@@ -13,6 +13,8 @@
 #                                                       the test of the scanner's pkexec helper:
 #                                                       the window as an administrator and as not one
 #   sh scripts/offline-lab/as-scanlab.sh update         only bring the lab up to date
+#   sh scripts/offline-lab/as-scanlab.sh status         what each run is doing now, waiting and done
+#                                                       (also while another runs: it waits for nothing)
 #
 # Run setup-scanlab.sh once first. Every run (and every update) goes like this, one at a time:
 #   1. look at scanlab: nothing may be running as it, no lingering, no cron or at jobs, no files of
@@ -56,6 +58,7 @@ again=
 only=
 case "${1:-}" in
 update) mode=update ;;
+status) mode=status ;;
 helper)
     mode=helper
     [ $# = 3 ] && [ "$2" = --desktop ] || fail "give helper --desktop kde, gnome, xfce or all"
@@ -104,6 +107,84 @@ again)
     ;;
 esac
 [ "$(id -u)" != 0 ] || fail "run this as yourself, not as root"
+
+# What each run is doing, for `as-scanlab.sh status`: one small file per run in
+# target/scanlab-status/, written by you (scanlab writes nothing there). Only words of this script
+# and numbers go in it.
+status_dir=$app/target/scanlab-status
+case "$mode" in
+run) what="$count new sample(s)" ;;
+again) what="sample $again once more" ;;
+clean) what="false-alarm test${only:+ ($only)}" ;;
+desktop) what="desktop false-alarm test: $desktops" ;;
+helper) what="helper test: $desktops" ;;
+update) what="bringing the lab up to date" ;;
+*) what=$mode ;;
+esac
+tell_status() {
+    [ -n "${SCANLAB_STATUS_FILE:-}" ] || return 0
+    mkdir -p "$status_dir" 2>/dev/null || return 0
+    {
+        echo "what: $what"
+        echo "state: $1"
+        echo "step: $2"
+        echo "started: ${SCANLAB_STARTED:-?}"
+        echo "updated: $(date '+%Y-%m-%d %H:%M:%S')"
+        echo "run: ${name:-}"
+        echo "machines: ${max:-}"
+    } >"$SCANLAB_STATUS_FILE.new" 2>/dev/null && mv -f "$SCANLAB_STATUS_FILE.new" "$SCANLAB_STATUS_FILE"
+}
+# how it ended, whatever ended it (an ALARM, a failure, or the end)
+end_status() {
+    code=$1
+    case "$code" in
+    0) tell_status done "finished${back:+; summary: $back/summary.txt}" ;;
+    3) tell_status ALARM "stopped with ALARM: see the terminal or log; nothing was cleaned" ;;
+    *) tell_status stopped "ended with exit code $code${back:+; summary: $back/summary.txt}" ;;
+    esac
+}
+
+# `as-scanlab.sh status`: every run started from here, newest last, with how far it has come.
+# It takes no lock, so it answers while a run goes on. The counts come from scanlab's folder and
+# are only ever numbers; nothing else of scanlab's is shown.
+progress() {
+    [ -n "$1" ] || return 0
+    started_machines=$("$SUDO" -n -u "$lab_user" -H sh -c 'ls -d "$1/$2"-[0-9]* 2>/dev/null | wc -l' sh "$lab_home/lab/results" "$1" 2>/dev/null || true)
+    case "$started_machines" in
+    "" | *[!0-9]*) started_machines="?" ;;
+    esac
+    echo "   test machines started so far: $started_machines${2:+ (at most $2)}"
+    line=$("$SUDO" -n -u "$lab_user" -H head -n 1 "$lab_home/lab/results/series-$1.txt" 2>/dev/null | grep -E '^[0-9]+ of [0-9]+ wanted samples ran \([0-9]+ downloaded\)\.$' || true)
+    [ -z "$line" ] || echo "   $line"
+    running_for=$($ps_command -u "$lab_user" -o etime=,args= 2>/dev/null | awk '$2 ~ /qemu-system/ { print $1; exit }' | tr -cd '0-9:-')
+    [ -z "$running_for" ] || echo "   a test machine is running now, for $running_for"
+}
+show_status() {
+    found=
+    for file in $(ls "$status_dir"/*.txt 2>/dev/null | sort); do
+        found=yes
+        get() { sed -n "s/^$1: //p" "$file" | head -n 1; }
+        state=$(get state)
+        # a run that is no longer there ended without a word (the computer or terminal stopped)
+        pid=${file##*-}
+        pid=${pid%.txt}
+        if { [ "$state" = running ] || [ "$state" = waiting ] || [ "$state" = starting ]; } && ! kill -0 "$pid" 2>/dev/null; then
+            state="gone (it ended without saying how: the computer or the terminal stopped it)"
+        fi
+        echo "== $(get what)"
+        echo "   $state: $(get step)"
+        echo "   started $(get started), last news $(get updated)"
+        [ "$state" != running ] || progress "$(get run)" "$(get machines)"
+    done
+    [ -n "$found" ] || echo "No run of the lab has been started from here yet."
+    # finished runs are kept for two days
+    find "$status_dir" -name '*.txt' -mtime +2 -exec rm -f {} + 2>/dev/null || true
+}
+
+if [ "$mode" = status ]; then
+    show_status
+    exit 0
+fi
 [ -d "$lab_home" ] || fail "there is no user $lab_user yet: run this once, in your own terminal:  $setup"
 # the code the lab runs from is written by you and only read by scanlab
 if [ ! -d "$install" ] || [ -L "$install" ] || [ ! -O "$install" ] || [ -n "$(find "$install" -maxdepth 0 -perm /022)" ]; then
@@ -112,12 +193,22 @@ fi
 command -v flock >/dev/null || fail "flock (util-linux) is needed"
 # one at a time: a second one, an update that starts in the middle of a sample too, waits
 if [ -z "${SCANLAB_LOCKED:-}" ]; then
-    flock -n "$install/.lock" true || echo "» Another run is going on: waiting for it to finish" >&2
+    SCANLAB_STARTED=$(date '+%Y-%m-%d %H:%M:%S')
+    SCANLAB_STATUS_FILE=$status_dir/$(date +%Y%m%d-%H%M%S)-$$.txt
+    export SCANLAB_STARTED SCANLAB_STATUS_FILE
+    if flock -n "$install/.lock" true; then
+        tell_status starting "waiting for nothing"
+    else
+        echo "» Another run is going on: waiting for it to finish" >&2
+        tell_status waiting "another run of the lab is going on; this one starts when it is done"
+    fi
     export SCANLAB_LOCKED=1
     exec flock "$install/.lock" sh "$self" "$@"
 fi
 # scanlab cannot look into your folders, so nothing is run from one
 cd /
+trap 'end_status $?' EXIT
+tell_status running "looking at scanlab before the run"
 
 as_lab() { "$SUDO" -u "$lab_user" -H "$@"; }
 # without a terminal there is nobody to type a password
@@ -260,6 +351,7 @@ update_lab() {
             known=$(sed -n 's/^\([0-9a-f]\{64\}\)  base\.qcow2$/\1/p' "$images_record" 2>/dev/null || true)
         fi
         echo "» Preparing the test machine (a few minutes)"
+        tell_status running "preparing the test machine (a few minutes)"
         if [ -n "$known" ]; then
             as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name" --base-known "$known"
         else
@@ -279,6 +371,7 @@ prepare_desktop() {
     want="$made $base_sum"
     if [ "$(cat "$install/made-from-$1" 2>/dev/null)" != "$want" ] || ! as_lab test -f "$work/images/desktop-$1/golden.qcow2"; then
         echo "» Preparing the $1 test machine (it can take an hour)"
+        tell_status running "preparing the $1 test machine (it can take an hour)"
         as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop "$1" --folder "desktop-$1" --hold-upgrades \
             --deb "$install/$deb_name" --base-known "$base_sum"
         image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
@@ -354,6 +447,7 @@ END
 
 check_lab_user
 check_images
+tell_status running "bringing the lab up to date"
 update_lab
 if [ "$mode" = update ]; then
     check_lab_user
@@ -366,6 +460,7 @@ status=0
 if [ "$mode" = again ]; then
     # the same sample once more, as a normal user in a fresh machine
     max=1
+    tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" run "$work/samples/$again.zip" || status=$?
 elif [ "$mode" = helper ]; then
     set --
@@ -375,6 +470,7 @@ elif [ "$mode" = helper ]; then
         set -- "$@" --desktop "$d"
         max=$((max + 1))
     done
+    tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" helper-test "$@" || status=$?
 elif [ "$mode" = desktop ]; then
     set --
@@ -385,6 +481,7 @@ elif [ "$mode" = desktop ]; then
         max=$((max + 1))
     done
     # the machines were looked at before they were made; the new ones are as just recorded
+    tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" desktop-clean "$@" || status=$?
 elif [ "$mode" = clean ]; then
     max=$(grep -c '^[a-z0-9-]' "$install/clean-programs.txt" || true)
@@ -392,6 +489,7 @@ elif [ "$mode" = clean ]; then
     for program in $(printf '%s' "$only" | tr ',' ' '); do
         set -- "$@" --only "$program"
     done
+    tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" clean --list "$install/clean-programs.txt" "$@" || status=$?
 else
     # at most this many runs per sample wanted (MOST_TRIES in lab.py)
@@ -412,11 +510,14 @@ else
     done <<END
 $seen
 END
+    tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" series --count "$count" "$@" || status=$?
 fi
 
+tell_status running "looking at scanlab after the run"
 check_lab_user
 check_images
+tell_status running "bringing the reports back"
 bring_back
 if { [ "$mode" = clean ] || [ "$mode" = desktop ] || [ "$mode" = helper ]; } && [ "$status" = 0 ]; then
     status=$summarized
