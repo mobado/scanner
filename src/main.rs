@@ -422,6 +422,11 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
     let sys = SysRoot::new(&cli.root);
     let interactive = std::io::stderr().is_terminal();
+    // the nightly run: did the whitelist or the automatic baseline change since the last one?
+    // Looked at before the scan, which may save the baseline itself.
+    let nightly_on_this_system = cli.nightly_mark.is_some() && cli.root.as_os_str() == "/";
+    let watched = scanner::watch::Watched::system();
+    let changed = if nightly_on_this_system { scanner::watch::check(&watched) } else { Vec::new() };
     // looking at changes must not move the baseline
     let auto = !cli.no_auto_baseline && cli.baseline_diff.is_none();
     let mut report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, auto, &|msg| {
@@ -431,6 +436,11 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     });
     report.notes.extend(warning);
     report.notes.extend(mark_error);
+    if !changed.is_empty() {
+        // added after the whitelist was applied: nothing in it can hide them
+        report.findings.extend(changed);
+        report.finalize();
+    }
     if cli.baseline_diff.is_some() {
         if report.baseline_compared.is_none() {
             bail!("the baseline could not be compared");
@@ -477,6 +487,11 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     if let (Some(keep), Some(output)) = (cli.keep_reports, &cli.output) {
         if let Err(e) = scanner::nightly::remove_old_reports(output, keep) {
             eprintln!("scanner: old reports could not be removed: {}", shown(&e.to_string()));
+        }
+    }
+    if nightly_on_this_system {
+        if let Err(e) = scanner::watch::record(&watched) {
+            eprintln!("scanner: what the next nightly scan compares the whitelist and baseline with could not be kept: {}", shown(&e.to_string()));
         }
     }
     if let Some(mark) = &cli.nightly_mark {

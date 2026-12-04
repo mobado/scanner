@@ -101,6 +101,15 @@ pub struct Config {
     pub approved_findings: Vec<Approval>,
 }
 
+/// Rules that nothing in the whitelist can hide: they tell of a change to the whitelist or to
+/// the baseline, so hiding them would let such a change silence its own report.
+pub const UNHIDEABLE: [&str; 2] = ["CFG-WHITELIST-CHANGED", "CFG-BASELINE-CHANGED"];
+
+/// Can the whitelist hide findings of this rule? Not those of [`UNHIDEABLE`].
+pub fn can_be_hidden(rule: &str) -> bool {
+    !UNHIDEABLE.contains(&rule)
+}
+
 /// What one whitelist hides that another did not, and the other way round: every entry of every
 /// list in it (`ignore_rules: PERS-X`, `approved_findings: RULE · title`, `allowed_suid: /usr/bin/x`).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -546,6 +555,12 @@ impl Config {
         if let Some(was) = f.lowered_from.take() {
             f.severity = was;
         }
+        // what tells of a change to the whitelist or the baseline cannot be silenced by them
+        if !can_be_hidden(&f.rule) {
+            f.new_since_approval.clear();
+            f.approved_as = None;
+            return true;
+        }
         if self.suppresses(f) {
             return false;
         }
@@ -564,6 +579,11 @@ impl Config {
     /// some text in its evidence, hides it; an approval of the single finding (also one by name)
     /// never hides one that is about something that cannot be identified.
     pub fn suppresses(&self, f: &crate::finding::Finding) -> bool {
+        can_be_hidden(&f.rule)
+            && self.suppresses_any(f)
+    }
+
+    fn suppresses_any(&self, f: &crate::finding::Finding) -> bool {
         self.ignore_rules.iter().any(|r| r == &f.rule)
             || self
                 .ignore_evidence_containing
@@ -670,7 +690,7 @@ impl Config {
     /// Approve a finding as it is now: what it is about, and how serious it is. It shows again
     /// when it gains a subject or grows more serious.
     pub fn approve(&mut self, f: &crate::finding::Finding) {
-        if f.cannot_be_approved() {
+        if f.cannot_be_approved() || !can_be_hidden(&f.rule) {
             return;
         }
         // an entry by name would go on hiding whatever comes

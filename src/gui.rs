@@ -1501,6 +1501,11 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
         ui.add_space(8.0);
     }
     ui.separator();
+    // a change to the whitelist or the baseline: nothing may hide its report
+    if !scanner::config::can_be_hidden(&f.rule) {
+        ui.label(RichText::new("This finding cannot be hidden: it reports a change to what the scanner hides or compares with, and hiding it would let such a change silence itself. If you made the change, it goes away at the next nightly scan.").color(MUTED));
+        return None;
+    }
     ui.label(RichText::new("Checked it and it is fine on this machine?").strong().color(MUTED));
     ui.horizontal_wrapped(|ui| {
         if f.cannot_be_approved() {

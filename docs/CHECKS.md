@@ -350,6 +350,14 @@ every network, to one address, or only to this computer.
 | `INT-JOURNAL-CORRUPT` / `-VOLATILE` | Medium/Low | Journal fails verification (root, full scan only, at most `journal_verify_secs` = 90 s; Low when only the `.journal~` files journald set aside after an unclean shutdown are damaged) / not kept across reboots |
 | `INT-CLOCK` | Medium/Low | Automatic time setting off or clock not synchronised |
 | `INT-SCAN-UNFINISHED` | Medium | The nightly scan before this one left no report: stopped by its two hour time limit, a crash or a shutdown. The report also says so at the top |
+| `CFG-WHITELIST-CHANGED` | High | Nightly scan only: the system whitelist (`/etc/scanner/whitelist.toml`) is not the one the last nightly scan saw. The finding lists every entry it hides now that it did not before (`hidden now: ignore_rules: …`, approvals, trusted programs, allowed files), settings that changed, and what is shown again. A copy of the whitelist is kept in `/var/lib/scanner/whitelist-last-night.toml` after each nightly scan. Changes made through the window are also in the journal (`journalctl -t scanner-helper`) |
+| `CFG-BASELINE-CHANGED` | High | Nightly scan only: the automatic baseline (`/var/lib/scanner/baseline.json`) is not what the last nightly scan left (its SHA-256 is kept in `/var/lib/scanner/baseline-last-night.sha256`). Only the nightly scan saves it; baselines saved from the window go to `/var/lib/scanner/saved/` |
+
+**`CFG-WHITELIST-CHANGED` and `CFG-BASELINE-CHANGED` cannot be hidden.** They report a change to
+what the scanner hides or compares with, so `ignore_rules`, `ignore_evidence_containing`,
+`ignore_findings` and approvals have no effect on them, and the window offers no button to hide
+them (`config::UNHIDEABLE`). A change you made yourself is reported once, at the next nightly
+scan, and then compared with.
 
 ## Processes and run paths (`proc_audit`)
 

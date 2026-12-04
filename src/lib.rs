@@ -39,6 +39,7 @@ pub mod second_look;
 pub mod sys;
 pub mod trust;
 pub mod verify;
+pub mod watch;
 pub mod walk;
 
 pub use config::Config;
