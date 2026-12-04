@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.34.0
+**Security fix for the administrator helper. Upgrade from 0.32.0 or 0.33.0.**
+
+The hole: Debian lets a program running as you attach to your other programs
+(`kernel.yama.ptrace_scope = 0`), so malware of yours can change what the window sends to the
+administrator helper. In 0.32.0 and 0.33.0 the window sent the whole whitelist to save. One
+password you typed to hide a single finding could then hide every rule from the nightly scan.
+
+The fix:
+* **The window sends one small change at a time**: approve one finding, hide or show one rule,
+  trust or stop trusting one program, or show something hidden again. The helper reads the
+  whitelist itself, makes that one change and saves it. The whole whitelist is never sent.
+  To edit the file freely, do it as root in a terminal.
+* **Only rules the scanner knows** (`docs/CHECKS.md`, now built into the program) can be hidden.
+  Hiding a rule that can be High or Critical needs its id typed in the window, and the helper
+  checks that.
+* The window can no longer be attached to by other programs of yours (`PR_SET_DUMPABLE`).
+* `docs/CHECKS.md` now also lists `NET-NAME-ERASED`, `PERS-POLKIT-PERMS` and
+  `PERS-SESSION-PERMS`.
+
 ## 0.33.0
 **Security fix for the administrator helper of 0.32.0. Upgrade from 0.32.0.**
 
