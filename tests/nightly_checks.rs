@@ -40,9 +40,10 @@ fn the_summary_holds_numbers_only_and_everyone_may_read_it() {
     for secret in ["anna", "secret", "198.51.100.7", "PERS-X", "/home"] {
         assert!(!text.contains(secret), "{secret}: {text}");
     }
-    // nothing beyond the time, the verdict, the counts and whether a run was lost
+    // nothing beyond the time, the verdict, the counts, how much the whitelist hides and whether
+    // a run was lost
     let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).expect("json");
-    assert_eq!(fields.keys().map(String::as_str).collect::<Vec<_>>(), ["critical", "high", "info", "low", "medium", "new_critical", "new_high", "previous_unfinished", "time", "verdict"]);
+    assert_eq!(fields.keys().map(String::as_str).collect::<Vec<_>>(), ["critical", "hidden_findings", "hidden_rules", "high", "info", "low", "medium", "new_critical", "new_high", "previous_unfinished", "time", "verdict"]);
     assert_eq!(fs::metadata(&path).expect("meta").permissions().mode() & 0o777, 0o644);
     assert_eq!(fs::metadata(path.parent().expect("parent")).expect("meta").permissions().mode() & 0o777, 0o755);
     let read = read_summary(&path).expect("summary");

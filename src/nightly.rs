@@ -74,6 +74,12 @@ pub struct Summary {
     /// How many of the High findings are.
     #[serde(default)]
     pub new_high: usize,
+    /// Rules your whitelist switches off as a whole.
+    #[serde(default)]
+    pub hidden_rules: usize,
+    /// Single findings your whitelist hides or approved.
+    #[serde(default)]
+    pub hidden_findings: usize,
 }
 
 impl Summary {
@@ -97,6 +103,8 @@ impl Summary {
             // with nothing to compare with, all of it is new
             new_critical: s.critical,
             new_high: s.high,
+            hidden_rules: report.hidden.rules,
+            hidden_findings: report.hidden.findings,
         }
     }
 
@@ -499,8 +507,14 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
     }
     let title = if serious { format!("Nightly scan: {}", summary.counts()) } else { "A nightly scan did not finish".into() };
     let unfinished = if summary.previous_unfinished { "The nightly scan before the one of this time did not finish. " } else { "" };
+    // what is switched off is said too, so that a short list is not mistaken for all there is
+    let hidden = if summary.hidden_rules + summary.hidden_findings > 0 {
+        format!("Your whitelist hides {} rule(s) and {} finding(s). ", summary.hidden_rules, summary.hidden_findings)
+    } else {
+        String::new()
+    };
     // a notification that insists is for a Critical finding not told before
-    Some(Notice { key: format!("result {}", summary.time), title, body: format!("{}. {unfinished}{open}", summary.when()), urgent: summary.new_critical > 0 })
+    Some(Notice { key: format!("result {}", summary.time), title, body: format!("{}. {unfinished}{hidden}{open}", summary.when()), urgent: summary.new_critical > 0 })
 }
 
 /// Tell the person on this desktop about the summary at `path`, once for each result, with

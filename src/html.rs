@@ -42,6 +42,9 @@ details{margin:8px 0}summary{cursor:pointer;font-weight:bold}details .f{backgrou
         for warning in &self.warnings {
             o.push_str(&format!("<p><b>Warning: {}</b></p>", esc(warning)));
         }
+        if let Some(hidden) = self.hidden.sentence() {
+            o.push_str(&format!("<p class=\"muted\">Hidden: {}</p>", esc(&hidden)));
+        }
         o.push_str(&format!(
             "<div class=\"verdict\" style=\"border-color:{col};background:{col}22\"><b>{}</b><br>{}</div>",
             esc(&v.headline),

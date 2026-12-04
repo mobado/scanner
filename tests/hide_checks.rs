@@ -1,0 +1,111 @@
+//! What you hid, shown again one thing at a time: each change saved and read back alone, the
+//! rest left as it was. And every report says how much the whitelist hides.
+
+use scanner::config::Config;
+use scanner::finding::Finding;
+use scanner::nightly::{notice, Summary};
+use scanner::report::{Hidden, Report};
+use scanner::Severity;
+use std::fs;
+use std::path::Path;
+
+fn finding(severity: Severity, rule: &str, title: &str, about: &str) -> Finding {
+    Finding::new(severity, "persistence", rule, title).about([about])
+}
+
+/// Save as the window does, and read back.
+fn saved(cfg: &Config, dir: &Path) -> Config {
+    let path = dir.join("whitelist.toml");
+    fs::write(&path, cfg.to_toml().expect("toml")).expect("write");
+    Config::load(&path).expect("load")
+}
+
+fn hidden_things() -> Config {
+    let mut cfg = Config { ignore_rules: vec!["PERS-A".into(), "PERS-B".into(), "PERS-C".into()], ..Config::default() };
+    cfg.approve(&finding(Severity::Medium, "PERS-X", "one", "/etc/one"));
+    cfg.approve(&finding(Severity::Low, "PERS-Y", "two", "/etc/two"));
+    cfg.approve(&finding(Severity::High, "PERS-Z", "three", "/etc/three"));
+    cfg.ignore_findings = vec!["PERS-Q|by name".into(), "PERS-R|also by name".into()];
+    cfg.allowed_listen_processes.push("my-server".into());
+    cfg
+}
+
+#[test]
+fn a_rule_is_shown_again_alone_and_that_is_saved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = saved(&hidden_things(), dir.path());
+    assert!(cfg.show_rule_again("PERS-B"));
+    assert!(!cfg.show_rule_again("PERS-B"), "a second time there is nothing to show");
+    let back = saved(&cfg, dir.path());
+    assert_eq!(back.ignore_rules, ["PERS-A", "PERS-C"]);
+    assert_eq!(back.approved_findings.len(), 3, "the approvals stay");
+    assert_eq!(back.ignore_findings.len(), 2);
+}
+
+#[test]
+fn an_approval_is_taken_back_alone_and_that_is_saved() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = saved(&hidden_things(), dir.path());
+    let taken = cfg.remove_approval(1).expect("there is a second approval");
+    assert_eq!(taken.title, "two");
+    assert!(cfg.remove_approval(5).is_none());
+    let back = saved(&cfg, dir.path());
+    let titles: Vec<&str> = back.approved_findings.iter().map(|a| a.title.as_str()).collect();
+    assert_eq!(titles, ["one", "three"]);
+    assert_eq!(back.ignore_rules.len(), 3, "the rules stay");
+    // the one taken back shows again; the others stay hidden
+    let mut two = finding(Severity::Low, "PERS-Y", "two", "/etc/two");
+    let mut one = finding(Severity::Medium, "PERS-X", "one", "/etc/one");
+    assert!(back.judge(&mut two));
+    assert!(!back.judge(&mut one));
+}
+
+#[test]
+fn a_finding_hidden_by_name_and_a_trusted_program_come_back_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = saved(&hidden_things(), dir.path());
+    assert!(cfg.show_finding_again("PERS-Q|by name"));
+    assert_eq!(cfg.trusted_by_you(), ["my-server"]);
+    assert!(cfg.untrust_process("my-server"));
+    let default = Config::default().allowed_listen_processes;
+    if let Some(built_in) = default.first() {
+        assert!(!cfg.untrust_process(built_in), "a program trusted by default stays");
+    }
+    let back = saved(&cfg, dir.path());
+    assert_eq!(back.ignore_findings, ["PERS-R|also by name"]);
+    assert!(back.trusted_by_you().is_empty());
+    assert_eq!(back.allowed_listen_processes, default);
+}
+
+#[test]
+fn showing_everything_again_keeps_the_defaults() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = saved(&hidden_things(), dir.path());
+    cfg.show_everything_again();
+    let back = saved(&cfg, dir.path());
+    assert!(back.ignore_rules.is_empty() && back.approved_findings.is_empty() && back.ignore_findings.is_empty());
+    assert_eq!(back.allowed_listen_processes, Config::default().allowed_listen_processes);
+}
+
+#[test]
+fn every_report_says_what_the_whitelist_hides() {
+    let mut report = Report {
+        hostname: "h".into(),
+        running_as_root: true,
+        scan_root: "/".into(),
+        hidden: Hidden { rules: 2, findings: 3, left_out: 4 },
+        ..Report::default()
+    };
+    report.findings.push(Finding::new(Severity::High, "m", "PERS-X", "something"));
+    report.finalize();
+    let text = report.to_text(false);
+    assert!(text.contains("Hidden:    2 rules and 3 findings hidden by your whitelist"), "{text}");
+    assert!(report.to_html().contains("2 rules and 3 findings hidden by your whitelist"));
+    // the nightly summary carries the numbers, and its notification says them
+    let summary = Summary::of(&report);
+    assert_eq!((summary.hidden_rules, summary.hidden_findings), (2, 3));
+    let told = notice(&summary, jiff::Timestamp::now(), 7200).expect("a High finding is told");
+    assert!(told.body.contains("Your whitelist hides 2 rule(s) and 3 finding(s)"), "{}", told.body);
+    // nothing hidden: nothing said
+    assert!(Hidden::default().sentence().is_none());
+}

@@ -21,6 +21,35 @@ pub struct Summary {
     pub total: usize,
 }
 
+/// What the whitelist hides: shown in every report, so that a quiet report is never quiet only
+/// because something was switched off.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Hidden {
+    /// Rules switched off as a whole (ignore_rules).
+    pub rules: usize,
+    /// Single findings hidden or approved (ignore_findings and approved_findings).
+    pub findings: usize,
+    /// Findings of this scan that the whitelist left out.
+    pub left_out: usize,
+}
+
+impl Hidden {
+    /// "2 rules and 3 findings are hidden by your whitelist; 4 findings of this scan were left
+    /// out", or nothing when nothing is hidden.
+    pub fn sentence(&self) -> Option<String> {
+        if self.rules + self.findings + self.left_out == 0 {
+            return None;
+        }
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        Some(format!(
+            "{} and {} hidden by your whitelist; {} of this scan left out",
+            plural(self.rules, "rule", "rules"),
+            plural(self.findings, "finding", "findings"),
+            plural(self.left_out, "finding was", "findings were"),
+        ))
+    }
+}
+
 impl Summary {
     pub fn count(&self, s: Severity) -> usize {
         match s {
@@ -75,6 +104,9 @@ pub struct Report {
     #[serde(default)]
     pub updated_packages: Vec<String>,
     pub summary: Summary,
+    /// What the whitelist hides.
+    #[serde(default)]
+    pub hidden: Hidden,
     pub findings: Vec<Finding>,
     /// What was skipped or could not be read.
     pub notes: Vec<String>,
@@ -266,6 +298,9 @@ impl Report {
         }
         if let Some(b) = &self.baseline_compared {
             let _ = writeln!(o, " Baseline:  {b}");
+        }
+        if let Some(hidden) = self.hidden.sentence() {
+            let _ = writeln!(o, " Hidden:    {hidden}");
         }
         let _ = writeln!(o);
         let s = &self.summary;

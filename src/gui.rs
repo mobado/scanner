@@ -94,6 +94,8 @@ pub struct ScannerApp {
     scan_warning: Option<String>,
     /// Index of the finding shown in the detail panel.
     selected: Option<usize>,
+    /// "Hide every … finding" waiting for the person to confirm it.
+    rule_confirm: Option<RuleConfirm>,
     /// The findings (by title) whose related findings are unfolded in the list.
     unfolded: std::collections::HashSet<String>,
     /// What the nightly scan found, as everyone may know it.
@@ -146,6 +148,7 @@ impl ScannerApp {
             sudo_note,
             scan_warning: None,
             selected: None,
+            rule_confirm: None,
             unfolded: Default::default(),
             nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),
         };
@@ -513,18 +516,10 @@ impl ScannerApp {
             });
             ui.label(RichText::new(format!("{} known SUID files · {} allowed ports", self.cfg.allowed_suid.len(), self.cfg.allowed_listen_ports.len())).small().color(MUTED));
             let findings = self.cfg.ignore_findings.len() + self.cfg.approved_findings.len();
-            let hidden = findings + self.cfg.ignore_rules.len();
-            ui.label(RichText::new(format!("Hidden by you: {findings} finding(s), {} rule(s)", self.cfg.ignore_rules.len())).small().color(MUTED));
+            let trusted = self.cfg.trusted_by_you();
+            ui.label(RichText::new(format!("Hidden by you: {findings} finding(s), {} rule(s), {} trusted program(s)", self.cfg.ignore_rules.len(), trusted.len())).small().color(MUTED));
             ui.label(RichText::new(format!("\"Hide\" saves to {}", self.whitelist_target().display())).small().color(MUTED));
-            if ui.add_enabled(hidden > 0, egui::Button::new("Show hidden findings again")).clicked() {
-                self.cfg.ignore_findings.clear();
-                self.cfg.approved_findings.clear();
-                self.cfg.ignore_rules.clear();
-                self.status = match self.save_whitelist() {
-                    Ok(p) => format!("Nothing is hidden any more ({}). Run a scan to see the findings again.", p.display()),
-                    Err(e) => format!("Could not save the whitelist: {e}"),
-                };
-            }
+            self.hidden_list(ui, &trusted);
 
             ui.add_space(8.0);
             section(ui, "Root to scan");
@@ -748,8 +743,11 @@ impl ScannerApp {
                 self.unfolded.insert(title);
             }
         }
-        if let Some(a) = action {
-            self.apply_hide(a);
+        match action {
+            // a whole rule is hidden only after the person confirmed it
+            Some(HideAction::AskRule { rule, severity }) => self.rule_confirm = Some(RuleConfirm { rule, strict: severity >= Severity::High, typed: String::new() }),
+            Some(a) => self.apply_hide(a),
+            None => {}
         }
     }
 
@@ -777,6 +775,74 @@ impl ScannerApp {
         Ok(path)
     }
 
+    /// Everything you hid, each with its own "Show again", and a button for all of it.
+    fn hidden_list(&mut self, ui: &mut egui::Ui, trusted: &[String]) {
+        enum Undo {
+            Rule(String),
+            Approval(usize),
+            Finding(String),
+            Process(String),
+            Everything,
+        }
+        let mut undo = None;
+        let row = |ui: &mut egui::Ui, kind: &str, text: &str, undo: &mut Option<Undo>, what: Undo| {
+            ui.horizontal(|ui| {
+                if ui.small_button("Show again").clicked() {
+                    *undo = Some(what);
+                }
+                ui.label(RichText::new(format!("{kind}: {text}")).small()).on_hover_text(text);
+            });
+        };
+        let nothing = self.cfg.ignore_rules.is_empty() && self.cfg.approved_findings.is_empty() && self.cfg.ignore_findings.is_empty() && trusted.is_empty();
+        if !nothing {
+            egui::CollapsingHeader::new("Hidden by you").id_salt("hidden-by-you").show(ui, |ui| {
+                for rule in &self.cfg.ignore_rules {
+                    row(ui, "rule", rule, &mut undo, Undo::Rule(rule.clone()));
+                }
+                for (i, a) in self.cfg.approved_findings.iter().enumerate() {
+                    row(ui, "approved", &format!("{} · {}", a.rule, a.title), &mut undo, Undo::Approval(i));
+                }
+                for key in &self.cfg.ignore_findings {
+                    row(ui, "finding", &key.replace('|', " · "), &mut undo, Undo::Finding(key.clone()));
+                }
+                for name in trusted {
+                    row(ui, "trusted program", name, &mut undo, Undo::Process(name.clone()));
+                }
+                ui.add_space(4.0);
+                if ui.button("Show everything again").clicked() {
+                    undo = Some(Undo::Everything);
+                }
+            });
+        }
+        let Some(undo) = undo else { return };
+        let what = match undo {
+            Undo::Rule(rule) => {
+                self.cfg.show_rule_again(&rule);
+                format!("{rule} findings are shown again")
+            }
+            Undo::Approval(i) => match self.cfg.remove_approval(i) {
+                Some(a) => format!("The approval of \"{}\" is taken back", a.title),
+                None => return,
+            },
+            Undo::Finding(key) => {
+                self.cfg.show_finding_again(&key);
+                "The finding is shown again".to_string()
+            }
+            Undo::Process(name) => {
+                self.cfg.untrust_process(&name);
+                format!("{name}'s listening ports are no longer trusted")
+            }
+            Undo::Everything => {
+                self.cfg.show_everything_again();
+                "Nothing is hidden any more".to_string()
+            }
+        };
+        self.status = match self.save_whitelist() {
+            Ok(p) => format!("{what} ({}). Run a scan to see it.", p.display()),
+            Err(e) => format!("{what} for now, but the whitelist could not be saved: {e}"),
+        };
+    }
+
     fn apply_hide(&mut self, action: HideAction) {
         let what = match &action {
             HideAction::One(finding) => {
@@ -789,6 +855,7 @@ impl ScannerApp {
                     "The finding is hidden until something new is added to it or it grows more serious"
                 }
             }
+            HideAction::AskRule { .. } => return,
             HideAction::Rule(rule) => {
                 if !self.cfg.ignore_rules.contains(rule) {
                     self.cfg.ignore_rules.push(rule.clone());
@@ -1094,13 +1161,72 @@ impl ScannerApp {
                 Tab::SelfTest => self.self_test_view(ui),
             }
         });
+        self.rule_dialog(ui.ctx());
+    }
+
+    /// Confirm hiding a whole rule (see [`RuleConfirm`]).
+    fn rule_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &mut self.rule_confirm else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("hide-rule")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(RichText::new(format!("Hide every {} finding?", ask.rule)).size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label(rule_warning(&ask.rule));
+            ui.add_space(6.0);
+            let allowed = if ask.strict {
+                ui.label(RichText::new(format!("This rule found something High or Critical. To hide it anyway, type {} below.", ask.rule)).strong());
+                ui.add(egui::TextEdit::singleline(&mut ask.typed).hint_text(ask.rule.as_str()));
+                ask.typed.trim() == ask.rule
+            } else {
+                true
+            };
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(allowed, egui::Button::new(format!("Hide every {} finding", ask.rule))).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                let rule = std::mem::take(&mut ask.rule);
+                self.rule_confirm = None;
+                self.apply_hide(HideAction::Rule(rule));
+            }
+            Some(false) => self.rule_confirm = None,
+            None => {}
+        }
     }
 }
 
 enum HideAction {
     One(Box<Finding>),
+    /// "Hide every … finding" was pressed: ask first.
+    AskRule { rule: String, severity: Severity },
+    /// Confirmed: hide the whole rule.
     Rule(String),
     Process(String),
+}
+
+/// The question before a whole rule is hidden.
+struct RuleConfirm {
+    rule: String,
+    /// For a rule of a High or Critical finding the rule's id has to be typed.
+    strict: bool,
+    typed: String,
+}
+
+/// What hiding a whole rule does, said before it is done.
+fn rule_warning(rule: &str) -> String {
+    format!(
+        "Every {rule} finding will be hidden: in this window, in every later scan, and in the nightly scan, which then no longer \
+         notifies you or runs your alert program about it. A new {rule} finding on this computer, including a real intrusion, \
+         will not be shown until you choose \"Show again\" for this rule under Whitelist."
+    )
 }
 
 /// "Unknown listening port tcp/1716 (kdeconnectd)" → "kdeconnectd"
@@ -1244,14 +1370,27 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
                 }
             }
         }
-        if ui
-            .button(format!("Hide every {} finding", f.rule))
-            .on_hover_text("Hides the whole rule. Use it only for checks that never matter on this machine.")
-            .clicked()
+        // for a serious finding the whole rule is out of the way, behind one more click
+        if f.severity < Severity::High
+            && ui
+                .button(format!("Hide every {} finding", f.rule))
+                .on_hover_text("Hides the whole rule, also in the nightly scan. You are asked to confirm.")
+                .clicked()
         {
-            action = Some(HideAction::Rule(f.rule.clone()));
+            action = Some(HideAction::AskRule { rule: f.rule.clone(), severity: f.severity });
         }
     });
+    if f.severity >= Severity::High {
+        ui.collapsing("More options…", |ui| {
+            if ui
+                .button(format!("Hide every {} finding", f.rule))
+                .on_hover_text("Hides the whole rule, also in the nightly scan. You are asked to type the rule's id to confirm.")
+                .clicked()
+            {
+                action = Some(HideAction::AskRule { rule: f.rule.clone(), severity: f.severity });
+            }
+        });
+    }
     action
 }
 

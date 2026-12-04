@@ -82,8 +82,14 @@ commands for manual verification*, e.g. `ls -l /proc/1234/exe`, `dpkg -S`,
 * **Hide what is fine on your machine**: *Hide this finding*, *Trust all ports of …*
   (listening ports of a program installed under `/usr`) or *Hide every … finding*.
   The choice is saved in the whitelist – `/etc/scanner/whitelist.toml` when running as
-  root (also used by the nightly timer), otherwise `~/.config/scanner/whitelist.toml` –
-  and *Show hidden findings again* undoes it. *Hide this finding* approves what the finding is
+  root (also used by the nightly timer), otherwise `~/.config/scanner/whitelist.toml`.
+  *Hide every … finding* hides a whole rule, also in the nightly scan and its alert, so it
+  asks you to confirm first. For a High or Critical finding it is under *More options…*,
+  and you confirm by typing the rule's id.
+  Under *Whitelist*, *Hidden by you* lists every hidden rule, approved finding and trusted
+  program, each with its own *Show again*; *Show everything again* at the bottom brings all
+  of it back. Every report, the HTML export and the nightly notification say how many rules
+  and findings the whitelist hides. *Hide this finding* approves what the finding is
   about **now**, as serious as it is now: when something is added to it or it grows more
   serious, it comes back, marked *1 new since you approved it* or *now High, approved as
   Medium* (see below).

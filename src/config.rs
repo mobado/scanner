@@ -566,6 +566,53 @@ impl Config {
         (f.new_since_approval, f.approved_as) = (left.new, left.approved_as);
     }
 
+    /// Show every finding of a rule again (take it out of ignore_rules). False when it was not
+    /// hidden.
+    pub fn show_rule_again(&mut self, rule: &str) -> bool {
+        let before = self.ignore_rules.len();
+        self.ignore_rules.retain(|r| r != rule);
+        self.ignore_rules.len() != before
+    }
+
+    /// Take back one approval, by its place in approved_findings.
+    pub fn remove_approval(&mut self, index: usize) -> Option<Approval> {
+        (index < self.approved_findings.len()).then(|| self.approved_findings.remove(index))
+    }
+
+    /// Show a finding hidden by its name ("RULE|title") again.
+    pub fn show_finding_again(&mut self, key: &str) -> bool {
+        let before = self.ignore_findings.len();
+        self.ignore_findings.retain(|k| k != key);
+        self.ignore_findings.len() != before
+    }
+
+    /// The programs whose listening ports you trusted yourself: those not trusted by default.
+    pub fn trusted_by_you(&self) -> Vec<String> {
+        let default = Config::default().allowed_listen_processes;
+        self.allowed_listen_processes.iter().filter(|p| !default.contains(p)).cloned().collect()
+    }
+
+    /// Stop trusting a program's listening ports that you trusted yourself. One trusted by
+    /// default stays.
+    pub fn untrust_process(&mut self, name: &str) -> bool {
+        if !self.trusted_by_you().iter().any(|p| p == name) {
+            return false;
+        }
+        self.allowed_listen_processes.retain(|p| p != name);
+        true
+    }
+
+    /// Show everything you hid again: rules, single findings, approvals and the programs you
+    /// trusted. The defaults stay.
+    pub fn show_everything_again(&mut self) {
+        self.ignore_rules.clear();
+        self.ignore_findings.clear();
+        self.approved_findings.clear();
+        for name in self.trusted_by_you() {
+            self.untrust_process(&name);
+        }
+    }
+
     /// Approve a finding as it is now: what it is about, and how serious it is. It shows again
     /// when it gains a subject or grows more serious.
     pub fn approve(&mut self, f: &crate::finding::Finding) {

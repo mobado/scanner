@@ -342,6 +342,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         }
     }
     let mut hidden_for_good = Vec::new();
+    let mut left_out = 0;
     let mut findings: Vec<Finding> = once
         .into_iter()
         .filter(|f| f.severity >= opts.min_severity)
@@ -357,7 +358,9 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         })
         .filter_map(|mut f| {
             // hidden, or marked with what has changed since it was approved
-            cfg.judge(&mut f).then_some(f)
+            let kept = cfg.judge(&mut f);
+            left_out += usize::from(!kept);
+            kept.then_some(f)
         })
         // an approved one that is listed as Low is subject to the lowest severity asked for
         .filter(|f| f.severity >= opts.min_severity)
@@ -398,6 +401,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         upgraded_files,
         updated_packages,
         summary: Default::default(),
+        hidden: crate::report::Hidden { rules: cfg.ignore_rules.len(), findings: cfg.ignore_findings.len() + cfg.approved_findings.len(), left_out },
         findings,
         notes: col.notes,
         inventory: col.inventory,
