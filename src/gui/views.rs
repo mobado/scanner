@@ -54,7 +54,7 @@ impl ScannerApp {
         for note in self.sudo_note.iter().chain(&self.scan_warning) {
             ui.label(RichText::new(scanner::display::text(note)).color(WARN));
         }
-        // the helper works in the background: say so, so that nobody thinks the window hangs
+        // the helper works in the background: say so, so that nobody thinks the window is frozen
         if let Some(job) = &self.helper_job {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new());

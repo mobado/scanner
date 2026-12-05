@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// The helper's scan request for these options, or None when the helper cannot do it (a
-/// baseline outside /var/lib/scanner).
+/// The helper's scan request for these options, or `None` when the helper cannot run it (a baseline
+/// outside /var/lib/scanner).
 pub(super) fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request> {
     let baseline = match &opts.baseline_compare {
         None => None,
@@ -18,12 +18,12 @@ pub(super) fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request
     })
 }
 
-/// The offline lab's test of the helper sets this (see `ScannerApp::lab_report`).
+/// Set by the offline lab's helper test (see `ScannerApp::lab_report`).
 pub(super) const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
 
-/// A baseline to compare with, by the name the helper takes: the automatic one
-/// (/var/lib/scanner/baseline.json) is `baseline`, a saved one
-/// (/var/lib/scanner/saved/NAME.json) is NAME.
+/// A baseline to compare with, by the name the helper accepts: the automatic one
+/// (/var/lib/scanner/baseline.json) is `baseline`, a saved one (/var/lib/scanner/saved/NAME.json)
+/// is NAME.
 pub(super) fn baseline_name(path: &Path) -> Option<String> {
     if path == Path::new(scanner::autobaseline::DEFAULT_PATH) {
         return Some(scanner::helper::AUTOMATIC.to_string());
@@ -31,18 +31,18 @@ pub(super) fn baseline_name(path: &Path) -> Option<String> {
     saved_baseline_name(path)
 }
 
-/// /var/lib/scanner/saved/NAME.json → NAME.
+/// /var/lib/scanner/saved/NAME.json -> NAME.
 pub(super) fn saved_baseline_name(path: &Path) -> Option<String> {
     let name = path.strip_prefix("/var/lib/scanner/saved").ok()?.to_str()?.strip_suffix(".json")?;
     (scanner::helper::valid_name(name) && name != scanner::helper::AUTOMATIC).then(|| name.to_string())
 }
 
 impl ScannerApp {
-    /// Show the last nightly report. If it cannot be read, the status line says why. Without
-    /// root it is read by the helper, which asks for the password.
+    /// Show the last nightly report. If it cannot be read, the status line says why. Without root it
+    /// is read through the helper, which asks for the password.
     pub(super) fn load_nightly(&mut self) -> bool {
         if self.helper {
-            // the answer comes in poll_helper; the window goes on meanwhile
+            // the reply is handled in poll_helper; the window keeps running meanwhile
             return self.start_helper(
                 scanner::helper::Request::NightlyReport {},
                 AfterHelper::Nightly,
@@ -72,7 +72,7 @@ impl ScannerApp {
         }
     }
 
-    /// One line about the nightly scan, with the way to its report.
+    /// One line about the nightly scan, with a button to open its report.
     pub(super) fn nightly_line(&mut self, ui: &mut egui::Ui) {
         let Some(summary) = &self.nightly else { return };
         let now = scanner::clock::now();
@@ -105,7 +105,7 @@ impl ScannerApp {
         }
     }
 
-    /// Ask for the password and open a root window, with one more flag if given.
+    /// Ask for the password and open a root window, with an extra flag if given.
     pub(super) fn restart_with_sudo(&mut self, ctx: &egui::Context, flag: Option<&'static str>) {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
@@ -150,8 +150,8 @@ impl ScannerApp {
             return;
         }
         let root = if self.root_path.trim().is_empty() { "/".to_string() } else { self.root_path.trim().to_string() };
-        // as administrator through the helper: this computer only, and a baseline only from
-        // /var/lib/scanner, by name
+        // as administrator through the helper: only for this computer, and only with a baseline
+        // from /var/lib/scanner, by name
         let ask_helper = (self.helper && self.as_admin && root == "/").then(|| helper_scan(&opts)).flatten();
         let cfg = self.cfg.clone();
         let (tx, rx) = channel();
@@ -180,7 +180,7 @@ impl ScannerApp {
                 }
             }
             let sys = SysRoot::new(root);
-            // compares with the automatic baseline, never writes it: only the nightly scan does
+            // compares with the automatic baseline but never writes it; only the nightly scan does
             let report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, scanner::scan::Upkeep::Compare, &|m| {
                 if let Ok(mut p) = progress.lock() {
                     *p = m.to_string();
@@ -220,7 +220,7 @@ impl ScannerApp {
             match msg {
                 Msg::Scan(r, note) => {
                     if note.is_some() {
-                        // asked once: the button asks again
+                        // asked once; the button asks again
                         self.as_admin = false;
                     }
                     self.sudo_note = note;
@@ -266,7 +266,7 @@ impl ScannerApp {
         if let Ok(res) = rx.try_recv() {
             self.sudo_result = None;
             match res {
-                // The root version has started in a new window – close this one.
+                // the root process has started in a new window: close this one
                 Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Err(msg) => self.sudo_note = Some(msg),
             }
@@ -283,7 +283,7 @@ impl ScannerApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        // a fast screen draws thousands of frames while the scan runs, so the limit is a time
+        // a fast display draws thousands of frames while the scan runs, so there is also a time limit
         let ready = (shot.frames >= 120 && !busy) || ctx.input(|i| i.time) >= 15.0;
         if ready && !shot.requested {
             shot.requested = true;
@@ -300,7 +300,7 @@ impl ScannerApp {
         }
     }
 
-    /// The offline lab's test of the helper: the report and the window's note, then close.
+    /// The offline lab's helper test: write the report and the window's note, then close.
     pub(super) fn write_lab_report(&mut self, path: &Path) {
         let json = self.report.as_ref().and_then(|r| r.to_json().ok()).unwrap_or_default();
         let note = self.sudo_note.clone().unwrap_or_default();

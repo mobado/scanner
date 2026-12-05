@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// Small window that sudo uses as SUDO_ASKPASS: prints the password on stdout.
+/// Small window that sudo uses as `SUDO_ASKPASS`: prints the password to stdout.
 pub(super) struct AskPass {
     pub(super) prompt: String,
     pub(super) password: String,
@@ -73,7 +73,7 @@ impl eframe::App for AskPass {
     }
 }
 
-/// Show the password window. Exit code 0 = password printed on stdout, 1 = cancelled.
+/// Show the password window. Exit code 0: the password was printed to stdout; 1: cancelled.
 pub fn run_askpass(prompt: String) -> u8 {
     use std::io::Write;
     let answer: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));

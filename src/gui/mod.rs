@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 
-/// Which levels the list shows at first: all but Info (order as `Severity::ALL_DESC`).
+/// Which severities the list shows at first: all but Info (in the order of `Severity::ALL_DESC`).
 const DEFAULT_SHOWN: [bool; 5] = [true, true, true, true, false];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,7 @@ enum Tab {
 }
 
 enum Msg {
-    /// A finished scan, and why it ran without root if the helper was asked and could not.
+    /// A finished scan, and why it ran without root if the helper was asked and failed.
     Scan(Box<Report>, Option<String>),
     SelfTest(Result<Box<SelfTestResult>, String>),
 }
@@ -85,35 +85,34 @@ pub struct ScannerApp {
     tab: Tab,
     status: String,
     is_root: bool,
-    /// The root helper (pkexec) can be asked: the window then scans as administrator through it.
+    /// The root helper (pkexec) is available: the window then scans as administrator through it.
     helper: bool,
     /// Scan as administrator (through the helper) when the next scan starts.
     as_admin: bool,
     shot: Option<Shot>,
     /// Result of "Restart with sudo" (runs in its own thread so the window does not freeze).
     sudo_result: Option<Receiver<Result<(), String>>>,
-    /// A warning from the start (why the scanner runs without root, or why a whitelist was not
-    /// used); stays in view.
+    /// A warning from startup (why the scanner runs without root, or why a whitelist was not used);
+    /// stays visible.
     sudo_note: Option<String>,
     /// Why the last scan was not started (a baseline that others can change).
     scan_warning: Option<String>,
     /// Index of the finding shown in the detail panel.
     selected: Option<usize>,
-    /// "Hide every … finding" waiting for the person to confirm it.
+    /// "Hide every ... finding", waiting for the user to confirm.
     rule_confirm: Option<RuleConfirm>,
-    /// The administrator helper at work: the desktop's password dialog, then what was asked.
-    /// It runs in a thread of its own, so that the window goes on drawing (a baseline takes a
-    /// scan of the helper's own, which can take minutes).
+    /// The administrator helper at work: the desktop's password dialog, then the request. It runs
+    /// in its own thread, so the window keeps drawing (a scan as administrator can take minutes).
     helper_job: Option<HelperJob>,
-    /// For the offline lab's test of the helper (SCANNER_LAB_REPORT): after the first scan, the
-    /// report is written here as JSON and what the window said about root beside it
-    /// (`FILE.note`), and the window closes. Written as the user who runs the window.
+    /// For the offline lab's helper test (`SCANNER_LAB_REPORT`): after the first scan, the report is
+    /// written here as JSON and the window's note about root next to it (`FILE.note`), then the
+    /// window closes. Written as the user who runs the window.
     lab_report: Option<PathBuf>,
     /// Close the window at the next frame.
     close_now: bool,
     /// The findings (by title) whose related findings are unfolded in the list.
     unfolded: std::collections::HashSet<String>,
-    /// What the nightly scan found, as everyone may know it.
+    /// The nightly scan's result, as everyone may know it.
     nightly: Option<nightly::Summary>,
 }
 
@@ -156,7 +155,7 @@ impl ScannerApp {
             progress: Arc::new(Mutex::new(String::new())),
             report: None,
             self_test: None,
-            // Info is ordinary activity: hidden until asked for
+            // Info is ordinary activity: hidden until requested
             show_sev: DEFAULT_SHOWN,
             module_filter: "all".into(),
             only_changes: false,
@@ -181,7 +180,7 @@ impl ScannerApp {
         if app.shot.is_some() {
             app.as_admin = false;
         }
-        // asked for the nightly report: it takes the place of the first scan, if it can be read
+        // the nightly report was requested: it replaces the first scan, if it can be read
         if !(show_nightly && app.load_nightly()) {
             let why = app.status.clone();
             app.start_scan(egui_ctx);
@@ -197,7 +196,7 @@ impl ScannerApp {
         self.rx.is_some()
     }
 
-    // ------------------------------------------------------------- vyer
+    // ------------------------------------------------------------- views
 }
 
 impl eframe::App for ScannerApp {
@@ -267,9 +266,9 @@ impl ScannerApp {
     }
 }
 
-/// Where the report is saved by default: in the project's reports/ directory when the program runs
-/// from its build directory (…/app/target/…), otherwise in the home directory of whoever started it
-/// (also when it runs through sudo).
+/// The default report location: the project's reports/ folder when the program runs from its build
+/// folder (.../app/target/...), otherwise the home folder of the user who started it (also through
+/// sudo).
 fn default_report_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         let s = exe.display().to_string();
@@ -308,18 +307,18 @@ pub fn run(
         .with_inner_size([1360.0, 860.0])
         .with_min_inner_size([960.0, 620.0]);
     if screenshot.is_some() {
-        // Do not take focus from what the person is doing while the picture is taken.
+        // do not take focus from what the user is doing while the picture is taken
         viewport = viewport.with_active(false);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    // Debian lets a program of the user's attach to the user's other processes
-    // (kernel.yama.ptrace_scope = 0). Not dumpable, the window can only be attached to by root.
-    // This narrows the way in; it is not what keeps the whitelist safe (the helper takes one
-    // checked change at a time, see scanner::helper).
+    // Debian lets a program attach to the same user's other processes (kernel.yama.ptrace_scope =
+    // 0). A non-dumpable process can only be attached to by root. This narrows the attack surface;
+    // it is not what keeps the whitelist safe (the helper accepts one validated change at a time,
+    // see scanner::helper).
     if let Err(e) = rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable) {
         eprintln!("scanner: the window could not be closed to other programs (PR_SET_DUMPABLE): {e}");
     }
-    // Set when the window has saved its picture.
+    // set when the window has saved its picture
     let pictured = Arc::new(AtomicBool::new(false));
     if let Some(path) = screenshot.clone() {
         picture_without_screen_after(WINDOW_PATIENCE, pictured.clone(), cfg.clone(), cfg_path.clone(), path);
@@ -341,8 +340,8 @@ pub fn run(
 /// How long `--screenshot` waits for the window to paint itself.
 const WINDOW_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// If the window has not saved its picture in time (a locked screen takes no frames and painting
-/// then blocks), draw the same content without a screen, save that and end the program.
+/// If the window has not saved its picture in time (a locked screen takes no frames, and painting
+/// then blocks), draw the same content without a display, save that, and exit.
 fn picture_without_screen_after(
     wait: std::time::Duration,
     pictured: Arc<AtomicBool>,
@@ -359,10 +358,10 @@ fn picture_without_screen_after(
             "scanner: the window could not be painted (is the screen locked?) – drawing the picture without a screen"
         );
         let ctx = egui::Context::default();
-        // arrows and icons come from the system's fonts, which the window adds the same way
+        // arrows and icons come from the system fonts, which the window adds the same way
         ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
         let mut app = ScannerApp::new(&ctx, cfg, cfg_path, None, None, false);
-        // a failure in here must end the program too, not leave it hanging behind the window
+        // a panic in here must end the program too, not leave it hanging behind the window
         let saved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::offscreen::save_picture(&ctx, [1360, 860], BG, &path, |ui| {
                 app.poll();

@@ -1,17 +1,17 @@
-//! Changes to what the scanner hides: one change at a time through the administrator helper (or to
-//! the person's own whitelist), the list of hidden findings, and the dialog that confirms hiding a
-//! serious rule.
+//! Changes to what the scanner hides: one change at a time through the administrator helper (or
+//! to the user's own whitelist), the list of hidden findings, and the dialog that confirms hiding
+//! a serious rule.
 
 use super::*;
 
 pub(super) enum HideAction {
     One(Box<Finding>),
-    /// "Hide every … finding" was pressed: ask first.
+    /// "Hide every ... finding" was pressed: ask first.
     AskRule {
         rule: String,
         severity: Severity,
     },
-    /// Confirmed: hide the whole rule. `confirmed` is the rule id the person typed, for a rule that
+    /// Confirmed: hide the whole rule. `confirmed` is the rule id the user typed, for a rule that
     /// can be High or Critical (the helper refuses such a rule without it).
     Rule {
         rule: String,
@@ -20,31 +20,31 @@ pub(super) enum HideAction {
     Process(String),
 }
 
-/// A request to the administrator helper that is going on, and what to do with its answer.
+/// A running request to the administrator helper, and what to do with its reply.
 pub(super) struct HelperJob {
     pub(super) rx: Receiver<Result<scanner::helper::Reply, String>>,
     pub(super) after: AfterHelper,
-    /// What it is doing, for the window to say.
+    /// What it is doing, shown in the window.
     pub(super) doing: &'static str,
 }
 
-/// What the window does with the helper's answer.
+/// What the window does with the helper's reply.
 pub(super) enum AfterHelper {
-    /// Opening the nightly report.
+    /// Open the nightly report.
     Nightly,
-    /// A change to the whitelist: from a hide button (`action`) or a "Show again".
+    /// A whitelist change: from a hide button (`action`) or a "Show again".
     Whitelist { action: Option<HideAction>, what: String },
 }
 
-/// The question before a whole rule is hidden.
+/// The confirmation dialog before hiding a whole rule.
 pub(super) struct RuleConfirm {
     pub(super) rule: String,
-    /// For a rule of a High or Critical finding the rule's id has to be typed.
+    /// For a rule of a High or Critical finding, the rule id must be typed.
     pub(super) strict: bool,
     pub(super) typed: String,
 }
 
-/// What hiding a whole rule does, said before it is done.
+/// What hiding a whole rule does, shown before it is done.
 pub(super) fn rule_warning(rule: &str) -> String {
     format!(
         "Every {rule} finding will be hidden: in this window, in every later scan, and in the nightly scan, which then no longer \
@@ -54,8 +54,8 @@ pub(super) fn rule_warning(rule: &str) -> String {
 }
 
 impl ScannerApp {
-    /// Where "Hide" saves the whitelist: the file that was loaded, else the system file as
-    /// root (also used by the systemd timer), else ~/.config/scanner/whitelist.toml.
+    /// Where "Hide" saves the whitelist: the file that was loaded, otherwise the system file as root
+    /// (also used by the nightly timer), otherwise ~/.config/scanner/whitelist.toml.
     pub(super) fn whitelist_target(&self) -> PathBuf {
         if !self.cfg_path.trim().is_empty() {
             return PathBuf::from(self.cfg_path.trim());
@@ -67,13 +67,13 @@ impl ScannerApp {
         }
     }
 
-    /// Make one change to the whitelist and save it. Root's whitelist, as yourself, is changed by
-    /// the helper: the window sends only the change (never the whole file), the helper reads the
+    /// Make one change to the whitelist and save it. As a normal user, root's whitelist is changed
+    /// by the helper: the window sends only the change (never the whole file), the helper reads the
     /// whitelist itself, and the window reads the result back.
     pub(super) fn change_whitelist(&mut self, change: scanner::helper::Request, after: AfterHelper) {
         let path = self.whitelist_target();
         if !self.is_root && self.helper && path == Path::new(scanner::config::SYSTEM_WHITELIST) {
-            // answered in poll_helper, which then reads the whitelist again
+            // the reply is handled in poll_helper, which then reloads the whitelist
             self.start_helper(change, after, "changing the whitelist");
             return;
         }
@@ -81,7 +81,7 @@ impl ScannerApp {
         self.whitelist_changed(after, saved);
     }
 
-    /// A whitelist of the window's own (or root's, when the window runs as root): changed here.
+    /// The window's own whitelist (or root's, when the window runs as root): changed here.
     pub(super) fn change_own_whitelist(
         &mut self,
         change: &scanner::helper::Request,
@@ -91,14 +91,14 @@ impl ScannerApp {
         scanner::helper::apply(change, &mut self.cfg);
         let body = self.cfg.to_toml().map_err(|e| e.to_string())?;
         let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n\n{body}");
-        // a personal whitelist is written as the person, also from the window running as root
+        // a personal whitelist is written as the user, also when the window runs as root
         scanner::saving::save(&path, text.as_bytes()).map_err(|e| e.to_string())?;
         scanner::config_update::write_record(&path).map_err(|e| e.to_string())?;
         self.cfg_path = path.display().to_string();
         Ok(path)
     }
 
-    /// Ask the helper in a thread of its own. False when another request is still going on.
+    /// Send a request to the helper in a separate thread. False when another request is still running.
     pub(super) fn start_helper(
         &mut self,
         request: scanner::helper::Request,
@@ -118,7 +118,7 @@ impl ScannerApp {
         true
     }
 
-    /// The helper's answer, when it has come.
+    /// Handle the helper's reply, once it has arrived.
     pub(super) fn poll_helper(&mut self) {
         let Some(job) = &self.helper_job else { return };
         let Ok(answer) = job.rx.try_recv() else { return };
@@ -147,8 +147,8 @@ impl ScannerApp {
         }
     }
 
-    /// After a change to the whitelist: what it hides is taken out of the report shown, and the
-    /// status line says what happened.
+    /// After a whitelist change: remove what it now hides from the displayed report, and say in the
+    /// status line what happened.
     pub(super) fn whitelist_changed(&mut self, after: AfterHelper, saved: Result<PathBuf, String>) {
         let AfterHelper::Whitelist { action, what } = after else { return };
         let saved = match saved {
@@ -168,8 +168,8 @@ impl ScannerApp {
         };
         if let Some(r) = &mut self.report {
             let cfg = &self.cfg;
-            // trust covers the installed program: while another one of the same name listens,
-            // its finding has to stay
+            // the trust covers the installed program: while another program with the same name
+            // listens, its finding must stay
             let connections = &r.inventory.connections;
             let installed_only = |name: &str| {
                 connections
@@ -179,7 +179,7 @@ impl ScannerApp {
             };
             r.findings.retain_mut(|f| {
                 let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
-                // hidden, or marked at once with what the approvals now leave of it
+                // hidden, or marked right away with what the approvals now leave of it
                 cfg.judge(f) && !trusted_process
             });
             r.finalize();
@@ -188,7 +188,7 @@ impl ScannerApp {
         self.status = format!("{what}. Saved in {} – later scans and the nightly timer use it too.", saved.display());
     }
 
-    /// Everything you hid, each with its own "Show again", and a button for all of it.
+    /// Everything the user hid, each with its own "Show again", and a button for all of it.
     pub(super) fn hidden_list(&mut self, ui: &mut egui::Ui, trusted: &[String]) {
         pub(super) enum Undo {
             Rule(String),
@@ -279,11 +279,11 @@ impl ScannerApp {
             HideAction::Rule { .. } => "Every finding of that rule is hidden",
             HideAction::Process(_) => "The program's listening ports are trusted",
         };
-        // refused, or not saved: nothing is hidden (whitelist_changed says so)
+        // refused or not saved: nothing is hidden (whitelist_changed says so)
         self.change_whitelist(change, AfterHelper::Whitelist { action: Some(action), what: what.to_string() });
     }
 
-    /// Confirm hiding a whole rule (see [`RuleConfirm`]).
+    /// The dialog that confirms hiding a whole rule (see [`RuleConfirm`]).
     pub(super) fn rule_dialog(&mut self, ctx: &egui::Context) {
         let Some(ask) = &mut self.rule_confirm else { return };
         let mut answer = None;

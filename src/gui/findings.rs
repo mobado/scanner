@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// "Unknown listening port tcp/1716 (kdeconnectd)" → "kdeconnectd"
+/// "Unknown listening port tcp/1716 (kdeconnectd)" -> "kdeconnectd"
 pub(super) fn process_in_title(title: &str) -> Option<String> {
     let start = title.rfind('(')?;
     let end = title.rfind(')')?;
@@ -52,7 +52,7 @@ pub(super) fn list_row(ui: &mut egui::Ui, f: &Finding, selected: bool) -> egui::
     resp.on_hover_text(&f.title)
 }
 
-/// The detail panel for the selected finding. Returns what to hide, if a button was pressed.
+/// The detail panel of the selected finding. Returns what to hide, if a button was pressed.
 pub(super) fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option<HideAction> {
     let mut action = None;
     let c = sev_color(f.severity);
@@ -127,7 +127,7 @@ pub(super) fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding
     ui.horizontal_wrapped(|ui| {
         if f.cannot_be_approved() {
             ui.label("This one cannot be approved: part of what it is about cannot be identified.");
-        // approved already, and listed all the same: there is nothing more to approve
+        // already approved, but still listed: there is nothing more to approve
         } else if f.lowered_from.is_some() {
             ui.label("Approved. It stays listed because it rests on what the process says about itself.");
         } else if ui
@@ -154,7 +154,7 @@ pub(super) fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding
                 }
             }
         }
-        // for a serious finding the whole rule is out of the way, behind one more click
+        // for a serious finding, hiding the whole rule is one more click away
         if f.severity < Severity::High
             && ui
                 .button(format!("Hide every {} finding", f.rule))
@@ -345,8 +345,8 @@ impl ScannerApp {
             );
             return;
         }
-        // findings that a linked one builds on are listed under it, folded away, as long as that
-        // one is shown itself
+        // findings that a linked finding builds on are listed under it, folded, as long as that
+        // finding is shown itself
         let parent_of: Vec<Option<usize>> = r
             .findings
             .iter()
@@ -429,9 +429,9 @@ impl ScannerApp {
             }
         }
         match action {
-            // a whole rule is hidden only after the person confirmed it
+            // a whole rule is hidden only after the user confirmed it
             Some(HideAction::AskRule { rule, severity }) => {
-                // the id is typed for a High or Critical finding, and for every rule that can be one
+                // the rule id must be typed for a High or Critical finding, and for every rule that can be one
                 let strict = severity >= Severity::High || scanner::rules::can_be_serious(&rule);
                 self.rule_confirm = Some(RuleConfirm { rule, strict, typed: String::new() })
             }
