@@ -7,8 +7,10 @@
 //! * **read** (`/usr/libexec/scanner/scan-helper-read`, `org.scanner.helper.scan`): `scan` and
 //!   `nightly-report`. They change nothing.
 //! * **change** (`/usr/libexec/scanner/scan-helper-change`, `org.scanner.helper.change`): one
-//!   small change to the whitelist at a time, or `save-baseline`. They change what the scanner
-//!   hides or compares with, also in the nightly check.
+//!   small change to the whitelist at a time. It changes what the scanner hides, also in the
+//!   nightly check. Baselines are not saved here: the nightly scan keeps the automatic one, and
+//!   a saved one is made as root in a terminal (`--baseline-save`). A root function nobody calls
+//!   only adds to what a compromised window could make it do.
 //!
 //! The window may be compromised: Debian lets a program of the user attach to the user's other
 //! processes (`kernel.yama.ptrace_scope = 0`), so malware of the user's can change what the
@@ -34,10 +36,7 @@
 //!   that can be High or Critical there needs `confirm_rule_id` equal to it);
 //!   `trust-listen-process` and `untrust-listen-process` (a program name); `show-finding` (a
 //!   finding hidden by name) and `show-everything` (everything hidden shown again). Each changes
-//!   `/etc/scanner/whitelist.toml` by that one thing, written whole, the old file kept as `.bak`;
-//! * `save-baseline`: a baseline made from a scan of the helper's own, saved under a name in
-//!   `/var/lib/scanner/saved/`. Never the automatic baseline (the name `baseline` is refused),
-//!   and an existing one only with `replace: true`.
+//!   `/etc/scanner/whitelist.toml` by that one thing, written whole, the old file kept as `.bak`.
 
 use crate::config::Config;
 use crate::report::Report;
@@ -66,7 +65,7 @@ pub const JOURNAL_ID: &str = "scanner-helper";
 pub enum Mode {
     /// Look, change nothing: `scan`, `nightly-report`.
     Read,
-    /// Change what the scanner hides or compares with: `save-whitelist`, `save-baseline`.
+    /// Change what the scanner hides: one change to the whitelist at a time.
     Change,
 }
 
@@ -159,12 +158,6 @@ pub enum Request {
     },
     /// Show everything you hid again; the defaults stay.
     ShowEverything {},
-    SaveBaseline {
-        name: String,
-        /// Replace a saved baseline of that name (the window asks first).
-        #[serde(default)]
-        replace: bool,
-    },
 }
 
 impl Request {
@@ -189,7 +182,6 @@ impl Request {
             Request::UntrustListenProcess { .. } => "untrust-listen-process",
             Request::ShowFinding { .. } => "show-finding",
             Request::ShowEverything {} => "show-everything",
-            Request::SaveBaseline { .. } => "save-baseline",
         }
     }
 }
@@ -205,9 +197,6 @@ pub struct Reply {
     /// Where a file was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved: Option<String>,
-    /// A saved baseline of that name is there already, and `replace` was not asked for.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub already_there: bool,
     /// What was written to the journal about it (also kept here for tests).
     #[serde(skip)]
     pub logged: Option<String>,
@@ -325,15 +314,6 @@ pub fn check(request: &Request) -> Result<(), String> {
                 Ok(())
             } else {
                 Err("a finding hidden by name is RULE|title".into())
-            }
-        }
-        Request::SaveBaseline { name, .. } => {
-            if !valid_name(name) {
-                Err(bad_name.into())
-            } else if name == AUTOMATIC {
-                Err("the automatic baseline is the nightly scan's own: a baseline from the window is saved under another name".into())
-            } else {
-                Ok(())
             }
         }
     }
@@ -510,7 +490,6 @@ fn perform(request: &Request, places: &Places) -> Reply {
             Ok((_, report)) => Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() },
             Err(why) => Reply::refused(why),
         },
-        Request::SaveBaseline { .. } => save_baseline(request, places),
         change => {
             // the whitelist as it is, read here, never sent by the window
             let before = match load_whitelist(places) {
@@ -560,30 +539,7 @@ pub fn apply(request: &Request, cfg: &mut Config) {
             cfg.show_finding_again(key);
         }
         Request::ShowEverything {} => cfg.show_everything_again(),
-        Request::Scan { .. } | Request::NightlyReport {} | Request::SaveBaseline { .. } => {}
-    }
-}
-
-fn save_baseline(request: &Request, places: &Places) -> Reply {
-    match request {
-        Request::SaveBaseline { name, replace } => {
-            let path = places.saved_baseline(name);
-            if path.exists() && !replace {
-                return Reply { already_there: true, ..Reply::refused(format!("a saved baseline called {name} is there already")) };
-            }
-            let cfg = match load_whitelist(places) {
-                Ok(cfg) => cfg,
-                Err(why) => return Reply::refused(why),
-            };
-            // made from a scan of the helper's own, never from a report the window sends
-            let opts = ScanOptions { modules: ModuleId::CORE.to_vec(), ..ScanOptions::default() };
-            let report = crate::scan::run_scan(&places.root, &cfg, &opts, &|_| {});
-            match crate::baseline::Baseline::from_report(&report).save(&path) {
-                Ok(_) => Reply { ok: true, saved: Some(path.display().to_string()), logged: Some(format!("saved {}{}", path.display(), if *replace { ", replacing the one there" } else { "" })), ..Reply::default() },
-                Err(e) => Reply::refused(format!("the baseline could not be saved: {e}")),
-            }
-        }
-        _ => Reply::refused("not a baseline request"),
+        Request::Scan { .. } | Request::NightlyReport {} => {}
     }
 }
 
@@ -678,8 +634,7 @@ pub fn available() -> bool {
 }
 
 /// Ask the helper of the request's mode, through pkexec: the desktop's polkit agent asks for the
-/// password. Blocks until the helper answers (at most [`TIME_LIMIT`]). A saved baseline that is
-/// there already comes back as `Ok` with `already_there`, so the window can ask.
+/// password. Blocks until the helper answers (at most [`TIME_LIMIT`]).
 pub fn call(request: &Request) -> Result<Reply, String> {
     check(request)?;
     if !available() {
@@ -733,10 +688,10 @@ pub fn call(request: &Request) -> Result<Reply, String> {
         return Err("the helper's reply is too large".into());
     }
     let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| format!("the helper gave no reply{}", last_line(&said)))?;
-    match (reply.ok, reply.already_there, &reply.error) {
-        (true, _, _) | (false, true, _) => Ok(reply),
-        (false, false, Some(why)) => Err(why.clone()),
-        (false, false, None) => Err("the helper refused".into()),
+    match (reply.ok, &reply.error) {
+        (true, _) => Ok(reply),
+        (false, Some(why)) => Err(why.clone()),
+        (false, None) => Err("the helper refused".into()),
     }
 }
 

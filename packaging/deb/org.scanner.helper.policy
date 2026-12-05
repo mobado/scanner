@@ -22,10 +22,10 @@
     <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/scanner/scan-helper-read</annotate>
   </action>
 
-  <!-- change what the scanner hides or compares with: the whitelist, a saved baseline -->
+  <!-- change what the scanner hides: one change to the whitelist at a time -->
   <action id="org.scanner.helper.change">
-    <description>Change what the scanner hides or compares with</description>
-    <message>Change what the scanner hides or compares with, also in the nightly check</message>
+    <description>Change what the scanner hides</description>
+    <message>Change what the scanner hides, also in the nightly check</message>
     <icon_name>scanner</icon_name>
     <defaults>
       <allow_any>no</allow_any>

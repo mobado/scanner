@@ -4,7 +4,7 @@
 
 use scanner::config::Config;
 use scanner::helper::{handle, parse_request, Mode, Places, Request};
-use scanner::SysRoot;
+use scanner::{ModuleId, ScanOptions, SysRoot};
 use std::fs;
 use std::path::Path;
 
@@ -24,10 +24,6 @@ fn places(dir: &Path) -> Places {
     }
 }
 
-fn save_baseline(name: &str, replace: bool) -> Request {
-    Request::SaveBaseline { name: name.into(), replace }
-}
-
 #[test]
 fn anything_but_a_known_request_with_plain_values_is_refused() {
     for bad in [
@@ -40,13 +36,10 @@ fn anything_but_a_known_request_with_plain_values_is_refused() {
         r#"{"request":"scan","modules":["net_proc"],"baseline":"../../etc/shadow"}"#,
         r#"{"request":"scan","modules":["net_proc"],"baseline":"/var/lib/scanner/x"}"#,
         r#"{"request":"scan","modules":["net_proc"],"baseline":"my baseline"}"#,
-        r#"{"request":"save-baseline","name":"a/b"}"#,
-        r#"{"request":"save-baseline","name":".."}"#,
-        r#"{"request":"save-baseline","name":"UPPER"}"#,
-        r#"{"request":"save-baseline","name":""}"#,
-        r#"{"request":"save-baseline","name":"baseline"}"#,
+        // saving a baseline was taken out of the helper: in any form, it is refused
+        r#"{"request":"save-baseline","name":"after-updates-2"}"#,
+        r#"{"request":"save-baseline","name":"after-updates-2","replace":true}"#,
         r#"{"request":"save-baseline","name":"baseline","replace":true}"#,
-        r#"{"request":"save-baseline","name":"x","replace":"yes"}"#,
         r#"{"request":"nightly-report","path":"/etc/shadow"}"#,
         r#"{"request":"hide-rule","rule":"net-revshell"}"#,
         r#"{"request":"hide-rule","rule":"INT-CLOCK","extra":true}"#,
@@ -74,8 +67,6 @@ fn the_requests_the_window_sends_are_taken() {
         r#"{"request":"scan","modules":["net_proc"],"baseline":"baseline"}"#,
         r#"{"request":"scan","modules":["net_proc"],"baseline":"after-updates"}"#,
         r#"{"request":"nightly-report"}"#,
-        r#"{"request":"save-baseline","name":"after-updates-2"}"#,
-        r#"{"request":"save-baseline","name":"after-updates-2","replace":true}"#,
         r#"{"request":"hide-rule","rule":"INT-CLOCK"}"#,
         r#"{"request":"hide-rule","rule":"NET-REVSHELL","confirm_rule_id":"NET-REVSHELL"}"#,
         r#"{"request":"show-rule","rule":"NET-REVSHELL"}"#,
@@ -143,7 +134,7 @@ fn a_request_in_the_wrong_mode_is_refused_and_nothing_is_done() {
     let dir = folder();
     let places = places(dir.path());
     // the reading helper changes nothing
-    for request in [Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None }, Request::ShowEverything {}, save_baseline("mine", false)] {
+    for request in [Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None }, Request::ShowEverything {}] {
         let reply = handle(&request, Mode::Read, Some(1000), &places);
         assert!(!reply.ok, "{request:?}");
         assert!(reply.error.as_deref().unwrap_or("").contains("change helper"), "{:?}", reply.error);
@@ -203,39 +194,6 @@ fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup(
 }
 
 #[test]
-fn a_saved_baseline_goes_in_its_own_folder_and_is_replaced_only_when_asked() {
-    let dir = folder();
-    let places = places(dir.path());
-    fs::create_dir_all(places.root.root()).expect("root");
-    fs::create_dir_all(&places.baselines).expect("baselines");
-    let automatic = places.automatic_baseline();
-    fs::write(&automatic, "{\"the nightly scan's\": true}").expect("write");
-
-    // never the automatic one
-    let refused = handle(&save_baseline("baseline", true), Mode::Change, Some(1000), &places);
-    assert!(!refused.ok);
-    assert_eq!(fs::read_to_string(&automatic).expect("read"), "{\"the nightly scan's\": true}");
-
-    let saved = handle(&save_baseline("after-updates", false), Mode::Change, Some(1000), &places);
-    assert!(saved.ok, "{:?}", saved.error);
-    let path = places.saved().join("after-updates.json");
-    assert_eq!(saved.saved.as_deref(), Some(path.to_str().expect("utf-8")));
-
-    // there already: not replaced without replace, and the window is told so it can ask
-    fs::write(&path, "kept").expect("write");
-    let again = handle(&save_baseline("after-updates", false), Mode::Change, Some(1000), &places);
-    assert!(!again.ok && again.already_there, "{again:?}");
-    assert_eq!(fs::read_to_string(&path).expect("read"), "kept");
-    let replaced = handle(&save_baseline("after-updates", true), Mode::Change, Some(1000), &places);
-    assert!(replaced.ok, "{:?}", replaced.error);
-    assert_ne!(fs::read_to_string(&path).expect("read"), "kept");
-    assert!(replaced.logged.expect("logged").contains("replacing the one there"));
-
-    // the automatic baseline is as it was after all of it
-    assert_eq!(fs::read_to_string(&automatic).expect("read"), "{\"the nightly scan's\": true}");
-}
-
-#[test]
 fn a_scan_compares_with_a_saved_baseline_or_the_automatic_one_and_saves_neither() {
     let dir = folder();
     let places = places(dir.path());
@@ -243,7 +201,10 @@ fn a_scan_compares_with_a_saved_baseline_or_the_automatic_one_and_saves_neither(
     let scan = |baseline: Option<&str>| Request::Scan { modules: vec!["persistence".into()], tools: vec![], deep_pid_scan: false, baseline: baseline.map(Into::into) };
     assert!(!handle(&scan(Some("nope")), Mode::Read, None, &places).ok, "a saved baseline that is not there");
     assert!(!handle(&scan(Some("baseline")), Mode::Read, None, &places).ok, "no automatic baseline yet");
-    assert!(handle(&save_baseline("mine", false), Mode::Change, None, &places).ok);
+    // a baseline saved as root in a terminal, in the folder of saved ones
+    let report = scanner::run_scan(&places.root, &Config::default(), &ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() }, &|_| {});
+    fs::create_dir_all(places.saved()).expect("saved");
+    scanner::baseline::Baseline::from_report(&report).save(&places.saved().join("mine.json")).expect("save");
     let compared = handle(&scan(Some("mine")), Mode::Read, None, &places);
     assert!(compared.ok, "{:?}", compared.error);
     assert!(compared.report.expect("report").baseline_compared.is_some());
@@ -296,7 +257,11 @@ fn the_package_has_two_actions_each_asking_every_time() {
     assert_eq!(policy.matches("<allow_active>auth_admin</allow_active>").count(), 2);
     assert_eq!(policy.matches("<allow_any>no</allow_any>").count(), 2);
     assert_eq!(policy.matches("<allow_inactive>no</allow_inactive>").count(), 2);
-    assert!(policy.contains("<message>Change what the scanner hides or compares with, also in the nightly check</message>"));
+    assert!(policy.contains("<message>Change what the scanner hides, also in the nightly check</message>"));
+    // the helper saves no baselines any more, and the dialog does not say it might
+    assert!(!policy.contains("baseline") && !policy.contains("compares with"));
+    let change = fs::read_to_string("packaging/deb/scan-helper-change").expect("wrapper");
+    assert!(!change.contains("baseline"));
     let build = fs::read_to_string("scripts/build-deb.sh").expect("build");
     for mode in [Mode::Read, Mode::Change] {
         assert!(policy.contains(&format!(r#"<action id="{}">"#, mode.action())));

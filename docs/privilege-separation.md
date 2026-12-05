@@ -64,7 +64,7 @@ an unknown field or a value out of range is refused with an error reply and noth
 | `scan` | runs the scan and returns the report as JSON | modules from the fixed list, booleans for deep scan and external tools, a baseline to compare with only from `/var/lib/scanner/` (by name, no path) |
 | `save-whitelist` | writes `/etc/scanner/whitelist.toml` | the new text is parsed as the whitelist (unknown keys refused), at most 1 MiB; written whole (temporary file, `rename`), mode 0644, root:root; the old file is kept as `.bak` |
 | `nightly-report` | returns the newest nightly report from `/var/lib/scanner/` | no arguments; the file is read as root and returned as JSON; size limited |
-| `save-baseline` | saves the baseline of the last scan in `/var/lib/scanner/` | a name of `[a-z0-9-]{1,40}`; the report it is made from is the helper's own, not one sent by the window |
+| `save-baseline` | saves the baseline of the last scan in `/var/lib/scanner/` (removed in 0.38.1, see below) | a name of `[a-z0-9-]{1,40}`; the report it is made from is the helper's own, not one sent by the window |
 
 The window writes exports and reports in the user's folders itself, as the user.
 
@@ -131,7 +131,7 @@ without root. It must not get root's help through the scanner, and here it did.
   | action | wrapper | helper mode | requests |
   |---|---|---|---|
   | `org.scanner.helper.scan` | `/usr/libexec/scanner/scan-helper-read` | `--scan-helper=read` | `scan`, `nightly-report` |
-  | `org.scanner.helper.change` | `/usr/libexec/scanner/scan-helper-change` | `--scan-helper=change` | `save-whitelist`, `save-baseline` |
+  | `org.scanner.helper.change` | `/usr/libexec/scanner/scan-helper-change` | `--scan-helper=change` | `save-whitelist`, `save-baseline` (both since removed) |
 
   The change action's dialog says *"Change what the scanner hides or compares with, also in the
   nightly check"*, so a password typed for a scan is never taken as a yes to a change. The
@@ -188,6 +188,35 @@ scan** at once, and the dialog could not show what would really change.
   user's can still start a window of its own, so the narrow requests, the password every time
   and the nightly `CFG-WHITELIST-CHANGED` report are what keep the whitelist safe.
 
+## Changed in 0.38.1
+
+### Why `save-baseline` went
+
+The window stopped saving baselines in 0.36.3: the nightly scan keeps the automatic baseline up
+to date by itself. The helper still took `save-baseline`. A root function that nothing calls
+only adds to what can go wrong: a compromised window, or a bug, could still have made the helper
+scan and write a baseline under `/var/lib/scanner/saved/` with one password typed for something
+else.
+
+### What changed
+
+* `save-baseline` is gone from the helper. A request for it, in any form, is refused like any
+  unknown request, and the reply no longer carries `already_there`.
+* The change action asks *"Change what the scanner hides, also in the nightly check"*: the helper
+  in change mode only changes the whitelist, one thing at a time.
+* A saved baseline to compare with is made as root in a terminal:
+  `sudo scanner --cli --baseline-save /var/lib/scanner/saved/NAME.json`. A scan from the window
+  can still compare with it by name.
+
+### What no helper can fix
+
+If malware already runs as the person (possible with Debian's `kernel.yama.ptrace_scope = 0`), it
+can start a window of its own, or make the real one send a change the person did not mean. The
+person only sees a password dialog for "a change to what the scanner hides". What protects them
+then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whitelist can hide. To
+narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
+`KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
+
 ## As implemented
 
 * The window asks for the administrator scan at its first scan, and again with *Scan as
@@ -197,12 +226,11 @@ scan** at once, and the dialog could not show what would really change.
   wrappers are missing (the package recommends `pkexec` and `polkitd`). In a terminal, sudo
   asks in the terminal as before.
 * `nightly-report` takes no argument at all; a request with an extra field is refused.
-* `save-baseline` scans the core modules itself and saves that.
 * The window reads the whitelist itself (everyone may read it), sends one change to the helper,
   and reads the whitelist again afterwards. Writing is refused when anyone but root could change
   a folder on the way.
 * `tests/helper_checks.rs` covers the request parser, the modes, writing the whitelist and its
-  log, saved baselines and replacing them, the nightly report, and the policy and wrappers in
+  log, that `save-baseline` is refused, the nightly report, and the policy and wrappers in
   the package. `tests/watch_checks.rs` covers the two nightly rules.
 * The lab test on KDE, GNOME and Xfce is `sh scripts/offline-lab/as-scanlab.sh helper --desktop
   all` (see the lab's README and docs/development.md).
