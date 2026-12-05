@@ -1,5 +1,5 @@
-//! What gets root rights, or is trusted to describe the system, must not come from places the
-//! user's programs can write to.
+//! What gets root rights, or is trusted to describe the system, must not come from places the user's
+//! programs can write to.
 
 use scanner::external_tools::{find_binary, run_capture, system_path};
 use scanner::trust::{changeable_by_others, group_has_others, judge, sudo_problem};
@@ -17,7 +17,7 @@ fn only_root_may_change_what_runs_as_root() {
     assert!(judge("/tmp", 0, 0, 0o41777, &[], false).is_some());
     assert_eq!(judge("/opt/x", 0, 0, 0o40775, &[], false), None, "the root group");
     assert!(judge("/usr/local/bin", 0, 50, 0o42775, &[], true).is_some_and(|w| w.contains("group id 50")));
-    // an empty staff group changes nothing; a member, a main group or this process does
+    // an empty staff group changes nothing; a member, a primary group or this process does
     let passwd = "root:x:0:0::/root:/bin/sh\nanna:x:1000:1000::/home/anna:/bin/sh\n";
     assert!(!group_has_others(50, "staff:x:50:\n", passwd, &[1000]));
     assert!(!group_has_others(50, "staff:x:50:root\n", passwd, &[1000]));
@@ -25,7 +25,7 @@ fn only_root_may_change_what_runs_as_root() {
     assert!(group_has_others(1000, "anna:x:1000:\n", passwd, &[]));
     assert!(group_has_others(50, "staff:x:50:\n", passwd, &[1000, 50]));
     assert!(group_has_others(4242, "staff:x:50:\n", passwd, &[]), "unknown group");
-    // an access list that lets a user write, and the same entry taken away by the mask
+    // an access list that lets a user write, and the same entry removed again by the mask
     let acl = |mask: u16| [(0x01, 7, u32::MAX), (0x02, 7, 1000), (0x04, 5, u32::MAX), (0x10, mask, u32::MAX)];
     assert!(judge("/opt/x", 0, 0, 0o40755, &acl(7), false).is_some_and(|w| w.contains("user id 1000")));
     assert_eq!(judge("/opt/x", 0, 0, 0o40755, &acl(5), false), None);

@@ -36,7 +36,7 @@ fn the_built_in_registry_answers_for_every_rule() {
     assert!(rules::known("NET-REVSHELL") && rules::known("PERS-SSHD-ROOT-LOGIN"));
     assert!(!rules::known("NO-SUCH-RULE"));
     assert!(rules::can_be_serious("NET-REVSHELL") && !rules::can_be_serious("INT-CLOCK"));
-    // the rules that report changes to the whitelist are rules, and cannot be hidden
+    // the rules about whitelist changes are registered, and cannot be hidden
     for id in UNHIDEABLE {
         assert!(rules::known(id) && !rules::can_be_hidden(id), "{id}");
     }

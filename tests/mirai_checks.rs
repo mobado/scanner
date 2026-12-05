@@ -1,7 +1,7 @@
-//! What a run of Mirai looks like, made up in a temporary folder: root runs a program of no
-//! package from a download folder, it talks to a command server on the internet and scans for
-//! new victims through a raw socket, in several processes. Nothing starts it again: it lives until
-//! the computer restarts.
+//! What a run of Mirai looks like, made up in a temporary folder: root runs a program of no package
+//! from a download folder; it talks to a command server on the internet and scans for new victims
+//! through a raw socket, in several processes. Nothing starts it again: it lives until the
+//! computer restarts.
 
 use scanner::config::Config;
 use scanner::finding::Finding;
@@ -14,7 +14,7 @@ use std::path::Path;
 
 const MODULES: [ModuleId; 3] = [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Persistence];
 const MIRAI: &str = "/home/anna/Downloads/mirai.x86";
-/// 198.51.100.7, an address on the internet, as the kernel writes it.
+/// 198.51.100.7, an internet address, as the kernel writes it.
 const SERVER: &str = "076433C6";
 /// 10.0.0.5, on the local network.
 const NEIGHBOUR: &str = "0500000A";
@@ -142,10 +142,10 @@ fn mirai_without_persistence_is_called_an_intrusion() {
         "{sends:?}"
     );
     assert!(sends.verify.iter().any(|c| c.contains("ss -w -a -p")));
-    // one finding for the program, whatever the number of its processes
+    // one finding for the program, however many processes it has
     let odd = one(&report, "PROC-ROOT-ODD-PATH");
     assert!(odd.evidence.contains("3 processes run it, also PID 701, 702") && odd.subjects.len() == 1, "{odd:?}");
-    // all of it listed under the Critical one
+    // all of it listed under the Critical finding
     let under: Vec<&str> = report.under(linked).iter().map(|f| f.rule.as_str()).collect();
     for rule in ["NET-OUTBOUND-UNUSUAL", "NET-RAW-SOCKET", "PROC-ROOT-ODD-PATH", "PROC-HOME-EXE"] {
         assert!(under.contains(&rule), "{rule} not under it: {under:?}");
@@ -158,7 +158,7 @@ fn a_raw_socket_alone_ties_a_program_in_a_temporary_folder_to_the_internet() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     machine(root);
-    // it removed itself, as such programs do
+    // it deleted itself, as such programs do
     process(root, 800, 0, "/tmp/.x/bot (deleted)", "bot", &[950]);
     raw(root, &[(255, 950)]);
     let report = scan(root);
@@ -185,11 +185,11 @@ fn each_sign_missing_leaves_it_short_of_an_intrusion() {
     };
     // all four: linked
     assert_eq!(of(&scan_with(0, MIRAI, SERVER), "CORR-SAME-PROGRAM").len(), 1);
-    // not root: your own game or tool
+    // not root: the user's own game or tool
     let own = scan_with(1000, MIRAI, SERVER);
     assert!(of(&own, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", own.findings);
     assert_eq!(one(&own, "NET-OUTBOUND-UNUSUAL").severity, Severity::Medium);
-    // not where users can write: installed by hand; its connection is High
+    // not in a place users can write to: installed by hand; its connection is High
     let local = scan_with(0, "/usr/local/bin/agent", SERVER);
     assert!(of(&local, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", local.findings);
     assert_eq!(one(&local, "NET-OUTBOUND-UNUSUAL").severity, Severity::High);

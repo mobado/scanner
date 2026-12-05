@@ -1,5 +1,5 @@
-//! What the nightly scan found has to reach a person: a summary everyone may read, a notification
-//! on the desktop, the full report for root, and old reports that go away.
+//! The nightly scan's result must reach the user: a summary everyone can read, a desktop
+//! notification, the full report for root, and removal of old reports.
 
 use jiff::{SignedDuration, Timestamp};
 use scanner::clock;
@@ -55,8 +55,8 @@ fn the_summary_holds_numbers_only_and_everyone_may_read_it() {
     for secret in ["anna", "secret", "198.51.100.7", "PERS-X", "/home"] {
         assert!(!text.contains(secret), "{secret}: {text}");
     }
-    // nothing beyond the time, the verdict, the counts, how much the whitelist hides and whether
-    // a run was lost
+    // nothing beyond the time, the verdict, the counts, how much the whitelist hides, and whether a
+    // run was lost
     let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&text).expect("json");
     assert_eq!(
         fields.keys().map(String::as_str).collect::<Vec<_>>(),
@@ -79,7 +79,7 @@ fn the_summary_holds_numbers_only_and_everyone_may_read_it() {
     assert_eq!(fs::metadata(path.parent().expect("parent")).expect("meta").permissions().mode() & 0o777, 0o755);
     let read = read_summary(&path).expect("summary");
     assert_eq!((read.high, read.low, read.critical, read.previous_unfinished), (2, 1, 0, false));
-    // written again over the old one, never through a link left in the way
+    // rewritten over the old one, never through a link left in the way
     fs::write(dir.path().join("other"), "untouched").expect("write");
     symlink(dir.path().join("other"), path.with_extension("new")).expect("link");
     let mut unfinished = report_with(&[]);
@@ -100,13 +100,13 @@ fn a_person_is_told_about_what_matters() {
     assert!(high.title == "Nightly scan: 2 High (new)" && !high.urgent, "{high:?}");
     let critical = notice(&summary(1, 2, 0), now, 60).expect("told");
     assert!(critical.title.contains("1 Critical, 2 High") && critical.urgent);
-    // known since before: still told, quietly
+    // known from before: still notified, quietly
     let known = notice(&Summary { new_critical: 0, new_high: 0, ..summary(1, 2, 0) }, now, 60).expect("told");
     assert!(known.title.ends_with("(nothing new)") && !known.urgent, "{known:?}");
     assert!(Summary { new_high: 0, ..summary(1, 2, 0) }.headline(now).ends_with("1 Critical, 2 High (1 new)"));
     let lost = notice(&Summary { previous_unfinished: true, ..summary(0, 0, 0) }, now, 60).expect("told");
     assert!(lost.title.contains("did not finish"), "{lost:?}");
-    // no finished run for days: told, but not in the first hour after a start
+    // no finished run for days: notified, but not in the first hour after boot
     let old = Summary { time: written(now - SignedDuration::from_hours(4 * 24)), ..summary(0, 0, 0) };
     assert_eq!(notice(&old, now, 600), None);
     let stopped = notice(&old, now, 7200).expect("told");
@@ -123,7 +123,7 @@ fn a_person_is_told_about_what_matters() {
 fn the_notification_is_run_as_the_person_and_asks_for_nothing() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("last-summary");
-    // nothing to tell: a clean result, or none
+    // nothing to notify: a clean result, or none
     write_summary(&path, &report_with(&[Severity::Low]), None).expect("written");
     for file in [path.as_path(), Path::new("/nonexistent/summary")] {
         let out = Command::new(env!("CARGO_BIN_EXE_scanner"))
@@ -134,7 +134,7 @@ fn the_notification_is_run_as_the_person_and_asks_for_nothing() {
             .expect("run");
         assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
     }
-    // something to tell, with no desktop to show it on: said, and no failure
+    // something to notify, with no desktop to show it on: reported, and not a failure
     write_summary(&path, &report_with(&[Severity::Critical]), None).expect("written");
     let out = Command::new(env!("CARGO_BIN_EXE_scanner"))
         .arg("--notify-nightly")
@@ -147,7 +147,7 @@ fn the_notification_is_run_as_the_person_and_asks_for_nothing() {
         .expect("run");
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("notif"), "{out:?}");
-    // not shown, so not remembered as told
+    // not shown, so not recorded as notified
     assert!(!dir.path().join("state/scanner/nightly-told").exists());
 }
 
@@ -159,7 +159,7 @@ fn only_the_newest_nightly_reports_are_kept() {
     for name in &names {
         fs::write(folder.join(name), "{}").expect("write");
     }
-    // not nightly reports: left alone, whatever their age
+    // other files: left alone, whatever their age
     let others = [
         "baseline.json",
         "report-old.json",
@@ -192,7 +192,7 @@ fn the_window_gets_the_newest_report_ready_to_show() {
     report.generated_at = "older".into();
     fs::write(folder.join("report-20260101-0330.json"), report.to_json().expect("json")).expect("write");
     report.generated_at = "newer".into();
-    // a name that would fool the eye is written out when shown
+    // a name that would fool the eye is escaped when shown
     report.findings[0].title = "evil\u{202e}gpj.exe".into();
     fs::write(folder.join("report-20260102-0330.json"), report.to_json().expect("json")).expect("write");
     let (path, shown) = latest_report(folder).expect("report");
@@ -261,14 +261,14 @@ fn the_alarm_is_for_what_is_serious_and_for_runs_without_a_result() {
     let high = Summary { verdict: "attention".into(), new_high: 1, ..summary(0, 2, 3) };
     assert_eq!(called(Some(&high), false).as_deref(), Some("attention 0 2 3 0 0 0/1"));
     assert_eq!(called(Some(&summary(0, 0, 5)), false), None);
-    // asked for after every run
+    // requested after every run
     let quiet = Summary { verdict: "notice".into(), ..summary(0, 0, 5) };
     assert_eq!(
         alert_call(Some(&quiet), false, now, true).map(|c| c.arguments.join(" ")).as_deref(),
         Some("notice 0 0 5 0 0")
     );
     let failed = Some("failed 0 0 0 0 0 0/0");
-    // the mark is still there, there is no summary, or only an earlier night's
+    // the mark is still there, there is no summary, or only one from an earlier night
     assert_eq!(called(Some(&summary(0, 0, 0)), true).as_deref(), failed);
     assert_eq!(called(None, false).as_deref(), failed);
     let old = Summary { time: written(now - SignedDuration::from_hours(20)), ..summary(1, 1, 0) };
@@ -305,7 +305,7 @@ fn the_alarm_program_is_run_after_a_run_that_calls_for_it() {
         format!("#!/bin/sh\necho \"$* $NEW_CRITICAL/$NEW_HIGH $SERVICE_RESULT\" >>'{}'\necho sent\n", said.display()),
     )
     .expect("script");
-    // there, but not executable: a broken alarm is an error
+    // present but not executable: a broken alarm is an error
     let out = run();
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).expect("mode");
@@ -360,7 +360,7 @@ fn findings_are_new_until_a_night_has_passed_them_on() {
     let (program, file, mark) =
         (dir.path().join("alert"), dir.path().join("cache/last-summary"), dir.path().join("state/scan-running"));
     script(&program, "exit 0");
-    // one night: the scan writes its summary, the alarm follows; gives (new Critical, new High)
+    // one night: the scan writes its summary, then the alarm runs; returns (new Critical, new High, alarm ran)
     let night = |findings: &[(Severity, &str)]| {
         let mut report = Report::default();
         for (level, title) in findings {
@@ -375,29 +375,29 @@ fn findings_are_new_until_a_night_has_passed_them_on() {
     use Severity::{Critical, High, Medium};
     assert_eq!(night(&[(High, "a"), (Medium, "m")]), (0, 1, true), "the first night");
     assert_eq!(night(&[(High, "a")]), (0, 0, true), "the same again");
-    // another finding, a second one of an old name, and one that became Critical
+    // another finding, a second one with an old name, and one that became Critical
     assert_eq!(night(&[(High, "a"), (High, "a"), (Critical, "b")]), (1, 1, true));
     assert_eq!(night(&[(Critical, "a"), (High, "a"), (Critical, "b")]), (1, 0, true), "worse is news");
     assert_eq!(night(&[(High, "a"), (High, "a"), (High, "b")]), (0, 0, true), "less bad is not");
-    // the alarm fails: what it did not pass on stays new
+    // the alarm fails: what it did not report stays new
     script(&program, "exit 1");
     assert_eq!(night(&[(High, "a"), (High, "c")]), (0, 1, false));
     assert_eq!(night(&[(High, "a"), (High, "c")]), (0, 1, false), "still new");
     script(&program, "exit 0");
     assert_eq!(night(&[(High, "a"), (High, "c")]), (0, 1, true));
     assert_eq!(night(&[(High, "a"), (High, "c")]), (0, 0, true));
-    // a run that did not finish passes nothing on
+    // a run that did not finish reports nothing
     fs::create_dir_all(mark.parent().expect("parent")).expect("mkdir");
     fs::write(&mark, "x").expect("mark");
     assert_eq!(night(&[(High, "d")]), (0, 1, true));
     fs::remove_file(&mark).expect("remove");
     assert_eq!(night(&[(High, "d")]), (0, 1, true), "told as failed, not as this finding");
-    // gone and back again is new; without an alarm program each night is compared with the last
+    // removed and back again is new; without an alarm program, each night is compared with the last
     fs::remove_file(&program).expect("remove");
     assert_eq!(night(&[]), (0, 0, true));
     assert_eq!(night(&[(High, "a")]), (0, 1, true));
     assert_eq!(night(&[(High, "a")]), (0, 0, true));
-    // a list that cannot be understood: everything counts as new, and it is said
+    // a list that cannot be parsed: everything counts as new, and a note says so
     fs::write(mark.with_file_name("known-findings"), "not a list").expect("write");
     let mut report = Report::default();
     report.findings.push(Finding::new(High, "persistence", "PERS-X", "a"));
@@ -406,7 +406,7 @@ fn findings_are_new_until_a_night_has_passed_them_on() {
     assert_eq!(read_summary(&file).expect("written all the same").new_high, 1);
     run_alert(&program, &file, &mark).expect("alarm");
     assert_eq!(night(&[(High, "a")]), (0, 0, true), "and the next night the list is whole again");
-    // a summary of another day is no result of this run: nothing has been passed on
+    // a summary from another day is not this run's result: nothing has been reported
     script(&program, "exit 0");
     let mut report = Report::default();
     report.findings.push(Finding::new(High, "persistence", "PERS-X", "e"));
@@ -466,7 +466,7 @@ fn the_alarm_can_be_tried() {
     script(&program, "echo no mail server; exit 2");
     let (code, out, _) = run(&program);
     assert!(code == Some(3) && out.contains("no mail server") && out.contains("FAILED"), "{out}");
-    // the nightly alarm is root's: asked to try it without root, nothing is run
+    // the nightly alarm is root's: asked to test it without root, nothing is run
     if !scanner::sys::is_root() {
         let out = Command::new(env!("CARGO_BIN_EXE_scanner")).arg("--test-alert").output().expect("run");
         assert!(
@@ -481,7 +481,7 @@ fn the_example_alarm_is_loud_only_for_what_is_new() {
     let tools = dir.path().join("tools");
     fs::create_dir_all(&tools).expect("mkdir");
     let log = dir.path().join("log");
-    // stand-ins, so that trying the example sends nothing anywhere
+    // stand-ins, so that testing the example sends nothing anywhere
     script(&tools.join("logger"), &format!("echo \"$*\" >>'{}'", log.display()));
     script(&tools.join("wall"), &format!("echo \"wall $(cat)\" >>'{}'", log.display()));
     script(&tools.join("hostname"), "echo testhost");
@@ -509,7 +509,7 @@ fn the_example_alarm_is_loud_only_for_what_is_new() {
     for quiet in ["ok", "notice"] {
         assert_eq!(run([quiet, "0", "0", "1", "0", "0"], "0"), "");
     }
-    // the dead man's switch switched on, and out of reach: said, and the alarm here still given
+    // the dead man's switch enabled, and out of reach: reported, and the alarm here still raised
     let on: String = fs::read_to_string(&example)
         .expect("example")
         .lines()

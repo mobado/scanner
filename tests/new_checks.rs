@@ -1,5 +1,5 @@
-//! Tests for the file, process, source, history and login checks, with made-up files in a
-//! temporary directory. Nothing on the real system is read or changed.
+//! Tests for the file, process, source, history and login checks, with made-up files in a temporary
+//! folder. Nothing on the real system is read or changed.
 
 use scanner::config::Config;
 use scanner::modules::filemarks::{judge_capabilities, lock_matters, parse_capabilities};
@@ -56,7 +56,7 @@ fn programs_in_temp_folders_and_suid_shells_are_reported() {
 }
 
 /// `git init` in a temporary folder copies git's sample hooks into it (executable scripts). Git
-/// never runs a hook named *.sample, so unchanged ones are no program; a changed one, or a hook
+/// never runs a hook named *.sample, so unchanged ones are not programs; a changed one, or a hook
 /// that would run, still is.
 #[test]
 fn git_sample_hooks_in_a_temp_folder_are_no_program() {

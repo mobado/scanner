@@ -1,7 +1,7 @@
-//! Python startup files, editor plugins, file-type handlers, login and rotation scripts,
+//! Python startup files, editor plugins, file type handlers, login and log rotation scripts,
 //! proxies, triggers, files of no package, local packages, the firewall, boot files on the EFI
-//! partition and rights of running programs. Made-up files in a temporary directory; nothing
-//! on the real system is read or changed.
+//! partition and capabilities of running programs. Made-up files in a temporary folder; nothing on
+//! the real system is read or changed.
 
 use scanner::baseline::{self, newly_tracked, Baseline};
 use scanner::config::Config;
@@ -100,7 +100,7 @@ fn python_startup_files() {
     assert_eq!(levels(&report, "PERS-PYTHON-STARTUP"), vec![Severity::Medium, Severity::High]);
     let recorded = &report.inventory.persistence_files;
     assert!(recorded.contains_key("/home/anna/code/p/.venv/lib/python3.13/site-packages/_virtualenv.pth"));
-    // a file that only adds folders is watched too: such a folder can hold startup code
+    // a .pth file that only adds folders is watched too: such a folder can contain startup code
     assert!(recorded.contains_key("/home/anna/.local/lib/python3.13/site-packages/paths.pth"));
 }
 
@@ -322,7 +322,7 @@ fn firewall_and_rights_of_programs() {
     write(root, "/etc/ufw/ufw.conf", "ENABLED=yes\n");
     fake_process(root, 10, "/usr/sbin/dnsmasq", "65534 65534 65534 65534", "0000000000003400");
     fake_process(root, 11, "/home/anna/.cache/x", "1000 1000 1000 1000", "0000000000200000");
-    // set-uid to root: every right is expected
+    // set-uid root: every capability is expected
     fake_process(root, 12, "/usr/bin/fusermount3", "1000 0 0 0", "000001ffffffffff");
     fake_process(root, 13, "/usr/bin/python3", "1000 1000 1000 1000", "0000000000000080");
     fake_process(root, 14, "/usr/bin/some-daemon", "100 100 100 100", "0000000000000004");

@@ -1,7 +1,7 @@
 //! That packages stay protected after apt updates them, that Python's own folders and files are
-//! judged by who can write to them (also through access lists), that only real caches are skipped
-//! and that debconf scripts count. Made-up files in a temporary directory; nothing on the real
-//! system is read or changed.
+//! judged by who can write to them (also through access lists), that only real caches are skipped,
+//! and that debconf scripts count. Made-up files in a temporary folder; nothing on the real system
+//! is read or changed.
 
 use scanner::autobaseline::refresh_upgraded;
 use scanner::baseline::{self, Baseline};
@@ -23,7 +23,7 @@ fn write(root: &Path, abs: &str, content: &str) {
     fs::write(p, content).expect("write");
 }
 
-/// The same rights everywhere, whatever the umask of whoever runs the tests.
+/// The same permissions everywhere, whatever the umask of whoever runs the tests.
 fn tidy_rights(dir: &Path) {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     for entry in fs::read_dir(dir).expect("read").flatten() {
@@ -97,7 +97,7 @@ fn an_apt_upgrade_moves_the_baseline_along() {
     assert!(!installed.iter().any(|p| p.starts_with("old ") || p == "sudo 1"));
     assert!(!base.package_sums.as_ref().expect("sums").contains_key("old"));
 
-    // the new version is protected now: another build under the same number is seen
+    // the new version is protected now: another build with the same version number is noticed
     write(root, "/var/lib/dpkg/info/sudo.md5sums", "evil  usr/bin/sudo\n");
     let swapped = compare();
     assert_eq!(of(&swapped, "BASE-PACKAGE-REPLACED").len(), 1);
@@ -141,10 +141,10 @@ fn what_apt_does_not_explain_stays_reported() {
     reported("another version");
     history(root, "1998-01-01", "apt upgrade", "Upgrade: sudo:amd64 (1, 2)");
     reported("before the baseline");
-    // apt did install it, but dpkg's files were written again after that run ended
+    // apt did install it, but dpkg's files were rewritten after that run ended
     history(root, "2001-01-01", "apt upgrade", "Upgrade: sudo:amd64 (1, 2)");
     reported("rewritten after apt");
-    // a package no source offers is never taken in
+    // a package that no source offers is never recorded
     write(root, LISTS, "Package: dpkg\nVersion: 1\n");
     history(root, "2099-01-01", "apt upgrade", "Upgrade: sudo:amd64 (1, 2)");
     let opts = ScanOptions { baseline_compare: Some(path.clone()), ..opts.clone() };
@@ -152,8 +152,8 @@ fn what_apt_does_not_explain_stays_reported() {
     assert!(report.updated_packages.is_empty());
 }
 
-/// "apt install ./google-chrome.deb": the file was handed over, its dependencies came from the
-/// sources.
+/// "apt install ./google-chrome.deb": the file was supplied by the user, its dependencies came from
+/// the sources.
 #[test]
 fn what_came_along_with_a_handed_file_is_explained() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -181,8 +181,8 @@ fn what_came_along_with_a_handed_file_is_explained() {
     assert_eq!(report.updated_packages, vec!["libx"]);
     let open = of(&report, "BASE-PACKAGE-CHANGED");
     assert_eq!(open.len(), 1);
-    // the package asked for by name stays, whatever offers it ("browser" is no source's and is
-    // reported as such by a rule of its own)
+    // the package requested by name stays, whatever offers it ("browser" is offered by no source and
+    // is reported as such by its own rule)
     let evidence = &open[0].evidence;
     assert!(evidence.contains("asked: ") && !evidence.contains("libx"), "{evidence}");
     assert!(of(&report, "BASE-LOCAL-PACKAGE").iter().any(|f| f.title.ends_with("browser")));
@@ -219,7 +219,7 @@ fn the_debconf_script_and_triggers_are_fingerprinted() {
     assert_eq!(replaced(&base, &with_config), 1);
     write(root, "/var/lib/dpkg/info/tool.triggers", "interest /usr/share/x\n");
     assert_eq!(replaced(&Baseline::from_report(&with_config), &scan()), 1);
-    // a fingerprint from the last version holds only the first part: no false alarm
+    // a fingerprint from the previous version has only the first part: no false alarm
     let mut older = base.clone();
     for sum in older.package_sums.as_mut().expect("sums").values_mut() {
         *sum = sum.split('+').next().unwrap_or("").to_string();
@@ -304,7 +304,7 @@ fn access_lists_are_read() {
         found.len() == 1 && found[0].evidence.contains(&format!("an access list lets bo write to {site}")),
         "{found:?}"
     );
-    // the mask takes the right away again, although the entry still names it
+    // the mask removes the permission again, although the entry still grants it
     set(5).expect("acl");
     assert!(of(&scan(), "PERS-PYTHON-WRITABLE").is_empty());
 }

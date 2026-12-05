@@ -1,6 +1,6 @@
-//! Who a file belongs to. Anyone with root can add a line to a package's list of files, so the
-//! list alone proves nothing: code and settings need the package's checksum too. Also here: a
-//! program whose file pretends to be another one, and the guest agents of virtual machines.
+//! File ownership. Anyone with root can add a line to a package's file list, so the list alone
+//! proves nothing: code and settings also need the package's checksum. Also here: a program whose
+//! file poses as another one, and the guest agents of virtual machines.
 
 use md5::{Digest, Md5};
 use scanner::autobaseline::{auto_save_to, AutoBaseline};
@@ -66,7 +66,7 @@ fn package(root: &Path, name: &str, files: &[(&str, &str)]) {
     }
 }
 
-/// What a person with root does to make files look installed.
+/// What a user with root does to make files look installed.
 fn claim(root: &Path, paths: &[&str]) {
     let file = root.join(LIST.trim_start_matches('/'));
     let mut list = fs::read_to_string(&file).expect("list");
@@ -93,7 +93,7 @@ fn machine(root: &Path) {
     link(root, &format!("{WANTS}/cron.service"), "/usr/lib/systemd/system/cron.service");
 }
 
-/// A program in /usr/sbin with a service among the packages' units, running on a port.
+/// A program in /usr/sbin with a service among the packages' units, listening on a port.
 fn plant(root: &Path) {
     executable(root, PROGRAM, program(1));
     write(root, UNIT, "[Service]\nExecStart=/usr/sbin/uplugplay\n");
@@ -225,7 +225,7 @@ fn changed_content_and_links_to_planted_programs_do_not_count_either() {
     let mut findings = Vec::new();
     report_false_listings(&sys, &mut findings);
     let titles: Vec<&str> = findings.iter().map(|f| f.title.as_str()).collect();
-    // the changed program is for the checks of packaged files to report
+    // the changed program is reported by the checks of packaged files
     assert_eq!(
         titles,
         [
@@ -256,7 +256,7 @@ fn the_baseline_sees_a_list_that_apt_did_not_write() {
         "{changed:?}"
     );
 
-    // another package took a file over, in a run of apt: that rewrites the list too
+    // another package took over a file in an apt run: that rewrites the list too
     let at = |from_now: i64| {
         scanner::clock::local(
             scanner::clock::system_time(scanner::clock::now())
@@ -300,8 +300,8 @@ fn an_older_baseline_gets_the_file_lists_from_a_clean_scan() {
     assert!(new.package_sums.expect("sums").values().all(|s| s.split('+').count() == 3));
 }
 
-/// A process of root's that shows `claimed` as its program while another file runs, in a
-/// namespace made without root, as `read_proc` gives it.
+/// A root process that shows `claimed` as its program while another file runs, in a namespace made
+/// without root, as `read_proc` returns it.
 fn pretending(pid: u32, claimed: &str) -> ProcInfo {
     let mounts = Mounts {
         namespace: format!("mnt:[{pid}]"),
@@ -374,7 +374,7 @@ fn a_program_that_pretends_to_be_another_and_listens_is_critical() {
         correlate::fold(&mut col.findings, &col.linked);
         col.findings
     };
-    // only on this computer: what it is, is said, but nothing more
+    // reachable from this computer only: described, but nothing more
     let quiet = run(vec![socket(700, "127.0.0.1", true)]);
     assert!(quiet.iter().all(|f| f.rule != "CORR-SAME-PROGRAM"), "{quiet:#?}");
     let found = run(vec![socket(700, "0.0.0.0", true)]);
@@ -393,7 +393,7 @@ fn a_program_that_pretends_to_be_another_and_listens_is_critical() {
     ] {
         assert!(linked[0].evidence.contains(part), "{part}\n{}", linked[0].evidence);
     }
-    // the name stays the same although the numbers of processes don't
+    // the subject stays the same although the process ids change
     assert!(linked[0].subjects.iter().all(|s| !s.contains("/proc/")), "{:?}", linked[0].subjects);
     let posing: Vec<&Finding> = found.iter().filter(|f| f.rule == "PROC-FAKE-PROGRAM").collect();
     assert!(
@@ -402,7 +402,7 @@ fn a_program_that_pretends_to_be_another_and_listens_is_critical() {
     );
 }
 
-/// A process of the person's that holds the virtual keyboard.
+/// A process of the user's that holds the virtual keyboard.
 fn agent(root: &Path, pid: u32, exe: &str) {
     let name = exe.rsplit('/').next().expect("name");
     let base = format!("/proc/{pid}");

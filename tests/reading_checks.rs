@@ -1,6 +1,6 @@
-//! Reading files that anyone may have made: of any size, and perhaps links to what the person
-//! who made them may not read. (`scripts/root-write-test.sh` tries the same with the program
-//! running as root in a user namespace.)
+//! Reading files that anyone may have created: of any size, and perhaps links to files their
+//! creator may not read. (`scripts/root-write-test.sh` tests the same with the program running as
+//! root in a user namespace.)
 
 use scanner::sys::{is_root, READ_LIMIT};
 use scanner::{run_scan, Config, ModuleId, Report, ScanOptions, Severity, SysRoot};
@@ -20,7 +20,7 @@ fn link(root: &Path, path: &str, target: &str) {
     symlink(target, full).expect("link");
 }
 
-/// A file of `size` bytes that takes no room on the disk, with `start` and `end` written in it.
+/// A sparse file of `size` bytes that takes no disk space, with `start` and `end` written in it.
 fn huge(root: &Path, path: &str, start: &str, size: u64, end: &str) {
     use std::io::{Seek, SeekFrom, Write};
     write(root, path, start);
@@ -53,7 +53,7 @@ fn no_file_is_read_without_a_limit() {
     let log = sys.take_read_log();
     assert_eq!(log.cut.keys().collect::<Vec<_>>(), ["/home/anna/.bashrc"]);
     assert!(sys.take_read_log().cut.is_empty(), "told once");
-    // the kernel's files say they are empty, whatever they hold
+    // the kernel's files report that they are empty, whatever they contain
     let live = SysRoot::live();
     assert_eq!(live.read_bytes_max("/proc/self/status", 10).expect("read").len(), 10);
     assert!(live.take_read_log().cut.contains_key("/proc/self/status"));
@@ -80,7 +80,7 @@ fn a_scan_notes_what_it_read_only_in_part() {
 
 #[test]
 fn nothing_is_read_for_a_person_who_may_not_read_it() {
-    // as root there would be no person whose folders these are
+    // as root there would be no user who owns these folders
     if is_root() {
         return;
     }
@@ -90,8 +90,8 @@ fn nothing_is_read_for_a_person_who_may_not_read_it() {
     write(root, "/etc/shared", "for everyone\n");
     write(root, "/home/anna/own", "my own\n");
     fs::set_permissions(root.join("home/anna/own"), fs::Permissions::from_mode(0o600)).expect("mode");
-    // a shadow file and root's folder that nobody but root may read (absolute targets are paths
-    // under the root)
+    // a shadow file and root's folder that nobody but root may read (absolute link targets are
+    // paths under the root)
     write(root, "/etc/shadow", "root:secret\n");
     fs::set_permissions(root.join("etc/shadow"), fs::Permissions::from_mode(0o000)).expect("mode");
     fs::create_dir_all(root.join("root")).expect("mkdir");
@@ -99,7 +99,7 @@ fn nothing_is_read_for_a_person_who_may_not_read_it() {
     link(root, "/home/anna/.bash_history", "/etc/shadow");
     link(root, "/home/anna/.config/autostart", "/root");
     link(root, "/home/anna/.bashrc", "/etc/shared");
-    // a file the person has closed to themselves
+    // a file the user has made unreadable to themselves
     write(root, "/home/anna/closed", "closed");
     fs::set_permissions(root.join("home/anna/closed"), fs::Permissions::from_mode(0o000)).expect("mode");
     let sys = SysRoot::new(root);

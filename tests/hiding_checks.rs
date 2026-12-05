@@ -1,6 +1,6 @@
-//! Ways to hide from the earlier checks (a package that claims to be Debian's, code in folders
-//! that Python path files add), quiet updates of boot files and containers, and VS Code tasks.
-//! Made-up files in a temporary directory; nothing on the real system is read or changed.
+//! Ways to evade the earlier checks (a package that claims to be Debian's, code in folders added by
+//! Python .pth files), quiet updates of boot files and containers, and VS Code tasks. Made-up files
+//! in a temporary folder; nothing on the real system is read or changed.
 
 use scanner::autobaseline::{auto_save_to, AutoBaseline};
 use scanner::baseline::{self, Baseline};
@@ -95,7 +95,7 @@ fn a_planted_package_that_claims_to_be_debians_is_seen() {
         .collect();
     assert_eq!(titles, vec!["planted", "linux-planted"], "libold was installed when the baseline was made");
 
-    // apt's records faked: a new package that looks retired is still reported
+    // faked apt records: a new package that looks retired is still reported
     write(
         root,
         "/var/lib/apt/extended_states",
@@ -108,8 +108,8 @@ fn a_planted_package_that_claims_to_be_debians_is_seen() {
         .iter()
         .any(|f| f.rule == "BASE-LOCAL-PACKAGE" && f.title.ends_with(" planted") && f.severity == Severity::Medium));
 
-    // a baseline from the last version has no list of installed packages: still reported, and the
-    // list it gets afterwards leaves the new package out, so it stays reported
+    // a baseline from the previous version has no list of installed packages: still reported, and
+    // the list added afterwards leaves the new package out, so it stays reported
     let mut older = base.clone();
     older.installed_packages = None;
     older.local_packages = Some(vec!["libold".into()]);
@@ -143,7 +143,7 @@ fn folders_added_by_python_path_files() {
         "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\nbo:x:1001:1001::/home/bo:/bin/bash\n",
     );
     let site = "/home/anna/.local/lib/python3.13/site-packages";
-    // only folders: one that others can write to, one of another user, one of her own
+    // only folders: one others can write to, one of another user, one of her own
     write(root, &format!("{site}/a.pth"), "/dev/shm/x\n");
     write(root, "/dev/shm/x/sitecustomize.py", "import os\n");
     write(root, &format!("{site}/own.pth"), "/home/anna/src\n");
@@ -199,7 +199,7 @@ fn a_grub_update_explains_a_new_boot_file() {
     write(root, "/var/log/dpkg.log", "2099-01-01 10:00:00 upgrade grub-efi-amd64:amd64 2.12-9 2.12-10\n");
     let explained = compare();
     assert_eq!(of(&explained, "BASE-EFI-FILE-CHANGED")[0].severity, Severity::Info);
-    // so that the automatic baseline takes the new file in
+    // so that the automatic baseline records the new file
     assert!(explained.upgraded_files.iter().any(|f| f.ends_with("grubx64.efi")));
     scanner::autobaseline::refresh_upgraded(&explained, &base).expect("refresh");
     assert!(of(&compare(), "BASE-EFI-FILE-CHANGED").is_empty());
@@ -248,7 +248,7 @@ fn vscode_tasks_that_run_without_asking() {
     let task = r#"{"version":"2.0.0","tasks":[{"label":"w","command":"make","runOptions":{"runOn":"folderOpen"}}]}"#;
     write(root, "/home/anna/code/p/.vscode/tasks.json", task);
     write(root, "/home/anna/.config/Code/User/tasks.json", task);
-    // not looked at: an extension's own file
+    // not checked: an extension's own file
     write(root, "/home/anna/.vscode/extensions/x.y-1/.vscode/tasks.json", task);
     let asked = scan(root, &[ModuleId::Persistence]);
     let found = of(&asked, "PERS-VSCODE-TASK");

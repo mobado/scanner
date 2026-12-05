@@ -1,6 +1,6 @@
-//! The paths in /proc/<pid>/exe and maps are those of the process's own mount namespace, which
-//! any user can arrange with bwrap. The files are compared by what the kernel knows of them.
-//! (`scripts/namespace-test.sh` tries the same with real namespaces.)
+//! The paths in /proc/<pid>/exe and maps are those of the process's own mount namespace, which any
+//! user can set up with bwrap. Files are compared by what the kernel knows about them.
+//! (`scripts/namespace-test.sh` tests the same with real namespaces.)
 
 use scanner::config::Config;
 use scanner::modules::secrets::judge_reader;
@@ -46,8 +46,8 @@ fn spaces(root: &Path, who: &str, mount: u32, user: u32) {
     link(root, &format!("/proc/{who}/ns/user"), &format!("user:[{user}]"));
 }
 
-/// A process that shows some path as its program while the file at `real` runs (a test folder
-/// has no magic links, so /proc/<pid>/exe is a second name of that file).
+/// A process that shows some path as its program while the file at `real` runs (a test folder has no
+/// magic links, so /proc/<pid>/exe is a second name for that file).
 fn process(root: &Path, pid: u32, real: &str, user_namespace: u32) {
     spaces(root, &pid.to_string(), 100 + pid, user_namespace);
     same_file(root, real, &format!("/proc/{pid}/exe"));
@@ -71,10 +71,10 @@ fn a_program_is_the_file_that_runs_not_the_path_it_shows() {
     let root = dir.path();
     host(root);
     let agent = "/usr/bin/ssh-agent";
-    // in the host's namespace paths mean what they say
+    // in the host's namespace, paths mean what they say
     spaces(root, "10", 1, 1);
     assert_eq!(judged(root, 10, agent), None);
-    // the installed file in a namespace of one's own
+    // the installed file in a user's own namespace
     process(root, 11, agent, 9);
     let honest = judged(root, 11, agent).expect("own namespace");
     assert!(honest.user_made && honest.claimed.is_none(), "{honest:?}");
@@ -86,10 +86,10 @@ fn a_program_is_the_file_that_runs_not_the_path_it_shows() {
     process(root, 13, "/home/anna/x/impostor", 1);
     let contained = judged(root, 13, agent).expect("own namespace");
     assert!(!contained.user_made && contained.claimed.as_deref() == Some(agent));
-    // a file of one's own does not turn into the installed one by being deleted
+    // a user's own file does not become the installed one by being deleted
     let upgraded = judged(root, 12, &format!("{agent} (deleted)")).expect("own namespace");
     assert_eq!(upgraded.claimed.as_deref(), Some(agent));
-    // a path this computer has nothing at
+    // a path where this computer has nothing
     process(root, 14, "/home/anna/x/impostor", 9);
     let nowhere = judged(root, 14, "/app/extra/chrome").expect("own namespace");
     assert!(!nowhere.installed_here && nowhere.claimed.is_some());
@@ -114,17 +114,17 @@ fn flatpaks_of_the_system_count_and_those_of_one_person_do_not() {
     };
     let found = ask(20, &format!("{system}/bin/app"), system);
     assert!(found.system_flatpak && found.claimed.is_none(), "{found:?}");
-    // updated while it ran: its files were moved aside
+    // updated while running: its files were moved aside
     let moved = ask(21, &format!("{old}/bin/app"), system);
     assert!(moved.system_flatpak && moved.claimed.is_none(), "{moved:?}");
     let personal = ask(22, &format!("{own}/bin/app"), own);
     assert!(personal.own_flatpak && !personal.system_flatpak && personal.claimed.is_some(), "{personal:?}");
-    // a sandbox that says it is the system's while another file runs, also through ".."
+    // a sandbox that claims to be the system's while another file runs, also through ".."
     for (pid, said) in [(23, system.to_string()), (24, format!("{system}/../../../../../../../../../home/anna/x"))] {
         let lie = ask(pid, "/home/anna/x/impostor", &said);
         assert!(!lie.system_flatpak && !lie.own_flatpak && lie.claimed.is_some(), "{lie:?}");
     }
-    // what the sandbox writes about itself is only read when it is a plain file
+    // what the sandbox says about itself is only read when it is a regular file
     process(root, 25, &format!("{system}/bin/app"), 9);
     write(root, "/tmp/info", &info(system));
     link(root, "/proc/25/root/.flatpak-info", root.join("tmp/info").to_str().expect("path"));
@@ -147,14 +147,14 @@ fn libraries_in_a_namespace_must_be_the_files_their_paths_name() {
     process(root, 31, agent, 9);
     write(root, "/proc/31/maps", &(map(root, agent, agent) + &map(root, "/home/anna/x/library", crypto)));
     same_file(root, "/home/anna/x/library", "/proc/31/root/usr/lib/libcrypto.so.3");
-    // … and the real one mounted back on top afterwards
+    // ... and the real one mounted back on top afterwards
     process(root, 32, agent, 9);
     write(root, "/proc/32/maps", &map(root, "/home/anna/x/library", crypto));
     same_file(root, crypto, "/proc/32/root/usr/lib/libcrypto.so.3");
     // a deleted file that cannot be looked at proves nothing
     process(root, 33, agent, 9);
     write(root, "/proc/33/maps", &map(root, "/home/anna/x/library", &format!("{crypto} (deleted)")));
-    // root may ask for the mapped file itself: here it is another one than the path names
+    // root can open the mapped file itself: here it is a different file than the path names
     process(root, 34, agent, 9);
     write(root, "/proc/34/maps", &map(root, crypto, crypto));
     same_file(root, "/home/anna/x/library", "/proc/34/map_files/7f0000000000-7f0000001000");
@@ -282,8 +282,8 @@ fn posing_programs_are_reported_and_bubblewrap_does_not_explain_them() {
             exe: Some("/home/anna/x/miner".into()),
             ..ProcInfo::default()
         }),
-        // containers (the person's own and root's), Flatpaks of one person, a container made by
-        // root without a user namespace
+        // containers (the user's own and root's), a user's Flatpaks, and a container made by root
+        // without a user namespace
         posing(80, "/usr/bin/ls", true, false),
         posing(84, "/usr/bin/ls", true, false),
         posing(85, "/usr/bin/ls", true, false),
@@ -303,7 +303,7 @@ fn posing_programs_are_reported_and_bubblewrap_does_not_explain_them() {
     };
     assert_eq!(of("PROC-FAKE-PROGRAM", 70), Some(Severity::High));
     assert_eq!(of("PROC-FAKE-PROGRAM", 71), Some(Severity::High));
-    // only a group root made quiets it
+    // only a group made by root makes it quieter
     assert_eq!(of("PROC-FAKE-PROGRAM", 80), Some(Severity::High));
     assert_eq!(of("PROC-FAKE-PROGRAM", 84), Some(Severity::High));
     assert_eq!(of("PROC-FAKE-PROGRAM", 85), Some(Severity::Low));
@@ -311,7 +311,7 @@ fn posing_programs_are_reported_and_bubblewrap_does_not_explain_them() {
     for pid in [72, 73, 82, 83] {
         assert_eq!(of("PROC-FAKE-PROGRAM", pid), None, "{pid}");
     }
-    // posing as the browser while holding its cookies weighs the most
+    // posing as the browser while holding its cookies is the most severe
     assert_eq!(of("PROC-SECRET-ACCESS", 70), Some(Severity::Critical));
     let spaces: String = found.iter().filter(|f| f.rule == "PROC-NAMESPACE").map(|f| f.evidence.as_str()).collect();
     for pid in [70, 71, 73] {
@@ -320,14 +320,14 @@ fn posing_programs_are_reported_and_bubblewrap_does_not_explain_them() {
     assert!(!spaces.contains("PID 72 "), "{spaces}");
 }
 
-/// A pipe, which makes whoever opens it for reading wait for a writer.
+/// A named pipe, which makes whoever opens it for reading wait for a writer.
 fn pipe(root: &Path, path: &str) {
     let full = root.join(path.trim_start_matches('/'));
     fs::create_dir_all(full.parent().expect("parent")).expect("mkdir");
     assert!(std::process::Command::new("mkfifo").arg(full).status().expect("mkfifo").success());
 }
 
-/// Run `work` and fail, rather than hang, if it waits on something.
+/// Run `work`, and fail rather than hang if it waits for something.
 fn finishes<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || send.send(work()));
@@ -375,7 +375,7 @@ fn a_pipe_in_place_of_a_file_does_not_stop_a_scan() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path().to_path_buf();
     write(&root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
-    // pipes where anyone may put them, also behind a link
+    // pipes wherever anyone may put them, also behind a link
     for path in [
         "/home/anna/.bashrc",
         "/home/anna/.ssh/authorized_keys",
@@ -391,7 +391,7 @@ fn a_pipe_in_place_of_a_file_does_not_stop_a_scan() {
     assert!(
         sys.read_string("/home/anna/pipe").is_err() && sys.sha256_real(&root.join("home/anna/pipe"), 100).is_none()
     );
-    // the null device reads as empty, as people expect of a linked history
+    // the null device reads as empty, as users expect of a history linked to it
     assert_eq!(SysRoot::live().read_string("/dev/null").expect("null"), "");
     assert!(SysRoot::live().read_string("/dev/zero").is_err());
     let scanned = root.clone();

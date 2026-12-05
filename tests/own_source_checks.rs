@@ -1,5 +1,5 @@
-//! The source that scanner's own package sets up is not "outside Debian" news, but only exactly
-//! that one, signed by the unchanged key the installed package ships.
+//! The source that the scanner's own package sets up is not reported as "outside Debian", but only
+//! exactly that source, signed by the unchanged key the installed package ships.
 
 use md5::{Digest, Md5};
 use scanner::config::Config;
@@ -62,7 +62,7 @@ fn the_packages_own_source_and_key_are_no_news() {
     let root = dir.path();
     installed(root);
     assert_eq!(about_sources(root), Vec::<String>::new());
-    // switched off by the person, or written in the one-line form
+    // disabled by the user, or written in the one-line format
     write(root, SOURCES, format!("{SHIPPED}Enabled: no\n"));
     assert_eq!(about_sources(root), Vec::<String>::new());
     fs::remove_file(root.join(&SOURCES[1..])).expect("remove");
@@ -114,7 +114,7 @@ fn the_key_has_to_be_the_one_the_installed_package_ships() {
     write(root, "/home/anna/key.gpg", PUBLIC_KEY);
     symlink("/home/anna/key.gpg", root.join(&KEY[1..])).expect("link");
     assert!(third_party(&about_sources(root)));
-    // the same files put there by hand, with no package
+    // the same files installed by hand, with no package
     installed_by_hand(root);
     let found = about_sources(root);
     assert!(third_party(&found) && found.iter().any(|f| f.starts_with("PERS-APT-KEY")), "{found:?}");
@@ -153,13 +153,13 @@ fn scanner_from_its_deb_is_not_called_local_before_apt_has_read_its_source() {
         found.is_empty() && notes.iter().any(|n| n.contains("apt has not fetched its package list yet")),
         "{found:?} {notes:?}"
     );
-    // once apt has read the source, a version it does not offer is said
+    // once apt has fetched the source, a version it does not offer is reported
     let own = "/var/lib/apt/lists/mobado.github.io_scanner_dists_stable_main_binary-amd64_Packages";
     write(root, own, "Package: something-else\nVersion: 1\n\n");
     assert!(about_packages(root).0.iter().any(|e| e.starts_with("scanner 0.27.0-1")), "{:?}", about_packages(root));
     write(root, own, "Package: scanner\nVersion: 0.27.0-1\n\n");
     assert!(about_packages(root).0.is_empty());
-    // without the source of its own there is nothing to wait for
+    // without the scanner's own source there is nothing to wait for
     fs::remove_file(root.join(&own[1..])).expect("remove");
     fs::remove_file(root.join(&SOURCES[1..])).expect("remove");
     assert!(!about_packages(root).0.is_empty());

@@ -1,5 +1,5 @@
-//! Integration tests with made-up /proc, /etc and systemd files in a
-//! temporary directory (tempfile). Nothing on the real system is read or changed.
+//! Integration tests with made-up /proc, /etc and systemd files in a temporary folder (tempfile).
+//! Nothing on the real system is read or changed.
 
 use scanner::baseline::{self, Baseline};
 use scanner::config::{glob_match, Config};
@@ -45,7 +45,7 @@ fn hex_addresses_round_trip_ipv4_and_ipv6() {
 
 #[test]
 fn parses_kernel_style_proc_net_tcp() {
-    // This is what loopback DNS looks like in a real /proc/net/tcp on x86_64 (little endian)
+    // what loopback DNS looks like in a real /proc/net/tcp on x86_64 (little-endian)
     let text = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
    0: 3500007F:0035 00000000:0000 0A 00000000:00000000 00:00000000 00000000   991        0 21345 1 0000000000000000 100 0 0 10 5\n\
    1: 0500000A:A8CA 42710FCB:115C 01 00000000:00000000 02:000A7D9A 00000000  1000        0 99887 2 0000000000000000 20 4 30 10 -1\n\
@@ -87,7 +87,7 @@ fn ports(list: &[(&str, u16)]) -> BTreeSet<(String, u16)> {
 
 #[test]
 fn ss_port_counts_as_hidden_only_when_proc_has_no_line_for_it() {
-    // udp port 33101 connected to a peer meanwhile, tcp port 4444 has only a connection, no listener
+    // udp port 33101 connected to a peer meanwhile; tcp port 4444 has only a connection, no listener
     let udp =
         "header\n   0: 0500000A:814D 0100007F:0035 01 00000000:00000000 00:00000000 00000000  1000        0 11 2 0 0\n";
     let tcp =
@@ -100,13 +100,13 @@ fn ss_port_counts_as_hidden_only_when_proc_has_no_line_for_it() {
 
 #[test]
 fn short_lived_sockets_are_not_reported_as_hidden() {
-    // gone at the second look
+    // gone at the second check
     let mut looks = vec![ports(&[("udp", 33101)]), ports(&[])].into_iter();
     let (hidden, passing) = stays_hidden(Duration::ZERO, || looks.next()).expect("looks");
     assert!(hidden.is_empty());
     assert_eq!(passing, 1);
 
-    // one stays hidden through all three looks, the others come and go
+    // one stays hidden through all three checks, the others come and go
     let mut looks = vec![
         ports(&[("tcp", 31337), ("udp", 33101)]),
         ports(&[("tcp", 31337), ("udp", 40000)]),
@@ -117,7 +117,7 @@ fn short_lived_sockets_are_not_reported_as_hidden() {
     assert_eq!(hidden, ports(&[("tcp", 31337)]));
     assert_eq!(passing, 1);
 
-    // a failed look reports nothing
+    // a failed check reports nothing
     assert!(stays_hidden(Duration::ZERO, || None).is_none());
 }
 
@@ -173,7 +173,7 @@ fn detects_deleted_binary_and_tmp_exe() {
 #[test]
 fn missing_proc_files_never_panic() {
     let dir = tempfile::tempdir().expect("tempdir");
-    // A completely empty root: no /proc files at all
+    // a completely empty root: no /proc files at all
     let sys = SysRoot::new(dir.path());
     let report = run_scan(&sys, &Config::default(), &ScanOptions::default(), &|_| {});
     assert!(report.notes.iter().any(|n| n.contains("/proc/net/tcp")), "{:?}", report.notes);
@@ -197,7 +197,7 @@ fn suid_diff_flags_new_file_as_critical() {
     let base_path = dir.path().join("baseline.json");
     Baseline::from_report(&first).save(&base_path).expect("save");
 
-    // new SUID file and changed content in the old one
+    // a new SUID file, and changed content in the old one
     write(root, "/usr/local/bin/backdoor", "y");
     fs::set_permissions(root.join("usr/local/bin/backdoor"), fs::Permissions::from_mode(0o4755)).expect("chmod");
     write(root, "/usr/bin/passwd", "changed");
@@ -513,7 +513,7 @@ fn automatic_baseline_is_saved_once_and_not_on_a_dirty_scan() {
     };
     r.finalize();
 
-    // not root → nothing saved, with a reason
+    // not root: nothing saved, with a reason
     let mut user = r.clone();
     user.running_as_root = false;
     assert!(matches!(auto_save_to(&user, &target), AutoBaseline::Skipped(_)));
@@ -521,13 +521,13 @@ fn automatic_baseline_is_saved_once_and_not_on_a_dirty_scan() {
     let mut partial = r.clone();
     partial.modules.pop();
     assert!(matches!(auto_save_to(&partial, &target), AutoBaseline::Skipped(_)));
-    // serious findings → no baseline of a possibly compromised system
+    // serious findings: no baseline of a possibly compromised system
     let mut dirty = r.clone();
     dirty.findings.push(scanner::Finding::new(Severity::Critical, "m", "X", "t"));
     dirty.finalize();
     assert!(matches!(auto_save_to(&dirty, &target), AutoBaseline::Skipped(_)));
     assert!(!target.exists());
-    // clean, complete, root → saved; a second time nothing is needed
+    // clean, complete, root: saved; a second time nothing is needed
     assert_eq!(auto_save_to(&r, &target), AutoBaseline::Saved(target.clone()));
     assert!(Baseline::load(&target).is_ok());
     assert_eq!(auto_save_to(&r, &target), AutoBaseline::NotNeeded);
@@ -561,13 +561,13 @@ fn apt_upgrades_are_verified_and_only_other_changes_are_flagged() {
 
     // passwd: a real upgrade (new content, new package checksum, log entry)
     suid(&root, "/usr/bin/passwd", "passwd v2");
-    // su: changed by someone, the package ships something else
+    // su: changed by someone, while the package ships something else
     suid(&root, "/usr/bin/su", "su with a backdoor");
     // a new SUID file nobody owns
     suid(&root, "/usr/bin/zz-unknown", "x");
     // a SUID bit set by hand on a packaged program that apt did not touch
     suid(&root, "/usr/bin/ping6x", "ping");
-    // a config file changed by a package upgrade (conffile checksum in status)
+    // a config file changed by a package upgrade (conffile checksum in the status file)
     write(&root, "/etc/pam.d/common-auth", "auth required pam_unix.so nullok\n");
     write(&root, "/var/lib/dpkg/info/passwd.md5sums", &format!("{}  usr/bin/passwd\n", md5_of("passwd v2")));
     write(&root, "/var/lib/dpkg/info/util-linux.md5sums", &format!("{}  bin/su\n", md5_of("su v1")));
@@ -594,17 +594,17 @@ fn apt_upgrades_are_verified_and_only_other_changes_are_flagged() {
     assert_eq!(hand.severity, Severity::Critical);
     assert!(hand.description.contains("by hand"), "{}", hand.description);
 
-    // nothing goes into the baseline while the same scan finds tampering: it would look normal
+    // nothing is recorded while the same scan finds tampering: it would look normal
     assert_eq!(refresh_upgraded(&report, &base).expect("refresh"), 0);
     let held = run_scan(&sys, &Config::default(), &o, &|_| {});
     assert!(held.upgraded_files.iter().any(|p| p == "/usr/bin/passwd"), "still verified, not taken in");
-    // the tampering put right (here: what no package explains removed, su set back): the verified
-    // files are put into the baseline, so they are not looked at again
+    // the tampering undone (here: unexplained files removed, su restored): the verified files are
+    // recorded in the baseline, so they are not reported again
     suid(&root, "/usr/bin/su", "su v1");
     for gone in ["usr/bin/zz-unknown", "usr/bin/ping6x"] {
         fs::remove_file(root.join(gone)).expect("remove");
     }
-    // (made with the test's umask: only its owner may write to PAM's settings)
+    // (created with the test's umask: only its owner may write PAM's settings)
     fs::set_permissions(root.join("etc/pam.d/common-auth"), fs::Permissions::from_mode(0o644)).expect("chmod");
     let clean = run_scan(&sys, &Config::default(), &o, &|_| {});
     assert_eq!(
@@ -715,7 +715,7 @@ fn random_ports_of_a_known_program_are_not_new_listeners() {
     }
     let (f, _) = baseline::compare(&base, &inv, &["net_proc".to_string()]);
     assert!(f.is_empty(), "random ports of a known program: {f:?}");
-    // a fixed low port, or a program that was not there, is still news – one finding per program
+    // a fixed low port, or a program that was not there before, is still reported, one finding per program
     inv.connections.push(conn("tcp", 4444, "mystery"));
     inv.connections.push(conn("tcp", 50000, "mystery"));
     let (f, _) = baseline::compare(&base, &inv, &["net_proc".to_string()]);
@@ -871,7 +871,7 @@ fn an_old_whitelist_gets_new_defaults_but_keeps_the_persons_changes() {
     use scanner::config_update::{update_file, Update};
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("whitelist.toml");
-    // as written by an older version: no browsers, an own entry and a comment
+    // as written by an older version: no browsers, a user's own entry and a comment
     fs::write(
         &path,
         "# my own comment\nallowed_listen_processes = [\n    \"avahi-daemon\",\n    \"my-own-service\",\n]\nallowed_listen_ports = [\"tcp/22\", \"tcp/8123\"]\nreport_loopback_listeners = true\n",
@@ -884,7 +884,7 @@ fn an_old_whitelist_gets_new_defaults_but_keeps_the_persons_changes() {
     assert!(fs::read_to_string(&path).expect("read").starts_with("# my own comment"));
     assert!(!fs::read_to_string(&path).expect("read").contains("firefox-esr"));
 
-    // updating writes them, keeps comment, own entries and settings, and saves a backup
+    // updating writes them, keeps the comment, own entries and settings, and saves a backup
     let Update::Added { entries, backup } = update_file(&path).expect("update") else { panic!("expected additions") };
     assert!(entries.iter().any(|e| e == "allowed_listen_processes: firefox-esr"), "{entries:?}");
     assert!(backup.exists());
@@ -899,7 +899,7 @@ fn an_old_whitelist_gets_new_defaults_but_keeps_the_persons_changes() {
     assert!(cfg.allowed_pam_modules.iter().any(|p| p == "pam_wtmpdb"), "missing lists are added");
     assert_eq!(update_file(&path).expect("again"), Update::UpToDate);
 
-    // an entry the person removes stays removed
+    // an entry the user removes stays removed
     let without = fs::read_to_string(&path).expect("read").replace("\"firefox-esr\",", "");
     fs::write(&path, without).expect("write");
     assert_eq!(update_file(&path).expect("update"), Update::UpToDate);
@@ -956,7 +956,7 @@ fn login_lines_are_parsed_and_cannot_be_spoofed_by_user_names() {
     assert_eq!(e.kind, Kind::SuFailed { target: "root".into() });
     let e = parse_line("2026-11-25T10:00:06+0100 h sddm-helper[4]: pam_unix(sddm:auth): authentication failure; logname= uid=0 euid=0 tty= ruser= rhost=  user=anna").expect("desktop");
     assert_eq!((e.kind, e.user.as_str()), (Kind::LocalFailed { service: "sddm".into() }, "anna"));
-    // SSH PAM lines are not counted twice; ordinary lines are ignored
+    // SSH PAM lines are not counted twice, and ordinary lines are ignored
     assert!(
         parse_line("2026-11-25T10:00:07+0100 h sshd[5]: pam_unix(sshd:auth): authentication failure; user=x").is_none()
     );
@@ -986,7 +986,7 @@ fn login_findings_have_sensible_levels() {
     assert_eq!(low.len(), 2, "{:?}", report.findings);
     assert!(low.iter().all(|f| f.severity == Severity::Low));
 
-    // many guesses and then a success is critical
+    // many guesses followed by a success is Critical
     for i in 0..20 {
         log.push_str(&format!(
             "2026-11-25T10:00:{i:02}+0100 h sshd[1]: Failed password for root from 203.0.113.5 port 1 ssh2\n"
@@ -1262,7 +1262,7 @@ fn an_unanswered_call_counts_for_a_program_outside_the_system_folders() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
-    // state 02: a connection that was asked for and not yet answered
+    // state 02: a connection that was requested and not yet answered
     let line = |i: u32, port: u16, remote: &str, inode: u32| {
         let local: SocketAddr = format!("10.0.0.2:{port}").parse().expect("addr");
         let remote: SocketAddr = remote.parse().expect("addr");

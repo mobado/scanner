@@ -1,6 +1,6 @@
-//! The root helper (scanner --scan-helper=read|change): every request is checked before
-//! anything is done, each mode takes only its own requests, and what it may write it writes
-//! whole, only where it should.
+//! The root helper (scanner --scan-helper=read|change): every request is validated before anything
+//! is done, each mode accepts only its own requests, and files are written whole, only where they
+//! should be.
 
 use scanner::config::Config;
 use scanner::helper::{handle, parse_request, Mode, Places, Request};
@@ -8,8 +8,8 @@ use scanner::{ModuleId, ScanOptions, SysRoot};
 use std::fs;
 use std::path::Path;
 
-/// A folder for the test that others cannot write to (not under /tmp): the helper writes only
-/// where only root can.
+/// A test folder that others cannot write to (not under /tmp): the helper writes only where only
+/// root can.
 fn folder() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir")
 }
@@ -36,7 +36,7 @@ fn anything_but_a_known_request_with_plain_values_is_refused() {
         r#"{"request":"scan","modules":["net_proc"],"baseline":"../../etc/shadow"}"#,
         r#"{"request":"scan","modules":["net_proc"],"baseline":"/var/lib/scanner/x"}"#,
         r#"{"request":"scan","modules":["net_proc"],"baseline":"my baseline"}"#,
-        // saving a baseline was taken out of the helper: in any form, it is refused
+        // saving a baseline was removed from the helper: it is refused in any form
         r#"{"request":"save-baseline","name":"after-updates-2"}"#,
         r#"{"request":"save-baseline","name":"after-updates-2","replace":true}"#,
         r#"{"request":"save-baseline","name":"baseline","replace":true}"#,
@@ -88,7 +88,7 @@ fn the_requests_the_window_sends_are_taken() {
 
 #[test]
 fn a_whole_whitelist_is_never_taken() {
-    // the request that took the whole file is gone: in any form, it is refused
+    // the request that took the whole file was removed: it is refused in any form
     let text = Config { ignore_rules: vec!["NET-REVSHELL".into()], ..Config::default() }.to_toml().expect("toml");
     for request in [
         serde_json::json!({"request": "save-whitelist", "text": text}),
@@ -171,7 +171,7 @@ fn a_request_in_the_wrong_mode_is_refused_and_nothing_is_done() {
         assert!(reply.logged.as_deref().unwrap_or("").contains("refused"));
     }
     assert!(!places.whitelist.exists() && !places.saved().exists());
-    // and the changing helper does not look
+    // and the change helper does not read
     for request in [
         Request::NightlyReport {},
         Request::Scan { modules: vec!["persistence".into()], tools: vec![], deep_pid_scan: false, baseline: None },
@@ -188,7 +188,7 @@ fn a_request_in_the_wrong_mode_is_refused_and_nothing_is_done() {
 fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup() {
     let dir = folder();
     let places = places(dir.path());
-    // what is in the whitelist already stays: the helper reads it, the window never sends it
+    // existing whitelist entries stay: the helper reads the file, the window never sends it
     fs::create_dir_all(places.whitelist.parent().expect("folder")).expect("mkdir");
     let mine = Config { ignore_evidence_containing: vec!["my own note".into()], ..Config::default() };
     fs::write(&places.whitelist, mine.to_toml().expect("toml")).expect("write");
@@ -221,7 +221,7 @@ fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup(
     assert_eq!(cfg.approved_findings[0].severity, Some(scanner::Severity::High));
     assert!(cfg.trusted_by_you().contains(&"my-dev-server".to_string()));
 
-    // and each one comes back alone
+    // and each one is shown again on its own
     assert!(handle(&Request::ShowRule { rule: "INT-CLOCK".into() }, Mode::Change, None, &places).ok);
     assert!(
         handle(
@@ -262,7 +262,7 @@ fn a_scan_compares_with_a_saved_baseline_or_the_automatic_one_and_saves_neither(
     };
     assert!(!handle(&scan(Some("nope")), Mode::Read, None, &places).ok, "a saved baseline that is not there");
     assert!(!handle(&scan(Some("baseline")), Mode::Read, None, &places).ok, "no automatic baseline yet");
-    // a baseline saved as root in a terminal, in the folder of saved ones
+    // a baseline saved as root in a terminal, in the folder of saved baselines
     let report = scanner::run_scan(
         &places.root,
         &Config::default(),
@@ -330,7 +330,7 @@ fn the_package_has_two_actions_each_asking_every_time() {
     assert_eq!(policy.matches("<allow_any>no</allow_any>").count(), 2);
     assert_eq!(policy.matches("<allow_inactive>no</allow_inactive>").count(), 2);
     assert!(policy.contains("<message>Change what the scanner hides, also in the nightly check</message>"));
-    // the helper saves no baselines any more, and the dialog does not say it might
+    // the helper no longer saves baselines, and the dialog does not suggest it might
     assert!(!policy.contains("baseline") && !policy.contains("compares with"));
     let change = fs::read_to_string("packaging/deb/scan-helper-change").expect("wrapper");
     assert!(!change.contains("baseline"));
@@ -353,7 +353,7 @@ fn the_package_has_two_actions_each_asking_every_time() {
     }
 }
 
-/// Every rule id the scanner's source writes is one docs/CHECKS.md lists, so that the window can
+/// Every rule id written in the scanner's source is listed in docs/CHECKS.md, so that the window can
 /// hide (and the helper accept) any rule the scanner reports.
 #[test]
 fn every_rule_in_the_source_is_listed_in_checks_md() {

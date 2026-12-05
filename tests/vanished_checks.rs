@@ -1,6 +1,6 @@
-//! A downloaded program that was run as a normal user, removed its own file, took another name,
-//! holds a port on this computer so that only one copy runs, and calls home on that port. Nothing
-//! starts it again. Made up in a temporary folder, with addresses kept for examples.
+//! A downloaded program run as a normal user that deleted its own file, took another name, holds a
+//! port on this computer so that only one copy runs, and connects home. Nothing starts it again.
+//! Made up in a temporary folder, with documentation addresses.
 
 use scanner::baseline::Baseline;
 use scanner::config::Config;
@@ -58,7 +58,7 @@ fn machine(root: &Path) {
 /// The program as it runs: the lock port first, then the connection home.
 fn infect(root: &Path) {
     process(root, 4656, &format!("{PROGRAM} (deleted)"), "scanbot --quiet", &[901, 902]);
-    // 127.0.0.1:18129 waiting, and 192.0.2.10:40000 connected to the other computer
+    // 127.0.0.1:18129 listening, and 192.0.2.10:40000 connected to the other computer
     sockets(root, &[("0100007F:46D1", "00000000:0000", "0A", 901), ("0A0200C0:9C40", HOME, "01", 902)]);
 }
 
@@ -96,7 +96,7 @@ fn a_program_that_removed_itself_and_calls_home_is_one_critical_finding() {
     ] {
         assert!(linked.evidence.contains(part), "{part}\n{}", linked.evidence);
     }
-    // everything else about the program is listed under it, nothing beside it
+    // everything else about the program is listed under it, nothing next to it
     let beside: Vec<&Finding> = report
         .findings
         .iter()
@@ -138,8 +138,8 @@ fn updates_and_programs_that_stay_on_this_computer_are_not_linked() {
     let report = scan_with(root, None);
     assert!(about(&report, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", report.findings);
     assert_eq!(about(&report, "NET-OUTBOUND-UNUSUAL")[0].severity, Severity::Medium);
-    // a program that updates itself leaves another version beside what is gone: beside the old
-    // file, or beside the folder that went with it
+    // a program that updates itself leaves another version next to what is gone: next to the old
+    // file, or next to the folder that went with it
     fs::remove_dir_all(root.join("proc/4656")).expect("remove");
     write(root, "/home/anna/.local/share/tool/versions/2.1.10", "\x7fELF");
     write(root, "/home/anna/.local/share/app/app-1.3/tool", "\x7fELF");
@@ -166,8 +166,8 @@ fn child(root: &Path, pid: u32, ppid: u32, exe: &str, sockets: &[u64]) {
     write(root, &format!("/proc/{pid}/status"), format!("Name:\tx\nPPid:\t{ppid}\nUid:\t1000 1000 1000 1000\n"));
 }
 
-/// As seen of a real sample (Prometei): it drops a program into the home folder, starts it
-/// through a shell and removes its own file; only what it dropped is on the network.
+/// As seen with a real sample (Prometei): it drops a program into the home folder, starts it through
+/// a shell and deletes its own file; only what it dropped is on the network.
 #[test]
 fn what_a_program_that_removed_itself_dropped_and_started_is_linked() {
     let dropped = "/home/anna/crashed.dump";
@@ -199,7 +199,7 @@ fn what_a_program_that_removed_itself_dropped_and_started_is_linked() {
             format!("linked: PID 102 was started by PID 100, which removed the file it was started from: {PROGRAM}");
         assert!(linked.evidence.contains(&line), "{}", linked.evidence);
         assert!(linked.description.contains("drops a second program"), "{}", linked.description);
-        // what is said of the removed program is listed under it
+        // what is reported about the deleted program is listed under it
         assert!(
             about(&report, "PROC-DELETED").iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())),
             "{:#?}",
@@ -208,7 +208,7 @@ fn what_a_program_that_removed_itself_dropped_and_started_is_linked() {
     }
 }
 
-/// As seen of a real sample (Prometei) in the offline lab before it reached the network: what it
+/// As seen with a real sample (Prometei) in the offline lab before it reached the network: what it
 /// dropped is packed with UPX, and that is enough without a connection.
 #[test]
 fn a_packed_program_dropped_by_one_that_removed_itself_needs_no_network() {
@@ -223,7 +223,7 @@ fn a_packed_program_dropped_by_one_that_removed_itself_needs_no_network() {
     };
     for (upx, starter_removed, program, expected) in [
         (true, true, dropped, 1),
-        // not packed, a starter still on the disk, and installed into a folder of its own
+        // not packed, a starter still on disk, and installed into a folder of its own
         (false, true, dropped, 0),
         (true, false, dropped, 0),
         (true, true, "/home/anna/.local/share/tool/bin/tool", 0),
@@ -259,8 +259,8 @@ fn a_packed_program_dropped_by_one_that_removed_itself_needs_no_network() {
     }
 }
 
-/// As seen of a real sample (Gafgyt): it stays where it was started from, but wipes its name
-/// and command line before it calls home.
+/// As seen with a real sample (Gafgyt): it stays where it was started from, but clears its name and
+/// command line before it connects home.
 #[test]
 fn a_program_that_wiped_its_name_and_calls_home_is_linked() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -271,7 +271,7 @@ fn a_program_that_wiped_its_name_and_calls_home_is_linked() {
     write(root, "/proc/4656/stat", "4656 () S 1 4656 4656 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n");
     write(root, "/proc/4656/status", "Name:\t\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
     write(root, "/proc/4656/cmdline", "\0\0\0");
-    // asked for, not answered
+    // requested, not answered
     sockets(root, &[("0A0200C0:9C40", HOME, "02", 902)]);
     let report = scan_with(root, None);
     let erased = about(&report, "NET-NAME-ERASED");
@@ -283,7 +283,7 @@ fn a_program_that_wiped_its_name_and_calls_home_is_linked() {
     assert!(linked[0].evidence.contains("linked: PID 4656 wiped its name and command line"), "{}", linked[0].evidence);
     assert!(linked[0].description.contains("erased its own name"), "{}", linked[0].description);
     assert_eq!(erased[0].part_of.as_deref(), Some(linked[0].title.as_str()));
-    // an empty command line alone, or an empty name alone, is not that
+    // an empty command line alone, or an empty name alone, is not enough
     write(root, "/proc/4656/stat", "4656 (tool) S 1 4656 4656 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n");
     write(root, "/proc/4656/status", "Name:\ttool\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
     let report = scan_with(root, None);
@@ -294,8 +294,8 @@ fn a_program_that_wiped_its_name_and_calls_home_is_linked() {
     );
 }
 
-/// As seen of a real sample (Tsunami): run from the download folder, it says in its command line
-/// that it is /usr/bin/sshd, and calls home.
+/// As seen with a real sample (Tsunami): run from the download folder, it claims in its command line
+/// to be /usr/bin/sshd, and connects home.
 #[test]
 fn a_download_that_calls_itself_a_system_program_and_calls_home_is_linked() {
     let installed_tool = "/home/anna/.local/share/tool/bin/tool";
@@ -303,10 +303,10 @@ fn a_download_that_calls_itself_a_system_program_and_calls_home_is_linked() {
         (PROGRAM, "/usr/bin/sshd", 1),
         (PROGRAM, "sshd: [accepted]", 1),
         (PROGRAM, PROGRAM, 0),
-        // a name no installed program has, and a path outside the system's folders
+        // a name no installed program has, and a path outside the system folders
         (PROGRAM, "helper", 0),
         (PROGRAM, "/opt/vendor/agent", 0),
-        // installed into a folder of its own: a launcher may hand its own name on
+        // installed into a folder of its own: a launcher may pass on its own name
         (installed_tool, "/usr/bin/tool-launcher", 0),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -334,8 +334,8 @@ fn a_download_that_calls_itself_a_system_program_and_calls_home_is_linked() {
     }
 }
 
-/// As seen of a real sample: run from the download folder, it copied itself into a hidden file
-/// in a home folder and another in /tmp, and went on running. No network was needed to see it.
+/// As seen with a real sample: run from the download folder, it copied itself into a hidden file in
+/// a home folder and another in /tmp, and kept running. No network was needed to notice it.
 #[test]
 fn a_program_that_copied_itself_to_hidden_places_is_linked() {
     let copies = ["/home/anna/.cache/.helper", "/tmp/.helper"];
@@ -372,7 +372,7 @@ fn a_program_that_copied_itself_to_hidden_places_is_linked() {
             assert!(linked.evidence.contains(copy), "{copy}: {}", linked.evidence);
         }
         assert!(linked.description.contains("copied itself to a hidden place"), "{}", linked.description);
-        // what the file checks said of the copies is listed under it
+        // what the file checks reported about the copies is listed under it
         for rule in ["FS-HOME-HIDDEN-PROGRAM", "FS-TMP-EXEC"] {
             assert!(
                 about(&report, rule).iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())),
@@ -388,8 +388,8 @@ fn a_program_that_removed_its_whole_folder_is_linked() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     machine(root);
-    // beside them: a folder of another name, one that differs in more than numbers, and a
-    // file (not a folder) that differs only in them
+    // next to them: a folder with another name, one that differs in more than numbers, and a file
+    // (not a folder) that differs only in numbers
     write(root, "/home/anna/.cache/thumbnails/x", "x");
     write(root, "/home/anna/apps/other-1.3/tool", "x");
     write(root, "/home/anna/apps/app-1.3", "a file");

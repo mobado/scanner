@@ -1,7 +1,7 @@
-//! Names from the system that try to break out of a copied check-it-yourself command: file
-//! names, a user name and a process with spaces, quotes, `;`, `$( )`, `|` and a new line in
-//! them. Every command of every finding must still read, in a shell, as exactly the words it
-//! was built from, with each name as one whole word.
+//! Names from the system that try to break out of a copied verify command: file names, a user name
+//! and a process with spaces, quotes, `;`, `$( )`, `|` and a newline. Every command of every finding
+//! must still split, in a shell, into exactly the words it was built from, with each name as one
+//! whole word.
 
 use scanner::config::Config;
 use scanner::verify::words;
@@ -10,7 +10,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
-/// Names that each try another way out of a command.
+/// Names that each try a different way out of a command.
 const NAMES: [&str; 6] = ["a b", "x';id;'", "y$(id)z", "p|q", "new\nline", "s;t&&u"];
 
 fn write(root: &Path, abs: &str, content: impl AsRef<[u8]>) {

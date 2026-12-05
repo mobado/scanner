@@ -1,7 +1,7 @@
-//! The window waits for nothing slow in its own thread: the administrator helper is asked from a
-//! thread of its own. Asking it from the window's thread froze the window while the desktop's
-//! password dialog waited and the helper scanned (a saved baseline takes a scan of its own): a
-//! person who chose "Replace it" saw the window hang, and the baseline was never saved.
+//! The window never waits for anything slow in its own thread: the administrator helper is called
+//! from a separate thread. Calling it from the window's thread froze the window while the desktop's
+//! password dialog waited and the helper scanned: a user who chose "Replace it" saw the window
+//! hang, and the baseline was never saved.
 
 use std::fs;
 
@@ -12,7 +12,7 @@ fn window_source() -> String {
     files.iter().map(|f| fs::read_to_string(f).expect("source")).collect::<Vec<_>>().join("\n")
 }
 
-/// The function each `helper::call(` of the window stands in.
+/// The function each `helper::call(` in the window's source is in.
 fn callers() -> Vec<String> {
     let source = window_source();
     let mut out = Vec::new();
@@ -37,7 +37,7 @@ fn the_helper_is_only_asked_from_a_thread_of_its_own() {
     let found = callers();
     assert!(!found.is_empty());
     for function in &found {
-        // start_helper and start_scan hand the call to std::thread::spawn
+        // start_helper and start_scan pass the call to std::thread::spawn
         assert!(
             ["start_helper", "start_scan"].contains(&function.as_str()),
             "helper::call in {function}: ask it through start_helper, not in the window's thread"

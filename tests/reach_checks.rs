@@ -1,6 +1,6 @@
-//! That the home folder search reaches projects, that folders added by Python are judged by who
-//! can write to them, that old packages are explained and swapped ones seen. Made-up files in a
-//! temporary directory; nothing on the real system is read or changed.
+//! That the home folder search reaches projects, that folders added by Python are judged by who can
+//! write to them, and that old packages are explained and replaced ones noticed. Made-up files in a
+//! temporary folder; nothing on the real system is read or changed.
 
 use scanner::baseline::{self, Baseline};
 use scanner::config::Config;
@@ -21,7 +21,7 @@ fn write(root: &Path, abs: &str, content: &str) {
     fs::write(p, content).expect("write");
 }
 
-/// The same rights on every folder, whatever the umask of whoever runs the tests.
+/// The same permissions on every folder, whatever the umask of whoever runs the tests.
 fn tidy_rights(dir: &Path) {
     fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).expect("chmod");
     for entry in fs::read_dir(dir).expect("read").flatten() {
@@ -87,7 +87,7 @@ fn projects_come_before_caches_and_tool_folders() {
     }
     assert!(!index.site_packages.iter().any(|p| p.contains("registry")));
     assert_eq!(index.vscode_tasks, vec![format!("{home}/zz-project/.vscode/tasks.json")]);
-    // the hidden tool folder came last and ran into the limit
+    // the hidden tool folder came last and hit the limit
     assert!(!take_cut_short().is_empty());
     take_cut_short();
     homeindex::build(&ctx, home, 1000);
@@ -128,14 +128,14 @@ fn folders_others_can_write_to_are_seen_wherever_they_are() {
     tidy_rights(root);
     symlink("/opt/open", root.join("opt/link")).expect("link");
     rights(root, "/opt/open", 0o777);
-    // the folder above is open to all
+    // the folder above is world-writable
     rights(root, "/srv/shared", 0o777);
     // a group with another member
     rights(root, "/srv/team", 0o775);
     // a sticky folder above an existing one does not let others replace it
     rights(root, "/opt/sticky", 0o1777);
     rights(root, "/opt/loose", 0o777);
-    // but a folder that is still missing can be made in it
+    // but a folder that does not exist yet can be created in it
     rights(root, "/opt/drop", 0o1777);
     let other = me + 1;
     write(root, "/etc/passwd", &format!("root:x:0:0::/root:/bin/sh\nme:x:{me}:{group}::/nonexistent:/bin/sh\nbo:x:{other}:{other}::/nonexistent:/bin/sh\n"));
@@ -228,7 +228,7 @@ fn a_swapped_package_with_the_same_version_is_seen() {
             .collect::<Vec<_>>()
     };
     assert!(replaced(&scan(root, &[ModuleId::Persistence])).is_empty());
-    // the same version, other files; and an install script that was not there
+    // the same version with other files, and an install script that was not there before
     write(root, "/var/lib/dpkg/info/retired.md5sums", "bbbb  usr/bin/x\n");
     write(root, "/var/lib/dpkg/info/offered.postinst", "#!/bin/sh\n");
     write(root, "/var/lib/dpkg/info/offered.list", "/usr/bin/x\n");

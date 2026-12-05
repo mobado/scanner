@@ -1,6 +1,6 @@
-//! A gaming desktop: Steam's runtime containers, helpers and ports, NVIDIA's kernel thread and
-//! the SSH settings file that keeps its package's date. Made-up files in a temporary directory;
-//! nothing on the real system is read or changed.
+//! A gaming desktop: Steam's runtime containers, helpers and ports, NVIDIA's kernel thread, and the
+//! SSH settings file that keeps its package's date. Made-up files in a temporary folder; nothing on
+//! the real system is read or changed.
 
 use scanner::config::Config;
 use scanner::finding::Finding;
@@ -96,7 +96,7 @@ fn steam_and_its_runtime_are_not_alarms() {
     let line = |n: u32, local: &str, remote: &str, state: &str, inode: u32| {
         format!("   {n}: {local} {remote} {state} 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1 0 100 0 0 10 0\n")
     };
-    // 0.0.0.0:27036 listening, and 192.168.1.20:55467 → 198.51.100.68:27021
+    // 0.0.0.0:27036 listening, and 192.168.1.20:55467 -> 198.51.100.68:27021
     let tcp = format!(
         "header\n{}{}",
         line(0, "00000000:699C", "00000000:0000", "0A", 801),
@@ -131,7 +131,7 @@ fn a_back_door_in_steams_folder_is_not_trusted() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     process(root, 1, 0, "/usr/lib/systemd/systemd", "init", (1, 2, 3));
-    // in Steam's folder, but not started by Steam: alone, or under a look-alike runtime
+    // in Steam's folder but not started by Steam: alone, or under a look-alike runtime
     process(root, 50, 1, &format!("{STEAM}/x/pv-adverb"), "pv-adverb", (50, 51, 52));
     process(root, 51, 50, &format!("{STEAM}/x/steamwebhelper"), "steamwebhelper", (50, 51, 52));
     link(root, "/proc/51/fd/7", "socket:[700]");
@@ -139,7 +139,7 @@ fn a_back_door_in_steams_folder_is_not_trusted() {
     write(root, "/proc/net/tcp", "header\n   0: 00000000:6987 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 700 1 0 100 0 0 10 0\n");
     let report = scan(root, &[ModuleId::NetProc, ModuleId::ProcAudit]);
     assert_eq!(of(&report, "PROC-NAMESPACE").iter().map(|f| f.severity).collect::<Vec<_>>(), vec![Severity::High]);
-    // a program in a home folder that the whole network can reach
+    // a program in a home folder reachable from the whole network
     assert_eq!(of(&report, "NET-LISTEN-UNKNOWN").iter().map(|f| f.severity).collect::<Vec<_>>(), vec![Severity::High]);
 }
 
@@ -157,7 +157,7 @@ fn proc_self_exe_only_names_the_program_itself() {
     renamed(70, "/home/anna/app/helper", "exe");
     renamed(71, "/home/anna/app/a-very-long-program-name", "a-very-long-pro");
     renamed(72, "/usr/lib/app/app", "worker");
-    // a program from the home folder that poses as the sound server
+    // a program from the home folder posing as the sound server
     renamed(73, "/home/anna/.cache/x/miner", "pulseaudio");
     renamed(74, "/home/anna/.cache/x/miner", "min");
     let report = scan(root, &[ModuleId::NetProc]);
@@ -204,7 +204,7 @@ fn a_settings_file_that_keeps_its_packages_date_is_no_timestomping() {
     write(root, "/var/lib/dpkg/info/x.list", "/usr\n");
     let content = "PermitRootLogin prohibit-password\n";
     write(root, "/etc/ssh/sshd_config", content);
-    // dated long before it was put here, in whole seconds
+    // dated long before it was created, in whole seconds
     let old = UNIX_EPOCH
         + Duration::from_secs(SystemTime::now().duration_since(UNIX_EPOCH).expect("time").as_secs() - 200 * 86_400);
     let date = |abs: &str| {

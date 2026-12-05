@@ -1,5 +1,5 @@
-//! Root must not write through a link another program planted, nor obey a whitelist it can edit.
-//! These tests run as an ordinary user and only touch their own temporary folders.
+//! Root must not write through a link another program planted, nor follow a whitelist others can
+//! edit. These tests run as a normal user and only touch their own temporary folders.
 
 use scanner::baseline;
 use scanner::config::{distrust, untrusted, SYSTEM_WHITELIST};
@@ -24,7 +24,7 @@ fn links_are_followed_to_find_who_can_change_a_place() {
     // a home folder, with or without the file
     let dir = tempfile::tempdir().expect("tempdir");
     assert!(follow(&dir.path().join("report.json")).is_err());
-    // a link there is the attack: the place is judged as changeable, wherever it points
+    // a link there is the attack: the place is judged changeable, wherever the link points
     let link = dir.path().join("scanner-report.json");
     symlink("/etc/passwd", &link).expect("link");
     assert!(follow(&link).is_err());
@@ -36,7 +36,7 @@ fn the_person_who_used_sudo_writes_the_file() {
     assert_eq!(invoking_user(Some("0"), Some("0")), None, "root through sudo is nobody else");
     assert_eq!(invoking_user(None, Some("1000")), None);
     assert_eq!(invoking_user(Some("x"), Some("1000")), None);
-    // without sudo it is whoever owns the first folder that is not root's
+    // without sudo, the writer is the owner of the first folder that is not root's
     let dir = tempfile::tempdir().expect("tempdir");
     if me(dir.path()).uid != 0 {
         assert_eq!(owner_of(&dir.path().join("a/report.json")).map(|u| u.uid), Some(me(dir.path()).uid));
@@ -48,7 +48,7 @@ fn the_person_who_used_sudo_writes_the_file() {
 fn a_child_process_writes_with_the_kernels_ordinary_permissions() {
     let dir = tempfile::tempdir().expect("tempdir");
     let user = me(dir.path());
-    // folders are made, content arrives whole, an older file is replaced
+    // folders are created, the content arrives whole, an older file is replaced
     let path = dir.path().join("new/deeper/-report with spaces.json");
     let big = vec![b'x'; 3_000_000];
     save_as(user, &path, &big).expect("write");
@@ -83,7 +83,7 @@ fn without_root_files_are_written_directly() {
 #[test]
 fn a_baseline_others_can_change_is_not_for_root() {
     let dir = tempfile::tempdir().expect("tempdir");
-    // the copy gets a name of its own, so following the advice never replaces the automatic one
+    // the copy gets its own name, so following the advice never replaces the automatic baseline
     let own = dir.path().join("baseline.json");
     fs::write(&own, "{}").expect("write");
     let why = baseline::untrusted(&own).expect("changeable");
@@ -105,10 +105,10 @@ fn a_whitelist_others_can_change_is_not_for_root() {
     fs::write(&own, "ignore_rules = [\"NET-REVSHELL\"]\n").expect("write");
     let why = untrusted(&own).expect("changeable");
     assert!(why.contains("was not used") && why.contains(SYSTEM_WHITELIST), "{why}");
-    // also one that is not there yet, in a folder where it could appear at any moment
+    // also one that does not exist yet, in a folder where it could appear at any moment
     assert!(untrusted(&dir.path().join("missing.toml")).is_some());
     assert_eq!(untrusted(Path::new("/usr/bin/true")), None);
-    // without root the person's own whitelist is used as before
+    // without root, the user's own whitelist is used as before
     if me(dir.path()).uid != 0 {
         assert_eq!(distrust(&own), None);
         assert!(scanner::config::load_whitelist(&own).is_ok());

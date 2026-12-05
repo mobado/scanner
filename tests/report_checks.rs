@@ -1,7 +1,6 @@
-//! False alarms from a real root report: a failed apt check, journal leftovers, the lock
-//! screen's cancelled password box, systemd's own eBPF filter and AppArmor profiles shipped in
-//! complain mode. Made-up files in a temporary directory; nothing on the real system is read or
-//! changed.
+//! False alarms from a real root report: a failed apt check, journal leftovers, the lock screen's
+//! cancelled password prompt, systemd's own eBPF filter and AppArmor profiles shipped in complain
+//! mode. Made-up files in a temporary folder; nothing on the real system is read or changed.
 
 use scanner::config::Config;
 use scanner::external_tools::parse_lynis;
@@ -56,10 +55,10 @@ fn the_password_box_closing_after_a_fingerprint_is_not_a_failed_login() {
     let lines = vec![
         line("02:09:46", 10, "pam_kwallet5(kde-fingerprint:setcred): pam_kwallet5: pam_sm_setcred"),
         line("02:09:46", 10, failure),
-        // a wrong password: no other unlock
+        // a wrong password with no other unlock
         line("03:00:00", 11, "pam_kwallet5(kde-fingerprint:auth): pam_kwallet5: pam_sm_authenticate"),
         line("03:00:02", 11, failure),
-        // wrong password first, the finger much later
+        // a wrong password first, the fingerprint much later
         line("04:00:00", 12, failure),
         line("04:00:30", 12, "pam_kwallet5(kde-fingerprint:setcred): pam_kwallet5: pam_sm_setcred"),
         // another process unlocked at the same moment

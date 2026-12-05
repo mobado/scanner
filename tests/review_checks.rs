@@ -1,6 +1,6 @@
-//! Firewall rules, tool-written Python lines, boot files and start options, rights of programs,
-//! proxies, retired packages, editors, search limits and packed package lists. Made-up files in
-//! a temporary directory; nothing on the real system is read or changed.
+//! Firewall rules, tool-written Python lines, boot files and boot options, program capabilities,
+//! proxies, retired packages, editors, search limits and compressed package lists. Made-up files in
+//! a temporary folder; nothing on the real system is read or changed.
 
 use scanner::baseline::{self, Baseline};
 use scanner::config::Config;
@@ -299,7 +299,7 @@ fn packed_package_lists_are_read() {
     let list = root.join("var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages");
     let packed = Command::new("gzip").arg("-c").arg(&list).output().expect("gzip");
     fs::write(format!("{}.gz", list.display()), packed.stdout).expect("write");
-    // only the packed copy is left
+    // only the compressed copy is left
     fs::rename(&list, root.join("elsewhere")).expect("move");
     let report = scan(root, &[ModuleId::Persistence]);
     let found = of(&report, "PERS-LOCAL-PACKAGE");

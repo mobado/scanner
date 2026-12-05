@@ -1,6 +1,6 @@
 //! Login, screen lock, Wayland, sound and camera, keys, local services, containers, Debian
-//! integrity, the Info level and the context lines. Made-up files in a temporary directory;
-//! nothing on the real system is read or changed.
+//! integrity, the Info level and the context lines. Made-up files in a temporary folder; nothing on
+//! the real system is read or changed.
 
 use scanner::baseline::{self, Baseline};
 use scanner::config::Config;

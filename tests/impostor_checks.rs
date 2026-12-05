@@ -1,5 +1,5 @@
-//! A process chooses its `comm` (prctl) and `argv[0]` (`exec -a`) itself, so neither may earn it
-//! an exception: only its program file counts, and never an interpreter's.
+//! A process chooses its `comm` (prctl) and `argv[0]` (`exec -a`) itself, so neither may earn it an
+//! exception: only its program file counts, and never an interpreter's.
 
 use scanner::config::Config;
 use scanner::modules::persistence::keys::odd_libraries;
@@ -24,8 +24,8 @@ fn link(root: &Path, path: &str, target: &str) {
     symlink(target, full).expect("link");
 }
 
-/// A process of anna's whose program file is `exe` but which calls itself `claims`, in `comm`
-/// and `argv[0]` alike.
+/// A process of anna's whose program file is `exe` but which calls itself `claims`, in both `comm`
+/// and `argv[0]`.
 fn impostor(root: &Path, pid: u32, exe: &str, claims: &str, args: &str) {
     write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({claims}) S 1 1 1 0 -1 4194560 0 0\n"));
     write(
@@ -55,7 +55,7 @@ fn only_the_program_file_names_a_program() {
     assert!(named.is_program(&["sqlite3"]));
     assert!(!ProcInfo { comm: "firefox".into(), ..ProcInfo::default() }.is_program(&["firefox"]), "no file, no name");
     assert!(is_program_path("/usr/lib/firefox-esr/firefox-esr (deleted)", &["firefox-esr"]), "upgraded while running");
-    // interpreters and the loader run anything: never, whatever the list says
+    // interpreters and the loader run anything: never trusted, whatever the list says
     for name in [
         "python3",
         "python3.13",
@@ -86,7 +86,7 @@ fn stealing_cookies_under_a_browsers_name_is_seen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let cookies = "/home/anna/.mozilla/firefox/x.default/cookies.sqlite";
-    // exec -a firefox sqlite3 …, and a Python script that renamed itself with prctl
+    // exec -a firefox sqlite3 ..., and a Python script that renamed itself with prctl
     impostor(root, 40, "/usr/bin/sqlite3", "firefox", cookies);
     link(root, "/proc/40/fd/3", cookies);
     impostor(root, 41, "/usr/bin/python3.13", "firefox-esr", "steal.py");
@@ -130,7 +130,7 @@ fn every_executable_mapping_from_a_writable_place_counts() {
     assert_eq!(odd_libraries(&map("r-xp", "/memfd:JITCode:QtQml (deleted)")).len(), 1);
 }
 
-/// A context over a made-up root, for asking about single processes.
+/// A context over a made-up root, for checking single processes.
 fn context<'a>(sys: &'a SysRoot, cfg: &'a Config) -> ScanCtx<'a> {
     ScanCtx {
         sys,
@@ -150,7 +150,7 @@ fn qt_compiler_memory_is_accepted_only_where_qml_is_compiled() {
     let jit = map("r-xp", "/memfd:JITCode:QtQml (deleted)");
     let qml = map("r-xp", "/usr/lib/x86_64-linux-gnu/libQt6Qml.so.6.8.2");
     write(root, "/proc/1/maps", &(jit.clone() + &qml));
-    // the same name without Qt, and with a library of one's own by Qt's name
+    // the same name without Qt, and with a user's own library named like Qt's
     write(root, "/proc/2/maps", &jit);
     write(root, "/proc/3/maps", &(jit.clone() + &map("r-xp", "/home/anna/libQt6Qml.so.6")));
     // another memory file in plasmashell
@@ -181,10 +181,10 @@ fn the_graphics_drivers_memory_is_accepted_only_where_gl_is_loaded() {
     let gl = map("r-xs", "/memfd:/.glXXXXXX (deleted)");
     let dispatch = map("r-xp", "/usr/lib/x86_64-linux-gnu/libGLdispatch.so.0.0.0");
     write(root, "/proc/1/maps", &(gl.clone() + &dispatch));
-    // the same name without GL, and with a GL library of one's own
+    // the same name without GL, and with a user's own GL library
     write(root, "/proc/2/maps", &gl);
     write(root, "/proc/3/maps", &(gl.clone() + &map("r-xp", "/usr/local/lib/libGLdispatch.so.0")));
-    // another memory file beside it, and a name close to the driver's
+    // another memory file next to it, and a name similar to the driver's
     write(root, "/proc/4/maps", &(map("r-xp", "/memfd:stage2 (deleted)") + &gl + &dispatch));
     write(root, "/proc/5/maps", &(map("r-xp", "/memfd:/.glA1b2C3 (deleted)") + &dispatch));
     // NVIDIA's own EGL core library
@@ -246,7 +246,7 @@ fn what_cannot_be_seen_does_not_count_as_clean() {
     write(root, "/proc/5/maps", "");
     let (cfg, sys) = (Config::default(), SysRoot::new(root));
     let ctx = context(&sys, &cfg);
-    // no maps file, and an empty one (the program is ending)
+    // no maps file, and an empty one (the program is exiting)
     for pid in [4, 5] {
         let p = ProcInfo { pid, exe: Some("/usr/bin/ksecretd".into()), ..ProcInfo::default() };
         assert_eq!(p.foreign_code(&ctx), None);
@@ -255,7 +255,7 @@ fn what_cannot_be_seen_does_not_count_as_clean() {
         assert_eq!(found.severity, Severity::Medium, "not known to be tainted either");
         assert!(found.title.contains("cannot be checked") && found.evidence.contains("could not be read"));
     }
-    // in the scan: the browser holding its cookies, unseen
+    // in the scan: the browser holding its cookies, with its code unseen
     let cookies = "/home/anna/.mozilla/firefox/x.default/cookies.sqlite";
     impostor(root, 90, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr", "");
     fs::remove_file(root.join("proc/90/maps")).expect("remove");
@@ -337,7 +337,7 @@ fn an_installed_program_running_foreign_code_loses_its_exception() {
         link(root, &format!("/proc/{pid}/fd/3"), opens);
         write(root, &format!("/proc/{pid}/maps"), &maps);
     };
-    // the browser, a backup program and a keyboard reader, clean and with code slipped in
+    // the browser, a backup program and a keyboard reader, clean and with injected code
     process(70, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr", cookies, libc.clone());
     process(71, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr", cookies, libc.clone() + &evil);
     process(72, "/usr/bin/rsync", "rsync", cookies, libc.clone() + &map("r-xp", "/memfd:x (deleted)"));
@@ -451,7 +451,7 @@ fn argv0_cannot_borrow_a_listed_name() {
     let root = dir.path();
     impostor(root, 1, "/usr/lib/systemd/systemd", "systemd", "");
     write(root, "/usr/sbin/sshd", "");
-    // from the home folder, calling itself sshd – also from a folder named after it
+    // from the home folder, calling itself sshd, also from a folder named after it
     impostor(root, 60, "/home/anna/.cache/x/miner", "sshd", "");
     impostor(root, 61, "/home/anna/.cache/sshd/miner", "sshd", "");
     let report = scan(root, &[ModuleId::NetProc]);

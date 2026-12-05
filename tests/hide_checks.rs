@@ -1,5 +1,5 @@
-//! What you hid, shown again one thing at a time: each change saved and read back alone, the
-//! rest left as it was. And every report says how much the whitelist hides.
+//! Hidden findings shown again one at a time: each change saved and read back on its own, the rest
+//! left as it was. And every report says how much the whitelist hides.
 
 use scanner::config::Config;
 use scanner::finding::Finding;
@@ -53,7 +53,7 @@ fn an_approval_is_taken_back_alone_and_that_is_saved() {
     let titles: Vec<&str> = back.approved_findings.iter().map(|a| a.title.as_str()).collect();
     assert_eq!(titles, ["one", "three"]);
     assert_eq!(back.ignore_rules.len(), 3, "the rules stay");
-    // the one taken back shows again; the others stay hidden
+    // the one shown again appears; the others stay hidden
     let mut two = finding(Severity::Low, "PERS-Y", "two", "/etc/two");
     let mut one = finding(Severity::Medium, "PERS-X", "one", "/etc/one");
     assert!(back.judge(&mut two));
@@ -101,11 +101,11 @@ fn every_report_says_what_the_whitelist_hides() {
     let text = report.to_text(false);
     assert!(text.contains("Hidden:    2 rules and 3 findings hidden by your whitelist"), "{text}");
     assert!(report.to_html().contains("2 rules and 3 findings hidden by your whitelist"));
-    // the nightly summary carries the numbers, and its notification says them
+    // the nightly summary has the numbers, and its notification mentions them
     let summary = Summary::of(&report);
     assert_eq!((summary.hidden_rules, summary.hidden_findings), (2, 3));
     let told = notice(&summary, jiff::Timestamp::now(), 7200).expect("a High finding is told");
     assert!(told.body.contains("Your whitelist hides 2 rule(s) and 3 finding(s)"), "{}", told.body);
-    // nothing hidden: nothing said
+    // nothing hidden: nothing mentioned
     assert!(Hidden::default().sentence().is_none());
 }

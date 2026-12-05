@@ -1,6 +1,6 @@
-//! What a finding is about: a new thing in a finding of the same name is told as new, and shows
-//! an approved finding again. Made-up files in a temporary directory; nothing on the real system
-//! is read or changed, except about processes one test starts itself.
+//! What a finding is about: a new subject in a finding with the same name is reported as new, and
+//! shows an approved finding again. Made-up files in a temporary folder; nothing on the real system
+//! is read or changed, except for processes one test starts itself.
 
 use scanner::config::{approval_mark, Config};
 use scanner::nightly::{read_summary, run_alert, write_summary};
@@ -36,7 +36,7 @@ fn a_second_redirect_in_hosts_is_new() {
     let dir = tempfile::tempdir().expect("tempdir");
     let (root, summary, mark) =
         (dir.path().join("system"), dir.path().join("last-summary"), dir.path().join("state/mark"));
-    // one night: scan, summary, alarm (none set up); gives (High, new High)
+    // one night: scan, summary, alarm (none configured); returns (High, new High)
     let night = |hosts: &str| {
         write(&root, "/etc/hosts", hosts);
         let report = scan(&root, ModuleId::NetProc, &Config::default());
@@ -50,11 +50,11 @@ fn a_second_redirect_in_hosts_is_new() {
     let more = format!("{HOSTS}203.0.113.9 security.debian.org\n");
     assert_eq!(night(&more), (1, 1), "the same title, one more name");
     assert_eq!(night(&more), (1, 0));
-    // the same lines written otherwise, or moved, are not news
+    // the same lines written differently, or reordered, are not new
     assert_eq!(night("203.0.113.9   security.debian.org   # x\n198.51.100.7\tdeb.debian.org\n"), (1, 0));
-    // the same name sent somewhere else is
+    // the same name redirected elsewhere is
     assert_eq!(night("203.0.113.200 security.debian.org\n198.51.100.7 deb.debian.org\n"), (1, 1));
-    // fewer is not
+    // fewer lines are not
     assert_eq!(night(HOSTS), (1, 0));
 }
 
@@ -71,7 +71,7 @@ fn an_approved_finding_shows_again_with_what_is_new() {
 
     cfg.approve(&finding);
     assert!(cfg.ignore_findings.is_empty(), "approved with its contents, not by name");
-    // the whitelist, which everyone may read, holds fingerprints only; it survives saving
+    // the whitelist, which everyone can read, holds fingerprints only; they survive saving
     let text = cfg.to_toml().expect("toml");
     assert!(
         text.contains("[[approved_findings]]") && text.contains("sha256:") && !text.contains("198.51.100.7"),
@@ -92,14 +92,14 @@ fn an_approved_finding_shows_again_with_what_is_new() {
     let back: Report = serde_json::from_str(&json).expect("report");
     assert_eq!(one(&back, "NET-HOSTS-OVERRIDE").expect("kept").new_since_approval.len(), 1);
 
-    // approving again covers both, also when one of them goes and comes back
+    // approving again covers both, also when one of them disappears and comes back
     let mut cfg = cfg;
     cfg.approve(again);
     assert_eq!(cfg.approved_findings.len(), 1);
     assert!(one(&scan(root, ModuleId::NetProc, &cfg), "NET-HOSTS-OVERRIDE").is_none());
     write(root, "/etc/hosts", "203.0.113.9 security.debian.org\n");
     assert!(one(&scan(root, ModuleId::NetProc, &cfg), "NET-HOSTS-OVERRIDE").is_none());
-    // nothing of what was approved is left: it still says what that was about
+    // none of what was approved is left: it still says what it was about
     write(root, "/etc/hosts", "203.0.113.50 github.com\n");
     let other = scan(root, ModuleId::NetProc, &cfg);
     assert_eq!(one(&other, "NET-HOSTS-OVERRIDE").expect("shows").new_since_approval, ["github.com -> 203.0.113.50"]);
@@ -117,7 +117,7 @@ fn old_whitelist_entries_work_as_before_and_say_what_they_hide() {
     assert!(cfg.approved_findings.is_empty());
     let one_thing = scan(root, ModuleId::NetProc, &cfg);
     assert!(one(&one_thing, "NET-HOSTS-OVERRIDE").is_none());
-    // one name today, but it is High: said, since the line cannot tell when it holds more
+    // one subject today, but High: a note says so, since the key cannot tell when it covers more
     assert!(one_thing.notes.iter().any(|n| n.contains("hidden by name")), "{:?}", one_thing.notes);
 
     write(root, "/etc/hosts", &format!("{HOSTS}203.0.113.9 security.debian.org\n"));
@@ -129,7 +129,7 @@ fn old_whitelist_entries_work_as_before_and_say_what_they_hide() {
         two.notes
     );
 
-    // approving replaces the entry by name
+    // approving replaces the entry by key
     cfg.approve(&finding);
     assert!(cfg.ignore_findings.is_empty() && cfg.approved_findings.len() == 1);
     assert_eq!(
@@ -232,10 +232,10 @@ fn every_connection_of_a_process_is_a_subject_and_its_number_is_not() {
     assert_eq!(shell.subjects, [format!("{bash} connects to 203.0.113.7:4444")]);
     let mut cfg = Config::default();
     cfg.approve(&shell);
-    // the same again under another number
+    // the same again under another process id
     let again = process(4321, &[900]);
     assert_eq!(one(&again, "NET-REVSHELL").expect("shell").subjects, shell.subjects);
-    // what it runs could not be seen: the approval does nothing
+    // what it runs could not be seen: the approval has no effect
     let mut approved = one(&again, "NET-REVSHELL").expect("shell").clone();
     assert!(approved.cannot_be_approved() && cfg.judge(&mut approved));
     assert!(approved.severity == shell.severity && approved.lowered_from.is_none());
@@ -264,19 +264,19 @@ fn newness_goes_by_rule_and_subject() {
     };
     use Severity::{Critical, High};
     assert_eq!(night(vec![about(High, "2 things", &["a", "b"])]), (0, 1));
-    // another title for the same things, and the things split over two findings
+    // another title for the same subjects, and the subjects split over two findings
     assert_eq!(night(vec![about(High, "two things", &["b", "a"])]), (0, 0));
     assert_eq!(night(vec![about(High, "x", &["a"]), about(High, "y", &["b"])]), (0, 0));
-    // two findings that share a new thing are two new ones the first night only
+    // two findings sharing a new subject count as two new ones on the first night only
     assert_eq!(night(vec![about(High, "x", &["a", "c"]), about(High, "y", &["b", "c"])]), (0, 2));
     assert_eq!(night(vec![about(High, "x", &["a", "c"]), about(High, "y", &["b", "c"])]), (0, 0));
-    // worse is news, less bad is not
+    // more severe is new, less severe is not
     assert_eq!(night(vec![about(Critical, "x", &["a"])]), (1, 0));
     assert_eq!(night(vec![about(High, "x", &["a"])]), (0, 0));
-    // the same word under another rule is another thing
+    // the same word under another rule is a different subject
     let other = Finding::new(High, "persistence", "PERS-Y", "x").about(["a"]);
     assert_eq!(night(vec![about(High, "x", &["a"]), other]), (0, 1));
-    // a list from an earlier version knows titles only: what lists things is new once
+    // a list from an earlier version knows titles only: findings with subjects are new once
     fs::write(
         mark.with_file_name("known-findings"),
         r#"[{"critical":false,"finding":"PERS-X|x","count":1},{"critical":false,"finding":"PERS-X|plain","count":1}]"#,
@@ -297,23 +297,23 @@ fn subjects_stay_in_order_and_within_bounds() {
     assert_eq!(tidy(vec!["b".into(), " a ".into(), "b".into(), "".into()]).subjects, ["a", "b"]);
     // an AppImage mounts itself under a new name every time
     assert_eq!(tidy(vec!["/tmp/.mount_AppXy12/usr/bin/app".into()]).subjects, ["/tmp/.mount_*/usr/bin/app"]);
-    // a long one is cut, and a change past the cut is still a change
+    // a long subject is cut, and a change after the cut is still a change
     let long = |end: &str| tidy(vec![format!("{}{end}", "x".repeat(1000))]).subjects.remove(0);
     assert!(long("1").chars().count() < 400 && long("1") != long("2"));
-    // very many are summed up, and a change among the rest shows
+    // very many subjects are summarised, and a change among the rest shows
     let many = |last: &str| tidy((0..3000).map(|n| format!("{n:05}")).chain([last.to_string()]).collect());
     let (one, two) = (many("y"), many("z"));
     assert!(one.subjects.len() == 2000 && one.subjects != two.subjects);
     let mut again = one.clone();
     again.make_visible();
     assert_eq!(again.subjects, one.subjects);
-    // hidden characters are written out, and approving what is shown covers it
+    // hidden characters are escaped, and approving what is shown covers it
     let mut cfg = Config::default();
     let odd = tidy(vec!["name\u{202e}gpj".into()]);
     assert!(!odd.subjects[0].contains('\u{202e}'));
     cfg.approve(&odd);
     assert!(cfg.suppresses(&odd));
-    // written out by hand, a subject is approved as well as by its fingerprint
+    // written by hand, a subject is approved as well as by its fingerprint
     let by_hand: Config =
         toml::from_str("[[approved_findings]]\nrule = \"PERS-X\"\ntitle = \"t\"\nsubjects = [\"a\", \"b\"]\n")
             .expect("toml");
@@ -346,7 +346,7 @@ fn an_approved_finding_that_grows_more_serious_shows_again() {
         for shown in [report.to_text(false), report.to_html()] {
             assert!(shown.contains("now High, approved as Medium"), "{shown}");
         }
-        // approving it as it is now covers it, and what is less serious, with one entry
+        // approving it as it is now covers it, and less severe versions, with one entry
         cfg.approve(&high);
         assert!(cfg.suppresses(&at(High)) && cfg.suppresses(&at(Medium)) && !cfg.suppresses(&at(Critical)));
         assert_eq!(cfg.approved_findings.len(), 1, "{:?}", cfg.approved_findings);
@@ -354,7 +354,7 @@ fn an_approved_finding_that_grows_more_serious_shows_again() {
         assert_eq!(saved.approved_findings[0].severity, Some(High));
         assert!(saved.suppresses(&at(High)) && !saved.suppresses(&at(Critical)));
     }
-    // grown and gained at once; what was approved higher keeps its level
+    // more severe and with new subjects at once; what was approved at a higher level keeps its level
     let mut cfg = Config::default();
     cfg.approve(&about(High, "t", &["a"]));
     cfg.approve(&about(Medium, "t", &["b"]));
@@ -363,7 +363,7 @@ fn an_approved_finding_that_grows_more_serious_shows_again() {
     cfg.mark_approval(&mut both);
     assert_eq!(both.approval_mark().as_deref(), Some("now High, approved as Medium · 1 new since you approved it"));
     assert_eq!(both.new_since_approval, ["c"]);
-    // an entry that says nothing of severity covers every level, and a scan says so
+    // an entry without a severity covers every level, and a scan says so
     let old: Config =
         toml::from_str("[[approved_findings]]\nrule = \"PERS-X\"\ntitle = \"t\"\nsubjects = [\"a\"]\n").expect("toml");
     assert!(
@@ -371,13 +371,13 @@ fn an_approved_finding_that_grows_more_serious_shows_again() {
     );
 }
 
-/// A made-up process of the person who runs the test, so that its files are theirs to read.
+/// A made-up process of the user who runs the test, so that its files are readable to them.
 struct Made {
     root: tempfile::TempDir,
     uid: u32,
-    /// How long the made-up computer has been up; the process started 1000 s after it did.
+    /// How long the made-up computer has been up; the process started 1000 s after boot.
     uptime: Cell<Option<u32>>,
-    /// The process's descriptors besides its socket.
+    /// The process's file descriptors besides its socket.
     descriptors: RefCell<Vec<(u32, String)>>,
 }
 
@@ -392,7 +392,7 @@ impl Made {
         Made { root, uid, uptime: Cell::new(None), descriptors: RefCell::new(Vec::new()) }
     }
 
-    /// The subjects of a script server that listens on `address` (hex, as /proc/net/tcp has it).
+    /// The subjects of a script server listening on `address` (hex, as in /proc/net/tcp).
     fn listener(&self, run_as: u32, command: &[&str], address: &str) -> Finding {
         let root = self.root.path();
         let _ = fs::remove_dir_all(root.join("proc"));
@@ -454,7 +454,7 @@ fn a_changed_script_another_user_and_a_wider_reach_are_new() {
     let mut cfg = Config::default();
     cfg.approve(&first);
     assert!(cfg.suppresses(&made.listener(uid, &run, EVERYWHERE)));
-    // the script is written over
+    // the script is overwritten
     write(made.root.path(), "/home/anna/dev/server.py", "import backdoor\n");
     let changed = made.listener(uid, &run, EVERYWHERE);
     assert!(!cfg.suppresses(&changed) && changed.subjects[0] != subject, "{:?}", changed.subjects);
@@ -476,7 +476,7 @@ fn a_changed_script_another_user_and_a_wider_reach_are_new() {
 fn only_what_the_process_user_may_read_is_fingerprinted() {
     let made = Made::new();
     let subject = |command: &[&str]| made.listener(made.uid, command, EVERYWHERE).subjects.remove(0);
-    // a command line that claims a file this user cannot read, a missing one, a folder
+    // a command line naming a file this user cannot read, a missing file, a folder
     for (command, said) in [
         (vec!["python3", "/etc/shadow"], "/etc/shadow (content not checked)"),
         (vec!["python3", "gone.py"], "/home/anna/dev/gone.py (file not found)"),
@@ -485,14 +485,14 @@ fn only_what_the_process_user_may_read_is_fingerprinted() {
         let got = subject(&command);
         assert!(got.contains(said) && !got.contains("sha256"), "{got}");
     }
-    // code on the command line is the code; options and their values are passed over
+    // code on the command line is the code; options and their values are skipped
     assert!(subject(&["python3", "-c", "import os"]).contains("python3.13 [command line: -c import os] listens"));
     assert!(subject(&["python3", "-W", "ignore", "./server.py"]).contains("/home/anna/dev/server.py (sha256 "));
     write(made.root.path(), "/home/anna/dev/tool/__main__.py", "x\n");
     assert!(subject(&["python3", "-m", "tool"]).contains("-m tool /home/anna/dev/tool/__main__.py (sha256 "));
     write(made.root.path(), "/home/anna/dev/app.ts", "x\n");
     assert!(subject(&["python3", "-X", "dev", "app.ts"]).contains("/home/anna/dev/app.ts (sha256 "));
-    // a link in the person's folder to a file they cannot read is not followed to its content
+    // a link in the user's folder to a file they cannot read is not followed to its content
     symlink("/etc/shadow", made.root.path().join("home/anna/dev/link.py")).expect("link");
     let got = subject(&["python3", "link.py"]);
     assert!(got.contains("(content not checked)") || got.contains("(file not found)"), "{got}");
@@ -509,16 +509,16 @@ fn a_script_changed_after_the_start_is_not_what_was_read() {
     assert!(before.contains("(sha256 ") && !before.contains("changed after"), "{before}");
     let mut cfg = Config::default();
     cfg.approve(&made.listener(made.uid, &run, EVERYWHERE));
-    // started an hour ago: written over since, and put back
+    // started an hour ago: overwritten since, and restored
     made.uptime.set(Some(4600));
     write(made.root.path(), "/home/anna/dev/server.py", "print(1)\n");
     let after = subject();
     assert!(after.contains("(changed after the process started)"), "{after}");
     assert!(!cfg.suppresses(&made.listener(made.uid, &run, EVERYWHERE)));
-    // a link that was turned since the start counts as well
+    // a link that was redirected since the start counts as well
     symlink("server.py", made.root.path().join("home/anna/dev/link.py")).expect("link");
     assert!(made.listener(made.uid, &["python3", "link.py"], EVERYWHERE).subjects[0].contains("(changed after"));
-    // only the first 16 MiB of a file are hashed, and its size says if it grew
+    // only the first 16 MiB of a file are hashed, and its size shows whether it grew
     made.uptime.set(Some(500));
     fs::File::create(made.root.path().join("home/anna/dev/server.py")).expect("file").set_len(20 << 20).expect("size");
     assert!(subject().contains(&format!("of its first 16 MiB, {} bytes in all)", 20 << 20)), "{}", subject());
@@ -548,7 +548,7 @@ fn an_interpreter_without_a_script_says_where_its_program_comes_from() {
         .contains(&format!("reads its program from /home/anna/dev/fed.py (sha256 {print})]")));
     assert!(said(&["python3"], "/etc/shadow").contains("reads its program from /etc/shadow (content not checked)"));
     assert!(from(&["python3"], &[]).contains("its input could not be seen"));
-    // the output of another program, as bash writes "<(curl …)"
+    // another program's output, as bash writes "<(curl ...)"
     let got = from(&["python3", "/dev/fd/63"], &[(0, "/dev/pts/3"), (63, "pipe:[900]")]);
     assert!(
         got.contains(&format!(
@@ -556,7 +556,7 @@ fn an_interpreter_without_a_script_says_where_its_program_comes_from() {
         )),
         "{got}"
     );
-    // a REPL approved does not cover what is piped in
+    // an approved REPL does not cover what is piped into it
     *made.descriptors.borrow_mut() = vec![(0, "/dev/pts/3".into())];
     let mut cfg = Config::default();
     cfg.approve(&made.listener(uid, &["python3"], EVERYWHERE));
@@ -565,7 +565,7 @@ fn an_interpreter_without_a_script_says_where_its_program_comes_from() {
     assert!(!cfg.suppresses(&fed) && fed.cannot_be_approved());
     cfg.approve(&fed);
     assert!(!cfg.suppresses(&fed), "nor once it is tried");
-    // a prompt, a script and a file on its input are known
+    // a prompt, a script, and a file on its stdin are known
     for (command, input) in [
         (&["python3"][..], "/dev/pts/3"),
         (&["python3", "server.py"], "pipe:[900]"),
@@ -600,11 +600,11 @@ fn an_approval_of_a_claim_never_hides_what_is_serious() {
                 && report.to_text(false).contains(&mark)
                 && report.to_html().contains("rests on what the process says")
         );
-        // what is not approved keeps its level, and an approval taken back gives it back
+        // what is not approved keeps its level, and removing an approval restores it
         let mut more = about(serious, "t", &[claim, "uid 1000: other"]);
         assert!(cfg.judge(&mut more) && more.severity == serious && more.new_since_approval == ["uid 1000: other"]);
         assert!(Config::default().judge(&mut f) && f.severity == serious && f.approval_mark().is_none());
-        // user and program file alone, the kernel's word, hide as before
+        // the user and program file alone, which the kernel vouches for, hide as before
         cfg.approve(&about(serious, "t", &[kernel]));
         assert!(!cfg.judge(&mut about(serious, "t", &[kernel])));
     }
@@ -614,14 +614,14 @@ fn an_approval_of_a_claim_never_hides_what_is_serious() {
     assert!(!cfg.judge(&mut about(Medium, "t", &[claim])));
     let mut raised = about(High, "t", &[claim]);
     assert!(cfg.judge(&mut raised) && raised.severity == High && raised.approved_as == Some(Medium));
-    // a subject too long to keep whole still says what it rests on
+    // a subject too long to keep whole still says what it depends on
     let mut long = Finding::new(High, "persistence", "PERS-X", "t")
         .about([format!("uid 1000: /{} [command line: x]", "d/".repeat(400))]);
     long.make_visible();
     assert!(long.subjects[0].chars().count() <= 400 && long.rests_on_claim(), "{}", long.subjects[0]);
 }
 
-/// The same on the running system, about processes the test starts itself and nothing else.
+/// The same on the running system, for processes the test starts itself and nothing else.
 #[test]
 fn start_times_pipes_and_input_files_hold_on_the_running_system() {
     use scanner::modules::ScanCtx;
@@ -669,7 +669,7 @@ fn start_times_pipes_and_input_files_hold_on_the_running_system() {
         "{}",
         first[3]
     );
-    // written again after it, with the same content
+    // rewritten after it, with the same content
     fs::write(&script, "sleep 20\n").expect("script");
     fs::write(&fed, "sleep 20\n").expect("script");
     let later = subjects();
@@ -695,7 +695,7 @@ fn what_cannot_be_identified_is_never_approved_and_new_every_night() {
         for severity in [Info, Low, Medium, High, Critical] {
             let f = about(severity, "t", &[subject, "known"]);
             assert!(f.cannot_be_approved(), "{subject}");
-            // not by approving it, by name, or by a whitelist written by hand
+            // not by approving it, by key, or by a whitelist written by hand
             let mut cfg = Config::default();
             cfg.approve(&f);
             assert!(cfg.approved_findings.is_empty() && cfg.ignore_findings.is_empty());
@@ -704,7 +704,7 @@ fn what_cannot_be_identified_is_never_approved_and_new_every_night() {
             assert!(!by_hand.suppresses(&f) && by_hand.judge(&mut shown), "{subject}");
             assert_eq!((shown.severity, shown.lowered_from), (severity, None));
             assert_eq!(shown.new_since_approval, [subject]);
-            // switching the whole rule off is another matter
+            // turning the whole rule off is a different matter
             let off = Config { ignore_rules: vec!["PERS-X".into()], ..Config::default() };
             assert!(off.suppresses(&f));
         }
@@ -723,7 +723,7 @@ fn what_cannot_be_identified_is_never_approved_and_new_every_night() {
         run_alert(&dir.path().join("no-alert"), &summary, &mark).expect("alarm");
         assert_eq!(read_summary(&summary).expect("summary").new_high, if first { 2 } else { 1 });
     }
-    // the mark survives a cut and a summing up
+    // the mark survives cutting and summarising
     let mut long = Finding::new(High, "persistence", "PERS-X", "t")
         .about([format!("/{} (content not checked)", "d/".repeat(400))]);
     long.make_visible();

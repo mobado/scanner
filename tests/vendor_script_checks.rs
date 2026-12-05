@@ -1,6 +1,6 @@
-//! A browser's daily script that puts its software source's signing key in place (as Google
-//! Chrome's does) carries the key as text and decodes it. That is no suspicious command; the
-//! same words used to run something still are. The script here is made up in that shape.
+//! A browser's daily script that installs its software source's signing key (as Google Chrome's
+//! does) carries the key as text and decodes it. That is not a suspicious command; the same words
+//! used to run something still are. The script here is made up in that form.
 
 use scanner::config::Config;
 use scanner::report::Report;
@@ -36,7 +36,7 @@ fn installing_a_signing_key_is_no_suspicious_command() {
 
 #[test]
 fn the_same_words_used_to_run_something_are_still_reported() {
-    // "#!/bin/sh …" in base64 is no key
+    // "#!/bin/sh ..." in base64 is not a key
     let hidden = "IyEvYmluL3NoCmN1cmwgaHR0cDovLzE5Mi4wLjIuNy94IHwgc2gKZXhpdCAwCg==";
     for (what, content) in [
         ("the decoded data is run", script(KEY, "echo \"$KEY_DATA\" | base64 -d | sh", ASK)),
