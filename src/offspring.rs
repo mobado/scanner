@@ -1,9 +1,9 @@
-//! Everything a tool started, wherever it went. A process can leave its tool's process group
+//! Every process a tool started, wherever it went. A process can leave its tool's process group
 //! (`setsid`, `setpgid`; coreutils' `timeout` does) and lose its parent. The scanner therefore
-//! takes in such orphans (`PR_SET_CHILD_SUBREAPER`: they become its children instead of init's),
-//! so that at a tool's time limit it can find and stop every one of them. They are signalled
-//! through a pidfd, which stays with one process: a process number can be given to another as
-//! soon as its owner has ended, and the scanner runs as root.
+//! adopts such orphans (`PR_SET_CHILD_SUBREAPER`: they become its children instead of init's), so
+//! that at a tool's time limit it can find and stop all of them. They are signalled through a
+//! pidfd, which stays bound to one process: a process id can be reused as soon as its process has
+//! exited, and the scanner runs as root.
 
 use rustix::process::{
     getpgrp, getpid, pidfd_open, pidfd_send_signal, set_child_subreaper, waitpid, Pid, PidfdFlags, Signal, WaitOptions,
@@ -14,10 +14,10 @@ use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once};
 
-/// The environment variable that says which run of a tool a process belongs to.
+/// The environment variable that marks which run of a tool a process belongs to.
 const RUN_MARK: &str = "SCANNER_TOOL_RUN";
 
-/// The tools running now: their owners collect them.
+/// The tools running now; their owners reap them.
 static RUNNING: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
 
 fn running() -> MutexGuard<'static, BTreeSet<u32>> {
@@ -30,18 +30,18 @@ pub struct Run {
     mark: String,
 }
 
-/// Start a tool in a process group of its own (which the caller has asked for), marked so that
-/// what it starts can be known.
+/// Start a tool in its own process group (which the caller has requested), marked so that the
+/// processes it starts can be recognised.
 pub fn start(command: &mut Command) -> std::io::Result<(Child, Run)> {
     static ADOPT: Once = Once::new();
     static COUNT: AtomicU64 = AtomicU64::new(0);
     ADOPT.call_once(|| {
-        // without it, orphans go to init: the group and the mark still find most
+        // without it, orphans go to init; the group and the mark still find most of them
         let _ = set_child_subreaper(Some(getpid()));
     });
     let mark = format!("{}.{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
     command.env(RUN_MARK, &mark);
-    // held while starting, so nobody takes the new tool for an orphan
+    // held while starting, so the new tool is not mistaken for an orphan
     let mut running = running();
     let child = command.spawn()?;
     running.insert(child.id());
@@ -55,13 +55,13 @@ struct Process {
     parent: u32,
     group: u32,
     zombie: bool,
-    /// When it started, in clock ticks since the computer did: with the number, who it is.
+    /// Start time in clock ticks since boot: together with the process id, it identifies the process.
     start: u64,
 }
 
 fn process(pid: u32) -> Option<Process> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // "pid (name) state parent group … start …", where the name may hold anything
+    // "pid (name) state parent group ... start ...", where the name may contain anything
     let mut rest = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
     let state = rest.next()?;
     let (parent, group) = (rest.next()?.parse().ok()?, rest.next()?.parse().ok()?);
@@ -75,7 +75,7 @@ fn processes() -> Vec<Process> {
     listing.filter_map(|e| process(e.ok()?.file_name().to_str()?.parse().ok()?)).collect()
 }
 
-/// Is this process one the scanner started, or one of theirs, as things stand now?
+/// Is this process one the scanner started, or a descendant of one, right now?
 fn descends(mut pid: u32) -> bool {
     let me = std::process::id();
     for _ in 0..64 {
@@ -98,8 +98,8 @@ fn mark_of(pid: u32) -> Option<String> {
         .find_map(|v| String::from_utf8_lossy(v).strip_prefix(RUN_MARK)?.strip_prefix('=').map(str::to_string))
 }
 
-/// Is `p` an orphan the scanner took in? Its own children share its process group (a tool,
-/// which has its own, is listed as running); an orphan that left a tool's group does not.
+/// Is `p` an orphan the scanner adopted? Its own children share its process group (a tool, which
+/// has its own group, is listed as running); an orphan that left a tool's group does not.
 fn adopted(p: &Process, tools: &BTreeSet<u32>) -> bool {
     let me = getpid().as_raw_nonzero().get() as u32;
     let my_group = getpgrp().as_raw_nonzero().get() as u32;
@@ -107,8 +107,8 @@ fn adopted(p: &Process, tools: &BTreeSet<u32>) -> bool {
 }
 
 impl Run {
-    /// The processes of this run that are alive: the tool and what descends from it, its process
-    /// group, whatever carries its mark, and orphans without another run's mark.
+    /// The living processes of this run: the tool and its descendants, its process group, anything
+    /// carrying its mark, and orphans without another run's mark.
     fn alive(&self) -> Vec<Process> {
         let tools = running();
         let all = processes();
@@ -121,7 +121,7 @@ impl Run {
                     || p.group == self.pid
                     || match mark_of(p.pid) {
                         Some(mark) => mark == self.mark,
-                        // one that threw its environment away
+                        // a process that discarded its environment
                         None => adopted(p, &tools),
                     }
             })
@@ -141,28 +141,28 @@ impl Run {
         all.into_iter().filter(|p| !p.zombie && found.contains(&p.pid)).collect()
     }
 
-    /// A handle that stays with the process `seen`, if it still is that process and still has
-    /// to do with this run: the number may have passed to another meanwhile.
+    /// A pidfd on the process `seen`, if it is still that process and still belongs to this run:
+    /// the process id may have been reused meanwhile.
     fn hold(&self, seen: &Process) -> Option<OwnedFd> {
         let handle = pidfd_open(Pid::from_raw(i32::try_from(seen.pid).ok()?)?, PidfdFlags::empty()).ok()?;
-        // read after the handle was made: the same start means the handle is on the one seen
+        // read after the pidfd was opened: the same start time means the pidfd is on the process seen
         let now = process(seen.pid)?;
         if now.start != seen.start || now.zombie {
             return None;
         }
-        // ours by its mark, or by being below the scanner (a reused group number is neither)
+        // ours by its mark, or by descending from the scanner (a reused group id is neither)
         (mark_of(seen.pid).is_some_and(|mark| mark == self.mark) || descends(seen.pid)).then_some(handle)
     }
 
     /// Stop every process of this run.
     pub fn stop(&self) {
-        // again, for what was started while the others were stopped
+        // repeated, for processes started while the others were being stopped
         for _ in 0..5 {
             let alive: Vec<OwnedFd> = self.alive().iter().filter_map(|p| self.hold(p)).collect();
             if alive.is_empty() {
                 return;
             }
-            // first all held still, so none starts another meanwhile
+            // first freeze all of them, so none starts another process meanwhile
             for process in &alive {
                 let _ = pidfd_send_signal(process, Signal::STOP);
             }
@@ -175,7 +175,7 @@ impl Run {
 }
 
 impl Drop for Run {
-    /// The tool is done with: collect the orphans that have ended.
+    /// The tool is finished: reap the orphans that have exited.
     fn drop(&mut self) {
         let mut tools = running();
         tools.remove(&self.pid);
@@ -199,9 +199,9 @@ mod tests {
         let seen = process(child.id()).expect("stat");
         assert!(seen.start > 0 && seen.parent == std::process::id());
         assert!(run.hold(&seen).is_some());
-        // the same number, but not the process that was seen: a later one that got it
+        // the same process id, but not the process seen: a later process that reused it
         assert!(run.hold(&Process { start: seen.start - 1, ..seen }).is_none());
-        // a process that has nothing to do with the run, whatever a list said of it
+        // a process unrelated to the run, whatever a list said about it
         let first = process(1).expect("init");
         assert!(run.hold(&first).is_none());
         run.stop();

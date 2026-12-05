@@ -1,5 +1,5 @@
-//! Orchestration: runs the selected modules and tools, compares against a baseline,
-//! filters according to the whitelist and builds the report.
+//! Running a scan: runs the selected modules and tools, compares against a baseline, applies the
+//! whitelist and builds the report.
 
 use crate::baseline::{self, Baseline};
 use crate::clock;
@@ -45,7 +45,7 @@ impl ModuleId {
         ModuleId::Integrity,
         ModuleId::Updates,
     ];
-    /// The modules a baseline needs (the updates check says nothing about changes).
+    /// The modules a baseline needs (the updates check reports nothing about changes).
     pub const CORE: [ModuleId; 5] =
         [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::FsPerms, ModuleId::Persistence, ModuleId::DesktopSession];
 
@@ -111,8 +111,8 @@ pub struct ScanOptions {
     pub modules: Vec<ModuleId>,
     pub tools: Vec<Tool>,
     pub deep_pid_scan: bool,
-    /// Listen this long for requests to the password wallet. `None`: as long as the
-    /// setting `wallet_watch_secs` says in a full scan, otherwise not at all.
+    /// How long to watch for requests to the password wallet. `None`: `wallet_watch_secs` in a full
+    /// scan, otherwise not at all.
     pub watch_wallet_secs: Option<u64>,
     pub baseline_compare: Option<PathBuf>,
     pub min_severity: Severity,
@@ -134,20 +134,20 @@ impl Default for ScanOptions {
 /// What a scan does with the automatic baseline (/var/lib/scanner/baseline.json).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Upkeep {
-    /// Nothing: compare only with the baseline the options name.
+    /// Ignore it: compare only with the baseline named in the options.
     Off,
-    /// Compare with it when no other is named; never write it. Every scan but the nightly one:
-    /// the window, `sudo scanner`, the helper.
+    /// Compare with it when no other baseline is named; never write it. Used by every scan except
+    /// the nightly one: the window, `sudo scanner`, the helper.
     Compare,
-    /// Compare, bring verified apt upgrades into it and save it when it is missing. **Only the
-    /// nightly scan**: it records what it wrote, and reports any other change of the file as
-    /// `CFG-BASELINE-CHANGED`.
+    /// Compare with it, record verified apt upgrades in it, and save it when it is missing. **Only
+    /// the nightly scan** uses this: it records what it wrote, and reports any other change to the
+    /// file as `CFG-BASELINE-CHANGED`.
     Keep,
 }
 
-/// Like [`run_scan`], plus the automatic baseline as `upkeep` says (see [`Upkeep`] and
-/// [`crate::autobaseline`]). The result is noted in the report; what the scan wrote to the
-/// baseline is in `Report::baseline_written`.
+/// [`run_scan`], plus maintaining the automatic baseline as `upkeep` says (see [`Upkeep`] and
+/// [`crate::autobaseline`]). The result is noted in the report; the SHA-256 of what the scan wrote
+/// to the baseline is in `Report::baseline_written`.
 pub fn run_scan_auto(
     sys: &SysRoot,
     cfg: &Config,
@@ -162,15 +162,15 @@ pub fn run_scan_auto(
     if auto && live && opts.baseline_compare.is_none() {
         opts.baseline_compare = crate::autobaseline::default_if_exists();
     }
-    // As root, never compare against a baseline that others can change. The command line and the
-    // window refuse such a file before they get here; this holds for every caller.
+    // as root, never compare against a baseline others can change; the command line and the window
+    // refuse such a file earlier, but this holds for every caller
     let refused = opts.baseline_compare.as_deref().and_then(baseline::distrust);
     if refused.is_some() {
         opts.baseline_compare = None;
     }
     let mut report = run_scan(sys, cfg, &opts, progress);
     report.notes.extend(refused);
-    // Bring verified upgrades into the automatic baseline, so it follows the system.
+    // record verified upgrades in the automatic baseline, so it follows the system
     if keep
         && live
         && report.running_as_root
@@ -218,8 +218,8 @@ pub fn run_scan_auto(
     report
 }
 
-/// Run a whole scan. Never panics because of system data; everything that
-/// could not be read ends up in `Report::notes`.
+/// Run a full scan. Never panics because of system data; everything that could not be read ends
+/// up in `Report::notes`.
 pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn Fn(&str)) -> Report {
     let start = Instant::now();
     let running_as_root = sys::is_root();
@@ -263,7 +263,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         if !opts.modules.contains(&m) {
             continue;
         }
-        // Say so when a step is known to take a while, so the window does not look stuck.
+        // announce steps that are known to be slow, so the window does not look stuck
         let slow = if m == ModuleId::Integrity
             && opts.deep_pid_scan
             && privileged
@@ -309,7 +309,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         }
     }
 
-    // Warnings the scanner can check itself get a second look.
+    // warnings the scanner can verify itself get a second check
     if !tools_run.is_empty() {
         progress("Checking the tools' warnings …");
         crate::second_look::explain_apt_check(&mut col.findings, crate::second_look::apt_check);
@@ -323,14 +323,13 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         progress("Comparing against the baseline …");
         match Baseline::load(path) {
             Ok(b) => {
-                // new ports of a program you trust in the whitelist (installed under /usr) are
-                // not news
+                // new ports of programs trusted in the whitelist (installed under /usr) are not reported
                 let trusted = |name: &str, exe: &str| cfg.is_listen_process_allowed(name, Some(exe));
                 let (mut f, notes) = baseline::compare_with(&b, &col.inventory, &modules_run, &trusted);
                 if let Some(known) = &b.shell_addons {
                     crate::modules::desktop_session::addons::raise_new(&mut col.findings, known);
                 }
-                // Changes that apt explains (verified against the package) are not reported.
+                // changes that apt explains (verified against the package) are not reported
                 progress("Checking changed files against dpkg …");
                 let apt = crate::pkgverify::apply(sys, &mut f, &b.created_at);
                 if !apt.upgraded.is_empty() {
@@ -359,7 +358,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
                     ));
                 }
                 updated_packages = apt.packages;
-                // both kinds go into the automatic baseline
+                // both kinds are recorded in the automatic baseline
                 upgraded_files =
                     apt.upgraded.into_iter().chain(apt.matching).map(|(p, _)| p).chain(apt.rewritten).collect();
                 col.findings.extend(f);
@@ -382,24 +381,24 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         correlate::raise_new_reboot_jobs(&ctx, &mut col, made);
     }
     correlate::link(&ctx, &mut col);
-    // files that only a package's list claims, as any of the checks above came across them
+    // files that only a package's file list claims, as noticed by any of the checks above
     crate::pkgverify::report_false_listings(sys, &mut col.findings);
 
     progress("Adding context to the findings …");
     crate::context::add(sys, &processes, &mut col);
-    // names from the system may hide characters that fool a terminal or the reader
+    // names from the system may contain characters that fool a terminal or the reader
     col.findings.iter_mut().for_each(Finding::make_visible);
     col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
 
-    // what the tools and the checks after the modules (the baseline's package checks) left out
+    // what the tools and the post-module checks (the baseline's package checks) left out
     for note in crate::modules::common::take_cut_short() {
         col.note(note);
     }
     reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col);
 
-    // Whitelist, minimum severity and duplicates
+    // whitelist, minimum severity and duplicates
     let suppressed_before = col.findings.len();
-    // the same finding twice is one finding, about all that either was about
+    // two identical findings become one, with the subjects of both
     let mut first: HashMap<(String, String, String), usize> = HashMap::new();
     let mut once: Vec<Finding> = Vec::new();
     for f in std::mem::take(&mut col.findings) {
@@ -420,8 +419,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         .into_iter()
         .filter(|f| f.severity >= opts.min_severity)
         .filter(|f| {
-            // hidden in a way that says nothing of what the finding may come to hold, or how
-            // serious it may grow
+            // hidden by key, which says nothing about what the finding may contain later or how
+            // severe it may become
             let by_name = cfg.ignores_by_name(f) && (f.subjects.len() > 1 || f.severity >= Severity::High);
             let any_severity = f.severity >= Severity::High && cfg.approved_without_severity(f) && cfg.suppresses(f);
             if by_name || any_severity {
@@ -430,19 +429,19 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             true
         })
         .filter_map(|mut f| {
-            // hidden, or marked with what has changed since it was approved
+            // hidden, or marked with what changed since it was approved
             let kept = cfg.judge(&mut f);
             left_out += usize::from(!kept);
             kept.then_some(f)
         })
-        // an approved one that is listed as Low is subject to the lowest severity asked for
+        // an approved finding listed as Low is subject to the minimum severity too
         .filter(|f| f.severity >= opts.min_severity)
         .map(|mut f| {
             f.verify = f.verify.iter().map(|c| c.sudoized()).collect();
             f
         })
         .collect();
-    // what a linked Critical finding builds on is listed under it
+    // findings that a linked Critical finding builds on are listed under it
     correlate::fold(&mut findings, &col.linked);
     if !hidden_for_good.is_empty() {
         col.note(format!(
@@ -485,8 +484,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         inventory: col.inventory,
     };
     report.finalize();
-    // In tests (debug builds), every check-it-yourself command of every finding must read, in a
-    // shell, as exactly the words it was built from: a name from the system is one word.
+    // in tests (debug builds), every verify command of every finding must split, in a shell, into
+    // exactly the words it was built from: a name from the system is one word
     #[cfg(debug_assertions)]
     for finding in &report.findings {
         for line in &finding.verify {

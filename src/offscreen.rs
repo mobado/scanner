@@ -1,4 +1,4 @@
-//! Draws the window's content into a picture without a screen. `--screenshot` uses it when the
+//! Draws the window's content into an image without a display. `--screenshot` uses this when the
 //! window itself cannot be painted: with the screen locked or the window never shown, the
 //! compositor accepts no frames.
 
@@ -11,12 +11,12 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
-/// Frames to draw before the picture, so that sizes and scroll areas have settled.
+/// Frames to draw before taking the picture, so that sizes and scroll areas have settled.
 const FRAMES: u32 = 30;
-/// Longest wait for the content to be ready.
+/// The maximum wait for the content to be ready.
 const PATIENCE: Duration = Duration::from_secs(40);
 
-/// Wait for one of the graphics library's futures (they finish without an async runtime).
+/// Wait for one of the graphics library's futures (they complete without an async runtime).
 fn wait<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = Context::from_waker(Waker::noop());
@@ -28,8 +28,8 @@ fn wait<F: Future>(future: F) -> F::Output {
     }
 }
 
-/// Draw `draw` (which returns true once its content is ready) at `size` points and save the
-/// last frame as a PNG.
+/// Draw `draw` (which returns true once its content is ready) at `size` points, and save the last
+/// frame as a PNG.
 pub fn save_picture(
     ctx: &egui::Context,
     size: [u32; 2],
@@ -58,7 +58,7 @@ pub fn save_picture(
         };
         let mut ready = false;
         let mut output = ctx.run_ui(input, |ui| ready = draw(ui));
-        // fonts and images arrive as changes that must all be applied, in order
+        // fonts and images arrive as texture updates that must all be applied, in order
         for (id, deltas) in &output.textures_delta.set {
             for delta in deltas {
                 renderer.update_texture(&device, &queue, *id, delta);
@@ -68,12 +68,12 @@ pub fn save_picture(
         settled = if ready { settled + 1 } else { 0 };
         let last = settled >= FRAMES || start.elapsed() > PATIENCE;
         if !last {
-            // textures dropped by the last frame are still needed to draw it
+            // textures freed by the last frame are still needed to draw it
             for id in &output.textures_delta.free {
                 renderer.free_texture(id);
             }
         }
-        // egui insists that every change is marked as handled
+        // egui requires every texture update to be marked as handled
         output.textures_delta.clear();
         if last {
             break (output.shapes, output.pixels_per_point);
@@ -96,7 +96,7 @@ pub fn save_picture(
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    // rows in a buffer must start at a multiple of 256 bytes
+    // buffer rows must start at a multiple of 256 bytes
     let row = width * 4;
     let padded = row.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {

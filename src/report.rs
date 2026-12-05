@@ -1,4 +1,4 @@
-//! Final report: summary, sorting (Critical first), JSON and readable text.
+//! The final report: summary, sorting (Critical first), JSON and readable text.
 
 use crate::finding::{sort_findings, Finding, Severity};
 use crate::modules::Inventory;
@@ -21,21 +21,21 @@ pub struct Summary {
     pub total: usize,
 }
 
-/// What the whitelist hides: shown in every report, so that a quiet report is never quiet only
-/// because something was switched off.
+/// What the whitelist hides, shown in every report, so that a quiet report is never quiet only
+/// because something was turned off.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Hidden {
-    /// Rules switched off as a whole (ignore_rules).
+    /// Rules turned off entirely (`ignore_rules`).
     pub rules: usize,
-    /// Single findings hidden or approved (ignore_findings and approved_findings).
+    /// Single findings hidden or approved (`ignore_findings` and `approved_findings`).
     pub findings: usize,
-    /// Findings of this scan that the whitelist left out.
+    /// Findings of this scan that the whitelist removed.
     pub left_out: usize,
 }
 
 impl Hidden {
-    /// "2 rules and 3 findings are hidden by your whitelist; 4 findings of this scan were left
-    /// out", or nothing when nothing is hidden.
+    /// "2 rules and 3 findings are hidden by your whitelist; 4 findings of this scan were left out",
+    /// or `None` when nothing is hidden.
     pub fn sentence(&self) -> Option<String> {
         if self.rules + self.findings + self.left_out == 0 {
             return None;
@@ -82,7 +82,7 @@ pub struct Report {
     pub scanner: String,
     pub version: String,
     pub generated_at: String,
-    /// What to know before reading the rest: shown at the top.
+    /// Important notes, shown at the top.
     #[serde(default)]
     pub warnings: Vec<String>,
     pub hostname: String,
@@ -94,20 +94,20 @@ pub struct Report {
     pub modules: Vec<String>,
     pub tools_run: Vec<String>,
     pub baseline_compared: Option<String>,
-    /// Set when the scanner saved a baseline by itself during this scan.
+    /// Set when the scanner saved a baseline on its own during this scan.
     #[serde(default)]
     pub baseline_auto_saved: Option<String>,
-    /// Files that changed since the baseline but were verified as apt upgrades.
+    /// Files changed since the baseline that were verified as apt upgrades.
     #[serde(default)]
     pub upgraded_files: Vec<String>,
-    /// Packages whose present version was verified as installed by apt from a source.
+    /// Packages whose current version was verified as installed by apt from a source.
     #[serde(default)]
     pub updated_packages: Vec<String>,
     pub summary: Summary,
     /// What the whitelist hides.
     #[serde(default)]
     pub hidden: Hidden,
-    /// The SHA-256 of what this scan wrote to the automatic baseline (the nightly scan only).
+    /// SHA-256 of what this scan wrote to the automatic baseline (the nightly scan only).
     #[serde(skip)]
     pub baseline_written: Option<String>,
     pub findings: Vec<Finding>,
@@ -134,7 +134,7 @@ impl Report {
         self.summary = s;
     }
 
-    /// The nightly run before this one, which started at `started`, ended without a report.
+    /// The previous nightly run, started at `started`, ended without a report.
     pub fn previous_scan_unfinished(&mut self, started: &str) {
         self.warnings.push(format!("the previous nightly scan did not finish (it started {started})"));
         self.findings.push(
@@ -166,7 +166,7 @@ impl Report {
         serde_json::to_string_pretty(self).map(|json| crate::display::json(&json))
     }
 
-    /// A copy for people to read, with hidden characters written out in every text.
+    /// A copy for display, with hidden characters escaped in every text.
     pub(crate) fn shown(&self) -> Report {
         let mut r = self.clone();
         r.findings.iter_mut().for_each(Finding::make_visible);
@@ -198,8 +198,8 @@ impl Report {
         self.findings.iter().filter(|f| f.part_of.as_deref() == Some(parent.title.as_str())).collect()
     }
 
-    /// Is it listed under another finding of this report? Not when that one is gone (hidden,
-    /// or left out of a changes-only report): then it stands for itself.
+    /// Is it listed under another finding of this report? Not when that finding is gone (hidden, or
+    /// left out of a changes-only report); then it stands on its own.
     pub fn is_listed_under_another(&self, f: &Finding) -> bool {
         f.part_of.as_ref().is_some_and(|title| {
             self.findings.iter().any(|p| p.rule == crate::modules::correlate::SAME_PROGRAM && &p.title == title)
@@ -233,7 +233,7 @@ impl Report {
         )
     }
 
-    /// A plain-language conclusion for people who do not read every finding.
+    /// A plain-language conclusion for users who do not read every finding.
     pub fn verdict(&self) -> Verdict {
         let s = &self.summary;
         let not_root = if self.running_as_root || self.scan_root != "/" {
@@ -296,7 +296,7 @@ impl Report {
         Verdict { level, headline, detail: format!("{detail}{updates}{not_root}") }
     }
 
-    /// Readable terminal report. `color` turns on ANSI colours.
+    /// Readable terminal report. `color` enables ANSI colours.
     pub fn to_text(&self, color: bool) -> String {
         self.shown().write_text(color)
     }

@@ -1,8 +1,8 @@
-//! Safe self-test: builds a made-up Debian system with harmless
-//! test artefacts in a temporary directory and checks that the rules fire.
+//! The self-test: builds a made-up Debian system with harmless test artefacts in a temporary
+//! directory and checks that the rules fire.
 //!
-//! Nothing on the real system is read or changed – everything happens in a
-//! `tempfile` directory that is removed afterwards.
+//! Nothing on the real system is read or changed: everything happens in a temporary directory
+//! that is removed afterwards.
 
 use crate::baseline::Baseline;
 use crate::config::Config;
@@ -18,8 +18,8 @@ use std::net::SocketAddr;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
-/// Rules the self-test expects, with a short explanation. "RULE@part" asks for a finding of the
-/// rule about a file whose evidence holds that part.
+/// The rules the self-test expects, with a short explanation. "RULE@part" requires a finding of the
+/// rule about a file whose evidence contains that part.
 pub const EXPECTED: [(&str, &str); 48] = [
     ("AUTH-SSH-PUBLIC", "SSH login from an address on the internet"),
     ("FS-TMP-EXEC", "program file hidden in a temporary folder"),
@@ -424,7 +424,7 @@ fn desktop_fixture(root: &Path) -> Result<()> {
     write(root, "/home/anna/.config/i3/config", "exec --no-startup-id /tmp/.x/agent\n")
 }
 
-/// Add what should show up as "new since the baseline".
+/// Add what should be reported as "new since the baseline".
 pub fn add_post_baseline_artifacts(root: &Path) -> Result<()> {
     write(root, "/usr/local/bin/newsuid", "ELF-dummy new SUID file\n")?;
     chmod(root, "/usr/local/bin/newsuid", 0o4755)?;
@@ -449,7 +449,7 @@ pub fn run_self_test(progress: &dyn Fn(&str)) -> Result<SelfTestResult> {
     progress("Scanning the sandbox and saving a baseline …");
     let first = run_scan(&sys, &cfg, &opts, &|_| {});
     let baseline_path = dir.path().join("baseline.json");
-    // written directly: the folder is this run's own, also when it runs as root
+    // written directly: the folder belongs to this run, also when it runs as root
     fs::write(&baseline_path, serde_json::to_vec(&Baseline::from_report(&first))?)?;
 
     progress("Adding new artefacts and comparing with the baseline …");

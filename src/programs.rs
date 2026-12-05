@@ -1,18 +1,18 @@
-//! What can be told about a program file without running it: its SHA-256 (to look up on
-//! VirusTotal or MalwareBazaar), whether it is a compiled program and whether it is packed
-//! with UPX. Files are opened under the rules of [`SysRoot`].
+//! What can be learned about a program file without running it: its SHA-256 (to look up on
+//! VirusTotal or MalwareBazaar), whether it is compiled, and whether it is packed with UPX. Files
+//! are opened under the rules of [`SysRoot`].
 
 use crate::procinfo::ProcInfo;
 use crate::sys::SysRoot;
 use std::fs::File;
 use std::os::unix::fs::{FileExt, MetadataExt};
 
-/// The most of a program that is hashed.
+/// The maximum part of a program that is hashed.
 pub const HASH_BYTES: u64 = 512 * 1024 * 1024;
 
-/// UPX writes its mark in the first header it adds, right after the program's own headers…
+/// UPX writes its marker in the first header it adds, right after the program's own headers...
 const UPX_HEAD: usize = 4096;
-/// …and again in the trailer at the very end.
+/// ...and again in the trailer at the very end.
 const UPX_TAIL: u64 = 64;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -28,7 +28,7 @@ pub struct Facts {
 }
 
 impl Facts {
-    /// "sha256 …", saying when it is not of the whole file.
+    /// "sha256 ...", saying so when it does not cover the whole file.
     pub fn hash(&self) -> String {
         if self.whole {
             format!("sha256 {}", self.sha256)
@@ -37,7 +37,7 @@ impl Facts {
         }
     }
 
-    /// "ELF program, sha256 …, packed with UPX"
+    /// "ELF program, sha256 ..., packed with UPX"
     pub fn line(&self) -> String {
         let kind = if self.elf {
             "ELF program"
@@ -51,7 +51,7 @@ impl Facts {
     }
 }
 
-/// The first bytes of a file: is it a compiled program or a script?
+/// The first bytes of a file: is it a compiled program, or a script?
 pub fn starts_as(file: &File) -> (bool, bool) {
     let mut magic = [0u8; 4];
     let read = file.read_at(&mut magic, 0).unwrap_or(0);
@@ -62,7 +62,7 @@ fn holds_upx_mark(data: &[u8]) -> bool {
     data.windows(4).any(|w| w == b"UPX!")
 }
 
-/// Look at an opened file.
+/// Inspect an open file.
 pub fn of_file(sys: &SysRoot, file: File) -> Option<Facts> {
     let bytes = file.metadata().ok()?.size();
     let (elf, script) = starts_as(&file);
@@ -77,7 +77,7 @@ pub fn of_file(sys: &SysRoot, file: File) -> Option<Facts> {
     Some(Facts { sha256, whole, elf, script, upx, bytes })
 }
 
-/// Look at the file at this path (under the scanned root).
+/// Inspect the file at this path (under the scanned root).
 pub fn at(sys: &SysRoot, path: &str) -> Option<Facts> {
     of_file(sys, sys.open(path).ok()?)
 }
@@ -89,14 +89,14 @@ pub fn program_at(sys: &SysRoot, path: &str) -> Option<Facts> {
     (elf || script).then(|| of_file(sys, file)).flatten()
 }
 
-/// Look at the program a process runs: the very file, also when it has been deleted.
+/// Inspect the program a process runs: exactly that file, even if it has been deleted.
 pub fn of_process(sys: &SysRoot, p: &ProcInfo) -> Option<Facts> {
     if !sys.is_live() {
         // a made-up /proc: its links name files under the scanned root
         return at(sys, p.exe.as_deref()?);
     }
     let file = sys.open(format!("/proc/{}/exe", p.pid)).ok()?;
-    // the number may have passed to another process since the processes were read
+    // the process id may have been reused by another process since the processes were read
     let stat = sys.read_string(format!("/proc/{}/stat", p.pid)).ok()?;
     let started: Option<u64> = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok();
     if p.start_ticks.is_some() && started != p.start_ticks {
@@ -127,11 +127,11 @@ mod tests {
         let at_end = tail.len() - 36;
         tail[at_end..at_end + 4].copy_from_slice(b"UPX!");
         assert!(facts("tail", &tail).upx);
-        // a program that only mentions the mark somewhere is not packed
+        // a program that only mentions the marker somewhere is not packed
         let mut inside = elf.clone();
         inside[50_000..50_004].copy_from_slice(b"UPX!");
         assert!(!facts("inside", &inside).upx);
-        // nor is a text about it
+        // and neither is a text about it
         assert!(!facts("note", b"#!/bin/sh\necho UPX!\n").upx);
         assert_eq!(
             facts("note", b"#!/bin/sh\n").hash(),

@@ -1,10 +1,9 @@
-//! The commands a finding offers for checking it by hand ("Check it yourself").
+//! The commands a finding offers to verify it by hand ("Check it yourself").
 //!
-//! They are built from parts, never by pasting text together: fixed text can only be a
-//! `&'static str` written in this source, and everything that comes from the scanned system (a
-//! path, a user name, a package name, a process name) goes in with [`Verify::arg`], which always
-//! quotes it as one word. A file called `x; rm -rf ~` therefore stays one harmless argument in a
-//! copied command.
+//! They are built from parts, never by joining text: fixed text can only be a `&'static str`
+//! written in this source, and everything from the scanned system (a path, a user name, a package
+//! name, a process name) is added with [`Verify::arg`], which always quotes it as one word. A file
+//! named `x; rm -rf ~` therefore stays one harmless argument in a copied command.
 //!
 //! ```
 //! use scanner::verify::Verify;
@@ -23,15 +22,15 @@ enum Part {
     Fixed(&'static str),
     /// A value from the system: always one quoted word.
     Arg(String),
-    /// The output of another command, as one word: `"$(…)"`.
+    /// The output of another command, as one word: `"$(...)"`.
     Output(Verify),
     /// `|`, `&&` or `;` between two commands.
     Join(&'static str),
-    /// A note after the command, from `#` on.
+    /// A comment after the command, from `#` on.
     Comment(&'static str),
 }
 
-/// A command built from parts (see the module's documentation).
+/// A command built from parts (see the module documentation).
 #[derive(Clone, Debug)]
 pub struct Verify {
     parts: Vec<Part>,
@@ -43,24 +42,24 @@ impl Verify {
         Verify { parts: vec![Part::Fixed(fixed)] }
     }
 
-    /// Start with a program named by the system (a path found on disk), quoted as one word.
+    /// Start with a program found on the system (a path on disk), quoted as one word.
     pub fn run(program: impl fmt::Display) -> Self {
         Verify { parts: vec![Part::Arg(program.to_string())] }
     }
 
-    /// More fixed text (options, a fixed file name) after what is there.
+    /// Append fixed text (options, a fixed file name).
     pub fn fixed(mut self, fixed: &'static str) -> Self {
         self.parts.push(Part::Fixed(fixed));
         self
     }
 
-    /// A value from the system, quoted as exactly one word.
+    /// Append a value from the system, quoted as exactly one word.
     pub fn arg(mut self, value: impl fmt::Display) -> Self {
         self.parts.push(Part::Arg(value.to_string()));
         self
     }
 
-    /// Several values, each its own quoted word.
+    /// Append several values, each quoted as its own word.
     pub fn args<I, S>(mut self, values: I) -> Self
     where
         I: IntoIterator<Item = S>,
@@ -97,13 +96,13 @@ impl Verify {
         self
     }
 
-    /// A note for the reader after the command (`   # note`).
+    /// Append a comment for the reader (`   # note`).
     pub fn comment(mut self, note: &'static str) -> Self {
         self.parts.push(Part::Comment(note));
         self
     }
 
-    /// The command as it is shown and copied.
+    /// The command as shown and copied.
     pub fn text(&self) -> String {
         let mut out = String::new();
         for part in &self.parts {
@@ -133,9 +132,9 @@ impl Verify {
         out
     }
 
-    /// The words a shell reads in [`Verify::text`], worked out from the parts: the fixed text
-    /// split as a shell splits it, and every value as exactly one word. `None` when the fixed
-    /// text itself cannot be read (a mistake in this source).
+    /// The words a shell reads in [`Verify::text`], derived from the parts: the fixed text split as a
+    /// shell splits it, and every value as exactly one word. `None` when the fixed text itself
+    /// cannot be parsed (a mistake in this source).
     pub fn intended_words(&self) -> Option<Vec<String>> {
         let mut out = Vec::new();
         for part in &self.parts {
@@ -154,7 +153,7 @@ impl Verify {
         Some(out)
     }
 
-    /// The values from the system in it, in order.
+    /// The values from the system, in order.
     pub fn values(&self) -> Vec<String> {
         let mut out = Vec::new();
         for part in &self.parts {
@@ -169,16 +168,16 @@ impl Verify {
 }
 
 impl From<&'static str> for Verify {
-    /// A command that is fixed text from start to end.
+    /// A command made of fixed text only.
     fn from(fixed: &'static str) -> Self {
         Verify::cmd(fixed)
     }
 }
 
-/// A finished command, as it is stored in a finding and its report.
+/// A finished command, as stored in a finding and its report.
 ///
-/// Made only from a [`Verify`] (or fixed text), or read back from a saved report. The words it
-/// was meant to have go with it, so tests can check that a shell reads it the same way.
+/// Made only from a [`Verify`] (or fixed text), or read back from a saved report. The intended
+/// words are kept with it, so tests can check that a shell splits it the same way.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Line {
@@ -192,17 +191,17 @@ impl Line {
         &self.text
     }
 
-    /// The words it was built from; `None` for one read back from a saved report.
+    /// The intended words; `None` for a command read back from a saved report.
     pub fn intended_words(&self) -> Option<&[String]> {
         self.intended.as_deref()
     }
 
-    /// The same command with `sudo` in front of the parts that need root (see
-    /// [`crate::finding::sudoize`]). The words it was meant to have stay with it.
+    /// The same command with `sudo` before the parts that need root (see
+    /// [`crate::finding::sudoize`]). The intended words are updated accordingly.
     pub fn sudoized(&self) -> Line {
         let text = crate::finding::sudoize(&self.text);
-        // sudoize only puts the word "sudo" in front of commands: if the line read as meant
-        // before, the new one does too, with those words added
+        // sudoize only inserts the word "sudo" before commands: if the old line split as intended,
+        // the new one does too, with those words added
         let intended = self.intended.as_ref().and_then(|meant| {
             let before = words(&self.text)?;
             let after = words(&text)?;
@@ -212,8 +211,8 @@ impl Line {
         Line { text, intended }
     }
 
-    /// Replace hidden characters by visible ones (see [`crate::display::line`]). A command built
-    /// here has none: every value with one is written as `$'…'`.
+    /// Escape hidden characters (see [`crate::display::line`]). A command built here has none:
+    /// every value containing one is written as `$'...'`.
     pub fn make_visible(&mut self) {
         let shown = crate::display::line(&self.text);
         if shown != self.text {
@@ -278,11 +277,11 @@ impl PartialEq<String> for Line {
     }
 }
 
-/// Split a command into the words a POSIX shell (bash, dash) reads, the way this module writes
-/// them: `'…'`, `"…"`, `$'…'` with `\\ \' \n \t \r \xHH`, a backslash before one character,
-/// `"$(…)"` as the words `$(`, the inner words and `)`, the separators `|`, `&&` and `;` as
-/// words of their own, and a `#` at the start of a word as a note up to the end, written
-/// `# note`. `None` for a command it cannot read (an open quote, a `$(` that never closes).
+/// Split a command into the words a POSIX shell (bash, dash) reads, for the quoting this module
+/// writes: `'...'`, `"..."`, `$'...'` with `\\ \' \n \t \r \xHH`, a backslash before one character,
+/// `"$(...)"` as the words `$(`, the inner words and `)`, the separators `|`, `&&` and `;` as words
+/// of their own, and a `#` at the start of a word as a comment to the end, written `# note`. `None`
+/// for a command it cannot parse (an open quote, a `$(` that never closes).
 pub fn words(line: &str) -> Option<Vec<String>> {
     let chars: Vec<char> = line.chars().collect();
     let (out, end) = words_until(&chars, 0, false)?;
