@@ -366,3 +366,23 @@ fn argv0_cannot_borrow_a_listed_name() {
     let report = scan(root, &[ModuleId::NetProc]);
     assert_eq!(report.findings.iter().filter(|f| f.rule == "NET-ARGV0-MASK").count(), 2, "{:?}", report.findings);
 }
+
+#[test]
+fn a_disguised_program_from_the_download_folder_weighs_more() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    impostor(root, 1, "/usr/lib/systemd/systemd", "systemd", "");
+    write(root, "/usr/sbin/sshd", "");
+    // the same disguise, without a connection: from the download folder, a cache folder, and an
+    // AppImage in the download folder
+    impostor(root, 60, "/home/anna/Downloads/a66e978573943650dc6cdcac1e64", "sshd", "");
+    impostor(root, 61, "/home/anna/.cache/x/miner", "sshd", "");
+    impostor(root, 62, "/home/anna/Downloads/Tool.AppImage", "sshd", "");
+    let report = scan(root, &[ModuleId::NetProc]);
+    let level = |pid: u32| {
+        report.findings.iter().find(|f| f.rule == "NET-ARGV0-MASK" && f.evidence.starts_with(&format!("PID {pid} "))).map(|f| f.severity)
+    };
+    assert_eq!(level(60), Some(Severity::High));
+    assert_eq!(level(61), Some(Severity::Medium));
+    assert_eq!(level(62), Some(Severity::Medium));
+}

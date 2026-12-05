@@ -1059,7 +1059,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         if a0_clean == "/proc/self/exe" {
             if !self_started_helper(p, exe_b) {
                 col.push(
-                    Finding::new(masquerade_level(p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{}\" actually runs {exe_b}", p.comm))
+                    Finding::new(masquerade_level(ctx, p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{}\" actually runs {exe_b}", p.comm))
                         .evidence(format!("PID {} UID {} argv[0]=\"{}\" comm={} exe={}", p.pid, p.uid, clip(argv0, 120), p.comm, p.exe.as_deref().unwrap_or("?")))
                         .about([format!("{} {}: calls itself {}]", p.subject(ctx), crate::procinfo::CLAIM, p.comm)])
                         .description("The program calls itself \"/proc/self/exe\", as Chromium helpers do, but shows another name in process lists although it is not an installed program. Malware does this to look like something else.")
@@ -1089,7 +1089,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             }
         }
         col.push(
-            Finding::new(masquerade_level(p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{a0_name}\" actually runs {exe_b}"))
+            Finding::new(masquerade_level(ctx, p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{a0_name}\" actually runs {exe_b}"))
                 .evidence(format!("PID {} UID {} argv[0]=\"{}\" exe={}", p.pid, p.uid, clip(argv0, 120), p.exe.as_deref().unwrap_or("?")))
                 .about([format!("{} {}: calls itself {a0_name}]", p.subject(ctx), crate::procinfo::CLAIM)])
                 .description("The name in the command line does not match the binary in /proc/<pid>/exe. Many services change their title on purpose (add them to allowed_argv0_mismatch), but malware does it to look like system processes.")
@@ -1098,9 +1098,13 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// A disguised program that runs as root or holds a connection weighs more.
-fn masquerade_level(p: &ProcInfo) -> Severity {
-    if p.uid == 0 || !p.socket_fds.is_empty() {
+/// A disguised program that runs as root, holds a connection, or runs straight from the download
+/// folder (of no package, not an AppImage) weighs more. A miner from the offline lab hid under
+/// another name without a connection, and was only Medium.
+fn masquerade_level(ctx: &ScanCtx, p: &ProcInfo) -> Severity {
+    let from_downloads = p.claimed().is_none()
+        && p.exe_path().is_some_and(|e| !e.to_ascii_lowercase().ends_with(".appimage") && super::common::risky_home_place(e, ctx.cfg) == Some("the download folder"));
+    if p.uid == 0 || !p.socket_fds.is_empty() || from_downloads {
         Severity::High
     } else {
         Severity::Medium
