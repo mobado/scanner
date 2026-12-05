@@ -1,6 +1,6 @@
-//! Remote screens, app sandboxes, browser helpers, local network services, boot options,
-//! security modules, administrator actions, update sources and new keys. Made-up files in a
-//! temporary directory; nothing on the real system is read or changed.
+//! Remote screens, app sandboxes, browser helpers, local network services, boot options, security
+//! modules, administrator actions, update sources and new keys. Made-up files in a temporary
+//! folder; nothing on the real system is read or changed.
 
 use scanner::baseline::{self, Baseline};
 use scanner::config::Config;
@@ -203,7 +203,7 @@ fn boot_chain_security_modules_and_disk_errors() {
     write(root, "/boot/vmlinuz-6.1", "replaced");
     write(root, "/var/lib/dpkg/info/linux-image.md5sums", "919c8b643b7133116b02fc0d9bb7df3f  boot/vmlinuz-6.1\n");
     program(root, "/etc/grub.d/09_extra", "#!/bin/sh\necho\n");
-    // a note that update-grub never runs
+    // a note file that update-grub never runs
     write(root, "/etc/grub.d/.script_sources.txt", "x\n");
     write(root, "/sys/fs/ext4/sda1/errors_count", "3\n");
     write(

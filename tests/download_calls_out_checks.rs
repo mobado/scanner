@@ -1,6 +1,6 @@
-//! CORR-DOWNLOAD-CALLS-OUT: what five Snowlight samples did in the offline lab. A small program
-//! with a hash for a name, run straight from the download folder, tried to connect to an address
-//! on the internet, and every finding about it was Medium. Made up in a temporary folder.
+//! CORR-DOWNLOAD-CALLS-OUT: what five Snowlight samples did in the offline lab. A small program with
+//! a hash as its name, run straight from the download folder, tried to connect to an internet
+//! address, and every finding about it was only Medium. Made up in a temporary folder.
 
 use scanner::config::Config;
 use scanner::report::Report;
@@ -46,8 +46,8 @@ fn process(root: &Path, pid: u32, exe: &str) {
     symlink("socket:[901]", root.join(format!("proc/{pid}/fd/3"))).expect("socket");
 }
 
-/// /proc/net/tcp: a connection being made (SYN_SENT) from a local port to `remote`, as /proc
-/// writes it (address and port in hexadecimal, little-endian address).
+/// /proc/net/tcp: a connection being set up (SYN_SENT) from a local port to `remote`, as /proc writes
+/// it (address and port in hexadecimal, address in little-endian order).
 fn connecting(root: &Path, remote: &str) {
     write(
         root,
@@ -101,7 +101,7 @@ fn not_without_the_internet_nor_outside_the_download_folder_nor_for_an_appimage(
     connecting(&root, "0100007F:1F90");
     assert_eq!(severity_of(&scan(&root)), None, "a connection to this computer only");
 
-    // an application the person keeps in their home folder, or an AppImage left in Downloads
+    // an application the user keeps in their home folder, or an AppImage left in Downloads
     for program in [
         "/home/anna/Applications/editor",
         "/home/anna/.local/share/apps/editor/editor",

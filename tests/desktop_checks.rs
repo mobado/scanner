@@ -1,5 +1,5 @@
-//! Desktop checks: autostart, session scripts, polkit, downloads, browsers and quieter alarms,
-//! with made-up files in a temporary directory. Nothing on the real system is read or changed.
+//! Desktop checks: autostart, session scripts, polkit, downloads, browsers and quieter alarms, with
+//! made-up files in a temporary folder. Nothing on the real system is read or changed.
 
 use scanner::config::Config;
 use scanner::modules::auth_logs::{parse_line, service_name, Kind};

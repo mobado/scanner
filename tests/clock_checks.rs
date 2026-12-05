@@ -1,6 +1,6 @@
-//! Times are read and written the way the logs, the reports and the nightly summary have them.
+//! Times are parsed and formatted the way the logs, the reports and the nightly summary use them.
 //!
-//! One test only: the time zone is looked up once in a process, so it is set before that.
+//! A single test only: the time zone is looked up once per process, so it is set before that.
 
 use scanner::clock::{self, earliest, latest, parse_iso, parse_stamp, parse_wall, system_time};
 use scanner::nightly::Summary;
@@ -12,18 +12,18 @@ fn at(seconds: u64) -> SystemTime {
 
 #[test]
 fn times_are_read_and_written_in_the_local_time_zone() {
-    // central European time spelled out, so that no time zone files are needed
+    // Central European Time spelled out, so that no time zone files are needed
     std::env::set_var("TZ", "CET-1CEST,M3.5.0,M10.5.0/3");
 
-    // as reports, marks and baselines write them, winter and summer
+    // as reports, marks and baselines write them, in winter and summer
     assert_eq!(clock::stamp(at(1_795_942_800)), "2026-11-29 10:00:00 +0100");
     assert_eq!(clock::stamp(at(1_782_864_000)), "2026-07-01 02:00:00 +0200");
     assert_eq!(parse_stamp("2026-11-29 10:00:00 +0100").and_then(system_time), Some(at(1_795_942_800)));
     assert_eq!(parse_stamp("2026-11-29 10:00:00"), None);
-    // a file can be given a time outside the calendar
+    // a file's time stamp can be set outside the supported range
     assert_eq!(clock::stamp(at(1_000_000_000_000)), "at an unknown time");
 
-    // as logs write them: the moment, and what the clock showed there
+    // as logs write them: the instant, and the local time shown there
     for (text, moment, shown) in [
         ("2026-11-29T10:00:00+01:00", 1_795_942_800, "2026-11-29T10:00:00"),
         ("2026-11-29T10:00:00.123456+0100", 1_795_942_800, "2026-11-29T10:00:00.123456"),
@@ -37,7 +37,7 @@ fn times_are_read_and_written_in_the_local_time_zone() {
         assert!(parse_iso(text).is_none(), "{text}");
     }
 
-    // a clock time without an offset: once, twice (summer time ends) or never (it begins)
+    // a local time without an offset: occurs once, twice (DST ends) or never (DST begins)
     let wall = |text| parse_wall(text).expect(text);
     let once = wall("2026-11-29 10:00:00");
     assert_eq!((earliest(once), latest(once)), (Some(at(1_795_942_800)), Some(at(1_795_942_800))));
@@ -46,7 +46,7 @@ fn times_are_read_and_written_in_the_local_time_zone() {
     let never = wall("2026-03-29 02:30:00");
     assert_eq!((earliest(never), latest(never)), (None, None));
 
-    // the nightly summary, also one that an earlier version wrote
+    // the nightly summary, also one written by an earlier version
     let summary = Summary { time: "2026-11-29T03:12:00.123456789+01:00".into(), ..Summary::default() };
     assert_eq!(summary.when(), "29 Nov 03:12");
     let first_week = Summary { time: "2026-12-05T23:05:00+01:00".into(), ..Summary::default() };

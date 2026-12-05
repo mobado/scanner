@@ -1,5 +1,5 @@
-//! Startup tricks, process and tunnel checks, kernel and boot state, file times and the
-//! changes-only view, with made-up files in a temporary directory.
+//! Startup tricks, process and tunnel checks, kernel and boot state, file times and the changes-only
+//! view, with made-up files in a temporary folder.
 
 use scanner::baseline::{self, newly_tracked, Baseline};
 use scanner::config::Config;
@@ -147,7 +147,7 @@ fn tracing_mounts_and_process_lists() {
         judge_trace("firefox-esr", "/usr/lib/firefox-esr/firefox-esr", "/usr/lib/firefox-esr/crashhelper"),
         None
     );
-    // Wine's server watches Wine programs; a program that only has its name does not get that
+    // Wine's server traces Wine programs; a program that only has Wine's name does not get that
     assert_eq!(
         judge_trace(
             "wine64-preloader",
@@ -309,7 +309,7 @@ fn ebpf_taint_secure_boot_and_boot_changes() {
 fn backdated_and_rewritten_programs() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    // the package list is "installed" now; the files are written now too, so nothing is later
+    // the package is "installed" now, and its files are written now too, so nothing is later
     write(root, "/usr/bin/packaged", "original");
     write(root, "/var/lib/dpkg/info/pkg.list", "/usr/bin/packaged\n");
     write(root, "/var/lib/dpkg/info/pkg.md5sums", "919c8b643b7133116b02fc0d9bb7df3f  usr/bin/packaged\n");

@@ -1,8 +1,8 @@
-//! The nightly scan brings verified apt upgrades into the automatic baseline. It must tell them
-//! from changes nobody asked for, or an intrusion is taken in and looks normal from then on. So
-//! nothing is taken in when the same scan found something Critical or High, or when apt's
-//! sources, keys or settings changed since the baseline (a source an intruder added offers
-//! "upgrades" that dpkg's checksums agree with).
+//! The nightly scan records verified apt upgrades in the automatic baseline. It must tell them
+//! apart from unrequested changes, or an intrusion is recorded and looks normal from then on. So
+//! nothing is recorded when the same scan found anything Critical or High, or when apt's sources,
+//! keys or settings changed since the baseline (a source added by an intruder offers "upgrades"
+//! that match dpkg's checksums).
 
 use scanner::autobaseline::{may_take_in, refresh_upgraded_written};
 use scanner::baseline::Baseline;
@@ -14,7 +14,7 @@ use std::path::Path;
 const PROGRAM: &str = "/usr/bin/tool";
 const SOURCES: &str = "/etc/apt/sources.list.d/debian.sources";
 
-/// A report of the nightly scan: what it holds now, and which files apt verifiably upgraded.
+/// A nightly scan report: the current state, and which files apt verifiably upgraded.
 fn report(program: &str, sources: &[(&str, &str)], upgraded: &[&str]) -> Report {
     let mut r = Report { scan_root: "/".into(), running_as_root: true, ..Report::default() };
     r.modules = vec!["persistence".into()];
@@ -73,7 +73,7 @@ fn nothing_is_taken_in_after_apt_sources_or_keys_changed() {
         let path = baseline(dir.path());
         let mut sources = sources;
         if sources.is_empty() {
-            // the apt files of the scan are only compared when it read some
+            // the scan's apt files are only compared when it read some
             sources.push(("/etc/apt/apt.conf.d/99local", "c"));
         }
         let refresh = refresh_upgraded_written(&report("new", &sources, &[PROGRAM]), &path).expect("refresh");

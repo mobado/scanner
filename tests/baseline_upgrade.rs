@@ -1,6 +1,6 @@
-//! A baseline made by an older version, compared by a newer one that watches more kinds of
-//! files (the case of a real root report: 4 high and 19 medium false alarms). Made-up files in
-//! a temporary directory; nothing on the real system is read or changed.
+//! A baseline made by an older version, compared by a newer one that records more kinds of files
+//! (from a real root report: 4 High and 19 Medium false alarms). Made-up files in a temporary
+//! folder; nothing on the real system is read or changed.
 
 use scanner::autobaseline::auto_save_to;
 use scanner::baseline::{self, newly_tracked, Baseline};
@@ -69,12 +69,12 @@ fn an_older_baseline_gives_one_quiet_line_instead_of_alarms() {
     for path in NEW_KINDS {
         write(root, path, "# nothing\n");
     }
-    // packaged: a hook, a keyring and the link a package ships beside it, an edited conffile
+    // packaged files: a hook, a keyring and the link a package ships next to it, an edited conffile
     let hook = "#!/bin/sh\ntrue\n";
     write(root, "/etc/kernel/postinst.d/packaged", hook);
     write(root, "/usr/share/keyrings/debian.pgp", "key");
     symlink("debian.pgp", root.join("usr/share/keyrings/debian.gpg")).expect("link");
-    // a packaged link turned towards a file of no package
+    // a packaged link redirected to a file of no package
     symlink("other.asc", root.join("usr/share/keyrings/turned.gpg")).expect("link");
     write(root, "/etc/kernel/postinst.d/edited", "#!/bin/sh\nchanged\n");
     write(
@@ -111,7 +111,7 @@ fn an_older_baseline_gives_one_quiet_line_instead_of_alarms() {
     let fresh = of(&report, "BASE-PERSIST-NEW");
     let titles: Vec<(Severity, &str)> =
         fresh.iter().map(|f| (f.severity, f.title.rsplit('/').next().unwrap_or(""))).collect();
-    // only the later file, the edited packaged file and nothing louder
+    // only the later file, the edited packaged file, and nothing more severe
     assert_eq!(titles, vec![(Severity::Medium, "edited"), (Severity::Low, "later.desktop")], "{titles:?}");
     let watched = of(&report, "BASE-PERSIST-WATCHED");
     assert_eq!(watched.len(), 1);
@@ -151,7 +151,7 @@ fn leaving_a_module_out_does_not_make_watched_files_look_new() {
             &|_| {},
         )
     };
-    // the window's ordinary scan leaves out the file permissions
+    // the window's default scan leaves out the file permissions
     let usual = run(&[ModuleId::NetProc, ModuleId::Persistence, ModuleId::DesktopSession, ModuleId::Kernel]);
     for path in ["/var/lib/dpkg/diversions", "/etc/modprobe.d/own.conf", "/etc/ufw/ufw.conf", "/etc/modules"] {
         assert!(usual.inventory.persistence_files.contains_key(path), "{path}");
@@ -163,7 +163,7 @@ fn leaving_a_module_out_does_not_make_watched_files_look_new() {
     let (changes, _) = baseline::compare(&Baseline::from_report(&usual), &everything.inventory, &everything.modules);
     assert!(!changes.iter().any(|f| f.rule == "BASE-PERSIST-NEW" || f.rule == "BASE-PERSIST-REMOVED"), "{changes:?}");
 
-    // an old baseline moves to the new version only after a scan that records every file
+    // an old baseline is upgraded to the new version only after a scan that records every file
     let file = dir.path().join("auto.json");
     let mut old = Baseline::from_report(&usual);
     old.scanner_version = "0.9.0".into();

@@ -193,7 +193,7 @@ fn io_uring_and_unexplained_namespaces() {
     assert!(
         managed_cgroup("0::/system.slice/docker-abc.scope") && managed_cgroup("0::/machine.slice/libpod-abc.scope")
     );
-    // names a person can choose under their own user@ service, and what they schedule
+    // names a user can choose under their own user@ service, and what they schedule
     for theirs in [
         "app.slice/docker-x.scope",
         "app.slice/app-flatpak-x.scope",
@@ -248,7 +248,7 @@ fn io_uring_and_unexplained_namespaces() {
     assert_eq!(odd.len(), 2, "{:?}", odd.iter().map(|f| &f.evidence).collect::<Vec<_>>());
     assert_eq!(odd[0].severity, Severity::High);
     assert!(odd[0].evidence.contains("/tmp/miner"));
-    // anyone can have their systemd start such a service: listed, quietly
+    // anyone can make their systemd start such a service: listed, quietly
     assert_eq!(odd[1].severity, Severity::Low);
     assert!(odd[1].evidence.contains("/usr/libexec/quietd"));
 

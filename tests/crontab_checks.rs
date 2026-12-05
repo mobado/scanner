@@ -1,5 +1,5 @@
-//! A person's own crontab on a clean computer, made up in a temporary folder: their own scripts
-//! are worth a look and no more. What a job runs is judged by itself.
+//! A user's own crontab on a clean computer, made up in a temporary folder: their own scripts are
+//! worth a look and no more. What a job runs is judged separately.
 
 use scanner::baseline::Baseline;
 use scanner::config::Config;
@@ -74,7 +74,7 @@ fn ones_own_scripts_in_a_crontab_are_low() {
         "{:#?}",
         report.findings
     );
-    // and so it stays against a baseline of the same machine
+    // and it stays that way against a baseline of the same machine
     let baseline = dir.path().join("baseline.json");
     Baseline::from_report(&report).save(&baseline).expect("save");
     let again = scan(&root, Some(baseline));
@@ -95,7 +95,7 @@ fn a_job_at_every_boot_is_listed_by_itself_and_ones_own_new_script_does_not_rais
     write(&root, "/home/anna/scripts/start.sh", "#!/bin/sh\ntrue\n", 0o755);
     let baseline = dir.path().join("baseline.json");
     Baseline::from_report(&scan(&root, None)).save(&baseline).expect("save");
-    // the script is changed after the baseline, as one's own scripts are
+    // the script is changed after the baseline, as users change their own scripts
     std::thread::sleep(Duration::from_millis(1100));
     write(&root, "/home/anna/scripts/start.sh", "#!/bin/sh\necho changed\n", 0o755);
     let report = scan(&root, Some(baseline));

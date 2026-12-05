@@ -1,5 +1,5 @@
-//! The desktop_session module as a whole: labels, servers without a desktop, grading and the
-//! baseline. Made-up files in a temporary directory.
+//! The desktop_session module as a whole: labels, servers without a desktop, severities and the
+//! baseline. Made-up files in a temporary folder.
 
 use scanner::baseline::{self, Baseline};
 use scanner::config::Config;
@@ -129,7 +129,7 @@ fn a_server_still_reports_a_dropped_autostart_entry() {
     let root = dir.path();
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
     let base = Baseline::from_report(&scan(root, &BOTH));
-    // what a program made for desktops leaves behind, also where there is none
+    // what a program made for desktops leaves behind, also where there is no desktop
     write(
         root,
         "/home/anna/.config/autostart/updater.desktop",

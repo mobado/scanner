@@ -1,4 +1,4 @@
-//! What the build pins is stated in more than one file: they must agree.
+//! Build pins stated in more than one file must agree.
 
 use std::path::Path;
 
@@ -20,11 +20,11 @@ fn is_hash(text: &str) -> bool {
 }
 
 /// The software source is written in three places: the package, the repository's workflow and the
-/// description. The scanner's own idea of it is tried in `own_source_checks.rs`.
+/// documentation. The scanner's own view of it is tested in `own_source_checks.rs`.
 #[test]
 fn the_apt_repository_offers_what_the_package_installs() {
     let workflow = read(".github/workflows/apt-repo.yml");
-    // the source file the workflow writes beside the repository
+    // the source file the workflow writes next to the repository
     let written: String = workflow
         .lines()
         .skip_while(|l| !l.trim_start().starts_with("cat > scanner.sources <<EOF"))
@@ -41,7 +41,7 @@ fn the_apt_repository_offers_what_the_package_installs() {
     let fingerprint = value(&workflow, "FPR:");
     assert!(fingerprint.len() == 40 && fingerprint.chars().all(|c| c.is_ascii_hexdigit()), "{fingerprint}");
     assert!(read("README.md").replace(' ', "").contains(fingerprint));
-    // a signed list that runs out, and no step that goes on after a failed command
+    // a signed list that expires, and no step that continues after a failed command
     assert!(workflow.contains("APT::FTPArchive::Release::ValidTime=") && workflow.contains("grep -q '^Valid-Until: '"));
     assert_eq!(workflow.matches("run: |").count(), workflow.matches("set -euo pipefail").count());
     let build = read("scripts/build-deb.sh");
@@ -55,8 +55,8 @@ fn the_apt_repository_offers_what_the_package_installs() {
     }
 }
 
-/// The first nightly scan makes the baseline: what the package switches on has to be on by then,
-/// or the next scan reports scanner's own units as switched on since.
+/// The first nightly scan makes the baseline: what the package enables must be enabled by then, or
+/// the next scan reports the scanner's own units as enabled since.
 #[test]
 fn the_package_switches_its_units_on_before_the_first_scan() {
     let script = read("packaging/deb/postinst");
@@ -73,12 +73,12 @@ fn the_package_is_built_with_the_rust_that_checks_it_in_a_pinned_image() {
     let workflow = read(".github/workflows/ci.yml");
     assert_eq!(value(&builder, "ENV RUST_VERSION="), value(&workflow, "RUST_VERSION:"));
     assert!(is_hash(value(&builder, "ENV RUST_SHA256=")));
-    // the one image, by digest: Dependabot keeps it, and the workflow reads it from here
+    // the single image, by digest: Dependabot updates it, and the workflow reads it from here
     let images: Vec<&str> = builder.lines().filter_map(|l| l.strip_prefix("FROM ")).collect();
     assert_eq!(images.len(), 1);
     let digest = images[0].strip_prefix("debian:trixie@sha256:").expect("debian:trixie by digest");
     assert!(is_hash(digest), "{digest}");
-    // nothing in the workflow runs in an image named by a tag alone
+    // nothing in the workflow runs in an image named only by a tag
     assert!(!workflow.lines().any(|l| l.trim_start().starts_with("container:")));
     let dependabot = read(".github/dependabot.yml");
     for kind in ["github-actions", "cargo", "docker"] {

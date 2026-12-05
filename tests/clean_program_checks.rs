@@ -1,7 +1,7 @@
-//! Ordinary programs that people install in their home folder, as the offline lab's false-alarm
-//! test (`as-scanlab.sh clean`) runs them: a development server on this computer only, an
-//! application that updated itself while it ran, and Firefox as Mozilla's archive unpacks. None
-//! of them may be High or Critical. Made up in a temporary folder, with addresses kept for examples.
+//! Ordinary programs that users install in their home folder, as the offline lab's false-alarm test
+//! (`as-scanlab.sh clean`) runs them: a development server reachable from this computer only, an
+//! application that updated itself while running, and Firefox as Mozilla's archive unpacks. None of
+//! them may be High or Critical. Made up in a temporary folder, with documentation addresses.
 
 use scanner::baseline::Baseline;
 use scanner::config::Config;
