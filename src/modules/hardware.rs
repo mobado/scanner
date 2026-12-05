@@ -119,7 +119,7 @@ fn check_thunderbolt(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<S
         if name.starts_with("domain") {
             let level = value(ctx, format!("{base}/security"));
             if level == "none" {
-        // with an IOMMU, a device cannot reach memory it was not given
+                // with an IOMMU, a device cannot reach memory it was not given
                 let protected = value(ctx, format!("{base}/iommu_dma_protection")) == "1";
                 if !protected {
                     open.push(format!("{name}: security=none and no IOMMU protection"));
