@@ -23,8 +23,9 @@ src/
 ├── nightly.rs          the nightly run's mark, summary and notification; old reports
 ├── offspring.rs        finds and stops everything a tool started
 ├── modules/
-│   ├── net_proc.rs     /proc/net/{tcp,tcp6,udp,udp6} ↔ socket inodes ↔ PID/UID/command line,
-│   │                   reverse/bind shells, ss comparison, hidden PIDs, disguised names
+│   ├── net_proc/       /proc/net/{tcp,tcp6,udp,udp6} ↔ socket inodes ↔ PID/UID/command line,
+│   │                   reverse/bind shells (mod.rs); socket tables (sockets.rs); ss, ps and
+│   │                   scheduler comparisons (hidden.rs); disguised names (masquerade.rs)
 │   ├── proc_audit.rs   run paths in /tmp,/var/tmp,/dev/shm,/run, "(deleted)", memfd, LD_PRELOAD
 │   ├── fs_perms.rs     SUID/SGID (0o4000/0o2000) on local file systems (st_dev), dangerous permissions
 │   ├── filemarks.rs    capabilities, immutable files, programs in temp folders, system program checksums
@@ -68,7 +69,8 @@ src/
 ├── verify.rs           the check-it-yourself commands: built from parts, every value from the system quoted as one word
 ├── helper.rs           the root helper the window starts with pkexec: one checked request, one reply
 ├── saving.rs           root writes only where root alone can; elsewhere as the person
-├── baseline.rs         baseline in JSON and diff (new SUID/SGID files = Critical)
+├── baseline/           baseline in JSON: reading, checking and saving it (mod.rs), and the
+│                       comparison with a scan (compare.rs; new SUID/SGID files = Critical)
 ├── autobaseline.rs     the automatic baseline: save, complete, take in verified upgrades
 ├── pkgverify.rs        was a changed file changed by apt? (dpkg checksums + dpkg.log)
 ├── second_look.rs      runs Lynis' failed package check again

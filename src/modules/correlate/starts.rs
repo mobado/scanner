@@ -1,0 +1,286 @@
+//! What starts programs of no package by itself: cron files, systemd units, login scripts and
+//! `@reboot` jobs, read for the commands they run and linked to the program each starts.
+
+#[allow(unused_imports)]
+use super::*;
+/// Where scripts that run automatically are kept.
+const SCRIPT_PLACES: [&str; 21] = [
+    "/etc/profile",
+    "/etc/bash.bashrc",
+    "/etc/zsh/",
+    "/etc/rc.local",
+    "/etc/init.d/",
+    "/etc/cron.hourly/",
+    "/etc/cron.daily/",
+    "/etc/cron.weekly/",
+    "/etc/cron.monthly/",
+    "/etc/cron.yearly/",
+    "/etc/anacrontab",
+    "/etc/X11/",
+    "/etc/update-motd.d/",
+    "/etc/NetworkManager/dispatcher.d/",
+    "/etc/network/if-",
+    "/usr/lib/systemd/system-sleep/",
+    "/etc/systemd/system-sleep/",
+    "/var/spool/cron/atjobs/",
+    "/etc/gdm3/",
+    "/etc/lightdm/",
+    "/etc/sddm/",
+];
+
+/// Scripts in a home folder that run at login or when a shell starts.
+const OWN_SCRIPTS: [&str; 11] = [
+    ".bashrc",
+    ".profile",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
+    ".xinitrc",
+    ".xsession",
+    ".xprofile",
+];
+
+/// Does the file start things without anyone asking? A menu entry, or the list of programs that
+/// open files and links, starts something only when a user chooses it.
+pub(super) fn starts_by_itself(file: &str) -> bool {
+    let on_request = files::runs_only_on_request(file) || file.ends_with("/globalkeyshortcuts.conf");
+    !(on_request || file.ends_with("mimeapps.list") || file.ends_with(".desktop") && !file.contains("/autostart/"))
+}
+
+/// What a starter file runs: (the line, the command in it).
+pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
+    if !starts_by_itself(file) {
+        return Vec::new();
+    }
+    let name = basename(file);
+    let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';']));
+    if file.contains("/systemd/") && (is_any_unit(name) || name.ends_with(".conf")) {
+        parse_unit(text)
+            .into_iter()
+            .filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str()))
+            .map(|(_, key, value)| {
+                (format!("{key}={value}"), value.trim_start_matches(['-', '@', ':', '+', '!', '|']).to_string())
+            })
+            .collect()
+    } else if files::is_extension(file) {
+        // a Python extension names what it starts in quotes
+        files::quoted_strings(text)
+    } else if file.ends_with("/lxqt/session.conf") {
+        desktops::lxqt_window_manager(text)
+            .map(|program| (format!("window_manager={program}"), program))
+            .into_iter()
+            .collect()
+    } else if environments::is_window_manager_file(file) {
+        environments::window_manager_commands(file, text)
+            .into_iter()
+            .map(|command| (command.clone(), command))
+            .collect()
+    } else if name.ends_with(".desktop") {
+        lines().filter_map(|l| Some((l.to_string(), l.strip_prefix("Exec=")?.to_string()))).collect()
+    } else if name.ends_with(".rules") && file.contains("udev") {
+        lines()
+            .flat_map(|l| {
+                l.split(',').filter_map(move |part| {
+                    Some((
+                        l.to_string(),
+                        part.trim().strip_prefix("RUN")?.split_once('=')?.1.trim().trim_matches('"').to_string(),
+                    ))
+                })
+            })
+            .collect()
+    } else if file == "/etc/crontab" || file.starts_with("/etc/cron.d/") || file.starts_with(CRONTABS) {
+        let system = !file.starts_with(CRONTABS);
+        lines().filter_map(|l| Some((l.to_string(), parse_cron_line(l, system)?.2))).collect()
+    } else if SCRIPT_PLACES.iter().any(|place| file.starts_with(place))
+        || OWN_SCRIPTS.contains(&name)
+        || ["/.config/plasma-workspace/", "/.config/autostart-scripts/"].iter().any(|d| file.contains(d))
+    {
+        // an alias runs nothing until someone types it
+        lines().filter(|l| !l.starts_with("alias ")).map(|l| (l.to_string(), l.to_string())).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Commands that run a program named later in the line.
+const HANDS_ON: [&str; 6] = ["timeout", "sudo", "flock", "stdbuf", "start-stop-daemon", "runuser"];
+
+/// The programs a command runs: its first word, and those after separators and wrappers.
+pub(super) fn run_by(command: &str) -> Vec<String> {
+    let mut spaced = format!(" {command} ");
+    for separator in [";", "&", "|", "(", ")", "{", "}"] {
+        spaced = spaced.replace(separator, " ; ");
+    }
+    for keyword in [" then ", " do ", " else "] {
+        spaced = spaced.replace(keyword, " ; ");
+    }
+    let mut run = program_words(&spaced);
+    let words = split_quoted(&spaced);
+    if words.iter().any(|w| HANDS_ON.contains(&basename(w))) {
+        run.extend(words.iter().filter(|w| w.starts_with('/')).cloned());
+    }
+    // how init scripts name their program
+    run.extend(words.iter().filter_map(|w| w.strip_prefix("DAEMON=").map(str::to_string)));
+    // sh -c '/path --option'
+    for pair in words.windows(2).filter(|pair| pair[0] == "-c" && pair[1].trim().contains(' ')) {
+        run.extend(run_by(&pair[1]));
+    }
+    run
+}
+
+/// The path a command word refers to.
+fn written_out(word: &str, home: Option<&str>, file: &str) -> Option<String> {
+    let in_home = ["~/", "$HOME/", "${HOME}/", "%h/"]
+        .iter()
+        .find_map(|start| word.strip_prefix(start))
+        .or_else(|| word.strip_prefix("./").filter(|_| file.starts_with(CRONTABS)));
+    match (in_home, home) {
+        (Some(rest), Some(home)) => Some(format!("{home}/{rest}")),
+        _ => word.starts_with('/').then(|| word.to_string()),
+    }
+}
+
+/// The final target of the links that start at `path`.
+fn followed(ctx: &ScanCtx, path: &str) -> String {
+    let mut at = crate::pkgverify::tidy(path);
+    for _ in 0..8 {
+        let Some(target) = ctx.sys.read_link(&at) else { break };
+        at = crate::pkgverify::tidy(&ctx.sys.resolve_link_target(&at, &target));
+    }
+    at
+}
+
+/// Whatever automatically starts a compiled program of no package is High, with or without a
+/// baseline: the findings about it are raised, and where there is none, one is created.
+pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
+    let own = crate::procinfo::own_exe(ctx.sys);
+    // (file, program) -> (the line, the home folder the file refers to)
+    let mut starts: BTreeMap<(String, String), (String, Option<String>)> = BTreeMap::new();
+    for file in col.inventory.persistence_files.keys() {
+        let Ok(text) = ctx.sys.read_string_max(file, STARTER_BYTES) else { continue };
+        let system_table = file == "/etc/crontab" || file.starts_with("/etc/cron.d/");
+        for (line, command) in commands(file, &text) {
+            let user = system_table.then(|| parse_cron_line(&line, true).and_then(|c| c.1)).flatten();
+            let home = home_for(ctx, file, user.as_deref());
+            for program in run_by(&command).iter().filter_map(|word| written_out(word, home.as_deref(), file)) {
+                starts.entry((file.clone(), program)).or_insert_with(|| (line.clone(), home.clone()));
+            }
+        }
+    }
+    let targets: BTreeMap<&str, String> =
+        starts.keys().map(|(_, program)| (program.as_str(), followed(ctx, program))).collect();
+    let paths: BTreeSet<String> = targets.values().cloned().collect();
+    // compiled programs only: a user's own script is judged by its content; an AppImage is an
+    // application a user keeps wherever they downloaded it
+    let compiled: BTreeSet<String> = unpackaged(ctx, &paths.into_iter().collect::<Vec<_>>())
+        .into_iter()
+        .filter(|path| own.as_deref() != Some(path.as_str()) && !path.to_ascii_lowercase().ends_with(".appimage"))
+        .filter(|path| ctx.sys.open(path).is_ok_and(|file| programs::starts_as(&file).0))
+        .collect();
+    let mut made = Vec::new();
+    for ((file, program), (line, home)) in &starts {
+        let Some(target) = targets.get(program.as_str()).filter(|t| compiled.contains(*t)) else { continue };
+        let facts = programs::at(ctx.sys, target);
+        let content = facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into());
+        let subject = format!(
+            "{program} {}",
+            facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into())
+        );
+        let poses = if among_packaged_programs(target) {
+            "\nit lies among the system's own programs, where only packages put them, so that it looks like part of the system"
+        } else {
+            ""
+        };
+        let ways = forms(program, home.as_deref(), file);
+        let about_it: Vec<usize> = (0..col.findings.len())
+            .filter(|&at| {
+                let f = &col.findings[at];
+                [persistence::MODULE, desktop_session::MODULE].contains(&f.module.as_str())
+                    && !f.rule.starts_with("PERS-UNOWNED")
+                    && f.rule != STARTS_UNOWNED
+                    && f.evidence.contains(file.as_str())
+                    && ways.iter().any(|way| names(&f.evidence, way))
+            })
+            .collect();
+        for &at in &about_it {
+            let f = &mut col.findings[at];
+            f.severity = f.severity.max(Severity::High);
+            f.evidence.push_str(&format!(
+                "\n{file} starts a program that no package installed: {program} ({content}){poses}"
+            ));
+            f.add_subjects([&subject]);
+        }
+        if about_it.is_empty() {
+            made.push(
+                Finding::new(Severity::High, persistence::MODULE, STARTS_UNOWNED, format!("{file} starts a program that no package installed: {program}"))
+                    .evidence(format!("{file}: {}\nthe program: {content}{poses}", clip(line, 300)))
+                    .about([format!("{file}: {line}"), subject])
+                    .description("Something starts this program by itself, and no package installed it. Programs you install by hand are started like this; so is malware that wants to survive a restart. Check that you know both the line and the program, and look the hash up on VirusTotal or MalwareBazaar if not.")
+                    .verify(Verify::cmd("cat").arg(file))
+                    .verify(Verify::cmd("sha256sum").arg(program))
+                    .verify(Verify::cmd("dpkg -S").arg(target)),
+            );
+        }
+    }
+    col.findings.extend(made);
+}
+
+/// The programs an `@reboot` line of this crontab starts, with full paths.
+fn reboot_programs(ctx: &ScanCtx, file: &str, line: &str) -> Vec<String> {
+    let system = !file.starts_with(CRONTABS);
+    let Some((_, user, command)) = parse_cron_line(line, system) else { return Vec::new() };
+    let home = home_for(ctx, file, user.as_deref());
+    program_words(&command).iter().filter_map(|word| written_out(word, home.as_deref(), file)).collect()
+}
+
+/// An `@reboot` job that starts a compiled program of no package, in a place users can write to,
+/// added or changed after the baseline was made, is reported (High).
+pub fn raise_new_reboot_jobs(ctx: &ScanCtx, col: &mut Collector, baseline_made: SystemTime) {
+    let since = baseline_made.duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(i64::MAX);
+    for at in 0..col.findings.len() {
+        if col.findings[at].rule != "PERS-CRON-REBOOT" {
+            continue;
+        }
+        let Some((file, line)) = col.findings[at]
+            .evidence
+            .lines()
+            .next()
+            .and_then(|l| l.split_once(": "))
+            .map(|(f, l)| (f.to_string(), l.to_string()))
+        else {
+            continue;
+        };
+        let candidates: Vec<String> =
+            reboot_programs(ctx, &file, &line).into_iter().filter(|p| in_writable_place(p)).collect();
+        for program in unpackaged(ctx, &candidates) {
+            // the time of the last change to the file or its permissions, which cannot be set back
+            // without setting the clock back
+            let Ok(meta) = ctx.sys.metadata(&program) else { continue };
+            if !meta.is_file() || meta.ctime() <= since {
+                continue;
+            }
+            // compiled programs only: users write and change their own scripts
+            if !ctx.sys.open(&program).is_ok_and(|file| programs::starts_as(&file).0) {
+                continue;
+            }
+            let changed = u64::try_from(meta.ctime())
+                .map(|secs| clock::stamp(UNIX_EPOCH + std::time::Duration::from_secs(secs)))
+                .unwrap_or_default();
+            let facts = programs::at(ctx.sys, &program);
+            let content = facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into());
+            let finding = &mut col.findings[at];
+            finding.severity = Severity::High;
+            finding
+                .evidence
+                .push_str(&format!("\n{program} came or changed after the baseline ({changed}): {content}"));
+            finding.add_subjects([format!(
+                "{program} {}",
+                facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into())
+            )]);
+            finding.description.push_str(" The program it starts belongs to no package, lies where a user can write, and is newer than the baseline.");
+        }
+    }
+}

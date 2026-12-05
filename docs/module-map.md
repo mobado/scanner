@@ -14,7 +14,7 @@ becomes the baseline).
 
 | Module | Entry | Uses (besides `common`) |
 |---|---|---|
-| `net_proc` | `net_proc.rs` | `netwatch`, `netlocal`, `net_group`, `tunnels`, `sandboxes`, `correlate` |
+| `net_proc` | `net_proc/` | `netwatch`, `netlocal`, `net_group`, `tunnels`, `sandboxes`, `correlate` |
 | `proc_audit` | `proc_audit.rs` | `procrights`, `procwatch`, `wallet`, `secrets`, `sandboxes`, `persistence`, `correlate` |
 | `fs_perms` | `fs_perms.rs` | `filemarks`, `debianfs`, `homefiles`, `browsers`, `secrets`, `persistence` |
 | `persistence` | `persistence.rs` and `persistence/*` | `homeindex`, `pkgverify` |
@@ -25,8 +25,9 @@ becomes the baseline).
 | `services` | `services.rs` | – |
 | `integrity` | `integrity.rs` | `bootchain` |
 
-`correlate` runs inside `net_proc` and `proc_audit` and again after all modules
-(`correlate::fold`), linking findings about one program. `src/baseline.rs` compares the
+`correlate` (`correlate/`, with what starts programs of no package in `starts.rs`) runs inside
+`net_proc` and `proc_audit` and again after all modules
+(`correlate::fold`), linking findings about one program. `src/baseline/compare.rs` compares the
 `Inventory` with a baseline after the modules have run. Everything reads files through
 `SysRoot` (`src/sys.rs`), which confines paths to the root, never asks a user's FUSE file system
 anything, and refuses to read a file for a user who could not read it.
