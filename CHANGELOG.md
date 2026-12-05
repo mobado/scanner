@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.39.0
+* **Root trusts nothing it cannot check.** A user in the root group, an account list that is
+  missing or damaged, and an access list that cannot be read or is not valid now all count as
+  "someone else could change this". Before, the root group was taken to have no other members,
+  and an unreadable access list was taken as none.
+* **A FUSE file system mounted during a scan can no longer stop it.** Every step of every lookup
+  and walk checks the mount it enters by its id, which the kernel gives without asking the file
+  system, and reads the mount table again when the mount is new. Before, a mount made after the
+  table was read (at most once a second) could hold the scan forever.
+* **The administrator helper writes only what it says.** Its read mode writes nothing but its
+  journal line: Lynis now gets a private folder for its log and report, removed after the run,
+  instead of writing in `/var/log`. A change to the whitelist is one transaction: the folder is
+  locked, so two changes at once are both kept; the new file is flushed and renamed last; and
+  until then an error says the whitelist was not changed.
+* **Nothing unchecked is taken as clean.** A capability attribute or access list that cannot be
+  read is noted as not checked, never as "none"; a file that changes while it is hashed gets no
+  checksum and a note; each module's outcome (complete, limited, failed) is in the report, and a
+  module that stops with an internal error no longer ends the scan.
+* **A text in `ignore_evidence_containing` no longer hides Critical findings.** Hide those by
+  their rule or with "Hide this finding".
+* **Baselines and whitelists are checked before they are used.** Files that are too large,
+  damaged, from an unknown format version or changed while read are refused with a reason; a
+  baseline save keeps the previous one as `.bak`; and a damaged record of offered defaults no
+  longer makes the next update bring back defaults you removed.
+
 ## 0.38.2
 * **Clearer comments, no change in behaviour.** The comments in the source code and the tests are
   rewritten in plain technical English, so the code is easier to read and review. Nothing the
