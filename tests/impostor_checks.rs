@@ -140,6 +140,61 @@ fn qt_compiler_memory_is_accepted_only_where_qml_is_compiled() {
 }
 
 #[test]
+fn the_graphics_drivers_memory_is_accepted_only_where_gl_is_loaded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let gl = map("r-xs", "/memfd:/.glXXXXXX (deleted)");
+    let dispatch = map("r-xp", "/usr/lib/x86_64-linux-gnu/libGLdispatch.so.0.0.0");
+    write(root, "/proc/1/maps", &(gl.clone() + &dispatch));
+    // the same name without GL, and with a GL library of one's own
+    write(root, "/proc/2/maps", &gl);
+    write(root, "/proc/3/maps", &(gl.clone() + &map("r-xp", "/usr/local/lib/libGLdispatch.so.0")));
+    // another memory file beside it, and a name close to the driver's
+    write(root, "/proc/4/maps", &(map("r-xp", "/memfd:stage2 (deleted)") + &gl + &dispatch));
+    write(root, "/proc/5/maps", &(map("r-xp", "/memfd:/.glA1b2C3 (deleted)") + &dispatch));
+    // NVIDIA's own EGL core library
+    write(root, "/proc/6/maps", &(gl.clone() + &map("r-xp", "/usr/lib/x86_64-linux-gnu/libnvidia-eglcore.so.550.163.01")));
+    let (cfg, sys) = (Config::default(), SysRoot::new(root));
+    let ctx = context(&sys, &cfg);
+    let code = |pid: u32, exe: &str| {
+        let p = ProcInfo { pid, exe: Some(exe.into()), ..ProcInfo::default() };
+        (p.foreign_code(&ctx).expect("read").len(), p.foreign_code_strict(&sys).expect("read").len())
+    };
+    assert_eq!(code(1, "/usr/lib/firefox-esr/firefox-esr"), (0, 1));
+    assert_eq!(code(1, "/usr/bin/kwin_wayland"), (0, 1));
+    assert_eq!(code(6, "/usr/bin/kwin_wayland"), (0, 1));
+    // a copy in a home folder or /usr/local gets no exception
+    for exe in ["/home/anna/firefox-esr", "/usr/local/bin/kwin_wayland"] {
+        assert_eq!(code(1, exe), (1, 1), "{exe}");
+    }
+    assert_eq!(code(2, "/usr/lib/firefox-esr/firefox-esr"), (1, 1));
+    assert_eq!(code(3, "/usr/lib/firefox-esr/firefox-esr").0, 1);
+    assert_eq!(code(4, "/usr/lib/firefox-esr/firefox-esr").0, 1);
+    assert_eq!(code(5, "/usr/lib/firefox-esr/firefox-esr").0, 1);
+}
+
+#[test]
+fn the_browser_with_the_graphics_drivers_memory_is_not_critical() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let cookies = "/home/anna/.mozilla/firefox/x.default/cookies.sqlite";
+    impostor(root, 90, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr", "");
+    let maps = map("r-xs", "/memfd:/.glXXXXXX (deleted)") + &map("r-xp", "/usr/lib/x86_64-linux-gnu/libGLdispatch.so.0.0.0");
+    write(root, "/proc/90/maps", &maps);
+    link(root, "/proc/90/fd/3", cookies);
+    // the same memory file without a GL library loaded is foreign code
+    impostor(root, 91, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr", "");
+    write(root, "/proc/91/maps", &map("r-xs", "/memfd:/.glXXXXXX (deleted)"));
+    link(root, "/proc/91/fd/3", cookies);
+    let report = scan(root, &[ModuleId::ProcAudit]);
+    let worst = |pid: &str| {
+        report.findings.iter().filter(|f| f.rule == "PROC-SECRET-ACCESS" && f.evidence.contains(pid)).map(|f| f.severity).max()
+    };
+    assert!(worst("PID 90").is_none_or(|s| s < Severity::High), "{:?}", worst("PID 90"));
+    assert_eq!(worst("PID 91"), Some(Severity::Critical));
+}
+
+#[test]
 fn what_cannot_be_seen_does_not_count_as_clean() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

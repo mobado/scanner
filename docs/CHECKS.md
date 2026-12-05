@@ -64,6 +64,12 @@ clean either; its finding says so. Two exceptions:
   these are accepted only in installed programs known to compile QML (Plasma, KWin, System
   Settings, KRunner, the lock and login screens, Discover and the like) that have the Qt QML
   library loaded, and never for programs that handle keys or answer as the password wallet.
+* The graphics driver writes the code it makes while a program draws (OpenGL, EGL) into a memory
+  file it names `/.glXXXXXX`. That one name is accepted only in installed programs that have an
+  installed OpenGL or EGL library loaded (libglvnd's `libGLdispatch`, or NVIDIA's own GL
+  libraries), never for programs that handle keys or answer as the password wallet. Without the
+  exception a browser or the desktop's window manager on such a computer was reported as running
+  foreign code (`PROC-SECRET-ACCESS` Critical, `PROC-INPUT-READER` High).
 
 ### Programs in a mount namespace of their own
 

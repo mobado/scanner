@@ -397,7 +397,8 @@ impl ProcInfo {
     /// [`crate::modules::persistence::keys::odd_libraries`]): a library slipped into it, a plugin,
     /// `LD_PRELOAD`; in a namespace made without root also any file that is not the one its path
     /// names. Not the program file itself, nor an AppImage's own mounted files, a browser's video
-    /// module where that browser puts it, or Qt's compiled QML in the programs that use it.
+    /// module where that browser puts it, Qt's compiled QML in the programs that use it, or the
+    /// graphics driver's code in installed programs that draw with it.
     /// `None` when the memory maps cannot be read: nothing is known then.
     pub fn foreign_code(&self, ctx: &ScanCtx) -> Option<Vec<String>> {
         let (mut code, maps) = self.code_from_writable_places(ctx.sys)?;
@@ -405,10 +406,13 @@ impl ProcInfo {
         // programs that compile QML may run memory files with Qt's name
         let installed = self.claimed().is_none() && self.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"));
         let compiles_qml = installed && self.is_program(&QML_PROGRAMS) && crate::modules::persistence::keys::loads_qml(&maps);
+        let draws_gl = installed && crate::modules::persistence::keys::loads_gl_driver(&maps);
         let module = browser_module_of(self, &ctx.accounts);
         code.retain(|path| {
             let file = path.strip_suffix(" (deleted)").unwrap_or(path);
-            !(compiles_qml && path.starts_with("/memfd:JITCode:")) && !module.as_ref().is_some_and(|m| m.accepts(file))
+            !(compiles_qml && path.starts_with("/memfd:JITCode:"))
+                && !(draws_gl && path == GL_DRIVER_MEMFD)
+                && !module.as_ref().is_some_and(|m| m.accepts(file))
         });
         Some(code)
     }
@@ -477,6 +481,10 @@ impl ProcInfo {
 pub fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
+
+/// The memory file in which the graphics driver (OpenGL/EGL) of an installed program writes the
+/// code it makes while it runs: the name is the driver's file name template, left unfilled.
+const GL_DRIVER_MEMFD: &str = "/memfd:/.glXXXXXX (deleted)";
 
 /// Installed programs whose QML is compiled to machine code in memory files while they run.
 const QML_PROGRAMS: [&str; 17] = [

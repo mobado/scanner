@@ -207,6 +207,15 @@ pub fn odd_libraries(maps: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// Is an installed OpenGL/EGL library among the code a process runs (libglvnd's dispatcher, or a
+/// driver's own GL or EGL library)?
+pub fn loads_gl_driver(maps: &str) -> bool {
+    const GL: [&str; 5] = ["libGLdispatch.so", "libnvidia-glcore.so", "libnvidia-eglcore.so", "libGLX_nvidia.so", "libEGL_nvidia.so"];
+    executable_files(maps).any(|path| {
+        path.starts_with("/usr/") && !path.starts_with("/usr/local/") && path.rsplit('/').next().is_some_and(|name| GL.iter().any(|gl| name.starts_with(gl)))
+    })
+}
+
 /// Is the installed Qt QML library among the code a process runs?
 pub fn loads_qml(maps: &str) -> bool {
     executable_files(maps).any(|path| path.starts_with("/usr/") && path.rsplit('/').next().is_some_and(|name| name.starts_with("libQt") && name.contains("Qml.so")))
