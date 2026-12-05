@@ -25,6 +25,15 @@
 //! the caller's user id from pkexec), writes one JSON reply to stdout and exits. It opens no
 //! window and reads nothing else from the caller's environment.
 //!
+//! What each mode writes, on purpose, and nothing else:
+//!
+//! * both modes: one line per request to the journal (through `logger`);
+//! * read: Lynis, when the scan asks for it, gets a private folder in `/run` for its log and report,
+//!   removed after the run (see [`crate::external_tools`]); the scan never writes a baseline, a
+//!   report or anything in `/var/log`;
+//! * change: the whitelist, its backup (`.bak`) and the record of offered defaults
+//!   (`.defaults.json`), in `/etc/scanner`, as described at [`save_whitelist`].
+//!
 //! The requests, each validated before anything runs; anything else is refused:
 //!
 //! * `scan`: modules and tools from the fixed lists, the deep process scan on or off, and a
@@ -428,6 +437,12 @@ fn perform(request: &Request, places: &Places) -> Reply {
             Err(why) => Reply::refused(why),
         },
         change => {
+            // one change at a time: a second helper waits until this one has written its change,
+            // and then reads the whitelist with it
+            let _lock = match lock_whitelist(places) {
+                Ok(lock) => lock,
+                Err(why) => return Reply::refused(why),
+            };
             // the whitelist as it is on disk, read here, never sent by the window
             let before = match load_whitelist(places) {
                 Ok(cfg) => cfg,
@@ -513,31 +528,115 @@ fn load_whitelist(places: &Places) -> Result<Config, String> {
     crate::config::load_whitelist(&places.whitelist).map_err(|e| e.to_string())
 }
 
-/// Write the whole whitelist: a temporary file next to it, then a rename; the old file is kept as
-/// `.bak`. Refused when others could change the folder.
-fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let body = cfg.to_toml().map_err(|e| e.to_string())?;
-    let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"). Changed one entry at a time by the window's\n# administrator helper; edit it freely as root in a terminal.\n\n{body}");
+/// The folder of the whitelist, created if needed, but only where root alone can change every
+/// folder on the path: checked before anything is created.
+fn whitelist_folder(places: &Places) -> Result<&Path, String> {
     let path = &places.whitelist;
     let folder = path.parent().ok_or("the whitelist has no folder")?;
-    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    // as root, only where root alone can change every folder on the path
+    let refuse = |uid: u32| format!("{} was not written: user id {uid} can change the folder it is in", path.display());
     if let Some(user) = crate::saving::writer(path).map_err(|e| e.to_string())? {
-        return Err(format!("{} was not written: user id {} can change the folder it is in", path.display(), user.uid));
+        return Err(refuse(user.uid));
     }
+    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    // and again now that it exists
+    if let Some(user) = crate::saving::writer(path).map_err(|e| e.to_string())? {
+        return Err(refuse(user.uid));
+    }
+    Ok(folder)
+}
+
+/// Hold an exclusive lock on the whitelist's folder until the returned handle is dropped, so that
+/// two changes made at the same time are both kept, one after the other.
+fn lock_whitelist(places: &Places) -> Result<std::fs::File, String> {
+    use rustix::fs::{FlockOperation, Mode as FileMode, OFlags};
+    let folder = whitelist_folder(places)?;
+    let handle = rustix::fs::open(folder, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, FileMode::empty())
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    rustix::fs::flock(&handle, FlockOperation::LockExclusive).map_err(|e| format!("{}: {e}", folder.display()))?;
+    Ok(std::fs::File::from(handle))
+}
+
+/// Write `data` to `path` whole: a new file next to it, flushed to disk, renamed over it, and the
+/// folder flushed so that the rename survives a power cut. A leftover from an interrupted run is
+/// replaced; `path` is either the old file or the new one, never a mix.
+fn replace_file(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let folder = path.parent().unwrap_or(Path::new("/"));
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".new");
+    let new = folder.join(name);
+    match std::fs::remove_file(&new) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
+    file.write_all(data)?;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.sync_all()?;
+    drop(file);
+    if let Err(e) = std::fs::rename(&new, path) {
+        let _ = std::fs::remove_file(&new);
+        return Err(e);
+    }
+    sync_folder(folder)
+}
+
+/// Flush a folder's entries to disk.
+fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    std::fs::File::open(folder)?.sync_all()
+}
+
+/// Write the whole whitelist, as one transaction as far as a file system allows:
+///
+/// 1. the new whitelist is written next to it (`.toml.new`) and flushed;
+/// 2. the record of offered defaults is replaced (it only grows, so an old whitelist with a newer
+///    record is offered nothing it already had; the opposite would offer removed defaults again);
+/// 3. the old whitelist is copied to `.bak` the same way;
+/// 4. the new whitelist is renamed over the old one and the folder flushed.
+///
+/// A failure before step 4 leaves the whitelist as it was, and says so; only step 4 changes it.
+/// Refused when others could change the folder.
+pub fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let unchanged = |why: String| format!("the whitelist was not changed: {why}");
+    let body = cfg.to_toml().map_err(|e| unchanged(e.to_string()))?;
+    let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"). Changed one entry at a time by the window's\n# administrator helper; edit it freely as root in a terminal.\n\n{body}");
+    let path = &places.whitelist;
+    let folder = whitelist_folder(places).map_err(unchanged)?;
     let new = path.with_extension("toml.new");
-    let _ = std::fs::remove_file(&new);
-    let mut file =
-        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new).map_err(|e| e.to_string())?;
-    file.write_all(text.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
-    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
-    if path.exists() {
-        std::fs::copy(path, path.with_extension("toml.bak")).map_err(|e| e.to_string())?;
+    match std::fs::remove_file(&new) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(unchanged(format!("{}: {e}", new.display()))),
     }
-    std::fs::rename(&new, path).map_err(|e| e.to_string())?;
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new)?;
+        file.write_all(text.as_bytes())?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        file.sync_all()
+    })();
+    let fail = |why: String| {
+        let _ = std::fs::remove_file(&new);
+        unchanged(why)
+    };
+    written.map_err(|e| fail(format!("{}: {e}", new.display())))?;
     // the record of offered defaults, as the window and --update-config maintain it
-    crate::config_update::write_record(path).map_err(|e| e.to_string())?;
+    let record = crate::config_update::record_path(path);
+    let offered = crate::config_update::record_text().map_err(|e| fail(e.to_string()))?;
+    replace_file(&record, offered.as_bytes(), 0o644).map_err(|e| fail(format!("{}: {e}", record.display())))?;
+    if let Ok(old) = std::fs::read(path) {
+        let backup = path.with_extension("toml.bak");
+        replace_file(&backup, &old, 0o644).map_err(|e| fail(format!("{}: {e}", backup.display())))?;
+    }
+    std::fs::rename(&new, path).map_err(|e| fail(format!("{}: {e}", path.display())))?;
+    // renamed: the whitelist has changed, whatever flushing the folder says
+    if let Err(e) = sync_folder(folder) {
+        return Err(format!(
+            "the whitelist was changed, but {} could not be flushed to disk ({e}): after a power cut it may be the old one again",
+            folder.display()
+        ));
+    }
     Ok(path.clone())
 }
 

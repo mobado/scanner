@@ -71,5 +71,6 @@ Licensed under the **GNU General Public License v3.0** – see [LICENSE](../LICE
   so treat saved reports as private (a typed password could be on such a line).
 * A scan is a short moment: the password wallet is only heard while the scanner listens (15 s in
   the full scan), and a program that read a password file and closed it again is not seen.
-* lynis writes its own log and report in `/var/log` – the scanner itself writes nothing.
+* lynis is given a private folder for its log and report (in `/run` as root), which is read and
+  removed after the run: a scan leaves nothing in `/var/log`.
 * The window version cannot be linked statically; the static binary is CLI-only.

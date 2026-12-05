@@ -217,6 +217,37 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.39.0
+
+### What each mode writes
+
+The read helper is meant to change nothing, but a scan with Lynis left Lynis's log and report in
+`/var/log`, and an older report there could be read as this run's. Now everything a mode writes is
+listed, and nothing else is written:
+
+* both modes: one journal line per request (`scanner-helper`, through `logger`);
+* read: when the scan includes Lynis, a private folder `/run/scanner-lynis-*` for its log and
+  report, read and removed after the run (Lynis gets `--logfile` and `--report-file`);
+* change: `/etc/scanner/whitelist.toml`, its backup `whitelist.toml.bak` and the record of offered
+  defaults `whitelist.defaults.json`.
+
+`tests/helper_checks.rs` scans through the read helper and checks that no file in its folders
+changed.
+
+### How a change is written
+
+* The folder is checked before anything is created in it: every folder on the path must be
+  changeable by root only, and it is checked again once it exists.
+* Two changes at the same time wait for each other: the helper holds an exclusive lock on the
+  folder from reading the whitelist until its change is written, so neither change is lost.
+* The new whitelist is written next to the old one and flushed; then the record of offered
+  defaults and the backup are replaced the same way (a new file, flushed, renamed); only then is
+  the new whitelist renamed over the old one, and the folder flushed so that the rename survives
+  a power cut.
+* Until that last rename the whitelist is unchanged, and an error says so ("the whitelist was not
+  changed: ..."). After it, an error says that the whitelist was changed. Leftovers of an
+  interrupted run (`.new` files) are replaced by the next change.
+
 ## As implemented
 
 * The window asks for the administrator scan at its first scan, and again with *Scan as
@@ -229,8 +260,9 @@ narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it a
 * The window reads the whitelist itself (everyone may read it), sends one change to the helper,
   and reads the whitelist again afterwards. Writing is refused when anyone but root could change
   a folder on the way.
-* `tests/helper_checks.rs` covers the request parser, the modes, writing the whitelist and its
-  log, that `save-baseline` is refused, the nightly report, and the policy and wrappers in
-  the package. `tests/watch_checks.rs` covers the two nightly rules.
+* `tests/helper_checks.rs` covers the request parser (also duplicated, trailing and deeply nested
+  input), the modes, that the read helper writes nothing, writing the whitelist and its log,
+  changes made at the same time, a change that cannot be finished, that `save-baseline` is
+  refused, the nightly report, and the policy, wrappers and their install modes in the package. `tests/watch_checks.rs` covers the two nightly rules.
 * The lab test on KDE, GNOME and Xfce is `sh scripts/offline-lab/as-scanlab.sh helper --desktop
   all` (see the lab's README and docs/development.md).

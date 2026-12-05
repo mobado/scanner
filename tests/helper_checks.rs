@@ -387,3 +387,168 @@ fn every_rule_in_the_source_is_listed_in_checks_md() {
     }
     assert!(missing.is_empty(), "rules not in docs/CHECKS.md:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
 }
+
+/// Every file under a folder with its content, to see that nothing was written.
+fn contents(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    fn walk(dir: &Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else {
+                out.push((path.clone(), fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn the_read_helper_writes_nothing() {
+    let dir = folder();
+    let places = places(dir.path());
+    fs::create_dir_all(places.root.root()).expect("root");
+    fs::create_dir_all(places.whitelist.parent().expect("folder")).expect("mkdir");
+    fs::write(&places.whitelist, Config::default().to_toml().expect("toml")).expect("write");
+    let before = contents(dir.path());
+    let scan = Request::Scan {
+        modules: vec!["persistence".into(), "fs_perms".into()],
+        tools: vec![],
+        deep_pid_scan: false,
+        baseline: None,
+    };
+    assert!(handle(&scan, Mode::Read, Some(1000), &places).ok);
+    let _ = handle(&Request::NightlyReport {}, Mode::Read, Some(1000), &places);
+    // every change request, refused by the read helper
+    for change in [
+        Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None },
+        Request::ShowRule { rule: "INT-CLOCK".into() },
+        Request::TrustListenProcess { name: "node".into() },
+        Request::UntrustListenProcess { name: "node".into() },
+        Request::ShowFinding { key: "INT-CLOCK|t".into() },
+        Request::ShowEverything {},
+        Request::UnapproveFinding { rule: "INT-CLOCK".into(), title: "t".into() },
+        Request::ApproveFinding {
+            rule: "INT-CLOCK".into(),
+            title: "t".into(),
+            severity: scanner::Severity::Medium,
+            subjects: vec![],
+        },
+    ] {
+        assert!(!handle(&change, Mode::Read, Some(1000), &places).ok, "{change:?}");
+    }
+    assert_eq!(contents(dir.path()), before, "the read helper changed a file");
+}
+
+#[test]
+fn manipulated_requests_are_always_refused() {
+    let valid = r#"{"request":"hide-rule","rule":"INT-CLOCK"}"#;
+    assert!(parse_request(valid.as_bytes()).is_ok());
+    for bad in [
+        // two requests at once, or one followed by more
+        format!("{valid}{valid}"),
+        format!("{valid}\n{{\"request\":\"show-everything\"}}"),
+        format!("{valid} trailing"),
+        // the field twice, the tag twice, the tag missing or of another type
+        r#"{"request":"hide-rule","rule":"INT-CLOCK","rule":"NET-REVSHELL"}"#.into(),
+        r#"{"request":"hide-rule","request":"show-everything","rule":"INT-CLOCK"}"#.into(),
+        r#"{"rule":"INT-CLOCK"}"#.into(),
+        r#"{"request":1,"rule":"INT-CLOCK"}"#.into(),
+        r#"{"request":"HIDE-RULE","rule":"INT-CLOCK"}"#.into(),
+        // a rule id in another form
+        r#"{"request":"hide-rule","rule":"INT-CLOCK\u0000"}"#.into(),
+        r#"{"request":"hide-rule","rule":" INT-CLOCK"}"#.into(),
+        r#"{"request":"hide-rule","rule":["INT-CLOCK"]}"#.into(),
+        // the rules that report changes to the whitelist cannot be hidden by any request
+        r#"{"request":"hide-rule","rule":"CFG-WHITELIST-CHANGED","confirm_rule_id":"CFG-WHITELIST-CHANGED"}"#.into(),
+        r#"{"request":"approve-finding","rule":"CFG-WHITELIST-CHANGED","title":"t","severity":"High"}"#.into(),
+        // control characters
+        "{\"request\":\"show-finding\",\"key\":\"INT-CLOCK|t\\u001b[2J\"}".into(),
+        r#"{"request":"trust-listen-process","name":"node\n"}"#.into(),
+        // nesting deep enough to exhaust a careless parser
+        format!("{}{}", "[".repeat(10_000), "]".repeat(10_000)),
+    ] {
+        assert!(parse_request(bad.as_bytes()).is_err(), "accepted: {bad:.200}");
+    }
+    assert!(parse_request(&[0xff, 0xfe, b'{', b'}']).is_err(), "not UTF-8");
+}
+
+fn hide(rule: &str) -> Request {
+    Request::HideRule { rule: rule.into(), confirm_rule_id: None }
+}
+
+#[test]
+fn changes_made_at_the_same_time_are_all_kept() {
+    let dir = folder();
+    let places = places(dir.path());
+    let rules: Vec<String> = scanner::rules::all()
+        .iter()
+        .map(|r| r.id.to_string())
+        .filter(|id| scanner::rules::can_be_hidden(id) && !scanner::rules::can_be_serious(id))
+        .take(12)
+        .collect();
+    assert_eq!(rules.len(), 12);
+    std::thread::scope(|scope| {
+        for rule in &rules {
+            let places = &places;
+            scope.spawn(move || assert!(handle(&hide(rule), Mode::Change, Some(1000), places).ok));
+        }
+    });
+    let cfg = Config::load(&places.whitelist).expect("load");
+    let mut hidden = cfg.ignore_rules.clone();
+    hidden.sort();
+    let mut wanted = rules.clone();
+    wanted.sort();
+    assert_eq!(hidden, wanted, "a change was lost");
+}
+
+#[test]
+fn a_change_that_cannot_be_finished_leaves_the_whitelist_as_it_was() {
+    let dir = folder();
+    let places = places(dir.path());
+    assert!(handle(&hide("INT-CLOCK"), Mode::Change, None, &places).ok);
+    let before = fs::read(&places.whitelist).expect("read");
+    // leftovers of an interrupted run are replaced
+    fs::write(places.whitelist.with_extension("toml.new"), "half a file").expect("write");
+    let record = scanner::config_update::record_path(&places.whitelist);
+    let mut leftover = record.clone().into_os_string();
+    leftover.push(".new");
+    fs::write(&leftover, "half").expect("write");
+    // the record cannot be written: a folder is in its place
+    let kept = record.with_extension("kept");
+    fs::rename(&record, &kept).expect("move");
+    fs::create_dir(&record).expect("mkdir");
+    let reply = handle(&hide("INT-WTMP"), Mode::Change, None, &places);
+    let why = reply.error.clone().unwrap_or_default();
+    assert!(!reply.ok && why.contains("was not changed"), "{why}");
+    assert_eq!(fs::read(&places.whitelist).expect("read"), before, "the whitelist changed after all");
+    assert!(!places.whitelist.with_extension("toml.new").exists(), "the new file was left behind");
+    // with the record back, the same change goes through, and nothing is left over
+    fs::remove_dir(&record).expect("rmdir");
+    fs::rename(&kept, &record).expect("move");
+    assert!(handle(&hide("INT-WTMP"), Mode::Change, None, &places).ok);
+    let cfg = Config::load(&places.whitelist).expect("load");
+    assert!(cfg.ignore_rules.contains(&"INT-WTMP".to_string()));
+    assert_eq!(fs::read(places.whitelist.with_extension("toml.bak")).expect("backup"), before);
+    assert!(!places.whitelist.with_extension("toml.new").exists() && !Path::new(&leftover).exists());
+}
+
+#[test]
+fn the_helper_files_are_installed_for_root_only() {
+    let build = fs::read_to_string("scripts/build-deb.sh").expect("build");
+    for mode in [Mode::Read, Mode::Change] {
+        let line = format!("\"$PKG{}\"", mode.wrapper());
+        let install = build.lines().find(|l| l.contains(&line)).expect("installed");
+        assert!(install.contains("install -D -m 0755 "), "{install}");
+    }
+    let policy = build.lines().find(|l| l.contains("org.scanner.helper.policy\"")).expect("policy");
+    assert!(policy.contains("install -D -m 0644 "), "{policy}");
+    // the package's files belong to root: dpkg-deb builds with --root-owner-group
+    assert!(build.contains("dpkg-deb --root-owner-group"), "the package must not carry the builder's user id");
+    // and the window uses them only when root alone can change them
+    let helper = fs::read_to_string("src/helper.rs").expect("source");
+    assert!(helper.contains("crate::trust::changeable_by_others(Path::new(p)).is_none()"));
+}

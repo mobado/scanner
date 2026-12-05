@@ -109,8 +109,8 @@ pub fn read_record(file: &Path) -> BTreeSet<String> {
     std::fs::read_to_string(record_path(file)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// Record that every current default has been offered for this file.
-pub fn write_record(file: &Path) -> Result<(), ScanError> {
+/// The record saying that every current default has been offered, as text.
+pub fn record_text() -> Result<String, ScanError> {
     let defaults = to_map(&Config::default());
     let mut all = BTreeSet::new();
     for field in GROWING_LISTS {
@@ -118,9 +118,13 @@ pub fn write_record(file: &Path) -> Result<(), ScanError> {
             all.extend(a.iter().map(|v| key(field, v)));
         }
     }
+    serde_json::to_string_pretty(&all).map_err(|e| ScanError::Config(e.to_string()))
+}
+
+/// Record that every current default has been offered for this file.
+pub fn write_record(file: &Path) -> Result<(), ScanError> {
     let path = record_path(file);
-    let json = serde_json::to_string_pretty(&all).map_err(|e| ScanError::Config(e.to_string()))?;
-    crate::saving::save(&path, json.as_bytes()).map_err(|e| ScanError::io(path, e))
+    crate::saving::save(&path, record_text()?.as_bytes()).map_err(|e| ScanError::io(path, e))
 }
 
 #[derive(Debug, PartialEq)]

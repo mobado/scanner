@@ -44,7 +44,9 @@ impl Tool {
     pub fn describe(&self) -> &'static str {
         match self {
             Tool::Debsums => "Compares installed files with the package checksums",
-            Tool::Lynis => "Security audit of the system (writes a report in /var/log)",
+            Tool::Lynis => {
+                "Security audit of the system (its log and report go to a private folder that is removed afterwards)"
+            }
         }
     }
 
@@ -306,7 +308,40 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
         col.note(format!("{} is missing – skipped (install with: apt install {})", tool.binary(), tool.binary()));
         return;
     };
-    let out = match run_capture(&bin, tool.args(), cfg.external_tool_timeout_secs) {
+    // Lynis writes its log and report to /var/log unless told otherwise: the scanner gives it a
+    // private folder of its own instead, read afterwards and removed, so a scan (also one through
+    // the read-only helper) leaves nothing behind, and an older report is never mistaken for this
+    // run's. As root that folder is made in /run, where only root can create or move anything.
+    let private = match tool {
+        Tool::Lynis => {
+            let base = if crate::sys::is_root() { std::path::PathBuf::from("/run") } else { std::env::temp_dir() };
+            match tempfile::Builder::new().prefix("scanner-lynis-").tempdir_in(&base) {
+                Ok(folder) => Some(folder),
+                Err(e) => {
+                    col.note(format!(
+                        "lynis was not run: no private folder for its report in {} ({e})",
+                        base.display()
+                    ));
+                    return;
+                }
+            }
+        }
+        Tool::Debsums => None,
+    };
+    let (log, report_file) = match &private {
+        Some(folder) => (folder.path().join("lynis.log"), folder.path().join("report.dat")),
+        None => Default::default(),
+    };
+    let mut args: Vec<&str> = tool.args().to_vec();
+    if private.is_some() {
+        args.extend([
+            "--logfile",
+            log.to_str().unwrap_or_default(),
+            "--report-file",
+            report_file.to_str().unwrap_or_default(),
+        ]);
+    }
+    let out = match run_capture(&bin, &args, cfg.external_tool_timeout_secs) {
         Ok(o) => o,
         Err(e) => {
             col.note(e.to_string());
@@ -332,7 +367,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
             found
         }
         Tool::Lynis => {
-            let report = std::fs::read_to_string("/var/log/lynis-report.dat").unwrap_or_default();
+            let report = std::fs::read_to_string(&report_file).unwrap_or_default();
             parse_lynis(&out.stdout, &report)
         }
     };
@@ -459,6 +494,7 @@ pub fn parse_lynis(stdout: &str, report_dat: &str) -> Vec<Finding> {
                 .evidence(format!("{id}: {text}"))
                 .description(lynis_note(&id))
                 .verify(Verify::cmd("sudo lynis show details").arg(&id))
+                .verify(Verify::cmd("sudo lynis audit system --quick"))
         })
         .collect();
     if suggestions > 0 {
@@ -482,7 +518,7 @@ pub fn parse_lynis(stdout: &str, report_dat: &str) -> Vec<Finding> {
                     lines.join("\n")
                 })
                 .description("Hardening suggestions – no signs of intrusion in themselves. The first ones are listed below; each ID can be looked up with lynis show details.")
-                .verify("grep suggestion /var/log/lynis-report.dat"),
+                .verify(Verify::cmd("sudo lynis audit system --quick").comment("the suggestions are listed at the end")),
         );
     }
     out
