@@ -9,11 +9,12 @@ use crate::finding::{Finding, Severity};
 use crate::pkgverify::{self, Verdict};
 use crate::sys::SysRoot;
 use crate::verify::Verify;
+use crate::walk::Entry;
 use md5::{Digest, Md5};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -108,11 +109,26 @@ pub fn parse_capabilities(data: &[u8]) -> Vec<&'static str> {
     CAP_NAMES.iter().enumerate().filter(|(i, _)| bits & (1u64 << i) != 0).map(|(_, n)| *n).collect()
 }
 
-fn read_capabilities(real: &Path) -> Vec<&'static str> {
+/// The capabilities of the file a walk found, read through its handle (so exactly that file, not
+/// whatever is at its path now). `Ok(empty)` only when the file has no capability attribute, or its
+/// file system has none; an attribute that cannot be read, or is not a valid one, is `Err`: that
+/// is not the same as having no capabilities.
+pub fn read_capabilities(found: &fs::File) -> Result<Vec<&'static str>, String> {
+    use std::os::fd::AsRawFd;
     let mut buf = [0u8; 64];
-    match rustix::fs::lgetxattr(real, "security.capability", &mut buf) {
-        Ok(n) => parse_capabilities(&buf[..n.min(buf.len())]),
-        Err(_) => Vec::new(),
+    let same = format!("/proc/self/fd/{}", found.as_raw_fd());
+    match rustix::fs::getxattr(same.as_str(), "security.capability", &mut buf[..]) {
+        Ok(n) => {
+            let data = buf.get(..n).unwrap_or_default();
+            // vfs_cap_data: revision 1 (12 bytes), 2 (20) or 3 (24, with a namespace's root id)
+            let revision = data.first_chunk::<4>().map(|w| u32::from_le_bytes(*w) >> 24);
+            match (revision, n) {
+                (Some(1), 12) | (Some(2), 20) | (Some(3), 24) => Ok(parse_capabilities(data)),
+                _ => Err("its capability attribute is not a valid one".into()),
+            }
+        }
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Ok(Vec::new()),
+        Err(e) => Err(format!("its capability attribute could not be read ({e})")),
     }
 }
 
@@ -170,8 +186,15 @@ pub fn judge_capabilities(ctx: &ScanCtx, path: &str, caps: &[&str], detail: &str
     );
 }
 
-pub(crate) fn check_capabilities(ctx: &ScanCtx, col: &mut Collector, path: &str, real: &Path, meta: &fs::Metadata) {
-    let caps = read_capabilities(real);
+pub(crate) fn check_capabilities(ctx: &ScanCtx, col: &mut Collector, path: &str, entry: &Entry, meta: &fs::Metadata) {
+    let caps = match read_capabilities(entry.handle()) {
+        Ok(caps) => caps,
+        Err(why) => {
+            // an unchecked program is reported as such, never as one without capabilities
+            col.note(format!("{MODULE}: the capabilities of {path} were not checked: {why}"));
+            return;
+        }
+    };
     if !caps.is_empty() {
         let detail = format!("mode {} owner {}:{}", mode_string(meta.mode()), meta.uid(), meta.gid());
         judge_capabilities(ctx, path, &caps, &detail, col);
@@ -195,11 +218,25 @@ pub fn lock_matters(path: &str) -> bool {
     path.contains("/.ssh/") || LOCK_DIRS.iter().any(|d| path.starts_with(&format!("{d}/")))
 }
 
-fn is_immutable(real: &Path) -> bool {
-    use rustix::fs::{IFlags, OFlags};
-    let flags = (OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32;
-    let Ok(file) = fs::OpenOptions::new().read(true).custom_flags(flags).open(real) else { return false };
-    rustix::fs::ioctl_getflags(&file).map(|f| f.contains(IFlags::IMMUTABLE)).unwrap_or(false)
+/// Does the file or folder a walk found have the immutable flag? It is opened through the walk's
+/// handle, so exactly that object (a regular file or folder) is asked, never something put at its
+/// path since. `Ok(false)` also for a file system without such flags; `Err` when it could not be
+/// asked.
+fn is_immutable(entry: &Entry) -> Result<bool, String> {
+    use rustix::fs::{IFlags, Mode, OFlags};
+    use std::os::fd::AsRawFd;
+    let kind = entry.file_type();
+    if !kind.is_file() && !kind.is_dir() {
+        return Ok(false);
+    }
+    let same = format!("/proc/self/fd/{}", entry.handle().as_raw_fd());
+    let file = rustix::fs::open(same.as_str(), OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+        .map_err(|e| format!("it could not be opened ({e})"))?;
+    match rustix::fs::ioctl_getflags(&file) {
+        Ok(flags) => Ok(flags.contains(IFlags::IMMUTABLE)),
+        Err(rustix::io::Errno::NOTTY | rustix::io::Errno::NOTSUP | rustix::io::Errno::INVAL) => Ok(false),
+        Err(e) => Err(format!("its flags could not be read ({e})")),
+    }
 }
 
 pub fn immutable_finding(path: &str) -> Finding {
@@ -212,9 +249,18 @@ pub fn immutable_finding(path: &str) -> Finding {
         .verify(Verify::cmd("dpkg -S").arg(path))
 }
 
-pub(crate) fn check_immutable(col: &mut Collector, path: &str, real: &Path) {
-    if lock_matters(path) && is_immutable(real) {
-        col.push(immutable_finding(path));
+pub(crate) fn check_immutable(col: &mut Collector, path: &str, entry: &Entry) {
+    if !lock_matters(path) {
+        return;
+    }
+    match is_immutable(entry) {
+        Ok(true) => col.push(immutable_finding(path)),
+        Ok(false) => {}
+        // without root many such files cannot be opened, which says nothing; as root it is a gap
+        Err(why) if crate::sys::is_root() => {
+            col.note(format!("{MODULE}: whether {path} is locked was not checked: {why}"))
+        }
+        Err(_) => {}
     }
 }
 
@@ -307,7 +353,7 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
             let path = ctx.sys.display(entry.path());
             let executable = meta.mode() & 0o111 != 0;
             if executable {
-                check_capabilities(ctx, col, &path, entry.path(), &meta);
+                check_capabilities(ctx, col, &path, &entry, &meta);
             }
             if executable {
                 // /run/user holds each desktop session's own files, so scripts there are ordinary;

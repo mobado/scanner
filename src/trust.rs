@@ -2,32 +2,104 @@
 //! `sudo` itself, the program started through it, and the whitelist. Otherwise any program of the
 //! user could replace them with its own code and get root the next time the scanner asks for it.
 //! The same test decides who writes a file (see [`crate::saving`]).
+//!
+//! Every judgement fails closed. A group counts as having members besides root unless the account
+//! lists show it has none, so an account list that is missing, unreadable or does not mention the
+//! group makes a group-writable place count as changeable. An access list that cannot be read, or
+//! is not valid, makes the place count as changeable. A place that cannot be examined at all is
+//! never judged safe.
+//!
+//! Each file and folder is examined through one `O_PATH` handle that does not follow links: its
+//! owner, mode, access list and link target all describe the same object. Since every folder on
+//! the way is changeable by root only, nobody else can replace anything on the path between the
+//! check and its use.
 
-use crate::modules::persistence::python::{parse_acl, AclEntry};
+use crate::sys::{access_list, Acl};
 use std::collections::VecDeque;
 use std::ffi::OsString;
+use std::fs;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-/// Does a group have members besides root: a listed member, an account with it as primary group,
-/// or this process? A group missing from `/etc/group` counts as having others. Debian lets the
+/// The account lists used to decide whether a group has members besides root. `None`: the file
+/// could not be read, so no group can be shown to be root's only.
+#[derive(Debug, Clone, Default)]
+pub struct Accounts {
+    pub group: Option<String>,
+    pub passwd: Option<String>,
+    /// The groups of this process when it is not root's: they have a member besides root.
+    pub own_groups: Vec<u32>,
+}
+
+impl Accounts {
+    /// The system's own account lists, and this process's groups.
+    pub fn of_system() -> Accounts {
+        Accounts::read(Path::new("/etc/group"), Path::new("/etc/passwd"))
+    }
+
+    /// The account lists at these paths, and this process's groups.
+    pub fn read(group: &Path, passwd: &Path) -> Accounts {
+        Accounts {
+            group: fs::read_to_string(group).ok(),
+            passwd: fs::read_to_string(passwd).ok(),
+            own_groups: own_groups(),
+        }
+    }
+
+    /// Does group `gid` have members besides root? See [`group_has_others`].
+    pub fn has_others(&self, gid: u32) -> bool {
+        match (&self.group, &self.passwd) {
+            (Some(group), Some(passwd)) => group_has_others(gid, group, passwd, &self.own_groups),
+            _ => true,
+        }
+    }
+}
+
+/// Does a group have members besides root: a listed member other than root, an account other than
+/// root with it as primary group, or this process (when it is not root)? This applies to the root
+/// group (id 0) too: an administrator can add a user to it. A group missing from `group`, or listed
+/// more than once, counts as having others, and so does a line that does not parse. Debian lets the
 /// `staff` group write in `/usr/local`, and nobody is in it unless the administrator adds them.
 pub fn group_has_others(gid: u32, group: &str, passwd: &str, own_groups: &[u32]) -> bool {
-    if gid == 0 {
-        return false;
-    }
-    let field = |line: &str, n: usize| line.split(':').nth(n).map(str::to_string);
-    let Some(line) = group.lines().find(|l| field(l, 2).and_then(|v| v.parse().ok()) == Some(gid)) else { return true };
-    let listed = field(line, 3).unwrap_or_default().split(',').any(|m| !m.trim().is_empty() && m.trim() != "root");
-    let main = passwd
+    let fields = |line: &str| line.split(':').map(str::to_string).collect::<Vec<_>>();
+    let lines: Vec<Vec<String>> = group
         .lines()
-        .any(|l| field(l, 3).and_then(|v| v.parse().ok()) == Some(gid) && field(l, 2).as_deref() != Some("0"));
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(fields)
+        .filter(|f| f.len() != 4 || f[2].parse::<u32>().map_or(true, |v| v == gid))
+        .collect();
+    // a damaged line could be this group's
+    if lines.len() != 1 || lines[0].len() != 4 {
+        return true;
+    }
+    let listed = lines[0][3].split(',').map(str::trim).any(|m| !m.is_empty() && m != "root");
+    let mut main = false;
+    for account in passwd.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')).map(fields) {
+        let (Some(uid), Some(primary)) =
+            (account.get(2).and_then(|v| v.parse::<u32>().ok()), account.get(3).and_then(|v| v.parse::<u32>().ok()))
+        else {
+            // a damaged account line could give anyone this group
+            return true;
+        };
+        if primary == gid && uid != 0 {
+            main = true;
+        }
+    }
     listed || main || own_groups.contains(&gid)
 }
 
-/// The group ids of this process.
+/// The group ids of this process, or none when it runs as root (whose groups are root's own).
 fn own_groups() -> Vec<u32> {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let Ok(status) = fs::read_to_string("/proc/self/status") else { return Vec::new() };
+    let root = status
+        .lines()
+        .find_map(|l| l.strip_prefix("Uid:"))
+        .and_then(|v| v.split_whitespace().nth(1))
+        .is_some_and(|v| v == "0");
+    if root {
+        return Vec::new();
+    }
     status
         .lines()
         .filter_map(|l| l.strip_prefix("Groups:").or_else(|| l.strip_prefix("Gid:")))
@@ -37,9 +109,14 @@ fn own_groups() -> Vec<u32> {
 }
 
 /// Why someone other than root can change one file or folder, judged by its owner, mode, access
-/// list and whether its group has other members (`others_in_group`).
-pub fn judge(place: &str, uid: u32, gid: u32, mode: u32, acl: &[AclEntry], others_in_group: bool) -> Option<String> {
+/// list and which groups have members besides root (`others_in`).
+///
+/// With an access list, the mode's group bits are the list's mask, so the owning group's rights
+/// come from its own entry. Each group named in the list (the root group too) counts when it has
+/// members besides root; each user named, except root.
+pub fn judge(place: &str, uid: u32, gid: u32, mode: u32, acl: &Acl, others_in: &dyn Fn(u32) -> bool) -> Option<String> {
     const USER: u16 = 0x02;
+    const OWNING_GROUP: u16 = 0x04;
     const GROUP: u16 = 0x08;
     const MASK: u16 = 0x10;
     if uid != 0 {
@@ -48,16 +125,24 @@ pub fn judge(place: &str, uid: u32, gid: u32, mode: u32, acl: &[AclEntry], other
     if mode & 0o002 != 0 {
         return Some(format!("everyone can write to {place}"));
     }
-    if mode & 0o020 != 0 && gid != 0 && others_in_group {
-        return Some(format!("group id {gid} can write to {place}"));
+    let entries = match acl {
+        Acl::Plain => {
+            return (mode & 0o020 != 0 && others_in(gid)).then(|| format!("group id {gid} can write to {place}"));
+        }
+        Acl::Unknown => return Some(format!("the access list of {place} cannot be read")),
+        Acl::Entries(entries) => entries,
+    };
+    let mask = entries.iter().find(|e| e.0 == MASK).map_or(7, |e| e.1);
+    let writes = |rights: u16| rights & mask & 2 != 0;
+    for &(kind, _, id) in entries.iter().filter(|e| writes(e.1)) {
+        match kind {
+            OWNING_GROUP if others_in(gid) => return Some(format!("group id {gid} can write to {place}")),
+            USER if id != 0 => return Some(format!("an access list lets user id {id} write to {place}")),
+            GROUP if others_in(id) => return Some(format!("an access list lets group id {id} write to {place}")),
+            _ => {}
+        }
     }
-    let mask = acl.iter().find(|e| e.0 == MASK).map(|e| e.1).unwrap_or(7);
-    acl.iter()
-        .filter(|(kind, rights, id)| (*kind == USER || *kind == GROUP) && *id != 0 && rights & mask & 2 != 0)
-        .map(|(kind, _, id)| {
-            format!("an access list lets {} id {id} write to {place}", if *kind == USER { "user" } else { "group" })
-        })
-        .next()
+    None
 }
 
 /// The components of a path, with `..` kept.
@@ -70,31 +155,50 @@ fn parts(path: &Path) -> impl DoubleEndedIterator<Item = OsString> + '_ {
     kept.into_iter()
 }
 
+/// What one look at a path component found.
+enum Look {
+    Link(PathBuf),
+    Other,
+    Missing,
+}
+
 /// Follow `path` as the kernel does, through every link, and judge `/`, each folder and the final
 /// file. `Ok(true)`: everything exists and only root can change it. `Ok(false)`: the same up to a
 /// part that does not exist yet, which therefore only root can create. `Err`: why someone else can
-/// change where the path leads or what is there.
+/// change where the path leads or what is there, or why that cannot be ruled out.
 pub fn follow(path: &Path) -> Result<bool, String> {
+    follow_with(path, &Accounts::of_system())
+}
+
+/// [`follow`] with the given account lists.
+pub fn follow_with(path: &Path, accounts: &Accounts) -> Result<bool, String> {
     let shown = path.display();
     if !path.is_absolute() {
         return Err(format!("{shown} is not a full path"));
     }
-    let group = std::fs::read_to_string("/etc/group").unwrap_or_default();
-    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let own = own_groups();
-    let check = |place: &Path| -> Result<(), String> {
+    let others = |gid: u32| accounts.has_others(gid);
+    // examine and judge one component through a single handle that does not follow links
+    let look = |place: &Path| -> Result<Look, String> {
+        use rustix::fs::{Mode, OFlags};
         let name = place.display().to_string();
-        let meta = std::fs::symlink_metadata(place).map_err(|_| format!("{name} cannot be checked"))?;
-        let mut value = [0u8; 4096];
-        let acl = rustix::fs::getxattr(place, "system.posix_acl_access", &mut value[..])
-            .ok()
-            .and_then(|length| parse_acl(value.get(..length)?))
-            .unwrap_or_default();
-        let others = group_has_others(meta.gid(), &group, &passwd, &own);
-        judge(&name, meta.uid(), meta.gid(), meta.mode(), &acl, others).map_or(Ok(()), Err)
+        let handle = match rustix::fs::open(place, OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::empty()) {
+            Ok(handle) => fs::File::from(handle),
+            Err(rustix::io::Errno::NOENT) => return Ok(Look::Missing),
+            Err(_) => return Err(format!("{name} cannot be checked")),
+        };
+        let meta = handle.metadata().map_err(|_| format!("{name} cannot be checked"))?;
+        if meta.file_type().is_symlink() {
+            // a link is as safe as the folder it is in, which has been judged; its target is
+            // followed next
+            let target =
+                rustix::fs::readlinkat(&handle, "", Vec::new()).map_err(|_| format!("{name} cannot be checked"))?;
+            return Ok(Look::Link(PathBuf::from(OsString::from_vec(target.into_bytes()))));
+        }
+        let acl = access_list(&handle);
+        judge(&name, meta.uid(), meta.gid(), meta.mode(), &acl, &others).map_or(Ok(Look::Other), Err)
     };
     let mut here = PathBuf::from("/");
-    check(&here)?;
+    look(&here)?;
     let mut rest: VecDeque<OsString> = parts(path).collect();
     let mut links = 0;
     while let Some(part) = rest.pop_front() {
@@ -103,15 +207,12 @@ pub fn follow(path: &Path) -> Result<bool, String> {
             continue;
         }
         let next = here.join(&part);
-        match std::fs::symlink_metadata(&next) {
-            // a link is as safe as the folder it is in, which has been judged; its target is
-            // followed next
-            Ok(meta) if meta.file_type().is_symlink() => {
+        match look(&next)? {
+            Look::Link(target) => {
                 links += 1;
-                let target = std::fs::read_link(&next)
-                    .ok()
-                    .filter(|_| links <= 40)
-                    .ok_or_else(|| format!("{shown} cannot be checked"))?;
+                if links > 40 {
+                    return Err(format!("{shown} cannot be checked"));
+                }
                 if target.is_absolute() {
                     here = PathBuf::from("/");
                 }
@@ -119,17 +220,13 @@ pub fn follow(path: &Path) -> Result<bool, String> {
                     rest.push_front(part);
                 }
             }
-            Ok(_) => {
-                check(&next)?;
-                here = next;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Look::Other => here = next,
+            Look::Missing => {
                 if rest.iter().any(|p| p == "..") {
                     return Err(format!("{shown} goes back out of a folder that does not exist"));
                 }
                 return Ok(false);
             }
-            Err(_) => return Err(format!("{} cannot be checked", next.display())),
         }
     }
     Ok(true)
@@ -150,7 +247,7 @@ pub fn sudo_problem(sudo: &Path) -> Option<String> {
     if let Some(why) = changeable_by_others(sudo) {
         return Some(why);
     }
-    match std::fs::metadata(sudo) {
+    match fs::metadata(sudo) {
         Ok(meta) if !meta.is_file() => Some(format!("{} is not a program", sudo.display())),
         Ok(meta) if meta.mode() & 0o4000 == 0 => {
             Some(format!("{} does not have the set-uid bit that sudo needs", sudo.display()))

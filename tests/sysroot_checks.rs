@@ -123,6 +123,47 @@ fn the_access_list_of_a_real_file_is_read() {
     assert!(!permits(1, 1, 0o644, &Acl::Entries(read), 4242, &groups(&[1]), 0o4), "the named user is kept out");
 }
 
+#[test]
+fn rights_from_two_groups_are_not_combined() {
+    // as the kernel decides (posix_acl_permission): one matching group entry must grant every right
+    // asked for; reading from one group and passing from another is not reading and passing
+    let acl = Acl::Entries(vec![(OWNER, 7, 0), (OWNING_GROUP, 4, 0), (GROUP, 1, 60), (MASK, 7, 0), (OTHER, 0, 0)]);
+    assert!(permits(0, 50, 0o750, &acl, 1000, &groups(&[50, 60]), 0o4));
+    assert!(permits(0, 50, 0o750, &acl, 1000, &groups(&[50, 60]), 0o1));
+    assert!(!permits(0, 50, 0o750, &acl, 1000, &groups(&[50, 60]), 0o5));
+    // the mask limits every group entry, the owning group's too
+    let masked = Acl::Entries(vec![(OWNER, 7, 0), (OWNING_GROUP, 5, 0), (GROUP, 5, 60), (MASK, 1, 0), (OTHER, 0, 0)]);
+    assert!(!permits(0, 50, 0o710, &masked, 1000, &groups(&[50]), 0o4));
+    assert!(!permits(0, 50, 0o710, &masked, 1000, &groups(&[60]), 0o4));
+    assert!(permits(0, 50, 0o710, &masked, 1000, &groups(&[60]), 0o1));
+}
+
+#[test]
+fn the_access_list_of_a_path_is_found_inside_the_root() {
+    let (_dir, root, _secret) = root_and_secret();
+    let sys = SysRoot::new(&root);
+    assert_eq!(sys.acl_of("/etc/hostname", true), Acl::Plain);
+    // nothing there, or a path that leaves the root: nothing can be said about it
+    assert_eq!(sys.acl_of("/etc/missing", true), Acl::Unknown);
+    symlink("../../outside/secret", root.join("etc/out")).expect("link");
+    assert_eq!(sys.acl_of("/etc/out", true), Acl::Unknown, "the link stays inside the root, where nothing is");
+    // the link itself is there
+    assert_eq!(sys.acl_of("/etc/out", false), Acl::Plain);
+}
+
+#[test]
+fn capabilities_are_read_through_the_handle_and_never_guessed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("program");
+    fs::write(&file, "#!/bin/sh\n").expect("write");
+    let handle = scanner::sys::find_file(&file).expect("find");
+    assert_eq!(scanner::modules::filemarks::read_capabilities(&handle), Ok(vec![]));
+    // replaced after it was found: the handle still names the first file
+    fs::remove_file(&file).expect("remove");
+    fs::write(&file, "other").expect("write");
+    assert_eq!(scanner::modules::filemarks::read_capabilities(&handle), Ok(vec![]));
+}
+
 // ---------------------------------------------------------------- another root
 
 #[test]

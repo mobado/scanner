@@ -2,33 +2,27 @@
 //! programs can write to.
 
 use scanner::external_tools::{find_binary, run_capture, system_path};
-use scanner::trust::{changeable_by_others, group_has_others, judge, sudo_problem};
+use scanner::modules::persistence::python::parse_acl;
+use scanner::sys::{access_list_at, valid_acl, Acl};
+use scanner::trust::{changeable_by_others, group_has_others, judge, sudo_problem, Accounts};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 #[test]
 fn only_root_may_change_what_runs_as_root() {
-    assert_eq!(judge("/usr/bin/scanner", 0, 0, 0o100755, &[], false), None);
-    assert_eq!(judge("/usr/bin/sudo", 0, 0, 0o104755, &[], false), None);
-    assert!(judge("/home/anna", 1000, 1000, 0o40755, &[], true).is_some_and(|w| w.contains("belongs to user id 1000")));
-    assert!(judge("/opt/x", 0, 0, 0o40757, &[], false).is_some_and(|w| w.contains("everyone")));
+    let nobody = |_: u32| false;
+    let everyone = |_: u32| true;
+    let plain = Acl::Plain;
+    assert_eq!(judge("/usr/bin/scanner", 0, 0, 0o100755, &plain, &everyone), None);
+    assert_eq!(judge("/usr/bin/sudo", 0, 0, 0o104755, &plain, &everyone), None);
+    assert!(judge("/home/anna", 1000, 1000, 0o40755, &plain, &nobody)
+        .is_some_and(|w| w.contains("belongs to user id 1000")));
+    assert!(judge("/opt/x", 0, 0, 0o40757, &plain, &nobody).is_some_and(|w| w.contains("everyone")));
     // a sticky folder such as /tmp is no place for it either
-    assert!(judge("/tmp", 0, 0, 0o41777, &[], false).is_some());
-    assert_eq!(judge("/opt/x", 0, 0, 0o40775, &[], false), None, "the root group");
-    assert!(judge("/usr/local/bin", 0, 50, 0o42775, &[], true).is_some_and(|w| w.contains("group id 50")));
-    // an empty staff group changes nothing; a member, a primary group or this process does
-    let passwd = "root:x:0:0::/root:/bin/sh\nanna:x:1000:1000::/home/anna:/bin/sh\n";
-    assert!(!group_has_others(50, "staff:x:50:\n", passwd, &[1000]));
-    assert!(!group_has_others(50, "staff:x:50:root\n", passwd, &[1000]));
-    assert!(group_has_others(50, "staff:x:50:anna\n", passwd, &[]));
-    assert!(group_has_others(1000, "anna:x:1000:\n", passwd, &[]));
-    assert!(group_has_others(50, "staff:x:50:\n", passwd, &[1000, 50]));
-    assert!(group_has_others(4242, "staff:x:50:\n", passwd, &[]), "unknown group");
-    // an access list that lets a user write, and the same entry removed again by the mask
-    let acl = |mask: u16| [(0x01, 7, u32::MAX), (0x02, 7, 1000), (0x04, 5, u32::MAX), (0x10, mask, u32::MAX)];
-    assert!(judge("/opt/x", 0, 0, 0o40755, &acl(7), false).is_some_and(|w| w.contains("user id 1000")));
-    assert_eq!(judge("/opt/x", 0, 0, 0o40755, &acl(5), false), None);
+    assert!(judge("/tmp", 0, 0, 0o41777, &plain, &nobody).is_some());
+    assert_eq!(judge("/opt/x", 0, 0, 0o40775, &plain, &nobody), None, "a root group without other members");
+    assert!(judge("/usr/local/bin", 0, 50, 0o42775, &plain, &everyone).is_some_and(|w| w.contains("group id 50")));
 
     assert_eq!(changeable_by_others(Path::new("/usr/bin/true")), None);
     assert!(changeable_by_others(Path::new("scanner")).is_some());
@@ -37,6 +31,139 @@ fn only_root_may_change_what_runs_as_root() {
     fs::write(&own, "").expect("write");
     fs::set_permissions(&own, fs::Permissions::from_mode(0o755)).expect("chmod");
     assert!(changeable_by_others(&own).is_some(), "a build or download folder");
+}
+
+const PASSWD: &str = "root:x:0:0::/root:/bin/sh\nanna:x:1000:1000::/home/anna:/bin/sh\n";
+
+#[test]
+fn a_group_has_others_unless_the_account_lists_show_it_has_none() {
+    // an empty staff group changes nothing; a member, a primary group or this process does
+    assert!(!group_has_others(50, "staff:x:50:\n", PASSWD, &[1000]));
+    assert!(!group_has_others(50, "staff:x:50:root\n", PASSWD, &[1000]));
+    assert!(group_has_others(50, "staff:x:50:anna\n", PASSWD, &[]));
+    assert!(group_has_others(1000, "anna:x:1000:\n", PASSWD, &[]));
+    assert!(group_has_others(50, "staff:x:50:\n", PASSWD, &[1000, 50]));
+    assert!(group_has_others(4242, "staff:x:50:\n", PASSWD, &[]), "unknown group");
+}
+
+#[test]
+fn users_in_the_root_group_count_as_others() {
+    // Debian's own: nobody but root in it
+    assert!(!group_has_others(0, "root:x:0:\n", PASSWD, &[]));
+    assert!(!group_has_others(0, "root:x:0:root\n", PASSWD, &[]));
+    // an administrator added anna to the root group, or gave her it as her primary group
+    assert!(group_has_others(0, "root:x:0:anna\n", PASSWD, &[]));
+    assert!(group_has_others(0, "root:x:0:root, anna\n", PASSWD, &[]));
+    let primary = "root:x:0:0::/root:/bin/sh\nanna:x:1000:0::/home/anna:/bin/sh\n";
+    assert!(group_has_others(0, "root:x:0:\n", primary, &[]));
+    // a second account with user id 0 is root
+    let toor = "root:x:0:0::/root:/bin/sh\ntoor:x:0:0::/root:/bin/sh\n";
+    assert!(!group_has_others(0, "root:x:0:\n", toor, &[]));
+    // a process that is not root but in the root group
+    assert!(group_has_others(0, "root:x:0:\n", PASSWD, &[1000, 0]));
+
+    // so a group-writable folder of the root group is changeable once someone else is in it
+    let accounts =
+        |group: &str| Accounts { group: Some(group.into()), passwd: Some(PASSWD.into()), own_groups: vec![] };
+    let quiet = accounts("root:x:0:\n");
+    let with_anna = accounts("root:x:0:anna\n");
+    assert_eq!(judge("/opt/x", 0, 0, 0o40775, &Acl::Plain, &|g| quiet.has_others(g)), None);
+    assert!(judge("/opt/x", 0, 0, 0o40775, &Acl::Plain, &|g| with_anna.has_others(g))
+        .is_some_and(|w| w.contains("group id 0")));
+}
+
+#[test]
+fn missing_damaged_or_unreadable_account_lists_count_every_group_as_shared() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let group = dir.path().join("group");
+    let passwd = dir.path().join("passwd");
+    // missing
+    let missing = Accounts::read(&group, &passwd);
+    assert!(missing.group.is_none() && missing.has_others(0) && missing.has_others(50));
+    // present and clean
+    fs::write(&group, "root:x:0:\nstaff:x:50:\n").expect("write");
+    fs::write(&passwd, PASSWD).expect("write");
+    let clean = Accounts { own_groups: vec![], ..Accounts::read(&group, &passwd) };
+    assert!(!clean.has_others(0) && !clean.has_others(50));
+    // only one of them readable
+    assert!(Accounts { passwd: None, ..clean.clone() }.has_others(0));
+    assert!(Accounts { group: None, ..clean.clone() }.has_others(0));
+    // a folder in place of the file cannot be read
+    let folder = dir.path().join("folder");
+    fs::create_dir(&folder).expect("mkdir");
+    assert!(Accounts::read(&folder, &passwd).has_others(0));
+    // damaged: a line that could be any group's, the group listed twice, a broken account line
+    for damaged in ["root:x:0:\nbroken\n", "root:x:0:\nx:x:zero:\n", "root:x:0:\nroot:x:0:anna\n", "root:x:0\n"] {
+        assert!(group_has_others(0, damaged, PASSWD, &[]), "{damaged:?}");
+    }
+    assert!(group_has_others(0, "root:x:0:\n", "root:x:0:0::/root:/bin/sh\nanna:x:1000\n", &[]));
+    assert!(group_has_others(0, "root:x:0:\n", "root:x:0:0::/root:/bin/sh\nanna:x:1000:zero::/:/bin/sh\n", &[]));
+}
+
+#[test]
+fn access_lists_are_judged_entry_by_entry_and_never_guessed() {
+    const OWNER: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const OWNING_GROUP: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+    const NONE: u32 = u32::MAX;
+    // the root group has a member besides root here, and so has anna's; staff (50) has none
+    let shared = |g: u32| g == 0 || g == 1000;
+    let list = |extra: &[(u16, u16, u32)], mask: u16| {
+        let mut entries = vec![(OWNER, 7, NONE), (OWNING_GROUP, 5, NONE), (MASK, mask, NONE), (OTHER, 5, NONE)];
+        entries.extend_from_slice(extra);
+        Acl::Entries(entries)
+    };
+    // a user that may write, and the same entry removed again by the mask
+    assert!(judge("/opt/x", 0, 0, 0o40755, &list(&[(USER, 7, 1000)], 7), &shared)
+        .is_some_and(|w| w.contains("user id 1000")));
+    assert_eq!(judge("/opt/x", 0, 0, 0o40755, &list(&[(USER, 7, 1000)], 5), &shared), None);
+    // root named in the list changes nothing
+    assert_eq!(judge("/opt/x", 0, 0, 0o40775, &list(&[(USER, 7, 0)], 7), &shared), None);
+    // a named group, the root group too, counts when it has other members
+    assert!(
+        judge("/opt/x", 0, 0, 0o40775, &list(&[(GROUP, 7, 0)], 7), &shared).is_some_and(|w| w.contains("group id 0"))
+    );
+    assert_eq!(judge("/opt/x", 0, 0, 0o40775, &list(&[(GROUP, 7, 50)], 7), &shared), None);
+    // the owning group's rights are its own entry's, not the mode's group bits (the mask)
+    let owning_writes =
+        Acl::Entries(vec![(OWNER, 7, NONE), (OWNING_GROUP, 7, NONE), (MASK, 7, NONE), (OTHER, 5, NONE)]);
+    assert!(judge("/opt/x", 0, 1000, 0o40775, &owning_writes, &shared).is_some_and(|w| w.contains("group id 1000")));
+    assert_eq!(judge("/opt/x", 0, 1000, 0o40775, &list(&[(USER, 5, 1000)], 7), &shared), None);
+    // a list that could not be read or is not valid lets nothing pass
+    assert!(judge("/opt/x", 0, 0, 0o40755, &Acl::Unknown, &shared).is_some_and(|w| w.contains("cannot be read")));
+}
+
+#[test]
+fn manipulated_access_lists_are_not_valid() {
+    const NONE: u32 = u32::MAX;
+    let base = vec![(0x01, 7, NONE), (0x04, 5, NONE), (0x20, 5, NONE)];
+    assert!(valid_acl(&base));
+    let with = |extra: &[(u16, u16, u32)]| {
+        let mut e = base.clone();
+        e.extend_from_slice(extra);
+        e
+    };
+    assert!(valid_acl(&with(&[(0x02, 7, 1000), (0x10, 5, NONE)])));
+    // a named user without a mask, the owner twice, a user named twice, an unknown tag, odd rights
+    assert!(!valid_acl(&with(&[(0x02, 7, 1000)])));
+    assert!(!valid_acl(&with(&[(0x01, 7, NONE)])));
+    assert!(!valid_acl(&with(&[(0x02, 7, 1000), (0x02, 0, 1000), (0x10, 7, NONE)])));
+    assert!(!valid_acl(&with(&[(0x40, 7, 1000)])));
+    assert!(!valid_acl(&with(&[(0x02, 0xff, 1000), (0x10, 7, NONE)])));
+    assert!(!valid_acl(&base[..2]), "no entry for others");
+    // the bytes themselves: a wrong version, a cut entry
+    assert!(parse_acl(&[1, 0, 0, 0]).is_none() && parse_acl(&[2, 0, 0, 0, 1]).is_none());
+}
+
+#[test]
+fn a_real_folder_with_an_unreadable_access_list_is_not_trusted() {
+    // a file system that refuses the attribute (here: none on /proc) is no access list at all
+    assert_eq!(access_list_at(Path::new("/proc/self/status"), true), Acl::Plain);
+    // a path that does not exist cannot be vouched for
+    assert_eq!(access_list_at(Path::new("/nonexistent/scanner-test"), true), Acl::Unknown);
 }
 
 #[test]

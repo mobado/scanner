@@ -72,7 +72,8 @@ impl Entry {
         Ok(self.meta.clone())
     }
 
-    pub(crate) fn handle(&self) -> &fs::File {
+    /// The `O_PATH` handle on exactly what the walk found.
+    pub fn handle(&self) -> &fs::File {
         &self.found
     }
 

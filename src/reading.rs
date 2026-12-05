@@ -1,5 +1,6 @@
 //! Report notes about what reading left out (see [`crate::sys::SysRoot::take_read_log`]): files
-//! cut short because of their size, and files not read on behalf of a user who may not read them.
+//! cut short because of their size, files not read on behalf of a user who may not read them, and
+//! files that kept changing while they were hashed.
 
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
@@ -17,6 +18,7 @@ pub struct Reported {
     cut: BTreeSet<String>,
     refused: BTreeSet<String>,
     fuse: BTreeSet<String>,
+    unsteady: BTreeSet<String>,
 }
 
 fn size(bytes: u64) -> String {
@@ -42,6 +44,14 @@ impl Reported {
         }
         add_notes(module, notes, col);
         let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
+        let unsteady = log.unsteady.into_iter().filter(|path| self.unsteady.insert(path.clone()));
+        add_notes(
+            module,
+            unsteady
+                .map(|path| format!("{path} changed while it was being read, twice, so its checksum was not checked"))
+                .collect(),
+            col,
+        );
         add_notes(module, mounts.map(|(point, user)| format!("{point} is a FUSE file system that user {user} mounted: nothing in it was looked at, since its program decides whether a question is ever answered")).collect(), col);
         let mut notes = Vec::new();
         for (path, refusal) in log.refused {

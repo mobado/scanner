@@ -7,6 +7,7 @@ use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, clip_id};
 use crate::modules::{homeindex, Collector, ScanCtx};
 use crate::pkgverify::{tidy, verify_paths, Verdict};
+use crate::sys::Acl;
 use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -201,12 +202,22 @@ struct Accounts {
     users: HashMap<u32, String>,
     /// Group id -> name and the user ids of its members (listed, or with it as primary group).
     groups: HashMap<u32, (String, BTreeSet<u32>)>,
+    /// The account lists that could not be read: group members are then unknown.
+    unread_lists: Vec<&'static str>,
+    /// Places whose access list could not be read: whether others can write there is unknown.
+    unread_acls: std::cell::RefCell<BTreeSet<String>>,
 }
 
 fn accounts(ctx: &ScanCtx) -> Accounts {
     let mut found = Accounts::default();
-    let passwd = ctx.sys.read_string("/etc/passwd").unwrap_or_default();
-    let group = ctx.sys.read_string("/etc/group").unwrap_or_default();
+    let mut read = |path: &'static str| {
+        ctx.sys.read_string(path).unwrap_or_else(|_| {
+            found.unread_lists.push(path);
+            String::new()
+        })
+    };
+    let passwd = read("/etc/passwd");
+    let group = read("/etc/group");
     let mut ids = HashMap::new();
     let mut main = Vec::new();
     for line in passwd.lines() {
@@ -295,11 +306,14 @@ pub fn parse_acl(data: &[u8]) -> Option<Vec<AclEntry>> {
     )
 }
 
-/// The access list set on a file or folder (`setfacl`), if it has one.
-fn access_list(ctx: &ScanCtx, path: &str) -> Option<Vec<AclEntry>> {
-    let mut value = [0u8; 4096];
-    let length = rustix::fs::lgetxattr(ctx.sys.path(path), "system.posix_acl_access", &mut value[..]).ok()?;
-    parse_acl(value.get(..length)?)
+/// The access list set on a file or folder (`setfacl`), found as every other lookup finds it. `Err`
+/// when it could not be read or is not valid: that is not the same as having none.
+fn access_list(ctx: &ScanCtx, path: &str) -> Result<Option<Vec<AclEntry>>, ()> {
+    match ctx.sys.acl_of(path, false) {
+        Acl::Plain => Ok(None),
+        Acl::Entries(entries) => Ok(Some(entries)),
+        Acl::Unknown => Err(()),
+    }
 }
 
 /// Can someone other than root and the `trusted` users change this folder or file, through its own
@@ -335,7 +349,11 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
             return Some(format!("everyone can write to {place}"));
         }
         // with an access list, the mode's group bits show the mask, not the group's rights
-        let list = access_list(ctx, place);
+        let list = access_list(ctx, place).unwrap_or_else(|()| {
+            // the mode and owner are still judged; what the list may grant is noted as not checked
+            accounts.unread_acls.borrow_mut().insert(place.to_string());
+            None
+        });
         let mask = list.iter().flatten().find(|e| e.0 == ACL_MASK).map(|e| e.1).unwrap_or(7);
         let writes = |rights: u16| rights & mask & 2 != 0;
         let group_writes = match &list {
@@ -500,6 +518,16 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     // the folders themselves, and the files Python reads from them
     let places: Vec<String> = folders.into_iter().chain(files.iter().cloned()).collect();
     check_writable(ctx, col, homes, &accounts, &places);
+    for list in &accounts.unread_lists {
+        col.note(format!(
+            "{MODULE}: {list} could not be read, so groups that others may be in were not checked for Python's folders"
+        ));
+    }
+    for place in accounts.unread_acls.borrow().iter() {
+        col.note(format!(
+            "{MODULE}: the access list of {place} could not be read, so whether others can change it was not checked"
+        ));
+    }
     if files.is_empty() {
         return;
     }

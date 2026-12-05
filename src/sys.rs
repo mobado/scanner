@@ -92,6 +92,8 @@ pub struct ReadLog {
     pub refused: BTreeMap<String, Refusal>,
     /// Users' FUSE file systems that were skipped: mount point -> user.
     pub fuse: BTreeMap<String, String>,
+    /// Files that changed while they were being hashed, twice: their checksum was not used.
+    pub unsteady: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -301,16 +303,39 @@ impl SysRoot {
 
     /// The SHA-256 of an open file, computed once per file state however often it is asked for:
     /// the hash of its first `max_bytes`, and whether that covers the whole file.
+    ///
+    /// The file's state is compared before and after reading; a file that changed meanwhile is read
+    /// once more, and if it changes again it gets no hash (it is noted in the read log, see
+    /// [`ReadLog::unsteady`]), since a checksum of a file in motion matches no version of it.
     pub fn sha256_once(&self, file: fs::File, max_bytes: u64) -> Option<(String, bool)> {
         let m = file.metadata().ok()?;
-        let key = (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+        let key = state_of(&m);
         let whole = m.len() <= max_bytes;
         if let Some(known) = self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).get(&key) {
             return Some((known.clone(), whole));
         }
-        let hash = sha256_reader(file, max_bytes)?;
+        let (hash, key) = self.steady(file, |reader| sha256_of(reader.take(max_bytes)))?;
+        let whole = key.2 <= max_bytes;
         self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).insert(key, hash.clone());
         Some((hash, whole))
+    }
+
+    /// Run `hash` over `file` from its start, and again if the file changed while it was read. The
+    /// result and the state the file had both before and after; `None` if it never held still or
+    /// could not be read.
+    fn steady<T>(&self, mut file: fs::File, hash: impl Fn(&mut fs::File) -> Option<T>) -> Option<(T, FileState)> {
+        for _ in 0..2 {
+            let before = file.metadata().ok()?;
+            file.seek(SeekFrom::Start(0)).ok()?;
+            let result = hash(&mut file);
+            let after = file.metadata().ok()?;
+            if same_content_state(&before, &after) {
+                return Some((result?, state_of(&after)));
+            }
+        }
+        let place = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
+        self.log().unsteady.insert(self.display(&place));
+        None
     }
 
     /// The MD5 of the file at this path, as dpkg records it, computed once per file state. `None`
@@ -319,24 +344,25 @@ impl SysRoot {
         use md5::{Digest, Md5};
         const MOST: u64 = 4 << 30;
         let file = self.open(abs).ok()?;
-        let m = file.metadata().ok()?;
-        let key = (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+        let key = state_of(&file.metadata().ok()?);
         if let Some(known) = self.shared.md5s.lock().unwrap_or_else(|broken| broken.into_inner()).get(&key) {
             return Some(known.clone());
         }
-        let mut reader = file.take(MOST + 1);
-        let mut hasher = Md5::new();
-        let (mut buf, mut total) = (vec![0u8; 64 * 1024], 0u64);
-        loop {
-            let n = reader.read(&mut buf).ok()?;
-            if n == 0 {
-                break;
+        let (sum, key) = self.steady(file, |file| {
+            let mut reader = file.take(MOST + 1);
+            let mut hasher = Md5::new();
+            let (mut buf, mut total) = (vec![0u8; 64 * 1024], 0u64);
+            loop {
+                let n = reader.read(&mut buf).ok()?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+                hasher.update(&buf[..n]);
             }
-            total += n as u64;
-            hasher.update(&buf[..n]);
-        }
-        let sum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        let sum = (total <= MOST).then_some(sum)?;
+            let sum: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            (total <= MOST).then_some(sum)
+        })?;
         self.shared.md5s.lock().unwrap_or_else(|broken| broken.into_inner()).insert(key, sum.clone());
         Some(sum)
     }
@@ -359,9 +385,10 @@ impl SysRoot {
         std::mem::take(&mut *self.shared.false_listings.lock().unwrap_or_else(|broken| broken.into_inner()))
     }
 
-    /// SHA-256 of a regular file (up to `max_bytes`), as hex. `None` if it cannot be read.
+    /// SHA-256 of a regular file (up to `max_bytes`), as hex. `None` if it cannot be read, or if it
+    /// kept changing while it was read.
     pub fn sha256_real(&self, real: &Path, max_bytes: u64) -> Option<String> {
-        sha256_reader(self.open_real(real).ok()?, max_bytes)
+        Some(self.sha256_once(self.open_real(real).ok()?, max_bytes)?.0)
     }
 
     /// Is there something here that may be read: a file, or a folder to walk? Not on behalf of a
@@ -578,6 +605,13 @@ impl SysRoot {
             return fs::metadata(real);
         }
         self.walk_to(real, true)?.found.metadata()
+    }
+
+    /// The access list of what a system path names (with `follow_last`, a final link's target), found
+    /// as every other lookup finds it: confined to the root, and never in a user's FUSE file system.
+    /// [`Acl::Unknown`] when it cannot be looked up or read.
+    pub fn acl_of(&self, abs: impl AsRef<Path>, follow_last: bool) -> Acl {
+        self.walk_to(&self.path(abs), follow_last).map_or(Acl::Unknown, |way| access_list(&way.found))
     }
 
     /// `fs::symlink_metadata` of a system path, without sending requests to a user's FUSE file system.
@@ -880,23 +914,79 @@ pub enum Acl {
     Plain,
     /// Its entries: (tag, rights, id).
     Entries(Vec<(u16, u16, u32)>),
-    /// It has an access list that could not be read: it grants nobody access.
+    /// It may have an access list, but it could not be read or is not valid: nothing may be assumed
+    /// about it. It grants nobody access, and nobody counts as kept out by it.
     Unknown,
 }
 
 /// The access list of the file `file` refers to (a handle from [`find_file`] or similar).
 pub fn access_list(file: &fs::File) -> Acl {
-    let mut value = [0u8; 4096];
-    // read the attribute of the file the handle refers to, through the kernel's link to it
-    match rustix::fs::getxattr(format!("/proc/self/fd/{}", file.as_raw_fd()), "system.posix_acl_access", &mut value[..])
-    {
-        Ok(length) => value
+    // the attribute of the file the handle refers to, through the kernel's link to it (an O_PATH
+    // handle cannot be asked directly)
+    access_list_at(Path::new(&format!("/proc/self/fd/{}", file.as_raw_fd())), true)
+}
+
+/// The access list of what `path` names: of a link's target with `follow`, else of the link itself.
+/// Only "no access list" (or a file system without them) is [`Acl::Plain`]; any other error, and an
+/// attribute that is not a valid access list, is [`Acl::Unknown`].
+pub fn access_list_at(path: &Path, follow: bool) -> Acl {
+    const NAME: &str = "system.posix_acl_access";
+    let read = |buffer: &mut Vec<u8>| {
+        if follow {
+            rustix::fs::getxattr(path, NAME, &mut buffer[..])
+        } else {
+            rustix::fs::lgetxattr(path, NAME, &mut buffer[..])
+        }
+    };
+    let mut buffer = vec![0u8; 4096];
+    let mut result = read(&mut buffer);
+    // a list longer than the buffer: ask for its size once, then read it again
+    if result == Err(rustix::io::Errno::RANGE) {
+        let size =
+            if follow { rustix::fs::getxattr_query(path, NAME) } else { rustix::fs::lgetxattr_query(path, NAME) };
+        match size {
+            Ok(size) if size <= 1 << 20 => {
+                buffer = vec![0u8; size];
+                result = read(&mut buffer);
+            }
+            _ => return Acl::Unknown,
+        }
+    }
+    match result {
+        Ok(length) => buffer
             .get(..length)
             .and_then(crate::modules::persistence::python::parse_acl)
+            .filter(|entries| valid_acl(entries))
             .map_or(Acl::Unknown, Acl::Entries),
         Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Acl::Plain,
         Err(_) => Acl::Unknown,
     }
+}
+
+/// Is this a well-formed access list as the kernel requires one (`posix_acl_valid`)? Exactly one
+/// entry each for the owner, the owning group and others; named users and groups only with a mask;
+/// at most one mask; no id named twice; no unknown tags; no rights beyond read, write and execute.
+pub fn valid_acl(entries: &[(u16, u16, u32)]) -> bool {
+    const OWNER: u16 = 0x01;
+    const USER: u16 = 0x02;
+    const OWNING_GROUP: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    const OTHER: u16 = 0x20;
+    let count = |tag: u16| entries.iter().filter(|e| e.0 == tag).count();
+    let named = count(USER) + count(GROUP);
+    let unique = |tag: u16| {
+        let ids: BTreeSet<u32> = entries.iter().filter(|e| e.0 == tag).map(|e| e.2).collect();
+        ids.len() == count(tag)
+    };
+    entries.iter().all(|e| matches!(e.0, OWNER | USER | OWNING_GROUP | GROUP | MASK | OTHER) && e.1 & !7 == 0)
+        && count(OWNER) == 1
+        && count(OWNING_GROUP) == 1
+        && count(OTHER) == 1
+        && count(MASK) <= 1
+        && (named == 0 || count(MASK) == 1)
+        && unique(USER)
+        && unique(GROUP)
 }
 
 /// The FUSE mounts in a `/proc/self/mountinfo` table that a user other than root made:
@@ -984,9 +1074,24 @@ fn is_dev_null(meta: &fs::Metadata) -> bool {
     meta.file_type().is_char_device() && meta.rdev() == rustix::fs::makedev(1, 3)
 }
 
-/// SHA-256 of the contents of an open file (up to `max_bytes`), as hex.
+/// The state a file's content is identified by: (device, inode, size, change time).
+fn state_of(m: &fs::Metadata) -> FileState {
+    (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec())
+}
+
+/// Did nothing change a file's content between two looks? Size, modification and change times.
+fn same_content_state(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    state_of(before) == state_of(after) && (before.mtime(), before.mtime_nsec()) == (after.mtime(), after.mtime_nsec())
+}
+
+/// SHA-256 of the contents of an open file (up to `max_bytes`), as hex. Use
+/// [`SysRoot::sha256_once`] where the file may change while it is read.
 pub fn sha256_reader(file: fs::File, max_bytes: u64) -> Option<String> {
-    let mut reader = file.take(max_bytes);
+    sha256_of(file.take(max_bytes))
+}
+
+/// SHA-256 of what a reader gives, as hex.
+pub fn sha256_of(mut reader: impl Read) -> Option<String> {
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {

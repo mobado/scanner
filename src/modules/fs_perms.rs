@@ -136,10 +136,10 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             let mode = meta.mode();
             let shown = ctx.sys.display(entry.path());
             if ft.is_file() && mode & 0o111 != 0 && !ctx.cfg.is_temp_path(&shown) {
-                filemarks::check_capabilities(ctx, col, &shown, entry.path(), &meta);
+                filemarks::check_capabilities(ctx, col, &shown, &entry, &meta);
             }
             if ft.is_file() || ft.is_dir() {
-                filemarks::check_immutable(col, &shown, entry.path());
+                filemarks::check_immutable(col, &shown, &entry);
             }
 
             if ft.is_file() && mode & (S_ISUID | S_ISGID) != 0 {

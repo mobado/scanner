@@ -395,7 +395,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                         ctx.sys
                             .open_entry(&e)
                             .ok()
-                            .and_then(|f| crate::sys::sha256_reader(f, 1024 * 1024))
+                            .and_then(|f| ctx.sys.sha256_once(f, 1024 * 1024).map(|h| h.0))
                             .unwrap_or_else(|| "(content not checked)".into())
                     ),
                 };
