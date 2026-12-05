@@ -105,8 +105,34 @@ pub fn record_path(file: &Path) -> PathBuf {
     file.with_extension("defaults.json")
 }
 
-pub fn read_record(file: &Path) -> BTreeSet<String> {
-    std::fs::read_to_string(record_path(file)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+/// The defaults already offered for this file. No record (an older version wrote none) is an empty
+/// one. A record that is damaged, too large, unreadable, or (as root) changeable by others is an
+/// error, never taken as empty: that would offer every default again, also those the user
+/// removed, and the defaults are entries that hide findings.
+pub fn read_record(file: &Path) -> Result<BTreeSet<String>, String> {
+    use std::io::Read;
+    let path = record_path(file);
+    let shown = path.display();
+    let handle = match std::fs::File::open(&path) {
+        Ok(handle) => handle,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
+        Err(e) => return Err(format!("{shown} could not be read: {e}")),
+    };
+    if crate::sys::is_root() {
+        if let Some(why) = crate::trust::changeable_by_others(&path) {
+            return Err(format!("{shown} was not used, because {why}"));
+        }
+    }
+    let mut text = String::new();
+    handle
+        .take(crate::config::MOST_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("{shown} could not be read: {e}"))?;
+    if text.len() as u64 > crate::config::MOST_BYTES {
+        return Err(format!("{shown} is larger than any record the scanner writes"));
+    }
+    serde_json::from_str(&text)
+        .map_err(|e| format!("{shown} is damaged ({e}); remove it only if you want every default offered again"))
 }
 
 /// The record saying that every current default has been offered, as text.
@@ -194,7 +220,8 @@ pub fn update_file(path: &Path) -> Result<Update, ScanError> {
         return Ok(Update::SwitchedOff);
     }
     let mut map = present.as_object().cloned().unwrap_or_default();
-    let additions = missing(&map, &read_record(path));
+    let seen = read_record(path).map_err(|why| ScanError::Config(format!("no defaults were added: {why}")))?;
+    let additions = missing(&map, &seen);
     if additions.is_empty() {
         write_record(path)?;
         return Ok(Update::UpToDate);

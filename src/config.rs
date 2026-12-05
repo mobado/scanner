@@ -1099,10 +1099,25 @@ impl Default for Config {
     }
 }
 
+/// The largest whitelist, or record of offered defaults, read. A whitelist is a few hundred KB.
+pub const MOST_BYTES: u64 = 4 * 1024 * 1024;
+
 impl Config {
     /// Load from a file: `.json` as JSON, anything else as TOML. Missing fields get their default.
+    /// A file larger than [`MOST_BYTES`] is refused.
     pub fn load(path: &Path) -> Result<Self, ScanError> {
-        let text = std::fs::read_to_string(path).map_err(|e| ScanError::io(path, e))?;
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(path)
+            .and_then(|f| f.take(MOST_BYTES + 1).read_to_string(&mut text))
+            .map_err(|e| ScanError::io(path, e))?;
+        if text.len() as u64 > MOST_BYTES {
+            return Err(ScanError::Config(format!(
+                "{} is larger than any whitelist ({} MB); it was not used",
+                path.display(),
+                MOST_BYTES >> 20
+            )));
+        }
         let is_json = path.extension().map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false);
         let parsed: Result<Config, String> = if is_json {
             serde_json::from_str(&text).map_err(|e| e.to_string())
@@ -1110,8 +1125,11 @@ impl Config {
             toml::from_str(&text).map_err(|e| e.to_string())
         };
         let mut cfg = parsed.map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?;
-        // defaults added by a newer version apply even before the file is rewritten
-        crate::config_update::merge(&mut cfg, &crate::config_update::read_record(path));
+        // defaults added by a newer version apply even before the file is rewritten; with a record
+        // that cannot be trusted, none are added (the file is used as it is)
+        if let Ok(seen) = crate::config_update::read_record(path) {
+            crate::config_update::merge(&mut cfg, &seen);
+        }
         Ok(cfg)
     }
 

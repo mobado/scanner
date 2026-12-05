@@ -1326,3 +1326,30 @@ fn each_module_says_how_its_run_went() {
     assert!(text.contains(&format!("FAILED:    {}", limited.module_status[0].module)), "{text}");
     assert!(text.contains(&format!("Limited:   {}", limited.module_status[1].module)), "{text}");
 }
+
+#[test]
+fn a_damaged_record_of_defaults_never_brings_removed_entries_back() {
+    use scanner::config_update::{read_record, record_path, update_file, Update};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("whitelist.toml");
+    assert_eq!(update_file(&path).expect("create"), Update::Created);
+    // the user removes a default
+    let without = fs::read_to_string(&path).expect("read").replace("\"firefox-esr\",", "");
+    fs::write(&path, &without).expect("write");
+    let gone = |cfg: &Config| !cfg.allowed_listen_processes.iter().any(|p| p == "firefox-esr");
+    assert!(gone(&Config::load(&path).expect("load")));
+    // the record is damaged: no update, and loading adds nothing
+    fs::write(record_path(&path), "[\"half").expect("write");
+    assert!(read_record(&path).is_err());
+    let why = update_file(&path).expect_err("refused").to_string();
+    assert!(why.contains("no defaults were added"), "{why}");
+    assert_eq!(fs::read_to_string(&path).expect("read"), without, "the whitelist was not rewritten");
+    assert!(gone(&Config::load(&path).expect("load")), "a removed default came back");
+    // a record that is too large is not read either
+    fs::File::create(record_path(&path)).and_then(|f| f.set_len(scanner::config::MOST_BYTES + 1)).expect("sparse");
+    assert!(read_record(&path).is_err());
+    // and a whitelist that is too large is refused
+    let huge = dir.path().join("huge.toml");
+    fs::File::create(&huge).and_then(|f| f.set_len(scanner::config::MOST_BYTES + 1)).expect("sparse");
+    assert!(Config::load(&huge).is_err());
+}
