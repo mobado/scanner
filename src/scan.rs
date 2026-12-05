@@ -279,140 +279,17 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             String::new()
         };
         progress(&format!("Running {} – {}{slow} …", m.id(), m.label()));
-        let began = Instant::now();
-        let notes_before = col.notes.len();
-        // a module that stops with an internal error loses its own checks, never the whole scan
-        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match m {
-            ModuleId::NetProc => net_proc::run(&ctx, &mut col),
-            ModuleId::ProcAudit => proc_audit::run(&ctx, &mut col),
-            ModuleId::FsPerms => fs_perms::run(&ctx, &mut col),
-            ModuleId::Persistence => persistence::run(&ctx, &mut col),
-            ModuleId::DesktopSession => desktop_session::run(&ctx, &mut col),
-            ModuleId::Updates => updates::run(&ctx, &mut col),
-            ModuleId::AuthLogs => auth_logs::run(&ctx, &mut col),
-            ModuleId::Kernel => kernel::run(&ctx, &mut col),
-            ModuleId::Services => services::run(&ctx, &mut col),
-            ModuleId::Integrity => integrity::run(&ctx, &mut col),
-        }));
-        for note in crate::modules::common::take_cut_short() {
-            col.note(format!("{}: {note}", m.id()));
+        let status = run_module(m, &ctx, &mut col, &mut reads);
+        if status.outcome != "failed" {
+            modules_run.push(status.module.clone());
         }
-        let log = sys.take_read_log();
-        let mut gaps = gaps_of(&log);
-        reads.report(m.id(), log, &mut col);
-        gaps.extend(
-            col.notes[notes_before.min(col.notes.len())..]
-                .iter()
-                .filter(|n| is_gap(n))
-                .map(|n| crate::modules::common::clip(n, 200)),
-        );
-        let duration_ms = began.elapsed().as_millis();
-        let module = m.id().to_string();
-        match ran {
-            Ok(()) => {
-                let outcome = if gaps.is_empty() { "complete" } else { "limited" };
-                module_status.push(crate::report::ModuleStatus {
-                    module: module.clone(),
-                    outcome: outcome.into(),
-                    gaps,
-                    duration_ms,
-                });
-                modules_run.push(module);
-            }
-            Err(panic) => {
-                let why = panic
-                    .downcast_ref::<&str>()
-                    .map(|s| s.to_string())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "an internal error".into());
-                let why = crate::modules::common::clip(&why, 200);
-                col.note(format!(
-                    "{module}: stopped with an internal error, so its checks are missing from this report: {why}"
-                ));
-                gaps.insert(0, format!("stopped with an internal error: {why}"));
-                module_status.push(crate::report::ModuleStatus { module, outcome: "failed".into(), gaps, duration_ms });
-            }
-        }
+        module_status.push(status);
     }
 
-    let mut tools_run = Vec::new();
-    if !opts.tools.is_empty() {
-        if sys.is_live() {
-            for t in &opts.tools {
-                progress(&format!("Running external tool {} …", t.binary()));
-                external_tools::run_tool(*t, cfg, &mut col);
-                tools_run.push(t.binary().to_string());
-            }
-        } else {
-            col.note("External tools only run against the live system (the root is not /)");
-        }
-    }
+    let tools_run = run_tools(sys, cfg, opts, &mut col, progress);
 
-    // warnings the scanner can verify itself get a second check
-    if !tools_run.is_empty() {
-        progress("Checking the tools' warnings …");
-        crate::second_look::explain_apt_check(&mut col.findings, crate::second_look::apt_check);
-    }
-
-    let mut baseline_compared = None;
-    let mut baseline_made = None;
-    let mut upgraded_files = Vec::new();
-    let mut updated_packages = Vec::new();
-    if let Some(path) = &opts.baseline_compare {
-        progress("Comparing against the baseline …");
-        match Baseline::load(path) {
-            Ok(b) => {
-                // new ports of programs trusted in the whitelist (installed under /usr) are not reported
-                let trusted = |name: &str, exe: &str| cfg.is_listen_process_allowed(name, Some(exe));
-                let (mut f, notes) = baseline::compare_with(&b, &col.inventory, &modules_run, &trusted);
-                if let Some(known) = &b.shell_addons {
-                    crate::modules::desktop_session::addons::raise_new(&mut col.findings, known);
-                }
-                // changes that apt explains (verified against the package) are not reported
-                progress("Checking changed files against dpkg …");
-                let apt = crate::pkgverify::apply(sys, &mut f, &b.created_at);
-                if !apt.upgraded.is_empty() {
-                    let files: Vec<String> = apt.upgraded.iter().map(|(p, pkg)| format!("{p} ({pkg})")).collect();
-                    col.notes.push(format!(
-                        "{} changed file(s) were verified against their package and an apt install/upgrade after the baseline, so they are not reported: {}",
-                        files.len(),
-                        files.join(", ")
-                    ));
-                    for op in apt.operations.iter().take(20) {
-                        col.notes.push(format!("apt: {op}"));
-                    }
-                }
-                if !apt.matching.is_empty() {
-                    col.notes.push(format!(
-                        "{} file(s) the baseline did not record yet are exactly what their packages ship, so they are not reported: {}",
-                        apt.matching.len(),
-                        crate::modules::common::clip(&apt.matching.iter().map(|(p, pkg)| format!("{p} ({pkg})")).collect::<Vec<_>>().join(", "), 1500)
-                    ));
-                }
-                if !apt.packages.is_empty() {
-                    col.notes.push(format!(
-                        "{} package(s) changed since the baseline were verified as installed by apt from a source, so they are not reported: {}",
-                        apt.packages.len(),
-                        crate::modules::common::clip(&apt.packages.join(", "), 1500)
-                    ));
-                }
-                updated_packages = apt.packages;
-                // both kinds are recorded in the automatic baseline
-                upgraded_files =
-                    apt.upgraded.into_iter().chain(apt.matching).map(|(p, _)| p).chain(apt.rewritten).collect();
-                col.findings.extend(f);
-                col.notes.extend(notes);
-                baseline_made = clock::parse_stamp(&b.created_at).and_then(clock::system_time);
-                baseline_compared = Some(crate::display::line(&format!(
-                    "{} (created {} on {})",
-                    path.display(),
-                    b.created_at,
-                    b.hostname
-                )));
-            }
-            Err(e) => col.note(format!("The baseline could not be read: {e}")),
-        }
-    }
+    let compared = compare_baseline(sys, cfg, opts, &modules_run, &mut col, progress);
+    let Compared { baseline_compared, baseline_made, upgraded_files, updated_packages } = compared;
 
     progress("Linking the findings …");
     correlate::raise_unpackaged_starts(&ctx, &mut col);
@@ -437,69 +314,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
 
     // whitelist, minimum severity and duplicates
     let suppressed_before = col.findings.len();
-    // two identical findings become one, with the subjects of both
-    let mut first: HashMap<(String, String, String), usize> = HashMap::new();
-    let mut once: Vec<Finding> = Vec::new();
-    for f in std::mem::take(&mut col.findings) {
-        match first.get(&(f.rule.clone(), f.title.clone(), f.evidence.clone())) {
-            Some(&at) => {
-                once[at].add_subjects(&f.subjects);
-                once[at].make_visible();
-            }
-            None => {
-                first.insert((f.rule.clone(), f.title.clone(), f.evidence.clone()), once.len());
-                once.push(f);
-            }
-        }
-    }
-    let mut hidden_for_good = Vec::new();
-    let mut shown_despite_text = Vec::new();
-    let mut left_out = 0;
-    let mut findings: Vec<Finding> = once
-        .into_iter()
-        .filter(|f| f.severity >= opts.min_severity)
-        .filter(|f| {
-            // hidden by key, which says nothing about what the finding may contain later or how
-            // severe it may become
-            let by_name = cfg.ignores_by_name(f) && (f.subjects.len() > 1 || f.severity >= Severity::High);
-            let any_severity = f.severity >= Severity::High && cfg.approved_without_severity(f) && cfg.suppresses(f);
-            if by_name || any_severity {
-                hidden_for_good.push(Config::finding_key(f));
-            }
-            if f.severity >= Severity::Critical && cfg.evidence_text_matches(f) && !cfg.suppresses(f) {
-                shown_despite_text.push(Config::finding_key(f));
-            }
-            true
-        })
-        .filter_map(|mut f| {
-            // hidden, or marked with what changed since it was approved
-            let kept = cfg.judge(&mut f);
-            left_out += usize::from(!kept);
-            kept.then_some(f)
-        })
-        // an approved finding listed as Low is subject to the minimum severity too
-        .filter(|f| f.severity >= opts.min_severity)
-        .map(|mut f| {
-            f.verify = f.verify.iter().map(|c| c.sudoized()).collect();
-            f
-        })
-        .collect();
-    // findings that a linked Critical finding builds on are listed under it
-    correlate::fold(&mut findings, &col.linked);
-    if !hidden_for_good.is_empty() {
-        col.note(format!(
-            "{} hidden finding(s) are hidden by name (ignore_findings) or approved without a severity, so they stay hidden when they grow more serious, and by name also when something is added to them: {}. To be told, remove the entry from the whitelist, scan again and choose \"Hide this finding\".",
-            hidden_for_good.len(),
-            crate::modules::common::clip(&hidden_for_good.join("; "), 900)
-        ));
-    }
-    if !shown_despite_text.is_empty() {
-        col.note(format!(
-            "{} Critical finding(s) contain a text from ignore_evidence_containing but are shown, since such a text hides findings below Critical only: {}. To hide one, choose \"Hide this finding\".",
-            shown_despite_text.len(),
-            crate::modules::common::clip(&shown_despite_text.join("; "), 900)
-        ));
-    }
+    let once = merge_duplicates(std::mem::take(&mut col.findings));
+    let (findings, left_out) = apply_whitelist(cfg, opts, once, &mut col);
     let hidden = suppressed_before - findings.len();
     if hidden > 0 {
         col.note(format!("{hidden} findings hidden by the whitelist, minimum severity or duplicate filter"));
@@ -586,4 +402,247 @@ fn is_gap(note: &str) -> bool {
     ["not checked", "could not be read", "was not run", "were not checked", "was stopped after", "is missing – skipped"]
         .iter()
         .any(|words| note.contains(words))
+}
+
+/// Run one module, so that an internal error in it loses only its own checks, and say how it went:
+/// complete, limited (what it could not look at) or failed.
+fn run_module(
+    m: ModuleId,
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    reads: &mut crate::reading::Reported,
+) -> crate::report::ModuleStatus {
+    let began = Instant::now();
+    let notes_before = col.notes.len();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match m {
+        ModuleId::NetProc => net_proc::run(ctx, col),
+        ModuleId::ProcAudit => proc_audit::run(ctx, col),
+        ModuleId::FsPerms => fs_perms::run(ctx, col),
+        ModuleId::Persistence => persistence::run(ctx, col),
+        ModuleId::DesktopSession => desktop_session::run(ctx, col),
+        ModuleId::Updates => updates::run(ctx, col),
+        ModuleId::AuthLogs => auth_logs::run(ctx, col),
+        ModuleId::Kernel => kernel::run(ctx, col),
+        ModuleId::Services => services::run(ctx, col),
+        ModuleId::Integrity => integrity::run(ctx, col),
+    }));
+    for note in crate::modules::common::take_cut_short() {
+        col.note(format!("{}: {note}", m.id()));
+    }
+    let log = ctx.sys.take_read_log();
+    let mut gaps = gaps_of(&log);
+    reads.report(m.id(), log, col);
+    gaps.extend(
+        col.notes[notes_before.min(col.notes.len())..]
+            .iter()
+            .filter(|n| is_gap(n))
+            .map(|n| crate::modules::common::clip(n, 200)),
+    );
+    let duration_ms = began.elapsed().as_millis();
+    let module = m.id().to_string();
+    match ran {
+        Ok(()) => {
+            let outcome = if gaps.is_empty() { "complete" } else { "limited" };
+            crate::report::ModuleStatus { module, outcome: outcome.into(), gaps, duration_ms }
+        }
+        Err(panic) => {
+            let why = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "an internal error".into());
+            let why = crate::modules::common::clip(&why, 200);
+            col.note(format!(
+                "{module}: stopped with an internal error, so its checks are missing from this report: {why}"
+            ));
+            gaps.insert(0, format!("stopped with an internal error: {why}"));
+            crate::report::ModuleStatus { module, outcome: "failed".into(), gaps, duration_ms }
+        }
+    }
+}
+
+/// Run the external tools asked for (on the running system only), and check their warnings again
+/// where the scanner can. The tools that ran.
+fn run_tools(
+    sys: &SysRoot,
+    cfg: &Config,
+    opts: &ScanOptions,
+    col: &mut Collector,
+    progress: &dyn Fn(&str),
+) -> Vec<String> {
+    let mut tools_run = Vec::new();
+    if !opts.tools.is_empty() {
+        if sys.is_live() {
+            for t in &opts.tools {
+                progress(&format!("Running external tool {} …", t.binary()));
+                external_tools::run_tool(*t, cfg, col);
+                tools_run.push(t.binary().to_string());
+            }
+        } else {
+            col.note("External tools only run against the live system (the root is not /)");
+        }
+    }
+
+    // warnings the scanner can verify itself get a second check
+    if !tools_run.is_empty() {
+        progress("Checking the tools' warnings …");
+        crate::second_look::explain_apt_check(&mut col.findings, crate::second_look::apt_check);
+    }
+
+    tools_run
+}
+
+/// What comparing with a baseline gave.
+#[derive(Default)]
+struct Compared {
+    baseline_compared: Option<String>,
+    baseline_made: Option<std::time::SystemTime>,
+    upgraded_files: Vec<String>,
+    updated_packages: Vec<String>,
+}
+
+/// Compare with the baseline the options name, if any: its findings and notes go into `col`, and
+/// what apt verifiably changed since is returned for the automatic baseline.
+fn compare_baseline(
+    sys: &SysRoot,
+    cfg: &Config,
+    opts: &ScanOptions,
+    modules_run: &[String],
+    col: &mut Collector,
+    progress: &dyn Fn(&str),
+) -> Compared {
+    let mut baseline_compared = None;
+    let mut baseline_made = None;
+    let mut upgraded_files = Vec::new();
+    let mut updated_packages = Vec::new();
+    if let Some(path) = &opts.baseline_compare {
+        progress("Comparing against the baseline …");
+        match Baseline::load(path) {
+            Ok(b) => {
+                // new ports of programs trusted in the whitelist (installed under /usr) are not reported
+                let trusted = |name: &str, exe: &str| cfg.is_listen_process_allowed(name, Some(exe));
+                let (mut f, notes) = baseline::compare_with(&b, &col.inventory, modules_run, &trusted);
+                if let Some(known) = &b.shell_addons {
+                    crate::modules::desktop_session::addons::raise_new(&mut col.findings, known);
+                }
+                // changes that apt explains (verified against the package) are not reported
+                progress("Checking changed files against dpkg …");
+                let apt = crate::pkgverify::apply(sys, &mut f, &b.created_at);
+                if !apt.upgraded.is_empty() {
+                    let files: Vec<String> = apt.upgraded.iter().map(|(p, pkg)| format!("{p} ({pkg})")).collect();
+                    col.notes.push(format!(
+                        "{} changed file(s) were verified against their package and an apt install/upgrade after the baseline, so they are not reported: {}",
+                        files.len(),
+                        files.join(", ")
+                    ));
+                    for op in apt.operations.iter().take(20) {
+                        col.notes.push(format!("apt: {op}"));
+                    }
+                }
+                if !apt.matching.is_empty() {
+                    col.notes.push(format!(
+                        "{} file(s) the baseline did not record yet are exactly what their packages ship, so they are not reported: {}",
+                        apt.matching.len(),
+                        crate::modules::common::clip(&apt.matching.iter().map(|(p, pkg)| format!("{p} ({pkg})")).collect::<Vec<_>>().join(", "), 1500)
+                    ));
+                }
+                if !apt.packages.is_empty() {
+                    col.notes.push(format!(
+                        "{} package(s) changed since the baseline were verified as installed by apt from a source, so they are not reported: {}",
+                        apt.packages.len(),
+                        crate::modules::common::clip(&apt.packages.join(", "), 1500)
+                    ));
+                }
+                updated_packages = apt.packages;
+                // both kinds are recorded in the automatic baseline
+                upgraded_files =
+                    apt.upgraded.into_iter().chain(apt.matching).map(|(p, _)| p).chain(apt.rewritten).collect();
+                col.findings.extend(f);
+                col.notes.extend(notes);
+                baseline_made = clock::parse_stamp(&b.created_at).and_then(clock::system_time);
+                baseline_compared = Some(crate::display::line(&format!(
+                    "{} (created {} on {})",
+                    path.display(),
+                    b.created_at,
+                    b.hostname
+                )));
+            }
+            Err(e) => col.note(format!("The baseline could not be read: {e}")),
+        }
+    }
+
+    Compared { baseline_compared, baseline_made, upgraded_files, updated_packages }
+}
+
+/// Two identical findings (same rule, title and evidence) become one, with the subjects of both.
+fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
+    let mut first: HashMap<(String, String, String), usize> = HashMap::new();
+    let mut once: Vec<Finding> = Vec::new();
+    for f in findings {
+        match first.get(&(f.rule.clone(), f.title.clone(), f.evidence.clone())) {
+            Some(&at) => {
+                once[at].add_subjects(&f.subjects);
+                once[at].make_visible();
+            }
+            None => {
+                first.insert((f.rule.clone(), f.title.clone(), f.evidence.clone()), once.len());
+                once.push(f);
+            }
+        }
+    }
+    once
+}
+
+/// Apply the whitelist and the minimum severity, fold linked findings, and note what the whitelist
+/// hides in ways the user may not expect. The findings kept, and how many the whitelist left out.
+fn apply_whitelist(cfg: &Config, opts: &ScanOptions, once: Vec<Finding>, col: &mut Collector) -> (Vec<Finding>, usize) {
+    let mut hidden_for_good = Vec::new();
+    let mut shown_despite_text = Vec::new();
+    let mut left_out = 0;
+    let mut findings: Vec<Finding> = once
+        .into_iter()
+        .filter(|f| f.severity >= opts.min_severity)
+        .filter(|f| {
+            // hidden by key, which says nothing about what the finding may contain later or how
+            // severe it may become
+            let by_name = cfg.ignores_by_name(f) && (f.subjects.len() > 1 || f.severity >= Severity::High);
+            let any_severity = f.severity >= Severity::High && cfg.approved_without_severity(f) && cfg.suppresses(f);
+            if by_name || any_severity {
+                hidden_for_good.push(Config::finding_key(f));
+            }
+            if f.severity >= Severity::Critical && cfg.evidence_text_matches(f) && !cfg.suppresses(f) {
+                shown_despite_text.push(Config::finding_key(f));
+            }
+            true
+        })
+        .filter_map(|mut f| {
+            // hidden, or marked with what changed since it was approved
+            let kept = cfg.judge(&mut f);
+            left_out += usize::from(!kept);
+            kept.then_some(f)
+        })
+        // an approved finding listed as Low is subject to the minimum severity too
+        .filter(|f| f.severity >= opts.min_severity)
+        .map(|mut f| {
+            f.verify = f.verify.iter().map(|c| c.sudoized()).collect();
+            f
+        })
+        .collect();
+    // findings that a linked Critical finding builds on are listed under it
+    correlate::fold(&mut findings, &col.linked);
+    if !hidden_for_good.is_empty() {
+        col.note(format!(
+            "{} hidden finding(s) are hidden by name (ignore_findings) or approved without a severity, so they stay hidden when they grow more serious, and by name also when something is added to them: {}. To be told, remove the entry from the whitelist, scan again and choose \"Hide this finding\".",
+            hidden_for_good.len(),
+            crate::modules::common::clip(&hidden_for_good.join("; "), 900)
+        ));
+    }
+    if !shown_despite_text.is_empty() {
+        col.note(format!(
+            "{} Critical finding(s) contain a text from ignore_evidence_containing but are shown, since such a text hides findings below Critical only: {}. To hide one, choose \"Hide this finding\".",
+            shown_despite_text.len(),
+            crate::modules::common::clip(&shown_despite_text.join("; "), 900)
+        ));
+    }
+    (findings, left_out)
 }
