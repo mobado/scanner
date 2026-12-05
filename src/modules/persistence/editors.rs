@@ -1,6 +1,6 @@
-//! Editors and IDEs run their settings and plugins whenever they start: Vim and Neovim
-//! scripts that start shell commands, and VS Code-family extensions that did not come from the
-//! marketplace. The extensions are recorded so that the baseline notices new ones.
+//! Editors and IDEs run their settings and plugins on every start: Vim and Neovim scripts that run
+//! shell commands, and VS Code-family extensions that did not come from the marketplace. The
+//! extensions are recorded so that the baseline notices new ones.
 
 use super::history::judge_command;
 use super::{record, MODULE};
@@ -12,7 +12,7 @@ use serde_json::Value;
 
 type Homes = [(String, u32, String)];
 
-/// Ways a Vim or Lua script starts a program.
+/// Ways a Vim or Lua script runs a program.
 const SHELL_CALLS: [&str; 10] = [
     "system(",
     "systemlist(",
@@ -26,7 +26,7 @@ const SHELL_CALLS: [&str; 10] = [
     "silent !",
 ];
 
-/// The shell command in `vim.cmd("!…")`, `vim.cmd [[silent !…]]` and the older `nvim_command`
+/// The shell command in `vim.cmd("!...")`, `vim.cmd [[silent !...]]`, and the older `nvim_command`
 /// and `nvim_exec`.
 fn command_from_lua(line: &str) -> Option<&str> {
     ["vim.cmd", "nvim_command", "nvim_exec2", "nvim_exec"].iter().filter_map(|call| line.split_once(call)).find_map(
@@ -39,7 +39,7 @@ fn command_from_lua(line: &str) -> Option<&str> {
     )
 }
 
-/// Lines of an editor script that run a command typical of a break-in: (severity, line).
+/// Lines of an editor script that run a command typical of an intrusion: (severity, line).
 pub fn editor_commands(ctx: &ScanCtx, text: &str, lua: bool) -> Vec<(Severity, String)> {
     let comment = if lua { "--" } else { "\"" };
     text.lines()
@@ -52,14 +52,14 @@ pub fn editor_commands(ctx: &ScanCtx, text: &str, lua: bool) -> Vec<(Severity, S
                 || command_from_lua(l).is_some()
         })
         .filter_map(|l| {
-            // the command itself stands after the call or between quotes
+            // the command itself comes after the call or between quotes
             let inner = command_from_lua(l)
                 .or_else(|| SHELL_CALLS.iter().find_map(|c| l.split_once(c).map(|(_, r)| r)))
                 .or_else(|| l.split_once('!').map(|(_, r)| r))
                 .unwrap_or(l);
             let command = inner.trim_matches(|c| matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}' | ' '));
             let (severity, why) = judge_command(ctx, command).or_else(|| judge_command(ctx, l))?;
-            // fetching and running code is never an editor's job
+            // downloading and running code is never an editor's job
             Some((severity.max(Severity::Medium), format!("{}  ← {why}", clip_id(l, 220))))
         })
         .collect()
@@ -69,7 +69,7 @@ fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
     let mut files: Vec<String> = ["/etc/vim/vimrc.local", "/etc/xdg/nvim/sysinit.vim"].map(String::from).to_vec();
     for (_, _, home) in homes {
         files.extend([".vimrc", ".vim/vimrc", ".gvimrc", ".exrc"].iter().map(|f| format!("{home}/{f}")));
-        // ".local/share/nvim/lazy" is where the lazy.nvim plugin manager puts plugins
+        // ".local/share/nvim/lazy" is where the lazy.nvim plugin manager installs plugins
         for (folder, depth) in [
             (".vim/plugin", 2),
             (".vim/after", 3),
@@ -103,7 +103,7 @@ fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
 fn check_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     for path in script_files(ctx, homes) {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        // settings and own plugins are watched; downloaded plugin collections change too often
+        // settings and the user's own plugins are watched; downloaded plugin collections change too often
         if !["/pack/", "/site/", "/nvim/lazy/"].iter().any(|p| path.contains(p)) {
             record(ctx, col, &path);
         }
@@ -130,7 +130,7 @@ const EXTENSION_ROOTS: [&str; 6] = [
     ".var/app/com.visualstudio.code/data/vscode/extensions",
 ];
 
-/// An extension from `extensions.json`: (id, where it lies, where it came from).
+/// An extension from `extensions.json`: (id, location, source).
 pub fn listed_extensions(json: &str) -> Vec<(String, String, String)> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
     list.iter()
@@ -149,7 +149,7 @@ pub fn listed_extensions(json: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Is the folder the one of this extension: the id itself, or the id, "-" and a version number?
+/// Is the folder this extension's: the id itself, or the id, "-" and a version number?
 pub fn folder_of(folder: &str, id: &str) -> bool {
     match folder.strip_prefix(id) {
         Some("") => true,
@@ -222,7 +222,7 @@ fn check_extensions(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     col.inventory.editor_plugins = Some(inventory);
 }
 
-/// VS Code settings files allow comments and trailing commas; take them out before reading.
+/// VS Code settings files allow comments and trailing commas; remove them before parsing.
 pub fn plain_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
@@ -269,8 +269,8 @@ pub fn plain_json(text: &str) -> String {
     out
 }
 
-/// The commands of a `tasks.json` that run by themselves when the folder is opened. `None` when
-/// the file asks for that but cannot be understood.
+/// The commands of a `tasks.json` that run automatically when the folder is opened. `None` when the
+/// file asks for that but cannot be parsed.
 pub fn folder_open_tasks(text: &str) -> Option<Vec<String>> {
     if !text.contains("folderOpen") {
         return Some(Vec::new());
@@ -348,8 +348,8 @@ pub fn allows_automatic_tasks(settings: &str) -> bool {
     }
 }
 
-/// A `tasks.json` with tasks that start by themselves. `own` is a user's own file, which counts
-/// for every window; `allowed` names the settings file that lets such tasks run unasked.
+/// A `tasks.json` with tasks that start automatically. `own` is a user's own file, which applies
+/// to every window; `allowed` names the settings file that lets such tasks run without asking.
 fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowed: Option<&str>) {
     let Ok(bytes) = ctx.sys.read_bytes(path) else { return };
     let text = String::from_utf8_lossy(&bytes);
@@ -358,7 +358,7 @@ fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowe
         return;
     }
     record(ctx, col, path);
-    // a file that cannot be read as settings is judged as plain text
+    // a file that cannot be parsed as settings is judged as plain text
     let commands = tasks.unwrap_or_else(|| {
         text.lines()
             .map(|l| l.trim().to_string())
@@ -434,13 +434,13 @@ fn check_folder_tasks(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
 }
 
-/// Plugins of IntelliJ, PyCharm and the other JetBrains editors: one folder per editor and
-/// version, with one folder or `.jar` file per plugin you added.
+/// Plugins of IntelliJ, PyCharm and the other JetBrains IDEs: one folder per IDE and version, with
+/// one folder or `.jar` file per plugin the user added.
 fn jetbrains_plugins(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
     let mut plugins = Vec::new();
     for (_, _, home) in homes {
         let base = format!("{home}/.local/share/JetBrains");
-        // "IntelliJIdea2025.1", "PyCharm2024.3": other folders hold the Toolbox and shared data
+        // "IntelliJIdea2025.1", "PyCharm2024.3"; other folders hold the Toolbox and shared data
         for editor in ctx
             .sys
             .dir_names(&base)

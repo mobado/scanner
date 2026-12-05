@@ -1,5 +1,5 @@
-//! More persistence places: udev rules, queued at jobs, added certificate authorities, TLS and
-//! SSH host keys, and the accounts and privileged groups (for the baseline).
+//! More persistence locations: udev rules, queued at jobs, added certificate authorities, TLS and
+//! SSH host keys, and accounts with privileged groups (for the baseline).
 
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
@@ -19,7 +19,7 @@ pub struct AccountEntry {
     pub name: String,
     pub uid: u32,
     pub shell: String,
-    /// Has a usable password (None when /etc/shadow could not be read).
+    /// Has a usable password (`None` when /etc/shadow could not be read).
     pub password: Option<bool>,
     /// Privileged groups the account belongs to.
     pub groups: Vec<String>,

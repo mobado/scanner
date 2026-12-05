@@ -1,5 +1,5 @@
-//! Shell command histories: commands an intruder typically types. Only the lines that match
-//! are shown; nothing else from a history is stored or reported.
+//! Shell command histories: commands an intruder typically types. Only the matching lines are shown;
+//! nothing else from a history is stored or reported.
 
 use super::MODULE;
 use crate::finding::{Finding, Severity};
@@ -27,7 +27,7 @@ fn command_of(line: &str) -> Option<&str> {
     Some(line)
 }
 
-/// Commands that only look for text should not match what they search for.
+/// Commands that only search for text must not match what they search for.
 const SEARCHES: [&str; 9] = ["grep", "egrep", "fgrep", "rg", "ag", "man", "apt", "apt-cache", "history"];
 
 /// Why a typed command is suspicious, if it is.
@@ -57,7 +57,7 @@ pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)>
     {
         return high("deletes login records or logs");
     }
-    // Reuse the command rules, but only the ones that are rare in honest use
+    // reuse the command rules, but only those that rarely match honest use
     for issue in analyze_command(command, ctx.cfg) {
         let r = issue.reason.as_str();
         if r.starts_with("netcat with")
@@ -126,7 +126,7 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
             }
             let Some(worst) = hits.iter().map(|(s, _)| *s).max() else { continue };
             let total = hits.len();
-            // all of them, also those the evidence leaves out
+            // all of them, including those the evidence leaves out
             let about: Vec<String> = hits.iter().map(|(_, line)| format!("{path}: {line}")).collect();
             // worst first, newest first among equals
             hits.reverse();

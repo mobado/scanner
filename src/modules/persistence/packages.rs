@@ -1,5 +1,5 @@
-//! Installed packages that no software source offers: a `.deb` installed from a file, or a
-//! version newer than anything the sources have. Compared with apt's package lists.
+//! Installed packages that no software source offers: a `.deb` installed from a file, or a version
+//! newer than anything the sources have. Compared with apt's package lists.
 
 use super::{apt, MODULE};
 use crate::clock;
@@ -19,7 +19,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-/// apt's own tool for reading files in any format apt can store them in.
+/// apt's own tool for reading files in any compression format apt can store them in.
 const APT_HELPER: &str = "/usr/lib/apt/apt-helper";
 
 /// How the baseline list marks a Debian package that the sources no longer carry.

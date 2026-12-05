@@ -1,13 +1,13 @@
 //! persistence: how an attacker can survive a reboot.
 //!
 //! * systemd units and timers (system and user)
-//! * cron (/etc/crontab, /etc/cron.d, /etc/cron.*, /var/spool/cron/crontabs), at
+//! * cron (/etc/crontab, /etc/cron.d, /etc/cron.*, /var/spool/cron/crontabs) and at
 //! * /etc/rc.local and /etc/ld.so.preload
 //! * SSH: authorized_keys and sshd_config ([`ssh`])
 //! * PAM, shell files, autostart, accounts and sudo ([`system`])
 //!
-//! Every file that controls persistence is hashed (SHA-256) into the inventory so that
-//! a baseline can show what changed.
+//! Every file that controls persistence is hashed (SHA-256) into the inventory, so that a baseline
+//! can show what changed.
 
 pub mod apt;
 pub mod editors;
@@ -46,7 +46,7 @@ pub struct UnitSummary {
     pub scope: String,
     pub enabled: bool,
     pub active: Option<bool>,
-    /// Created locally (in /etc or a home directory) instead of by a package.
+    /// Created locally (in /etc or a home folder) rather than by a package.
     pub local: bool,
     pub exec: Vec<String>,
 }
@@ -85,8 +85,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     col.inventory.accounts = extra::collect_accounts(ctx, accounts);
 }
 
-/// (user name, uid, home directory) for root, normal users, directories under /home
-/// and service accounts that have a .ssh directory. uid = u32::MAX when the account is not in passwd.
+/// (user name, uid, home folder) for root, normal users, folders under /home, and service accounts
+/// that have a .ssh folder. The uid is u32::MAX when the account is not in passwd.
 pub(crate) fn home_dirs(ctx: &ScanCtx, accounts: &[Account]) -> Vec<(String, u32, String)> {
     let mut out: Vec<(String, u32, String)> = Vec::new();
     let mut seen = HashSet::new();
@@ -112,11 +112,11 @@ pub(crate) fn home_dirs(ctx: &ScanCtx, accounts: &[Account]) -> Vec<(String, u32
     out
 }
 
-/// Files that other modules judge (diversions, kernel module settings, firewall rules). The
-/// baseline compares files whenever persistence ran, so they are recorded here: a module that
-/// was left out of one scan must not make them look new or gone in the next.
+/// Record files that other modules judge (diversions, kernel module settings, firewall rules). The
+/// baseline compares files whenever persistence ran, so they are recorded here: a module left out
+/// of one scan must not make them look new or removed in the next.
 fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
-    // the last one is run as root by the nightly service, if it is there
+    // the last one is run as root by the nightly service, if it exists
     for path in ["/var/lib/dpkg/diversions", "/etc/modules", crate::nightly::ALERT_PROGRAM] {
         record(ctx, col, path);
     }
@@ -137,7 +137,7 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Put the file's SHA-256 into the inventory (for the baseline).
+/// Record the file's SHA-256 in the inventory (for the baseline).
 pub(crate) fn record(ctx: &ScanCtx, col: &mut Collector, abs: &str) {
     let real = ctx.sys.path(abs);
     if let Ok(m) = ctx.sys.metadata_real(&real) {
@@ -188,18 +188,18 @@ fn merge_issues(into: &mut Vec<CmdIssue>, found: Vec<CmdIssue>) {
     }
 }
 
-/// A script that keeps a software source's signing key in place carries the key as base64 text
-/// and decodes it: Google Chrome's daily script does, and those of browsers built like it. The
-/// script without those lines: the text of an OpenPGP public key held in a here-document, the
-/// line that decodes just that key into a file, and apt's folders read with
-/// `eval $(apt-config shell …)`. Everything else is judged as it stands.
+/// A script that keeps a software source's signing key installed carries the key as base64 text
+/// and decodes it; Google Chrome's daily script does, and so do those of browsers built like it.
+/// Returns the script without those lines: an OpenPGP public key held in a here-document, the line
+/// that decodes only that key into a file, and apt's folders read with
+/// `eval $(apt-config shell ...)`. Everything else is judged as it is.
 pub fn without_key_installation(script: &str) -> String {
     let lines: Vec<&str> = script.lines().collect();
     let mut keep: Vec<&str> = lines.clone();
     let mut keys: Vec<&str> = Vec::new();
     let base64 = |l: &str| l.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b));
     for (start, line) in lines.iter().enumerate() {
-        // NAME=$(cat <<TAG … TAG
+        // NAME=$(cat <<TAG ... TAG
         let Some((name, tag)) = line.trim().split_once("=$(cat <<") else { continue };
         let tag = tag.trim_start_matches('-').trim().trim_matches(['\'', '"']);
         let Some(length) = lines[start + 1..].iter().position(|l| l.trim() == tag) else { continue };
@@ -209,7 +209,7 @@ pub fn without_key_installation(script: &str) -> String {
             .map(|l| l.trim())
             .filter(|l| !l.is_empty() && !l.starts_with("-----") && !l.starts_with("Version:"))
             .collect();
-        // how a public key begins, in base64
+        // how a public key starts, in base64
         let key =
             text.first().is_some_and(|first| ["mQ", "mD", "xs", "xj"].iter().any(|start| first.starts_with(start)))
                 && text.iter().all(|l| base64(l));
@@ -284,7 +284,7 @@ fn is_unit_name(n: &str) -> bool {
     [".service", ".timer", ".socket", ".path"].iter().any(|e| n.ends_with(e))
 }
 
-/// The endings of every kind of unit that can be switched on or start something.
+/// The suffixes of every kind of unit that can be enabled or start something.
 const UNIT_ENDINGS: [&str; 9] =
     [".service", ".timer", ".socket", ".path", ".mount", ".automount", ".target", ".swap", ".slice"];
 
@@ -336,7 +336,7 @@ struct UnitRef {
 
 fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     let active = active_units(ctx, col);
-    // in systemd's own order of preference: the "control" folders (systemctl set-property) first
+    // in systemd's own order of precedence: the "control" folders (systemctl set-property) first
     let mut dirs: Vec<(String, &'static str, bool)> = vec![
         ("/etc/systemd/system.control".into(), "system", true),
         ("/run/systemd/system.control".into(), "system", true),
@@ -356,12 +356,12 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         dirs.push((format!("{home}/.config/systemd/user.control"), "user", true));
         dirs.push((format!("{home}/.config/systemd/user"), "user", true));
         dirs.push((format!("{home}/.local/share/systemd/user"), "user", true));
-        // "systemctl --user --runtime": gone at logout, and the person can write there
+        // "systemctl --user --runtime": gone at logout, and the user can write there
         dirs.push((format!("/run/user/{uid}/systemd/user.control"), "user", true));
         dirs.push((format!("/run/user/{uid}/systemd/user"), "user", true));
     }
 
-    // Step 1: find unit files and enabled units (symlinks in *.wants/*.requires)
+    // step 1: find unit files and enabled units (links in *.wants/*.requires)
     let mut enabled: HashSet<String> = HashSet::new();
     let mut seen_real = HashSet::new();
     let mut units: Vec<UnitRef> = Vec::new();
@@ -386,7 +386,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 .unwrap_or_default();
             let in_wants = e.depth() == 2
                 && (parent.ends_with(".wants") || parent.ends_with(".requires") || parent.ends_with(".upholds"));
-            // what is switched on, for the baseline; /run is empty again after a restart
+            // what is enabled, for the baseline; /run is empty again after a restart
             if in_wants && !abs.starts_with("/run/") {
                 let target = match ctx.sys.read_link(&abs) {
                     Some(t) => crate::pkgverify::tidy(&ctx.sys.resolve_link_target(&abs, &t)),
@@ -437,7 +437,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         }
     }
 
-    // Step 2: read and assess every unit file
+    // step 2: read and assess every unit file
     let mut summaries = Vec::new();
     for u in units {
         let is_link = ctx.sys.symlink_metadata(&u.abs).map(|m| m.file_type().is_symlink()).unwrap_or(false);
@@ -468,10 +468,10 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         let is_enabled = enabled.contains(&u.name);
         let is_active = active.as_ref().map(|a| a.contains(&u.name));
         let real_local = u.local && !is_link;
-        // folders that are empty after every logout or boot do not go into the baseline
+        // folders emptied at every logout or boot are not recorded in the baseline
         let passing =
             ["/run/user/", "/run/systemd/user/", "/run/systemd/system.control/"].iter().any(|d| u.abs.starts_with(d));
-        // a unit linked in until logout ("systemctl --user --runtime link") counts like a file
+        // a unit linked until logout ("systemctl --user --runtime link") counts like a file
         let runtime_link = is_link && u.abs.starts_with("/run/user/");
 
         if real_local {
@@ -493,7 +493,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             );
         }
         if !u.local {
-            // Units from packages (/usr/lib/systemd) – changes are caught by debsums; only alert on clear backdoor patterns
+            // units from packages (/usr/lib/systemd): debsums catches changes; report clear backdoors only
             issues.retain(|i| i.severity == Severity::Critical);
         }
         let state = format!(
@@ -520,7 +520,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             u.scope,
             clip(&body.join("\n"), 800)
         );
-        // the unit, and each thing it says it runs or waits for
+        // the unit, and each thing it runs or waits for
         let from = if read_from != u.abs { format!("{} -> {read_from}", u.abs) } else { u.abs.clone() };
         let about: Vec<String> =
             std::iter::once(from).chain(body.iter().map(|line| format!("{}: {line}", u.abs))).collect();
@@ -548,7 +548,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                     .verify(Verify::cmd("dpkg -S").arg(&read_from)),
             );
         } else if real_local && u.scope == "system" && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
-            // timers and file triggers run things later; a socket lets the network start them
+            // timers and path triggers run things later; a socket lets the network start them
             let sev = if is_enabled
                 && (kind == "timer"
                     || kind == "path trigger"
@@ -638,7 +638,7 @@ pub fn parse_cron_line(line: &str, has_user: bool) -> Option<(String, Option<Str
 }
 
 fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
-    // (path, has user field, system file)
+    // (path, has a user field, system file)
     let mut files: Vec<(String, bool, bool)> = vec![("/etc/crontab".into(), true, true)];
     for n in ctx.sys.dir_names("/etc/cron.d") {
         files.push((format!("/etc/cron.d/{n}"), true, true));
@@ -707,8 +707,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         let about: Vec<String> = entries.iter().map(|e| format!("{path}: {e}")).collect();
         if !system && !entries.is_empty() && !allowed {
             col.push(
-                // root's jobs change what runs as root; a person's own are worth a look. What a
-                // job runs is judged by itself (and a program of no package raises this)
+                // root's jobs change what runs as root; a user's own jobs are worth a look. What a
+                // job runs is judged separately (and a program of no package raises this)
                 Finding::new(if fname == "root" { Severity::Medium } else { Severity::Low }, MODULE, "PERS-CRON-USER", format!("User crontab for {fname}"))
                     .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
                     .about(&about)
@@ -750,7 +750,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 }
                 merge_issues(&mut issues, found);
             }
-            // Debian's own scripts sometimes download with curl/wget – require at least High for known files
+            // Debian's own scripts sometimes download with curl or wget: require at least High for known files
             let known = ctx.cfg.allowed_cron_files.contains(&name);
             if known {
                 issues.retain(|i| i.severity >= Severity::High);
@@ -830,8 +830,8 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
     );
 }
 
-/// /etc/ld.so.conf and /etc/ld.so.conf.d/*: library search paths. One that points to a
-/// temporary or home directory lets an attacker's library be loaded by every program.
+/// /etc/ld.so.conf and /etc/ld.so.conf.d/*: library search paths. One pointing to a temporary or
+/// home folder lets an attacker's library be loaded by every program.
 fn check_ld_conf(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/ld.so.conf".to_string()];
     files.extend(ctx.sys.dir_names("/etc/ld.so.conf.d").into_iter().map(|n| format!("/etc/ld.so.conf.d/{n}")));
@@ -866,7 +866,7 @@ fn check_ld_preload(ctx: &ScanCtx, col: &mut Collector) {
     if libs.is_empty() {
         return;
     }
-    // a line may name several libraries; one whose file is replaced is news as well
+    // a line may name several libraries; a replaced library file is also a change
     let about: Vec<String> = libs
         .iter()
         .flat_map(|line| line.split([' ', '\t', ':']).filter(|l| !l.is_empty()))

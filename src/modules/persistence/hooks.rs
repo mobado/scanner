@@ -1,6 +1,6 @@
-//! Quieter ways to start code: systemd generators and drop-ins, extra file formats
-//! (binfmt_misc), git hooks, installer settings (dpkg, pip, npm) and the boot image
-//! (initramfs). Files are only read; `lsinitramfs` only lists what is in a boot image.
+//! Less obvious ways to run code: systemd generators and drop-ins, extra binary formats
+//! (binfmt_misc), git hooks, installer settings (dpkg, pip, npm) and the boot image (initramfs).
+//! Files are only read; `lsinitramfs` only lists what is in a boot image.
 
 use super::{parse_unit, record, EXEC_KEYS, MODULE};
 use crate::clock;
@@ -49,12 +49,12 @@ pub(super) fn serious_lines(ctx: &ScanCtx, text: &str) -> (Vec<CmdIssue>, Vec<St
     (issues, lines)
 }
 
-/// The subject that stands for all a script says.
+/// The subject that represents a script's whole content.
 fn content(text: &str) -> String {
     format!("content {}", crate::finding::fingerprint(text))
 }
 
-/// A finding about one file; `about` is each thing in it that the finding stands for.
+/// A finding about one file; `about` lists each part of it the finding covers.
 fn simple(
     severity: Severity,
     rule: &str,
@@ -199,9 +199,9 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
     }
 }
 
-/// Services created while the system runs (`systemd-run`), which leave no unit file behind
-/// after a restart. Desktops start apps this way too, so only suspicious ones are reported.
-/// What a path or socket unit waits for, and what it starts.
+/// What a path or socket unit waits for, and what it starts. (Used for transient units made with
+/// `systemd-run`, which leave no unit file behind after a restart; desktops start apps this way
+/// too, so only suspicious ones are reported.)
 pub fn trigger_lines(text: &str) -> Vec<String> {
     parse_unit(text)
         .into_iter()
@@ -218,8 +218,8 @@ pub fn trigger_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Does a socket unit wait for connections from the network? A bare port number, or an
-/// address other than this computer's own.
+/// Does a socket unit accept connections from the network? A bare port number, or an address other
+/// than this computer's own.
 pub fn listens_to_network(lines: &[String]) -> bool {
     lines.iter().filter_map(|l| l.strip_prefix("ListenStream=").or_else(|| l.strip_prefix("ListenDatagram="))).any(
         |v| {
@@ -237,7 +237,7 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
     let mut dirs = vec![("/run/systemd/transient".to_string(), false)];
     dirs.extend(ctx.sys.dir_names("/run/user").into_iter().map(|u| (format!("/run/user/{u}/systemd/transient"), true)));
     for (dir, own) in dirs {
-        // "systemd-run --path-property=…" or "--socket-property=…" make a trigger on the fly
+        // "systemd-run --path-property=..." or "--socket-property=..." create a trigger on the fly
         for path in files_below(ctx, &dir, 1).into_iter().filter(|p| p.ends_with(".path") || p.ends_with(".socket")) {
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             col.push(simple(
@@ -255,7 +255,7 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
             let mut issues: Vec<CmdIssue> = Vec::new();
             let mut lines = Vec::new();
             for (_, key, value) in parse_unit(&text).into_iter().filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str())) {
-                // systemd writes ExecStart="/bin/sh" "-c" "…"
+                // systemd writes ExecStart="/bin/sh" "-c" "..."
                 let command =
                     value.trim_start_matches(['-', '@', ':', '+', '!', '|']).replace("\" \"", " ").replace('"', "");
                 let found =
@@ -286,7 +286,7 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// "NAME=value" (also after `export`) → (name, value without quotes).
+/// "NAME=value" (also after `export`) -> (name, value without quotes).
 pub fn assignment(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
     let line = line.strip_prefix("export ").unwrap_or(line);
@@ -295,8 +295,8 @@ pub fn assignment(line: &str) -> Option<(&str, &str)> {
         .then(|| (name, value.trim().trim_matches(['"', '\''])))
 }
 
-/// Files that set the environment of every program: `environment.d`, `/etc/environment` and
-/// shell start files. Variables there that load code are persistence.
+/// Files that set the environment of every program: `environment.d`, `/etc/environment` and shell
+/// startup files. Variables there that load code are persistence.
 fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let mut files: Vec<String> =
         ["/etc/environment", "/etc/profile", "/etc/bash.bashrc", "/etc/zsh/zshenv"].map(String::from).to_vec();
@@ -330,7 +330,7 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             if is_proxy_variable(name) && !value.is_empty() {
                 proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
             }
-            // a line that adds to what is already there ("$PYTHONPATH:/x") still adds the rest
+            // a line that appends to an existing value ("$PYTHONPATH:/x") still adds the rest
             if let Some((severity, why)) = judge_variable(ctx.cfg, name, value) {
                 worst = worst.max(Some(severity));
                 lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
@@ -361,7 +361,7 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
 }
 
-/// The description files of browser helpers are recorded, so that a new one shows up.
+/// Record the manifest files of browser helpers, so that a new one is noticed.
 fn record_native_hosts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let mut folders: Vec<String> = crate::modules::browsers::NATIVE_SYSTEM.iter().map(|d| d.to_string()).collect();
     for (_, _, home) in homes {
@@ -376,8 +376,8 @@ fn record_native_hosts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 // ---------------------------------------------------------------- kernel hooks and unified kernel images
 
-/// Scripts that run as root whenever a kernel is installed or a boot image is rebuilt, and
-/// unified kernel images on the EFI partition.
+/// Scripts that run as root whenever a kernel is installed or a boot image is rebuilt, and unified
+/// kernel images on the EFI partition.
 fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     let files: Vec<String> = [
         "/etc/kernel/preinst.d",
@@ -541,7 +541,7 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         let system =
             ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/opt/"].iter().any(|p| interpreter.starts_with(p))
                 && !interpreter.starts_with("/usr/local/");
-        // 'C' runs the interpreter with the rights of the started file (SUID included)
+        // the 'C' flag runs the interpreter with the rights of the started file (including SUID)
         let severity = if odd_place {
             Severity::Critical
         } else if has_dpkg && !owned.contains(&interpreter) && (flags.contains('C') || !system) {
@@ -565,7 +565,7 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
 
 // ---------------------------------------------------------------- git
 
-/// Settings in a git configuration that make git run something: "core.hooksPath = …".
+/// Settings in a git configuration that make git run something, such as "core.hooksPath = ...".
 pub fn git_run_settings(text: &str) -> Vec<(String, String)> {
     let mut section = String::new();
     let mut out = Vec::new();
@@ -650,7 +650,7 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 // ---------------------------------------------------------------- dpkg, pip, npm
 
-/// "https://user:token@host/x" → "https://host/x"
+/// "https://user:token@host/x" -> "https://host/x"
 fn hide_credentials(url: &str) -> String {
     match url.split_once("://") {
         Some((scheme, rest)) => {
@@ -661,8 +661,8 @@ fn hide_credentials(url: &str) -> String {
     }
 }
 
-/// Settings in a pip or npm configuration that change where packages come from or what runs.
-/// Tokens and passwords are never returned.
+/// Settings in a pip or npm configuration that change where packages come from or what runs. Tokens
+/// and passwords are never returned.
 pub fn package_settings(text: &str, npm: bool) -> Vec<(Severity, String)> {
     let usual = |url: &str| {
         let host = super::apt::host_of(url).unwrap_or_default();
@@ -818,7 +818,7 @@ fn check_initramfs_sources(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
 }
 
 /// Entries of a boot image (as `lsinitramfs` lists them) that no source on the system explains.
-/// `exists` answers whether a path is present on the system; `applets` are busybox's commands.
+/// `exists` says whether a path exists on the system; `applets` are busybox's commands.
 pub fn unknown_in_initramfs(entries: &[&str], exists: &dyn Fn(&str) -> bool, applets: &HashSet<String>) -> Vec<String> {
     let entries: Vec<&str> = entries.iter().map(|e| e.trim().trim_start_matches("./")).collect();
     let folders: HashSet<&str> = entries.iter().filter_map(|e| e.rsplit_once('/').map(|(d, _)| d)).collect();
@@ -855,7 +855,7 @@ pub fn unknown_in_initramfs(entries: &[&str], exists: &dyn Fn(&str) -> bool, app
 /// Was a package installed or changed within two days of this time?
 fn package_activity_near(log: &str, time: DateTime) -> Option<bool> {
     let times: Vec<DateTime> = log.lines().filter_map(|l| clock::parse_wall(l.get(..19)?)).collect();
-    // an older image than the log says nothing
+    // an image older than the log cannot be judged by it
     if times.iter().min().map(|first| *first > time).unwrap_or(true) {
         return None;
     }
@@ -880,7 +880,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
         .collect::<Vec<_>>()
         .join("\n");
     for (modified, path) in &images {
-        // a time outside the calendar cannot be compared with the log
+        // a time outside the supported range cannot be compared with the log
         let Ok(time) = Timestamp::try_from(*modified).map(clock::wall) else { continue };
         if package_activity_near(&log, time) == Some(false) {
             col.push(
@@ -948,7 +948,7 @@ pub fn check_hooks(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     check_kernel_hooks(ctx, col, has_dpkg);
     check_quadlets(ctx, col, homes);
     check_boot_images(ctx, col);
-    // saved firewall rules and boot loader settings belong in the baseline too
+    // saved firewall rules and boot loader settings are recorded in the baseline too
     for path in [
         "/etc/nftables.conf",
         "/etc/iptables/rules.v4",

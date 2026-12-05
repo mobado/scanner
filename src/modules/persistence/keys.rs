@@ -1,6 +1,6 @@
-//! Code that handles your keys: programs GnuPG is told to run, PKCS#11 libraries that SSH,
-//! browsers and VPNs load (p11-kit, NSS, SSH and OpenVPN settings), and libraries from odd
-//! places inside running key programs.
+//! Code that handles keys: programs GnuPG is told to run, PKCS#11 libraries that SSH, browsers and
+//! VPNs load (p11-kit, NSS, SSH and OpenVPN settings), and libraries from unusual places inside
+//! running key programs.
 
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 type Homes = [(String, u32, String)];
 
-/// A file that names a program or library: where it is said and what it names.
+/// A file that names a program or library: where it is named and what it names.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Named {
     pub file: String,
@@ -79,7 +79,7 @@ pub fn loaded_libraries(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Where a library or program named without a folder is looked for.
+/// Where a library or program named without a folder is looked up.
 fn full_path(ctx: &ScanCtx, target: &str, home: &str) -> String {
     let expanded =
         ["~/", "$HOME/", "%d/", "${HOME}/"].iter().find_map(|p| target.strip_prefix(p)).map(|r| format!("{home}/{r}"));
@@ -94,7 +94,7 @@ fn full_path(ctx: &ScanCtx, target: &str, home: &str) -> String {
         .unwrap_or(target)
 }
 
-/// How worrying a named program or library is: (severity, why). `None` for packaged ones.
+/// How worrying a named program or library is: (severity, reason). `None` for packaged ones.
 fn judge_target(ctx: &ScanCtx, path: &str, packaged: bool) -> Option<(Severity, &'static str)> {
     if ctx.cfg.is_temp_path(path) || risky_home_place(path, ctx.cfg).is_some() {
         Some((Severity::High, "it lies in a temporary, download, cache or hidden folder"))
@@ -234,10 +234,10 @@ pub(crate) const KEY_PROGRAMS: [&str; 14] = [
     "ksecretd",
 ];
 
-/// Places the user's own programs can write to, and memory files that never were on a disk.
+/// Places the user's own programs can write to, and memory files that were never on a disk.
 const WRITABLE_PLACES: [&str; 7] = ["/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/", "/home/", "/root/", "/memfd:"];
 
-/// Does a path lie in such a place?
+/// Is a path in such a place?
 pub fn in_writable_place(path: &str) -> bool {
     WRITABLE_PLACES.iter().any(|place| path.starts_with(place))
 }
@@ -252,7 +252,7 @@ fn executable_files(maps: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Code in a `/proc/<pid>/maps` listing that runs from such a place: every executable mapping,
-/// whatever the file is called. No exceptions: those depend on the program
+/// whatever the file is called. No exceptions here: those depend on the program
 /// ([`crate::procinfo::ProcInfo::foreign_code`]).
 pub fn odd_libraries(maps: &str) -> Vec<String> {
     let out: BTreeSet<String> = executable_files(maps)
@@ -285,8 +285,8 @@ pub(crate) fn check_loaded(ctx: &ScanCtx, col: &mut Collector) {
     let mut unread = Vec::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.state != 'Z') {
         let name = p.display_name();
-        // here a name picks what to look at, so every name counts: a library inside a key
-        // program could rename the process to get out of sight
+        // here a name selects what to inspect, so every name counts: a library inside a key program
+        // could rename the process to avoid inspection
         if !p.candidate_names().iter().any(|n| KEY_PROGRAMS.contains(&n.as_str())) {
             continue;
         }

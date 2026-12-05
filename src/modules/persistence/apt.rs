@@ -1,5 +1,5 @@
 //! Software sources (apt): sources that skip signature checks, sources outside Debian, and
-//! commands that apt runs by itself.
+//! commands that apt runs automatically.
 
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
@@ -14,15 +14,15 @@ use std::time::SystemTime;
 #[derive(Debug, Clone, PartialEq)]
 pub struct AptSource {
     pub uri: String,
-    /// The suites it provides ("trixie", "trixie-security" …).
+    /// The suites it provides ("trixie", "trixie-security"...).
     pub suites: String,
-    /// Signature checks are switched off for this source.
+    /// Signature checks are turned off for this source.
     pub unsigned: bool,
     /// Where it was found: "file:line".
     pub origin: String,
     /// The key or keys that may sign it (`Signed-By`), as written.
     pub signed_by: Option<String>,
-    /// It says only what to fetch and which key signs it: no option that changes the checks.
+    /// It only says what to fetch and which key signs it: no option that changes the checks.
     pub plain: bool,
 }
 
@@ -30,22 +30,22 @@ fn yes(value: &str) -> bool {
     matches!(value.trim().to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "on" | "enable")
 }
 
-/// Where scanner's own package fetches new versions from, and the key it brings for that.
+/// Where the scanner's own package fetches new versions from, and the key it ships for that.
 const OWN_URI: &str = "https://mobado.github.io/scanner";
 const OWN_KEY: &str = "/usr/share/keyrings/scanner-archive-keyring.gpg";
 pub(crate) const OWN_PACKAGE: &str = "scanner";
-/// How apt names the lists it fetches from that source, in `/var/lib/apt/lists`.
+/// How apt names the lists it fetches from that source in `/var/lib/apt/lists`.
 const OWN_LISTS: &str = "mobado.github.io_scanner_dists_";
 
-/// Is scanner's own source set up, while apt has fetched nothing from it yet?
+/// Is the scanner's own source configured while apt has not fetched anything from it yet?
 pub(crate) fn own_source_not_fetched(ctx: &ScanCtx) -> bool {
     read_sources(ctx).0.iter().any(|s| is_own_source(ctx, s))
         && !ctx.sys.dir_names("/var/lib/apt/lists").iter().any(|n| n.starts_with(OWN_LISTS))
 }
 
-/// Is this the source that scanner's package sets up, trusting exactly the key that the
-/// installed package ships? Anyone can have a page under github.io, so the host alone is not
-/// enough: the signature has to be checked against the package's own, unchanged key.
+/// Is this the source the scanner's package sets up, trusting exactly the key the installed package
+/// ships? Anyone can have a page on github.io, so the host alone is not enough: the signature must
+/// be checked against the package's own, unchanged key.
 fn is_own_source(ctx: &ScanCtx, source: &AptSource) -> bool {
     source.plain
         && !source.unsigned
@@ -151,7 +151,7 @@ pub fn parse_deb822(path: &str, text: &str) -> Vec<AptSource> {
     out
 }
 
-/// "http://user:pw@host:80/debian" → "host"
+/// "http://user:pw@host:80/debian" -> "host"
 pub fn host_of(uri: &str) -> Option<String> {
     let (_, rest) = uri.split_once("://")?;
     let authority = rest.split('/').next()?;
@@ -236,7 +236,7 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Low, MODULE, "PERS-APT-THIRDPARTY", format!("Software source outside Debian: {host}"))
                 .evidence(clip(&lines.join("\n"), 600))
-                // without the line numbers, which move when the file is edited
+                // without the line numbers, which change when the file is edited
                 .about(lines.iter().map(|l| without_line_number(l)))
                 .description("Packages from this source can run anything as root when they are installed or upgraded. Check that you added it yourself; then add the host to trusted_apt_hosts.")
                 .verify("grep -rn . /etc/apt/sources.list /etc/apt/sources.list.d/")
@@ -249,7 +249,7 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
     check_keyrings(ctx, col);
 }
 
-/// apt.conf settings as ("Acquire::http::Proxy", value), from both the flat form and blocks.
+/// apt.conf settings as ("Acquire::http::Proxy", value), from both the flat syntax and blocks.
 pub fn apt_settings(text: &str) -> Vec<(String, String)> {
     let text: String = text
         .lines()
@@ -289,7 +289,7 @@ pub fn apt_settings(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// A setting that weakens or reroutes downloads: (severity, why).
+/// A setting that weakens or redirects downloads: (severity, reason).
 pub fn judge_apt_setting(key: &str, value: &str) -> Option<(Severity, &'static str)> {
     let key = key.to_ascii_lowercase();
     let on = yes(value);
@@ -315,7 +315,7 @@ pub fn judge_apt_setting(key: &str, value: &str) -> Option<(Severity, &'static s
     }
 }
 
-/// "http://user:secret@proxy:3128" → "http://proxy:3128"
+/// "http://user:secret@proxy:3128" -> "http://proxy:3128"
 fn without_password(value: &str) -> String {
     match value.split_once("://") {
         Some((scheme, rest)) => format!("{scheme}://{}", rest.rsplit('@').next().unwrap_or(rest)),
@@ -397,7 +397,7 @@ fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// apt.conf can run commands before and after every update (`DPkg::Post-Invoke { "…"; };`).
+/// apt.conf can run commands before and after every update (`DPkg::Post-Invoke { "..."; };`).
 fn check_hooks(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/apt/apt.conf".to_string()];
     files.extend(ctx.sys.dir_names("/etc/apt/apt.conf.d").into_iter().map(|n| format!("/etc/apt/apt.conf.d/{n}")));
