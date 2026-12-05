@@ -1,5 +1,5 @@
-//! Ways around the firewall (part of `net_proc`): tunnel interfaces and WireGuard peers that
-//! no configuration declares, tunnelling programs and reverse SSH tunnels.
+//! Ways around the firewall (part of `net_proc`): tunnel interfaces and WireGuard peers that no
+//! configuration declares, tunnelling programs, and reverse SSH tunnels.
 
 use super::common::clip;
 use super::net_proc::MODULE;
@@ -71,8 +71,8 @@ pub fn is_declared(name: &str, kind: &str, configs: &[(String, String)], openvpn
     })
 }
 
-/// Peers in `wg show all dump`: (interface, public key, endpoint, allowed addresses).
-/// The first line of each interface holds its private key and is skipped.
+/// Peers in `wg show all dump`: (interface, public key, endpoint, allowed addresses). The first line
+/// of each interface holds its private key and is skipped.
 pub fn wireguard_peers(dump: &str) -> Vec<(String, String, String, String)> {
     dump.lines()
         .filter_map(|l| {
@@ -85,7 +85,7 @@ pub fn wireguard_peers(dump: &str) -> Vec<(String, String, String, String)> {
 fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
     let configs = network_config(ctx);
     // a running OpenVPN explains its tunnel: the installed program, or (when its file cannot be
-    // read) a process of root's, which only root can start
+    // read) a root process, which only root can start
     let openvpn = ctx.processes.iter().any(|p| {
         p.is_program(&["openvpn"]) && p.exe_path().is_some_and(|e| e.starts_with("/usr/"))
             || p.uid == 0 && p.comm == "openvpn"
@@ -131,9 +131,9 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Does this `ssh` command line open a tunnel from the other end back to here?
+/// Does this `ssh` command line open a tunnel from the remote end back to this machine?
 pub fn is_reverse_ssh(args: &[String]) -> bool {
-    // options that take a value end a group of flags: "-NfR8080:…" is -N -f -R
+    // options that take a value end a group of flags: "-NfR8080:..." is -N -f -R
     const PLAIN: &str = "1246AaCfGgKkMNnqsTtVvXxYy";
     args.iter().skip(1).enumerate().any(|(i, a)| {
         let option = a.strip_prefix('-').filter(|o| !o.starts_with('-')).unwrap_or("");
@@ -202,7 +202,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// The hosts for which an SSH client file forwards the key agent ("*" = every server).
+/// The hosts for which an SSH client file forwards the key agent ("*" means every server).
 pub fn agent_forwarding(text: &str) -> Vec<String> {
     let mut host = "*".to_string();
     let mut out = Vec::new();

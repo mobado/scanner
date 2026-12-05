@@ -1,5 +1,5 @@
-//! More network checks (part of net_proc): unusual outgoing connections, DNS resolvers and
-//! direct DNS traffic, /etc/hosts overrides, ARP spoofing, default routes and sniffing.
+//! More network checks (part of net_proc): unusual outgoing connections, DNS resolvers and direct
+//! DNS traffic, /etc/hosts overrides, ARP spoofing, default routes and sniffing.
 
 use super::net_proc::{Connection, MODULE};
 use super::{Collector, ScanCtx};
@@ -29,7 +29,7 @@ const RESOLVERS: [&str; 11] = [
     "connmand",
 ];
 
-/// Is this an address on the internet (not this machine, the local network or a VPN range)?
+/// Is this an internet address (not this machine, the local network or a VPN range)?
 pub fn is_public(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
@@ -70,8 +70,8 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSet<S
     super::firewall::run(ctx, col);
 }
 
-/// LLMNR (port 5355) and multicast DNS answered by systemd-resolved: names are asked on the
-/// local network, where anyone may answer.
+/// LLMNR (port 5355) and multicast DNS answered by systemd-resolved: names are resolved on the local
+/// network, where anyone may answer.
 fn check_name_broadcasts(col: &mut Collector) {
     let mut lines: Vec<String> = col
         .inventory
@@ -105,8 +105,8 @@ fn check_name_broadcasts(col: &mut Collector) {
     }
 }
 
-/// Routes outside the ordinary tables, from `ip -j route show table all`: (expected, other).
-/// Tailscale's and wg-quick's own tables are expected.
+/// Routes outside the main tables, from `ip -j route show table all`: (expected, other). Tailscale's
+/// and wg-quick's own tables are expected.
 pub fn separate_routes(json: &str) -> (Vec<String>, Vec<String>) {
     let Ok(serde_json::Value::Array(routes)) = serde_json::from_str::<serde_json::Value>(json) else {
         return (Vec::new(), Vec::new());
@@ -162,8 +162,8 @@ fn check_route_tables(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// The protocols with which a raw socket sends packets that look like connections of any kind:
-/// TCP, UDP and "anything" (IPPROTO_RAW).
+/// Protocols with which a raw socket can send packets that look like any kind of connection: TCP,
+/// UDP and "anything" (IPPROTO_RAW).
 pub const SENDING: [u16; 3] = [6, 17, 255];
 
 /// A raw socket's protocol, by name.
@@ -179,8 +179,8 @@ pub(crate) fn protocol_name(number: u16) -> String {
     }
 }
 
-/// The raw sockets in /proc/net/raw or raw6, as (protocol, local address, user id, inode). The
-/// kernel writes the protocol where other tables have the local port.
+/// The raw sockets in /proc/net/raw or raw6, as (protocol, local address, user id, inode). The kernel
+/// writes the protocol where other tables have the local port.
 pub fn raw_sockets(text: &str, v6: bool) -> Vec<(u16, IpAddr, u32, u64)> {
     text.lines()
         .skip(1)
@@ -200,8 +200,8 @@ struct Holding<'a> {
     sockets: BTreeSet<u64>,
 }
 
-/// Raw sockets: a program that has one builds its own packets, which the lists of connections do
-/// not show. That is how Mirai and its kind look for new victims.
+/// Raw sockets: a program with one builds its own packets, which the connection tables do not show.
+/// Mirai and similar malware scan for new victims this way.
 fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSet<String>) {
     let mut found: BTreeMap<String, Holding> = BTreeMap::new();
     let mut unowned: BTreeSet<(u16, u64)> = BTreeSet::new();
@@ -292,7 +292,7 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
     }
 }
 
-/// Programs that open raw packet sockets to run the network itself.
+/// Programs that open raw packet sockets to manage the network.
 const NETWORK_SERVICES: [&str; 11] = [
     "NetworkManager",
     "wpa_supplicant",
@@ -307,7 +307,7 @@ const NETWORK_SERVICES: [&str; 11] = [
     "ModemManager",
 ];
 
-/// (protocol, inode) of the sockets in /proc/net/packet that listen to raw network frames.
+/// (protocol, inode) of the sockets in /proc/net/packet that receive raw network frames.
 pub fn packet_sockets(text: &str) -> Vec<(u16, u64)> {
     text.lines()
         .skip(1)
@@ -318,7 +318,7 @@ pub fn packet_sockets(text: &str) -> Vec<(u16, u64)> {
         .collect()
 }
 
-/// Raw packet sockets that see all traffic – how tcpdump and other sniffers work.
+/// Raw packet sockets that see all traffic, as used by tcpdump and other sniffers.
 fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
     const ALL_PROTOCOLS: u16 = 0x0003;
     let Ok(text) = ctx.sys.read_string("/proc/net/packet") else { return };
@@ -367,8 +367,8 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Firewall rules in `nft list ruleset` that send traffic somewhere else. Rules that Docker,
-/// libvirt and other virtualisation tools manage are left out.
+/// Firewall rules in `nft list ruleset` that redirect traffic. Rules managed by Docker, libvirt and
+/// other virtualisation tools are excluded.
 pub fn nat_redirects(ruleset: &str) -> Vec<String> {
     const MANAGED: [&str; 5] = ["docker", "libvirt", "incus", "lxc", "netavark"];
     let managed = |name: &str| MANAGED.iter().any(|m| name.to_lowercase().contains(m));
@@ -381,7 +381,7 @@ pub fn nat_redirects(ruleset: &str) -> Vec<String> {
             chain = rest.trim_end_matches('{').trim().to_string();
         } else if !managed(&table) && !managed(&chain) {
             let words: Vec<&str> = line.split_whitespace().collect();
-            // "dnat to …", "dnat ip to …" or "redirect to :port" (not "icmp type redirect")
+            // "dnat to ...", "dnat ip to ..." or "redirect to :port" (not "icmp type redirect")
             let redirect =
                 words.iter().position(|w| *w == "redirect").map(|i| i == 0 || words[i - 1] != "type").unwrap_or(false);
             if (words.contains(&"dnat") || redirect) && !line.starts_with("type ") {
@@ -405,7 +405,7 @@ pub fn iptables_redirects(saved: &str) -> Vec<String> {
         .collect()
 }
 
-/// A rule without how often it has matched, which changes all the time.
+/// A rule without its match counters, which change all the time.
 fn without_counters(rule: &str) -> String {
     let mut words = rule.split_whitespace();
     let mut kept = Vec::new();
@@ -475,7 +475,7 @@ fn describe(c: &Connection) -> String {
     )
 }
 
-/// What a connection's process is, for a finding's subject.
+/// The connection's process, for a finding's subject.
 fn whose(ctx: &ScanCtx, c: &Connection, name: &str) -> String {
     match c.pid.and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid)) {
         Some(p) => p.subject(ctx),
@@ -486,13 +486,13 @@ fn whose(ctx: &ScanCtx, c: &Connection, name: &str) -> String {
     }
 }
 
-/// Does root run this connection's program, and did no package install it? (Not so for a
-/// program in a container, whose files are not the host's.)
+/// Does root run this connection's program, with no package having installed it? (Not for a program
+/// in a container, whose files are not the host's.)
 fn of_root_and_no_package(ctx: &ScanCtx, c: &Connection, of_no_package: &BTreeSet<String>) -> bool {
     let Some(exe) = c.exe.as_deref().map(|e| e.trim_end_matches(" (deleted)")) else { return false };
     let root = match c.pid.and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid)) {
         Some(p) => (p.uid == 0 || p.euid == Some(0)) && p.claimed().is_none(),
-        // who made the socket
+        // the user that created the socket
         None => c.uid == 0,
     };
     root && of_no_package.contains(exe)
@@ -508,8 +508,8 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
     let mut unusual: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
     let mut dns: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
     for c in &conns {
-        // an attempt that gets no answer counts for a program outside the system folders: a
-        // bot whose server is gone keeps trying
+        // an unanswered attempt counts for a program outside the system folders: a bot whose
+        // server is gone keeps trying
         let trying = c.state == "SYN_SENT" && !c.exe.as_deref().is_some_and(in_system_folder);
         if !(c.state == "ESTABLISHED" || trying) || listening.contains(&c.local_port) {
             continue;
@@ -529,7 +529,7 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         if !is_public(&remote) || ctx.cfg.common_remote_ports.contains(&c.remote_port) {
             continue;
         }
-        // a trusted name says nothing about a program of no package that root runs
+        // a trusted name means nothing for a program of no package that root runs
         if ctx.cfg.is_listen_process_allowed(&name, c.exe.as_deref()) && !of_root_and_no_package(ctx, c, of_no_package)
         {
             continue;
@@ -540,14 +540,14 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         let odd_place = list.iter().any(|c| !c.exe.as_deref().is_some_and(in_system_folder));
         let root = list.iter().any(|c| c.uid == 0);
         let ports: BTreeSet<u16> = list.iter().map(|c| c.remote_port).collect();
-        // the Steam client talking to Steam's game ports; its folder is the user's, so Low
+        // the Steam client talking to Steam's game ports; its folder belongs to the user, so Low
         let steam = list.iter().all(|c| {
             is_steam_port(c.remote_port)
                 && c.pid
                     .is_some_and(|pid| ctx.processes.iter().any(|p| p.pid == pid && is_steam_client(p, ctx.processes)))
         });
         let root_unpackaged = list.iter().any(|c| of_root_and_no_package(ctx, c, of_no_package));
-        // the program removed its own file (from a place users can write to), or never had one
+        // the program deleted its own file (from a place users can write to), or never had one
         let no_file = list.iter().filter_map(|c| ctx.processes.iter().find(|p| Some(p.pid) == c.pid)).any(|p| {
             p.exe_path().is_some_and(|e| in_writable_place(e) || e.starts_with("/memfd:")) && removed_itself(ctx, p)
         });
@@ -636,7 +636,7 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
     servers
 }
 
-/// Names whose redirection would let an attacker feed fake updates or hide.
+/// Names whose redirection would let an attacker serve fake updates or hide.
 const PROTECTED_DOMAINS: [&str; 9] = [
     "debian.org",
     "github.com",
@@ -649,7 +649,7 @@ const PROTECTED_DOMAINS: [&str; 9] = [
     "docker.io",
 ];
 
-/// Is this one of the names, or below one of them, that no hosts file should send elsewhere?
+/// Is this one of those names, or a name below one, that no hosts file should redirect?
 fn is_protected(name: &str) -> bool {
     PROTECTED_DOMAINS.iter().any(|d| name == *d || name.ends_with(&format!(".{d}")))
 }

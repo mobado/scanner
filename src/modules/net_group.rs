@@ -1,11 +1,11 @@
-//! Merges the one-finding-per-port noise from net_proc: all unknown ports of one program
-//! become a single finding, and all NFS-explained ownerless sockets become a single finding.
+//! Merges net_proc's one-finding-per-port noise: all unknown ports of one program become one
+//! finding, and all ownerless sockets explained by NFS become one finding.
 
 use super::Collector;
 use crate::finding::{Finding, Severity};
 use crate::verify::Verify;
 
-/// Short, practical notes for well-known services that show up as "unknown" ports.
+/// Short notes for well-known services that show up as unknown ports.
 fn service_note(name: &str) -> Option<&'static str> {
     match name {
         "rpcbind" | "rpc.statd" => Some(
@@ -21,8 +21,7 @@ fn pid_of_evidence(evidence: &str) -> Option<&str> {
     evidence.strip_prefix("PID ")?.split_whitespace().next()
 }
 
-/// What findings about ports are put together by: the program file, or the process where that
-/// is not known.
+/// The key port findings are grouped by: the program file, or the process when the file is unknown.
 fn program_of_evidence(evidence: &str) -> String {
     let first = evidence.lines().next().unwrap_or("");
     match first.split_once(" exe=").and_then(|(_, rest)| rest.split_once(" cmdline=")) {
@@ -31,17 +30,17 @@ fn program_of_evidence(evidence: &str) -> String {
     }
 }
 
-/// "Unknown listening port tcp/111 (rpcbind)" → "tcp/111"
+/// "Unknown listening port tcp/111 (rpcbind)" -> "tcp/111"
 fn port_in_title(title: &str) -> String {
     title.split("port ").nth(1).and_then(|r| r.split(" (").next()).unwrap_or("?").to_string()
 }
 
-/// "Listening socket without a visible owner process: tcp/37393" → "tcp/37393"
+/// "Listening socket without a visible owner process: tcp/37393" -> "tcp/37393"
 fn orphan_port(title: &str) -> String {
     title.rsplit(": ").next().unwrap_or("?").to_string()
 }
 
-/// "Unknown listening ports: tcp/111, udp/111 (rpcbind)" → "rpcbind"
+/// "Unknown listening ports: tcp/111, udp/111 (rpcbind)" -> "rpcbind"
 pub fn process_in_title(title: &str) -> Option<String> {
     let start = title.rfind('(')?;
     let end = title.rfind(')')?;

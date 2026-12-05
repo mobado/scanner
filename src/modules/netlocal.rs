@@ -1,5 +1,5 @@
-//! Services a desktop has and a server usually not (part of `net_proc`): paired Bluetooth
-//! devices, shared folders, where DNS questions go, and DNS that slips past a VPN.
+//! Services a desktop has and a server usually does not (part of `net_proc`): paired Bluetooth
+//! devices, shared folders, where DNS queries go, and DNS that bypasses a VPN.
 
 use super::common::clip;
 use super::net_proc::MODULE;
@@ -20,7 +20,7 @@ fn finding(
     description: &str,
     verify: impl Into<crate::verify::Line>,
 ) {
-    // every line of the evidence is a thing of its own
+    // every line of the evidence is a separate subject
     col.push(
         Finding::new(severity, MODULE, rule, title)
             .about(evidence.lines())
@@ -32,7 +32,7 @@ fn finding(
 
 // ---------------------------------------------------------------- Bluetooth
 
-/// Is a paired device a keyboard? From its class of device or its low-energy appearance.
+/// Is a paired device a keyboard? Judged by its class of device or its Bluetooth LE appearance.
 pub fn is_bluetooth_keyboard(info: &str) -> bool {
     let number = |key: &str| {
         parse_unit(info)
@@ -47,7 +47,7 @@ pub fn is_bluetooth_keyboard(info: &str) -> bool {
 
 fn check_bluetooth(ctx: &ScanCtx, col: &mut Collector) {
     let base = "/var/lib/bluetooth";
-    // listed through the folder found inside the root, as reading it later will be
+    // listed through the folder found inside the root, as the later reads will be
     let listable = ctx
         .sys
         .find(base)
@@ -151,7 +151,7 @@ fn check_sharing(ctx: &ScanCtx, col: &mut Collector) {
     let mut shares = ctx.sys.read_string("/etc/samba/smb.conf").map(|t| open_shares(&t)).unwrap_or_default();
     for name in ctx.sys.dir_names("/var/lib/samba/usershares") {
         let text = ctx.sys.read_string(format!("/var/lib/samba/usershares/{name}")).unwrap_or_default();
-        // usershare_acl "Everyone:F" gives full access, guest_ok=y needs no password
+        // usershare_acl "Everyone:F" gives full access, and guest_ok=y needs no password
         if text.contains("guest_ok=y") && text.contains(":F") {
             shares.push(format!("usershare {name}: guest, full access"));
         }
@@ -177,7 +177,7 @@ pub fn unknown_servers(value: &str, trusted: &[String]) -> Vec<String> {
         .split([' ', ';', ','])
         .filter_map(|s| {
             let address = s.split(['#', '%']).next()?;
-            // "[2001:db8::1]:53" and "192.0.2.1:53" carry a port
+            // "[2001:db8::1]:53" and "192.0.2.1:53" include a port
             let address = address.strip_prefix('[').and_then(|a| a.split(']').next()).unwrap_or(address);
             let address = match address.split_once(':') {
                 Some((host, port)) if host.contains('.') && port.chars().all(|c| c.is_ascii_digit()) => host,
@@ -191,7 +191,7 @@ pub fn unknown_servers(value: &str, trusted: &[String]) -> Vec<String> {
 
 fn check_dns_settings(ctx: &ScanCtx, col: &mut Collector) {
     let trusted = &ctx.cfg.trusted_resolvers;
-    // servers written into this machine's own settings
+    // servers configured in this machine's own settings
     let mut files = vec!["/etc/systemd/resolved.conf".to_string()];
     files.extend(
         ctx.sys
@@ -217,7 +217,7 @@ fn check_dns_settings(ctx: &ScanCtx, col: &mut Collector) {
     if !set.is_empty() {
         finding(col, Severity::Medium, "NET-DNS-CONFIG", "Unknown DNS servers in the network settings".into(), set.join("\n"), "These settings send name lookups to a server that is not one of the well-known ones; it can see and redirect where you go. Add it to trusted_resolvers if it is your provider's or your VPN's.", "resolvectl status; nmcli -f name,ipv4.dns connection show");
     }
-    // servers handed out by the network or a VPN right now
+    // servers currently provided by the network or a VPN
     let mut handed = BTreeSet::new();
     for path in ["/run/systemd/resolve/resolv.conf", "/run/NetworkManager/resolv.conf"] {
         let text = ctx.sys.read_string(path).unwrap_or_default();

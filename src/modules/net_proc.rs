@@ -1,8 +1,8 @@
-//! net_proc: network connections mapped to processes, reverse/bind shells,
-//! hidden processes and disguised process names.
+//! net_proc: network connections mapped to processes, reverse and bind shells, hidden processes
+//! and disguised process names.
 //!
-//! Reads /proc/net/{tcp,tcp6,udp,udp6} directly, converts hex to IP/port and
-//! maps socket inodes to /proc/<pid>/fd/* for the exact PID, UID and command line.
+//! Reads /proc/net/{tcp,tcp6,udp,udp6} directly, converts the hex fields to addresses and ports,
+//! and maps socket inodes to /proc/<pid>/fd/* to get the exact PID, UID and command line.
 
 use super::common::{clip, is_steam_port};
 use super::correlate;
@@ -48,7 +48,7 @@ impl Proto {
         matches!(self, Proto::Tcp | Proto::Tcp6)
     }
 
-    /// "tcp" or "udp" (for the whitelist, regardless of IP version).
+    /// "tcp" or "udp" (for the whitelist, independent of the IP version).
     pub fn family(&self) -> &'static str {
         if self.is_tcp() {
             "tcp"
@@ -67,7 +67,7 @@ impl Proto {
     }
 }
 
-/// TCP states according to include/net/tcp_states.h.
+/// TCP state names, as in include/net/tcp_states.h.
 pub fn tcp_state_name(code: u8) -> &'static str {
     match code {
         0x01 => "ESTABLISHED",
@@ -98,7 +98,7 @@ pub struct SocketEntry {
 }
 
 impl SocketEntry {
-    /// TCP in LISTEN, or UDP that is not connected (state 07 and remote address 0).
+    /// TCP in LISTEN, or unconnected UDP (state 07 with remote address 0).
     pub fn is_listening(&self) -> bool {
         if self.proto.is_tcp() {
             self.state == 0x0A
@@ -124,10 +124,10 @@ impl SocketEntry {
     }
 }
 
-/// Convert "0100007F:0035" (IPv4) or 32 hex characters + port (IPv6).
+/// Parse "0100007F:0035" (IPv4) or 32 hex characters plus a port (IPv6).
 ///
-/// The kernel prints the address as 32-bit words in the host's byte order, so each
-/// word is converted with `to_ne_bytes`. The port is already a normal number.
+/// The kernel prints the address as 32-bit words in host byte order, so each word is converted with
+/// `to_ne_bytes`. The port is a plain number.
 pub fn parse_hex_addr(s: &str, v6: bool) -> Result<SocketAddr> {
     let (ip_hex, port_hex) =
         s.split_once(':').ok_or_else(|| ScanError::parse("/proc/net", format!("no ':' in address '{s}'")))?;
@@ -156,7 +156,7 @@ pub fn parse_hex_addr(s: &str, v6: bool) -> Result<SocketAddr> {
     Ok(SocketAddr::new(ip, port))
 }
 
-/// The opposite of [`parse_hex_addr`] – used to build test data.
+/// The reverse of [`parse_hex_addr`], used to build test data.
 pub fn encode_hex_addr(addr: &SocketAddr) -> String {
     match addr.ip() {
         IpAddr::V4(v4) => format!("{:08X}:{:04X}", u32::from_ne_bytes(v4.octets()), addr.port()),
@@ -172,7 +172,7 @@ pub fn encode_hex_addr(addr: &SocketAddr) -> String {
     }
 }
 
-/// Parse the contents of a /proc/net file. Broken lines are skipped and counted.
+/// Parse the contents of a /proc/net file. Malformed lines are skipped and counted.
 pub fn parse_proc_net(content: &str, proto: Proto) -> (Vec<SocketEntry>, usize) {
     let mut out = Vec::new();
     let mut bad = 0;
@@ -290,7 +290,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let procs = ctx.processes;
     let by_pid: HashMap<u32, &ProcInfo> = procs.iter().map(|p| (p.pid, p)).collect();
 
-    // inode → processes that have it open
+    // inode -> processes that have it open
     let mut owners: HashMap<u64, Vec<u32>> = HashMap::new();
     for p in procs {
         for (_, inode) in &p.socket_fds {
@@ -307,7 +307,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut reported: HashSet<(String, u32)> = HashSet::new();
     let mut connections = Vec::new();
     let first_finding = col.findings.len();
-    // which of the programs that hold sockets belong to no package
+    // which of the programs holding sockets belong to no package
     let programs: BTreeSet<String> = ctx
         .processes
         .iter()
@@ -339,7 +339,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             check_orphan(ctx, s, col);
             continue;
         }
-        // Socket activation: both systemd (PID 1) and the service hold the socket – report the service.
+        // socket activation: systemd (PID 1) and the service both hold the socket; report the service
         let mut pids = pids;
         pids.sort_by_key(|p| *p == 1);
         for pid in pids {
@@ -382,12 +382,12 @@ fn proc_evidence(p: &ProcInfo, s: &SocketEntry) -> String {
     )
 }
 
-/// Most sockets of one process that its finding lists.
+/// The maximum number of one process's sockets listed in its finding.
 const SOCKETS_SHOWN: usize = 12;
 
-/// A finding about a program that is gone from disk, or runs from a temporary folder, is made at
-/// the first of its sockets. It is to show all of them, and first those that lead to another
-/// computer: that is the line that matters most.
+/// A finding about a program that is gone from disk, or runs from a temporary folder, is created at
+/// its first socket. It should list all of them, starting with those connected to another
+/// computer, since those matter most.
 fn show_all_sockets(findings: &mut [Finding], sockets: &[SocketEntry], by_pid: &HashMap<u32, &ProcInfo>) {
     for f in findings.iter_mut().filter(|f| ["NET-DELETED-SOCKET", "NET-TMP-SOCKET"].contains(&f.rule.as_str())) {
         let Some(p) =
@@ -434,10 +434,10 @@ fn check_socket_owner(
     let is_interp = names.iter().any(|n| cfg.is_interpreter(n));
     let on_stdio = p.socket_fds.iter().any(|(fd, ino)| *fd <= 2 && *ino == s.inode);
     let remote_loop = ip_is_loopback(&s.remote.ip());
-    // A listening socket is reported once, even if several processes share it.
+    // a listening socket is reported once, even if several processes share it
     let first_owner_of_listener = s.is_listening() && reported.insert((format!("LISTEN:{}", s.inode), 0));
-    // what this socket is: where it goes, or the port it waits on and who can reach it. (Made
-    // only when a finding needs it: it may read a script.)
+    // what this socket is: where it connects, or the port it listens on and who can reach it
+    // (computed only when a finding needs it, since it may read a script)
     let about = std::cell::LazyCell::new(|| {
         let end = if s.is_listening() {
             format!(
@@ -451,7 +451,7 @@ fn check_socket_owner(
         };
         format!("{} {end}", p.subject(ctx))
     });
-    // one finding for each process and rule; every further socket is one more of its subjects
+    // one finding per process and rule; every further socket becomes another subject
     let mut once = |rule: &str, f: Finding, col: &mut Collector| {
         if reported.insert((rule.to_string(), p.pid)) {
             col.push(f.about([about.as_str()]));
@@ -510,7 +510,7 @@ fn check_socket_owner(
         }
     }
 
-    // a database, debugger, AI or development server that the whole network can reach
+    // a database, debugger, AI or development server reachable from the whole network
     let exposed = s.is_listening()
         && !ip_is_loopback(&s.local.ip())
         && !ip_is_link_local(&s.local.ip())
@@ -529,7 +529,7 @@ fn check_socket_owner(
             col,
         );
     } else if s.is_listening() {
-        // a script's server that only this computer can reach is how local web apps and
+        // a script's server reachable only from this computer is how local web apps and
         // development tools work, not a way in from outside
         if is_interp && !is_shell && ip_is_loopback(&s.local.ip()) {
             if first_owner_of_listener {
@@ -559,7 +559,7 @@ fn check_socket_owner(
             );
         } else if first_owner_of_listener
             && !cfg.is_listen_allowed(s.proto.family(), s.local.port())
-            // a trusted name says nothing about a program no package put among the system's
+            // a trusted name means nothing for a program of no package placed among the system's programs
             && !(cfg.is_listen_process_allowed(&p.display_name(), p.exe_path()) && !poses(p, of_no_package))
             && !(p.is_program(&["dnsmasq"]) && p.exe_path().map(|e| e.starts_with("/usr/")).unwrap_or(false) && p.cmdline_str().contains("--conf-file=/var/lib/libvirt/dnsmasq/"))
             // only this machine (loopback) or only the directly attached link (fe80::)
@@ -570,16 +570,16 @@ fn check_socket_owner(
                 && p.exe_path()
                     .map(|e| ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| e.starts_with(d)))
                     .unwrap_or(false);
-            // the Steam client waiting on Steam's own ports (Remote Play) is ordinary, but its
-            // folder is the user's: it stays in sight as Low
+            // the Steam client listening on Steam's own ports (Remote Play) is ordinary, but its
+            // folder belongs to the user, so it stays visible as Low
             let steam = is_steam_port(s.local.port()) && is_steam_client(p, ctx.processes);
-            // a program in a home folder belongs to no package; one the network can reach
-            // from there is serious
+            // a program in a home folder belongs to no package; one reachable from the network is
+            // serious
             let from_home = p.exe_path().is_some_and(|e| ["/home/", "/root/"].iter().any(|d| e.starts_with(d)));
             let reachable = !ip_is_loopback(&s.local.ip()) && !ip_is_link_local(&s.local.ip());
-            // root running a program that no package installed, open to the network (a
-            // container's own files are not the host's; a service with a mount namespace of
-            // its own still runs the host's)
+            // root running a program no package installed, open to the network (a container's own
+            // files are not the host's; a service with its own mount namespace still runs the
+            // host's files)
             let root_unpackaged = p.uid == 0
                 && reachable
                 && p.claimed().is_none()
@@ -611,7 +611,7 @@ fn check_socket_owner(
         }
     }
 
-    // Processes that hold sockets and run from odd places
+    // processes that hold sockets and run from unusual places
     if let Some(exe) = p.exe_path() {
         if cfg.is_temp_path(exe) && !super::common::is_appimage_mount(ctx.sys, exe) {
             once(
@@ -628,8 +628,8 @@ fn check_socket_owner(
     if p.exe_deleted() {
         let exe = p.exe_path().unwrap_or("?");
         let pkg_dir = ["/usr/", "/opt/", "/lib/"].iter().any(|d| exe.starts_with(d));
-        // an application that updates itself puts the next version beside the one that runs and
-        // takes the old one away (found with the offline lab's false-alarm test)
+        // an application that updates itself puts the next version next to the running one and
+        // removes the old one (found by the lab's false-alarm test)
         let updated = !pkg_dir && correlate::updated_away(ctx, exe);
         let sev =
             if (pkg_dir || updated) && !exe.starts_with("/memfd:") { Severity::Medium } else { Severity::Critical };
@@ -651,13 +651,13 @@ fn check_socket_owner(
     }
 }
 
-/// Does the program lie among the packages' programs without belonging to any package?
+/// Is the program among the packages' programs without belonging to any package?
 fn poses(p: &ProcInfo, of_no_package: &BTreeSet<String>) -> bool {
     p.claimed().is_none()
         && p.exe_path().is_some_and(|e| correlate::among_packaged_programs(e) && of_no_package.contains(e))
 }
 
-/// Services that belong on 127.0.0.1: (what it is, how serious it is to expose it).
+/// Services that belong on 127.0.0.1: (what it is, how serious exposing it is).
 pub fn local_only_service(names: &[String], cmdline: &str, port: u16) -> Option<(&'static str, Severity)> {
     let named = |list: &[&str]| names.iter().any(|n| list.contains(&n.as_str()));
     let line = cmdline.to_ascii_lowercase();
@@ -725,8 +725,8 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
     if ctx.cfg.is_listen_allowed(s.proto.family(), s.local.port()) {
         return;
     }
-    // Kernel NFS services (NFSv4.0 callback, lockd) listen without any process. If their
-    // kernel threads and an NFS mount exist, that is the likely explanation.
+    // kernel NFS services (the NFSv4.0 callback, lockd) listen without a process; if their kernel
+    // threads and an NFS mount exist, that is the likely explanation
     let nfs_thread = ctx
         .processes
         .iter()
@@ -803,7 +803,7 @@ pub fn parse_ss_listeners(out: &str) -> BTreeSet<(String, u16)> {
     set
 }
 
-/// Ports `ss` lists that /proc/net does not have. For TCP only listening lines count; for UDP any
+/// Ports that `ss` lists but /proc/net does not. For TCP only listening lines count; for UDP any
 /// line with that port does, so a socket that connected to a peer meanwhile is not "hidden".
 pub fn missing_from_proc(ss: &BTreeSet<(String, u16)>, sockets: &[SocketEntry]) -> BTreeSet<(String, u16)> {
     let known: BTreeSet<(String, u16)> = sockets
@@ -814,12 +814,12 @@ pub fn missing_from_proc(ss: &BTreeSet<(String, u16)>, sockets: &[SocketEntry]) 
     ss.difference(&known).cloned().collect()
 }
 
-/// How many comparisons in a row a port must be missing from /proc/net before it is reported.
+/// How many consecutive comparisons a port must be missing from /proc/net before it is reported.
 const SS_LOOKS: usize = 3;
 
 /// Compare up to [`SS_LOOKS`] times, `pause` apart. Each `look` returns the ports `ss` shows that
 /// /proc/net lacks at that moment. Returns the ports missing every time, and how many others were
-/// only missing now and then (sockets opening and closing). `None` if a look could not be made.
+/// missing only some of the time (sockets opening and closing). `None` if a comparison failed.
 pub fn stays_hidden(
     pause: Duration,
     mut look: impl FnMut() -> Option<BTreeSet<(String, u16)>>,
@@ -838,7 +838,7 @@ pub fn stays_hidden(
     Some((hidden, passing))
 }
 
-/// The four /proc/net files as they are right now.
+/// The four /proc/net files as they are now.
 fn sockets_now(ctx: &ScanCtx) -> Result<Vec<SocketEntry>> {
     let mut all = Vec::new();
     for proto in Proto::ALL {
@@ -863,12 +863,12 @@ fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
         }
     };
     let mut error = None;
-    // /proc/net is read just before and just after ss, so both see the same moment.
+    // /proc/net is read just before and just after ss, so both see the same moment
     let result = stays_hidden(Duration::from_secs(2), || {
         let look = || -> Result<BTreeSet<(String, u16)>> {
             let mut sockets = sockets_now(ctx)?;
             let out = crate::external_tools::run_capture(&ss, &["-H", "-l", "-n", "-t", "-u"], 20)?;
-            // half a list would not show what is hidden
+            // a partial list would not show what is hidden
             if out.status != Some(0) {
                 return Err(ScanError::Tool { tool: "ss".into(), msg: out.reason() });
             }
@@ -897,10 +897,10 @@ fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// PIDs from /proc/sched_debug or /sys/kernel/debug/sched/debug.
+/// Process ids from /proc/sched_debug or /sys/kernel/debug/sched/debug.
 ///
-/// The lines under "runnable tasks:" look like
-/// ` S   task-name   PID   tree-key  switches ...` where tree-key is a decimal number.
+/// The lines under "runnable tasks:" look like ` S   task-name   PID   tree-key  switches ...`, where
+/// tree-key is a decimal number.
 pub fn parse_sched_debug(content: &str) -> BTreeSet<u32> {
     let mut pids = BTreeSet::new();
     let mut in_tasks = false;
@@ -965,7 +965,7 @@ fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                     }
                 }
             }
-            // On a live system: confirm once more so short-lived processes do not raise an alarm.
+            // on a live system, confirm once more so short-lived processes do not raise an alarm
             if ctx.sys.is_live() && !hidden.is_empty() {
                 let again: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
                 let sched_again = ctx.sys.read_string(used).map(|t| parse_sched_debug(&t)).unwrap_or_default();
@@ -1015,8 +1015,8 @@ fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Processes that were in /proc both before and after `ps` ran, but that `ps` did not show,
-/// and processes `ps` showed that /proc does not list: (hidden from ps, hidden from /proc).
+/// Processes that were in /proc both before and after `ps` ran but that `ps` did not show, and
+/// processes `ps` showed that /proc does not list: (hidden from ps, hidden from /proc).
 pub fn ps_differences(
     before: &HashSet<u32>,
     ps: &HashSet<u32>,
@@ -1040,7 +1040,7 @@ fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
     let listed: HashSet<u32> = out.stdout.lines().filter_map(|l| l.trim().parse().ok()).collect();
     let after: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
     let (from_ps, mut from_proc) = ps_differences(&before, &listed, &after);
-    // short-lived processes (ps itself) are gone by now
+    // short-lived processes (such as ps itself) have exited by now
     from_proc.retain(|p| ctx.sys.exists(format!("/proc/{p}/status")));
     for (pids, what) in [
         (from_ps, "ps does not show it although /proc lists it"),
@@ -1077,7 +1077,7 @@ pub(crate) fn names_match(a0: &str, exe_b: &str) -> bool {
     a0 == exe_b || exe_b.starts_with(a0) || a0.starts_with(exe_b) || exe_b.ends_with(&format!("-{a0}"))
 }
 
-/// Resolves argv[0] to a real file (through PATH directories and symlinks).
+/// Resolve argv[0] to a real file (through the PATH folders and links).
 fn resolve_argv0(ctx: &ScanCtx, argv0: &str) -> Option<String> {
     let candidates: Vec<String> = if argv0.starts_with('/') {
         vec![argv0.to_string()]
@@ -1158,13 +1158,13 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         let a0_clean = argv0.trim_start_matches('-');
-        // The whole argv[0] is the exe path (even with spaces in directory names) – nothing disguised.
+        // argv[0] is the full program path (even with spaces in folder names): nothing is disguised
         if Some(a0_clean) == p.exe_path() || basename(a0_clean) == exe_b {
             continue;
         }
-        // An AppImage that brings its own loader runs it with the program inside the same mount
-        // as argv[0], or keeps the AppImage's own name (found with the offline lab's false-alarm
-        // test: Kdenlive)
+        // an AppImage with its own loader runs it with the program inside the same mount as
+        // argv[0], or keeps the AppImage's own name (found by the lab's false-alarm test with
+        // Kdenlive)
         if let Some(exe) = p.exe_path().filter(|e| super::common::is_appimage_mount(ctx.sys, e)) {
             let mount: String = exe.split('/').take(3).collect::<Vec<_>>().join("/") + "/";
             if a0_clean.starts_with(&mount) || a0_clean.to_ascii_lowercase().ends_with(".appimage") {
@@ -1184,16 +1184,16 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             }
             continue;
         }
-        // the list approves program files, installed ones (or Steam's own client): argv[0] and
-        // comm are whatever the process says
+        // the list approves program files that are installed (or Steam's own client); argv[0] and
+        // comm are whatever the process chooses
         let trusted_place =
             p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| e.starts_with(d)))
                 || is_steam_client(p, ctx.processes);
         if (trusted_place && p.is_program(&cfg.allowed_argv0_mismatch)) || names_match(a0_name, exe_b) {
             continue;
         }
-        // Versioned installs: ~/.local/share/<name>/versions/1.2.3 – but not when the name is an
-        // installed program's, which this then only pretends to be
+        // versioned installs, such as ~/.local/share/<name>/versions/1.2.3, but not when the name
+        // is an installed program's, which this would then only be imitating
         if p.exe_path()
             .map(|e| e.contains(&format!("/{a0_name}/")) || e.contains(&format!("/{a0_name}-")))
             .unwrap_or(false)
@@ -1201,7 +1201,7 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         {
             continue;
         }
-        // Interpreters run scripts: argv[0] can be the script name
+        // interpreters run scripts, so argv[0] can be the script name
         if cfg.is_interpreter(exe_b) || cfg.is_shell(exe_b) {
             continue;
         }
@@ -1220,9 +1220,9 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// A disguised program that runs as root, holds a connection, or runs straight from the download
-/// folder (of no package, not an AppImage) weighs more. A miner from the offline lab hid under
-/// another name without a connection, and was only Medium.
+/// A disguised program is more severe when it runs as root, holds a connection, or runs straight
+/// from the download folder (of no package, not an AppImage). A miner in the offline lab hid
+/// under another name without a connection and was only Medium.
 fn masquerade_level(ctx: &ScanCtx, p: &ProcInfo) -> Severity {
     let from_downloads = p.claimed().is_none()
         && p.exe_path().is_some_and(|e| {
@@ -1237,17 +1237,17 @@ fn masquerade_level(ctx: &ScanCtx, p: &ProcInfo) -> Severity {
 }
 
 /// Is a program started as "/proc/self/exe" the helper it appears to be? Chromium, Electron and
-/// Steam start their own helpers so: the process then shows "exe" or the program's own name.
-/// Installed programs may call themselves something else.
+/// Steam start their own helpers that way; the process then shows "exe" or the program's own name.
+/// Installed programs may use other names.
 fn self_started_helper(p: &ProcInfo, exe_name: &str) -> bool {
-    // the kernel keeps 15 bytes of a name
+    // the kernel keeps 15 bytes of a process name
     let own =
         exe_name.as_bytes().starts_with(p.comm.as_bytes()) && (p.comm.len() == exe_name.len() || p.comm.len() == 15);
     let installed = p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/app/"].iter().any(|d| e.starts_with(d)));
     p.comm == "exe" || own || installed
 }
 
-/// Names that only real kernel threads have – a normal process with these names is trying to hide.
+/// Names only real kernel threads have; a normal process with one of these names is trying to hide.
 const KTHREAD_DISGUISES: [&str; 18] = [
     "kworker/",
     "ksoftirqd/",

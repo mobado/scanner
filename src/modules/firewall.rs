@@ -1,7 +1,7 @@
-//! The firewall (part of `net_proc`): whether anything stops incoming connections at all, rules
-//! that let an address on the internet in, and every accept rule (for the baseline). Read from the
-//! loaded rules (root: nftables and the old iptables-legacy), otherwise from the settings of
-//! nftables, ufw and firewalld.
+//! The firewall (part of `net_proc`): whether anything blocks incoming connections at all, rules
+//! that let internet addresses in, and every accept rule (for the baseline). Read from the loaded
+//! rules (as root: nftables and the old iptables-legacy), otherwise from the settings of nftables,
+//! ufw and firewalld.
 
 use super::common::clip;
 use super::net_proc::MODULE;
@@ -14,11 +14,11 @@ use std::net::IpAddr;
 /// What a rule set does with incoming traffic.
 #[derive(Debug, Default, PartialEq)]
 pub struct Ruleset {
-    /// Something refuses incoming traffic that no rule allows.
+    /// Something drops incoming traffic that no rule allows.
     pub protects: bool,
-    /// Incoming rules that accept something from an address on the internet.
+    /// Incoming rules that accept traffic from an internet address.
     pub public_allows: Vec<String>,
-    /// Every accept rule without counters, as "incoming …" or "other …".
+    /// Every accept rule without counters, as "incoming ..." or "other ...".
     pub accepts: BTreeSet<String>,
 }
 
@@ -38,10 +38,10 @@ struct Chain {
     rules: Vec<String>,
 }
 
-/// A saved accept rule as the baseline compares it. Docker and libvirt write rules with each
-/// container's address and interface; in their chains private addresses and the random interface
-/// names are left out, so a new container is not a new kind of rule. `DOCKER-USER` holds rules
-/// people write themselves and is compared as it is.
+/// An accept rule in the form the baseline compares. Docker and libvirt write rules with each
+/// container's address and interface; in their chains, private addresses and random interface names
+/// are removed, so a new container is not a new kind of rule. `DOCKER-USER` holds rules users write
+/// themselves and is compared as is.
 pub fn comparable_rule(rule: &str) -> String {
     let Some((head, body)) = rule.split_once(": ") else { return rule.to_string() };
     let words: Vec<&str> = head.split_whitespace().collect();
@@ -75,7 +75,7 @@ pub fn comparable_rule(rule: &str) -> String {
     format!("{head}: {}", body.join(" "))
 }
 
-/// A rule without its packet counter, rule number and time left.
+/// A rule without its packet counter, rule number and remaining time.
 fn without_counter(rule: &str) -> String {
     let rule = rule.split(" # handle ").next().unwrap_or(rule);
     let words: Vec<&str> = rule.split_whitespace().collect();
@@ -99,7 +99,7 @@ fn addresses(list: &str) -> impl Iterator<Item = IpAddr> + '_ {
     list.split(',').filter_map(|a| a.split_whitespace().next()?.split(['/', '-']).next()?.parse().ok())
 }
 
-/// The addresses an nftables rule takes packets from ("ip saddr 1.2.3.4", "ip saddr { a, b }" or
+/// The source addresses of an nftables rule ("ip saddr 1.2.3.4", "ip saddr { a, b }", or
 /// "ip saddr @name" with the set's members).
 fn sources(rule: &str, sets: &BTreeMap<String, String>) -> Vec<IpAddr> {
     let mut out = Vec::new();
@@ -145,7 +145,7 @@ fn replies_only(rule: &str) -> bool {
     })
 }
 
-/// One table's chains, judged: which accept rules there are and who they let in.
+/// Evaluate one table's chains: which accept rules there are, and who they let in.
 fn judge_table(table: &str, chains: &BTreeMap<String, Chain>, sets: &BTreeMap<String, String>, out: &mut Ruleset) {
     let jumps = |rule: &str| -> Vec<String> {
         let words: Vec<&str> = rule.split_whitespace().collect();
@@ -162,7 +162,7 @@ fn judge_table(table: &str, chains: &BTreeMap<String, Chain>, sets: &BTreeMap<St
             if !rule.split_whitespace().any(|w| w.trim_matches([',', '}']) == "accept") {
                 continue;
             }
-            // the members of a named set belong to the rule: a new member is a new permission
+            // a named set's members belong to the rule: a new member is a new permission
             let members: Vec<String> = rule
                 .split_whitespace()
                 .filter_map(|w| w.strip_prefix('@'))
@@ -227,7 +227,7 @@ pub fn read_ruleset(text: &str) -> Ruleset {
         } else if !chain.is_empty() {
             let rule = without_counter(line);
             let entry = chains.entry(chain.clone()).or_default();
-            // "policy drop;" may stand on its own line in a settings file
+            // "policy drop;" may be on its own line in a settings file
             out.protects |= entry.incoming
                 && (rule.starts_with("policy drop")
                     || ["drop", "reject"].contains(&rule.split_whitespace().next().unwrap_or("")));
@@ -238,7 +238,7 @@ pub fn read_ruleset(text: &str) -> Ruleset {
     out
 }
 
-/// Read what `iptables-legacy-save` (`family` "ip") or `ip6tables-legacy-save` ("ip6") prints.
+/// Parse the output of `iptables-legacy-save` (`family` "ip") or `ip6tables-legacy-save` ("ip6").
 pub fn read_iptables(saved: &str, family: &str) -> Ruleset {
     let mut out = Ruleset::default();
     let mut table = "";
@@ -267,7 +267,7 @@ pub fn read_iptables(saved: &str, family: &str) -> Ruleset {
                 for rule in &chain.rules {
                     let words: Vec<&str> = rule.split_whitespace().collect();
                     let target = words.windows(2).find(|w| w[0] == "-j").map(|w| w[1]);
-                    // a refusal without any condition
+                    // a drop rule without any condition
                     let bare =
                         matches!(words.as_slice(), ["-j", "DROP" | "REJECT"] | ["-j", "REJECT", "--reject-with", _]);
                     out.protects |= table == "filter" && chain.incoming && bare;
@@ -294,8 +294,8 @@ pub fn read_iptables(saved: &str, family: &str) -> Ruleset {
     out
 }
 
-/// What `iptables-legacy-save` and its IPv6 twin print, and why any of them could not be asked.
-/// Only asked when the old system has tables loaded: asking otherwise could make the kernel load
+/// The output of `iptables-legacy-save` and its IPv6 counterpart, and why either could not be run.
+/// Only run when the old system has tables loaded: running it otherwise could make the kernel load
 /// them.
 pub(crate) fn legacy_saved(ctx: &ScanCtx) -> (Vec<(&'static str, String)>, Vec<String>) {
     let (mut saved, mut failed) = (Vec::new(), Vec::new());
@@ -320,8 +320,8 @@ pub(crate) fn legacy_saved(ctx: &ScanCtx) -> (Vec<(&'static str, String)>, Vec<S
     (saved, failed)
 }
 
-/// The loaded rules, if any of the two systems could be asked. An error when one of them could
-/// not: what was read of the other is not the whole firewall.
+/// The loaded rules, if either system could be queried. An error when one of them could not: what
+/// was read from the other is not the whole firewall.
 fn loaded_rules(ctx: &ScanCtx) -> Result<Option<Ruleset>, String> {
     if !ctx.sys.is_live() || !ctx.privileged {
         return Ok(None);
@@ -347,7 +347,7 @@ fn loaded_rules(ctx: &ScanCtx) -> Result<Option<Ruleset>, String> {
     Ok(Some(rules))
 }
 
-/// What the settings switch on, without asking the kernel.
+/// What the settings enable, without querying the kernel.
 fn from_settings(ctx: &ScanCtx) -> Vec<String> {
     let mut on = Vec::new();
     let enabled = |unit: &str| {
@@ -373,15 +373,15 @@ fn from_settings(ctx: &ScanCtx) -> Vec<String> {
     {
         on.push("nftables loads rules from /etc/nftables.conf".to_string());
     }
-    // firewalld is a Python program, so its file says nothing; a process of root's by that name
-    // can only have been started by root
+    // firewalld is a Python program, so its file proves nothing; a root process with that name can
+    // only have been started by root
     if enabled("firewalld.service") || ctx.processes.iter().any(|p| p.uid == 0 && p.comm == "firewalld") {
         on.push("firewalld is switched on".to_string());
     }
     on
 }
 
-/// Ports that listen to every network, for the finding's evidence.
+/// Ports that listen on every network, for the finding's evidence.
 fn open_ports(col: &Collector) -> String {
     let ports: BTreeSet<(u16, String)> = col
         .inventory
@@ -421,7 +421,7 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
     }
     let settings = from_settings(ctx);
     let protects = live.as_ref().map(|r| r.protects).unwrap_or(false) || live.is_none() && !settings.is_empty();
-    // only a certain answer goes into the baseline
+    // only a certain answer is recorded in the baseline
     if ctx.privileged && !unread {
         col.inventory.boot.insert("firewall".into(), if protects { "on" } else { "off" }.into());
     }
