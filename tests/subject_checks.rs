@@ -704,9 +704,14 @@ fn what_cannot_be_identified_is_never_approved_and_new_every_night() {
             assert!(!by_hand.suppresses(&f) && by_hand.judge(&mut shown), "{subject}");
             assert_eq!((shown.severity, shown.lowered_from), (severity, None));
             assert_eq!(shown.new_since_approval, [subject]);
-            // turning the whole rule off is a different matter
-            let off = Config { ignore_rules: vec!["PERS-X".into()], ..Config::default() };
-            assert!(off.suppresses(&f));
+            // turning the whole rule off is a different matter, for a registered rule within its level
+            // (PERS-SSH-COMMAND can be Critical); an unregistered one has no level, so it hides nothing
+            let mut registered = f.clone();
+            registered.rule = "PERS-SSH-COMMAND".into();
+            let off = Config { ignore_rules: vec!["PERS-SSH-COMMAND".into()], ..Config::default() };
+            assert!(off.suppresses(&registered));
+            let off_unregistered = Config { ignore_rules: vec!["PERS-X".into()], ..Config::default() };
+            assert!(!off_unregistered.suppresses(&f));
         }
     }
     // new every night

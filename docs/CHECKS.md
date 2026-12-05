@@ -347,7 +347,7 @@ every network, to one address, or only to this computer.
 | `KERN-FUSE-ALLOW-OTHER` | Low | `/etc/fuse.conf` has `user_allow_other`: users may open their own FUSE file systems to others, root included |
 | `KERN-PTRACE-SCOPE` | Low | `kernel.yama.ptrace_scope = 0` (Debian's default): any program of a user can attach to the user's other programs and write code into their memory. Set it to 1 in `/etc/sysctl.d/`; `PROC-TRACED` reports a tracer that is attached at the time of the scan |
 | `KERN-MODPROBE-CMD` | Critical/High | A suspicious `install`/`remove` command in `modprobe.d` |
-| `KERN-EBPF` / `-PINNED` | Medium/Low | Loaded eBPF programs that can watch system calls or traffic (Medium when the holder is unfamiliar or none; systemd's own file system filter is not listed); pinned objects in `/sys/fs/bpf`. Complete with root and the `bpftool` package, otherwise only programs held by processes |
+| `KERN-EBPF` / `KERN-EBPF-PINNED` | Medium/Low | Loaded eBPF programs that can watch system calls or traffic (Medium when the holder is unfamiliar or none; systemd's own file system filter is not listed); pinned objects in `/sys/fs/bpf`. Complete with root and the `bpftool` package, otherwise only programs held by processes |
 | `KERN-TAINTED` | High–Low | Why the kernel is "tainted", bit by bit; Medium when the module that caused it is no longer loaded, High after a forced removal |
 | `KERN-SECUREBOOT` | Medium/Low | Secure Boot off, or on without kernel lockdown (with `sig_enforce` and `modules_disabled`) |
 | `KERN-BOOT-ENTRY` | Low | UEFI boot entries that start another loader than Debian's, Windows' or the default one |
@@ -450,7 +450,7 @@ scan, and then compared with.
 | `FS-DIVERSION` | Medium | A system program or library diverted by hand with `dpkg-divert` |
 | `FS-DOWNLOAD-PROGRAM` | Low | Files in the download folder that are allowed to run (one finding per folder; `download_dirs` and the XDG setting) |
 | `FS-DOWNLOAD-DISGUISED` | Medium | A download that looks like a document but runs (`invoice.pdf.desktop`) |
-| `FS-SCRIPT-SUSPICIOUS` | High | A script in the download folder or `~/.local/bin` with a command typical of a break-in |
+| `FS-SCRIPT-SUSPICIOUS` | Critical/High | A script in the download folder or `~/.local/bin` with a command typical of a break-in |
 | `FS-HOME-HIDDEN-PROGRAM` | Medium | A compiled program with a hidden name, or loose in `.cache`, `.config` or `.local/share` |
 | `FS-BROWSER-ADDON` | High/Medium | A Firefox or Chrome/Chromium/Brave/Edge/Vivaldi/Opera add-on that did not come from the store (unsigned, from a file or folder, forced) |
 | `FS-BROWSER-SETTING` | High–Low | Proxy, remote control, unsigned add-ons allowed, unfamiliar search engine or DNS server, dangerous start options in launchers, browser policies |
@@ -466,14 +466,15 @@ scan, and then compared with.
 | `PERS-CRON-CMD` / `-REBOOT` / `-USER` / `-UNKNOWN` / `-PERMS` | Critical–Low | Suspicious cron jobs and unknown cron files. A person's own crontab is `-USER` Low (root's is Medium) and a job at every boot `-REBOOT` Medium; each is High when it starts a compiled program of no package (see `PERS-STARTS-UNOWNED`), which your own scripts are not |
 | `PERS-STARTS-UNOWNED` | High | A cron job, unit, autostart entry, login or shell start script, `rc.local`, init script, udev rule or other file that starts things runs a compiled program that no package installed, and no other finding is about it (a login script in `/etc/profile.d`, for one). Where there is one, such as `PERS-CRON-REBOOT` or `PERS-SYSTEMD-LOCAL`, that finding is raised to High instead. Needs no baseline. A program among the system's own (`/usr/bin`, `/usr/lib` …) is pointed out as posing as part of the system. Scripts are judged by what they hold; AppImages, aliases and the scanner itself are left out, and so are menu entries and link handlers, which start only what a person chooses |
 | `PERS-AT-JOBS` | Medium | Pending `at` jobs |
-| `PERS-RC-LOCAL` | Medium+ | `/etc/rc.local` contains commands |
+| `PERS-RC-LOCAL` | Critical–Medium | `/etc/rc.local` contains commands |
 | `PERS-LDPRELOAD` | Critical | `/etc/ld.so.preload` is filled in |
 | `PERS-LDCONF` | High | A library search path in `/etc/ld.so.conf*` points to a temporary or home folder |
 | `PERS-SSHD-*` | Critical–Low | Unsafe sshd settings (`PermitRootLogin yes`, changed `AuthorizedKeysFile`, odd subsystem …) |
-| `PERS-SSH-COMMAND` / `-ENV` / `-TUNNEL` / `-WEAK` / `-NOCOMMENT` / `-UNKNOWN-KEY` / `-KEYS` / `-RC` / `-PERMS` | High–Low | Suspicious `authorized_keys` entries and `~/.ssh/rc` |
+| `PERS-SSH-COMMAND` | Critical/High | A key in `authorized_keys` with `command=`; Critical when the command is one a break-in uses |
+| `PERS-SSH-ENV` / `-TUNNEL` / `-WEAK` / `-NOCOMMENT` / `-UNKNOWN-KEY` / `-KEYS` / `-RC` / `-PERMS` | High–Low | Other suspicious `authorized_keys` entries and `~/.ssh/rc` |
 | `PERS-PAM-PERMIT` | Critical | `pam_permit.so` as `sufficient` in auth/account |
 | `PERS-PAM-EXEC` / `-PATH` / `-UNKNOWN` / `-PERMS` | Critical–Medium | Odd PAM modules and permissions |
-| `PERS-SHELLRC` | High+ | Suspicious shell start files |
+| `PERS-SHELLRC` | Critical/High | Suspicious shell start files |
 | `PERS-SESSION-SCRIPT` | Critical–Low | Network (NetworkManager) and sleep scripts: suspicious commands, or not installed by a package |
 | `PERS-POLKIT` | Critical–Low | polkit rules that no package installed (above all ones that allow actions without a password), polkit files in home folders |
 | `PERS-POLKIT-PERMS` / `PERS-SESSION-PERMS` | High | A polkit file or a session script that others than its owner can change: anyone could add their own rules or commands |

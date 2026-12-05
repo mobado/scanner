@@ -18,6 +18,13 @@
   read is noted as not checked, never as "none"; a file that changes while it is hashed gets no
   checksum and a note; each module's outcome (complete, limited, failed) is in the report, and a
   module that stops with an internal error no longer ends the scan.
+* **Turning a rule off hides nothing more severe than the rule is documented for.** Whether a
+  rule needs its id typed before it is hidden depends on the highest level `docs/CHECKS.md` gives
+  it, but the level of each finding is set in the code, and nothing checked that the two agreed.
+  Now a finding above its rule's documented level is not hidden by turning the rule off, every
+  test stops on one, and the three rules that could go higher than documented (`PERS-RC-LOCAL`,
+  `PERS-SSH-COMMAND` and `FS-SCRIPT-SUSPICIOUS` can be Critical) are documented as they are. The
+  registry no longer lists rule ids that do not exist.
 * **A text in `ignore_evidence_containing` no longer hides Critical findings.** Hide those by
   their rule or with "Hide this finding".
 * **Baselines and whitelists are checked before they are used.** Files that are too large,

@@ -1241,7 +1241,8 @@ impl Config {
     }
 
     fn suppresses_any(&self, f: &crate::finding::Finding) -> bool {
-        self.ignore_rules.iter().any(|r| r == &f.rule)
+        // turning a rule off hides nothing more severe than the rule is registered for
+        self.ignore_rules.iter().any(|r| r == &f.rule) && crate::rules::within(&f.rule, f.severity)
             || f.severity < Severity::Critical && self.evidence_text_matches(f)
             || !f.cannot_be_approved()
                 && (self.ignores_by_name(f)

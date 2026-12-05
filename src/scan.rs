@@ -312,6 +312,18 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     }
     reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col);
 
+    // every finding within the level its rule is registered for (docs/CHECKS.md): a test fails on
+    // one that is not; a scan notes it, and turning its rule off does not hide it
+    let beyond = crate::rules::beyond(&col.findings);
+    debug_assert!(beyond.is_empty(), "findings above their rule's registered level: {beyond:?}");
+    if !beyond.is_empty() {
+        col.note(format!(
+            "{} finding(s) are more severe than their rule is registered for, so turning the rule off does not hide them: {}",
+            beyond.len(),
+            crate::modules::common::clip(&beyond.join("; "), 900)
+        ));
+    }
+
     // whitelist, minimum severity and duplicates
     let suppressed_before = col.findings.len();
     let once = merge_duplicates(std::mem::take(&mut col.findings));

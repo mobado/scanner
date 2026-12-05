@@ -130,7 +130,10 @@ pub struct Collector {
 }
 
 impl Collector {
+    /// Add a finding. In debug builds (every test), one above the level its rule is registered
+    /// for in docs/CHECKS.md stops right here, where it was made (see [`crate::rules`]).
     pub fn push(&mut self, f: Finding) {
+        debug_assert!(crate::rules::within(&f.rule, f.severity), "{}", crate::rules::beyond([&f]).join(""));
         self.findings.push(f);
     }
 
