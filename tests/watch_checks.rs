@@ -181,10 +181,11 @@ fn only_the_nightly_scan_keeps_the_automatic_baseline() {
         main.contains("} else if nightly_on_this_system {\n        scanner::scan::Upkeep::Keep"),
         "the nightly run keeps it"
     );
-    let keeps: usize = ["src/main.rs", "src/gui.rs", "src/helper.rs", "src/nightly.rs"]
-        .iter()
-        .map(|f| fs::read_to_string(f).unwrap_or_default().matches("Upkeep::Keep").count())
-        .sum();
+    let mut sources: Vec<std::path::PathBuf> =
+        ["src/main.rs", "src/helper.rs", "src/nightly.rs"].iter().map(std::path::PathBuf::from).collect();
+    sources.extend(fs::read_dir("src/gui").expect("src/gui").map(|e| e.expect("entry").path()));
+    let keeps: usize =
+        sources.iter().map(|f| fs::read_to_string(f).expect("source").matches("Upkeep::Keep").count()).sum();
     assert_eq!(keeps, 1, "Upkeep::Keep is used once, by the nightly run");
     // and Baseline::save says what it wrote, so the nightly run can tell its own write
     let base = scanner::baseline::Baseline::from_report(&scanner::report::Report::default());

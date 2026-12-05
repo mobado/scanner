@@ -1,0 +1,330 @@
+//! Changes to what the scanner hides: one change at a time through the administrator helper (or to
+//! the person's own whitelist), the list of hidden findings, and the dialog that confirms hiding a
+//! serious rule.
+
+use super::*;
+
+pub(super) enum HideAction {
+    One(Box<Finding>),
+    /// "Hide every … finding" was pressed: ask first.
+    AskRule {
+        rule: String,
+        severity: Severity,
+    },
+    /// Confirmed: hide the whole rule. `confirmed` is the rule id the person typed, for a rule that
+    /// can be High or Critical (the helper refuses such a rule without it).
+    Rule {
+        rule: String,
+        confirmed: Option<String>,
+    },
+    Process(String),
+}
+
+/// A request to the administrator helper that is going on, and what to do with its answer.
+pub(super) struct HelperJob {
+    pub(super) rx: Receiver<Result<scanner::helper::Reply, String>>,
+    pub(super) after: AfterHelper,
+    /// What it is doing, for the window to say.
+    pub(super) doing: &'static str,
+}
+
+/// What the window does with the helper's answer.
+pub(super) enum AfterHelper {
+    /// Opening the nightly report.
+    Nightly,
+    /// A change to the whitelist: from a hide button (`action`) or a "Show again".
+    Whitelist { action: Option<HideAction>, what: String },
+}
+
+/// The question before a whole rule is hidden.
+pub(super) struct RuleConfirm {
+    pub(super) rule: String,
+    /// For a rule of a High or Critical finding the rule's id has to be typed.
+    pub(super) strict: bool,
+    pub(super) typed: String,
+}
+
+/// What hiding a whole rule does, said before it is done.
+pub(super) fn rule_warning(rule: &str) -> String {
+    format!(
+        "Every {rule} finding will be hidden: in this window, in every later scan, and in the nightly scan, which then no longer \
+         notifies you or runs your alert program about it. A new {rule} finding on this computer, including a real intrusion, \
+         will not be shown until you choose \"Show again\" for this rule under Whitelist."
+    )
+}
+
+impl ScannerApp {
+    /// Where "Hide" saves the whitelist: the file that was loaded, else the system file as
+    /// root (also used by the systemd timer), else ~/.config/scanner/whitelist.toml.
+    pub(super) fn whitelist_target(&self) -> PathBuf {
+        if !self.cfg_path.trim().is_empty() {
+            return PathBuf::from(self.cfg_path.trim());
+        }
+        if self.is_root || self.helper {
+            PathBuf::from(scanner::config::SYSTEM_WHITELIST)
+        } else {
+            scanner::config::user_whitelist_path().unwrap_or_else(|| PathBuf::from("whitelist.toml"))
+        }
+    }
+
+    /// Make one change to the whitelist and save it. Root's whitelist, as yourself, is changed by
+    /// the helper: the window sends only the change (never the whole file), the helper reads the
+    /// whitelist itself, and the window reads the result back.
+    pub(super) fn change_whitelist(&mut self, change: scanner::helper::Request, after: AfterHelper) {
+        let path = self.whitelist_target();
+        if !self.is_root && self.helper && path == Path::new(scanner::config::SYSTEM_WHITELIST) {
+            // answered in poll_helper, which then reads the whitelist again
+            self.start_helper(change, after, "changing the whitelist");
+            return;
+        }
+        let saved = self.change_own_whitelist(&change, &path);
+        self.whitelist_changed(after, saved);
+    }
+
+    /// A whitelist of the window's own (or root's, when the window runs as root): changed here.
+    pub(super) fn change_own_whitelist(
+        &mut self,
+        change: &scanner::helper::Request,
+        path: &Path,
+    ) -> Result<PathBuf, String> {
+        let path = path.to_path_buf();
+        scanner::helper::apply(change, &mut self.cfg);
+        let body = self.cfg.to_toml().map_err(|e| e.to_string())?;
+        let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n\n{body}");
+        // a personal whitelist is written as the person, also from the window running as root
+        scanner::saving::save(&path, text.as_bytes()).map_err(|e| e.to_string())?;
+        scanner::config_update::write_record(&path).map_err(|e| e.to_string())?;
+        self.cfg_path = path.display().to_string();
+        Ok(path)
+    }
+
+    /// Ask the helper in a thread of its own. False when another request is still going on.
+    pub(super) fn start_helper(
+        &mut self,
+        request: scanner::helper::Request,
+        after: AfterHelper,
+        doing: &'static str,
+    ) -> bool {
+        if self.helper_job.is_some() {
+            self.status = "The administrator helper is still busy with the last request: wait for it to finish.".into();
+            return false;
+        }
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(scanner::helper::call(&request));
+        });
+        self.status = format!("Waiting for the administrator password, then {doing} …");
+        self.helper_job = Some(HelperJob { rx, after, doing });
+        true
+    }
+
+    /// The helper's answer, when it has come.
+    pub(super) fn poll_helper(&mut self) {
+        let Some(job) = &self.helper_job else { return };
+        let Ok(answer) = job.rx.try_recv() else { return };
+        let Some(job) = self.helper_job.take() else { return };
+        match job.after {
+            AfterHelper::Nightly => {
+                let read = answer.and_then(|reply| {
+                    reply
+                        .report
+                        .map(|r| (PathBuf::from(nightly::REPORT_DIR), *r))
+                        .ok_or_else(|| "the helper sent no report".to_string())
+                });
+                self.show_nightly_report(read);
+            }
+            after @ AfterHelper::Whitelist { .. } => {
+                let path = PathBuf::from(scanner::config::SYSTEM_WHITELIST);
+                let saved = answer.and_then(|_| {
+                    // read back what the helper wrote
+                    self.cfg = scanner::config::load_whitelist(&path)
+                        .map_err(|e| format!("it was changed, but could not be read again: {e}"))?;
+                    self.cfg_path = path.display().to_string();
+                    Ok(path)
+                });
+                self.whitelist_changed(after, saved);
+            }
+        }
+    }
+
+    /// After a change to the whitelist: what it hides is taken out of the report shown, and the
+    /// status line says what happened.
+    pub(super) fn whitelist_changed(&mut self, after: AfterHelper, saved: Result<PathBuf, String>) {
+        let AfterHelper::Whitelist { action, what } = after else { return };
+        let saved = match saved {
+            Ok(path) => path,
+            Err(e) => {
+                self.status = if action.is_some() {
+                    format!("Nothing was hidden: the whitelist could not be changed: {e}")
+                } else {
+                    format!("{what} for now, but the whitelist could not be saved: {e}")
+                };
+                return;
+            }
+        };
+        let Some(action) = action else {
+            self.status = format!("{what} ({}). Run a scan to see it.", saved.display());
+            return;
+        };
+        if let Some(r) = &mut self.report {
+            let cfg = &self.cfg;
+            // trust covers the installed program: while another one of the same name listens,
+            // its finding has to stay
+            let connections = &r.inventory.connections;
+            let installed_only = |name: &str| {
+                connections
+                    .iter()
+                    .filter(|c| c.listening && c.process.as_deref() == Some(name))
+                    .all(|c| cfg.is_listen_process_allowed(name, c.exe.as_deref()))
+            };
+            r.findings.retain_mut(|f| {
+                let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
+                // hidden, or marked at once with what the approvals now leave of it
+                cfg.judge(f) && !trusted_process
+            });
+            r.finalize();
+        }
+        self.selected = None;
+        self.status = format!("{what}. Saved in {} – later scans and the nightly timer use it too.", saved.display());
+    }
+
+    /// Everything you hid, each with its own "Show again", and a button for all of it.
+    pub(super) fn hidden_list(&mut self, ui: &mut egui::Ui, trusted: &[String]) {
+        pub(super) enum Undo {
+            Rule(String),
+            Approval(usize),
+            Finding(String),
+            Process(String),
+            Everything,
+        }
+        let mut undo = None;
+        let row = |ui: &mut egui::Ui, kind: &str, text: &str, undo: &mut Option<Undo>, what: Undo| {
+            ui.horizontal(|ui| {
+                if ui.small_button("Show again").clicked() {
+                    *undo = Some(what);
+                }
+                ui.label(RichText::new(format!("{kind}: {text}")).small()).on_hover_text(text);
+            });
+        };
+        let nothing = self.cfg.ignore_rules.is_empty()
+            && self.cfg.approved_findings.is_empty()
+            && self.cfg.ignore_findings.is_empty()
+            && trusted.is_empty();
+        if !nothing {
+            egui::CollapsingHeader::new("Hidden by you").id_salt("hidden-by-you").show(ui, |ui| {
+                for rule in &self.cfg.ignore_rules {
+                    row(ui, "rule", rule, &mut undo, Undo::Rule(rule.clone()));
+                }
+                for (i, a) in self.cfg.approved_findings.iter().enumerate() {
+                    row(ui, "approved", &format!("{} · {}", a.rule, a.title), &mut undo, Undo::Approval(i));
+                }
+                for key in &self.cfg.ignore_findings {
+                    row(ui, "finding", &key.replace('|', " · "), &mut undo, Undo::Finding(key.clone()));
+                }
+                for name in trusted {
+                    row(ui, "trusted program", name, &mut undo, Undo::Process(name.clone()));
+                }
+                ui.add_space(4.0);
+                if ui.button("Show everything again").clicked() {
+                    undo = Some(Undo::Everything);
+                }
+            });
+        }
+        let Some(undo) = undo else { return };
+        use scanner::helper::Request;
+        let (what, change) = match undo {
+            Undo::Rule(rule) => (format!("{rule} findings are shown again"), Request::ShowRule { rule }),
+            Undo::Approval(i) => match self.cfg.approved_findings.get(i) {
+                Some(a) => (
+                    format!("The approval of \"{}\" is taken back", a.title),
+                    Request::UnapproveFinding { rule: a.rule.clone(), title: a.title.clone() },
+                ),
+                None => return,
+            },
+            Undo::Finding(key) => ("The finding is shown again".to_string(), Request::ShowFinding { key }),
+            Undo::Process(name) => {
+                (format!("{name}'s listening ports are no longer trusted"), Request::UntrustListenProcess { name })
+            }
+            Undo::Everything => ("Nothing is hidden any more".to_string(), Request::ShowEverything {}),
+        };
+        self.change_whitelist(change, AfterHelper::Whitelist { action: None, what });
+    }
+
+    pub(super) fn apply_hide(&mut self, action: HideAction) {
+        use scanner::helper::Request;
+        let change = match &action {
+            HideAction::One(f) => Request::ApproveFinding {
+                rule: f.rule.clone(),
+                title: f.title.clone(),
+                severity: f.severity,
+                subjects: f.subjects.clone(),
+            },
+            HideAction::AskRule { .. } => return,
+            HideAction::Rule { rule, confirmed } => {
+                Request::HideRule { rule: rule.clone(), confirm_rule_id: confirmed.clone() }
+            }
+            HideAction::Process(name) => Request::TrustListenProcess { name: name.clone() },
+        };
+        let what = match &action {
+            HideAction::One(finding) => {
+                if finding.severity >= Severity::High && finding.rests_on_claim() {
+                    "The finding is approved. It stays listed as Low, because it rests on what the process says about itself"
+                } else if finding.subjects.is_empty() {
+                    "The finding is hidden unless it grows more serious"
+                } else {
+                    "The finding is hidden until something new is added to it or it grows more serious"
+                }
+            }
+            HideAction::AskRule { .. } => return,
+            HideAction::Rule { .. } => "Every finding of that rule is hidden",
+            HideAction::Process(_) => "The program's listening ports are trusted",
+        };
+        // refused, or not saved: nothing is hidden (whitelist_changed says so)
+        self.change_whitelist(change, AfterHelper::Whitelist { action: Some(action), what: what.to_string() });
+    }
+
+    /// Confirm hiding a whole rule (see [`RuleConfirm`]).
+    pub(super) fn rule_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &mut self.rule_confirm else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("hide-rule")).show(ctx, |ui| {
+            ui.set_max_width(460.0);
+            ui.label(RichText::new(format!("Hide every {} finding?", ask.rule)).size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label(rule_warning(&ask.rule));
+            ui.add_space(6.0);
+            let allowed = if ask.strict {
+                ui.label(
+                    RichText::new(format!(
+                        "This rule can find something High or Critical. To hide it anyway, type {} below.",
+                        ask.rule
+                    ))
+                    .strong(),
+                );
+                ui.add(egui::TextEdit::singleline(&mut ask.typed).hint_text(ask.rule.as_str()));
+                ask.typed.trim() == ask.rule
+            } else {
+                true
+            };
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(allowed, egui::Button::new(format!("Hide every {} finding", ask.rule))).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                let rule = std::mem::take(&mut ask.rule);
+                let confirmed = ask.strict.then(|| ask.typed.trim().to_string());
+                self.rule_confirm = None;
+                self.apply_hide(HideAction::Rule { rule, confirmed });
+            }
+            Some(false) => self.rule_confirm = None,
+            None => {}
+        }
+    }
+}

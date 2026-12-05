@@ -1,0 +1,313 @@
+//! Running scans, the self-test and the nightly report in the background, and taking the window's
+//! picture for `--screenshot`.
+
+use super::*;
+
+/// The helper's scan request for these options, or None when the helper cannot do it (a
+/// baseline outside /var/lib/scanner).
+pub(super) fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request> {
+    let baseline = match &opts.baseline_compare {
+        None => None,
+        Some(path) => Some(baseline_name(path)?),
+    };
+    Some(scanner::helper::Request::Scan {
+        modules: opts.modules.iter().map(|m| m.id().to_string()).collect(),
+        tools: opts.tools.iter().map(|t| t.binary().to_string()).collect(),
+        deep_pid_scan: opts.deep_pid_scan,
+        baseline,
+    })
+}
+
+/// The offline lab's test of the helper sets this (see `ScannerApp::lab_report`).
+pub(super) const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
+
+/// A baseline to compare with, by the name the helper takes: the automatic one
+/// (/var/lib/scanner/baseline.json) is `baseline`, a saved one
+/// (/var/lib/scanner/saved/NAME.json) is NAME.
+pub(super) fn baseline_name(path: &Path) -> Option<String> {
+    if path == Path::new(scanner::autobaseline::DEFAULT_PATH) {
+        return Some(scanner::helper::AUTOMATIC.to_string());
+    }
+    saved_baseline_name(path)
+}
+
+/// /var/lib/scanner/saved/NAME.json → NAME.
+pub(super) fn saved_baseline_name(path: &Path) -> Option<String> {
+    let name = path.strip_prefix("/var/lib/scanner/saved").ok()?.to_str()?.strip_suffix(".json")?;
+    (scanner::helper::valid_name(name) && name != scanner::helper::AUTOMATIC).then(|| name.to_string())
+}
+
+impl ScannerApp {
+    /// Show the last nightly report. If it cannot be read, the status line says why. Without
+    /// root it is read by the helper, which asks for the password.
+    pub(super) fn load_nightly(&mut self) -> bool {
+        if self.helper {
+            // the answer comes in poll_helper; the window goes on meanwhile
+            return self.start_helper(
+                scanner::helper::Request::NightlyReport {},
+                AfterHelper::Nightly,
+                "opening the nightly report",
+            );
+        }
+        self.show_nightly_report(nightly::latest_report(Path::new(nightly::REPORT_DIR)))
+    }
+
+    pub(super) fn show_nightly_report(&mut self, read: Result<(PathBuf, Report), String>) -> bool {
+        match read {
+            Ok((path, report)) => {
+                self.status = format!(
+                    "Showing the nightly report of {} ({}).",
+                    report.generated_at,
+                    scanner::display::line(&path.display().to_string())
+                );
+                self.report = Some(report);
+                self.selected = None;
+                self.tab = Tab::Findings;
+                true
+            }
+            Err(why) => {
+                self.status = scanner::display::line(&why);
+                false
+            }
+        }
+    }
+
+    /// One line about the nightly scan, with the way to its report.
+    pub(super) fn nightly_line(&mut self, ui: &mut egui::Ui) {
+        let Some(summary) = &self.nightly else { return };
+        let now = scanner::clock::now();
+        let colour = if summary.critical > 0 {
+            sev_color(Severity::Critical)
+        } else if summary.high > 0 || summary.previous_unfinished || summary.is_stale(now) {
+            sev_color(Severity::High)
+        } else {
+            MUTED
+        };
+        let headline = summary.headline(now);
+        let enabled = !self.busy() && self.sudo_result.is_none();
+        let mut clicked = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(headline).strong().color(colour));
+            let (label, hover) = if self.is_root {
+                ("Show report", "Opens the full report of the last nightly scan.")
+            } else if self.helper {
+                ("🔑  Show report", "The full report can only be read as root: the desktop asks for your password and the report opens here.")
+            } else {
+                ("🔑  Show report", "The full report can only be read as root: asks for your password and opens it in a new window.")
+            };
+            clicked = ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(hover).clicked();
+        });
+        if clicked && (self.is_root || self.helper) {
+            self.load_nightly();
+        } else if clicked {
+            let ctx = ui.ctx().clone();
+            self.restart_with_sudo(&ctx, Some("--show-nightly"));
+        }
+    }
+
+    /// Ask for the password and open a root window, with one more flag if given.
+    pub(super) fn restart_with_sudo(&mut self, ctx: &egui::Context, flag: Option<&'static str>) {
+        let (tx, rx) = channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut args: Vec<std::ffi::OsString> =
+                std::env::args_os().skip(1).filter(|a| a != "--no-sudo" && a != "--show-nightly").collect();
+            args.extend(flag.map(Into::into));
+            let _ = tx.send(crate::elevate::spawn_with_sudo(&args));
+            ctx.request_repaint();
+        });
+        self.sudo_result = Some(rx);
+    }
+
+    pub(super) fn set_progress(&self, s: &str) {
+        if let Ok(mut p) = self.progress.lock() {
+            *p = s.to_string();
+        }
+    }
+
+    pub(super) fn start_scan(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let opts = ScanOptions {
+            modules: self.modules.iter().filter(|(_, on)| *on).map(|(m, _)| *m).collect(),
+            tools: self.tools.iter().filter(|(_, p, on)| *on && p.is_some()).map(|(t, _, _)| *t).collect(),
+            deep_pid_scan: self.deep_pid,
+            watch_wallet_secs: None,
+            baseline_compare: (!self.baseline_compare.trim().is_empty())
+                .then(|| PathBuf::from(self.baseline_compare.trim())),
+            min_severity: Severity::Info,
+        };
+        if opts.modules.is_empty() && opts.tools.is_empty() {
+            self.status = "Choose at least one module or tool.".into();
+            return;
+        }
+        self.scan_warning =
+            opts.baseline_compare.as_deref().filter(|p| p.exists()).and_then(scanner::baseline::distrust);
+        if self.scan_warning.is_some() {
+            self.auto_export = false;
+            self.status = "The scan was not started: see the warning about the baseline at the top.".into();
+            return;
+        }
+        let root = if self.root_path.trim().is_empty() { "/".to_string() } else { self.root_path.trim().to_string() };
+        // as administrator through the helper: this computer only, and a baseline only from
+        // /var/lib/scanner, by name
+        let ask_helper = (self.helper && self.as_admin && root == "/").then(|| helper_scan(&opts)).flatten();
+        let cfg = self.cfg.clone();
+        let (tx, rx) = channel();
+        let progress = self.progress.clone();
+        let ctx2 = ctx.clone();
+        self.set_progress(if ask_helper.is_some() {
+            "Asking for the administrator password …"
+        } else {
+            "Starting …"
+        });
+        std::thread::spawn(move || {
+            let mut note = None;
+            if let Some(request) = ask_helper {
+                if let Ok(mut p) = progress.lock() {
+                    *p = "Scanning as administrator …".into();
+                }
+                ctx2.request_repaint();
+                match scanner::helper::call(&request) {
+                    Ok(scanner::helper::Reply { report: Some(report), .. }) => {
+                        let _ = tx.send(Msg::Scan(report, None));
+                        ctx2.request_repaint();
+                        return;
+                    }
+                    Ok(_) => note = Some("The administrator scan sent no report – scanned without root instead, which does not see everything.".to_string()),
+                    Err(why) => note = Some(format!("Not scanned as administrator: {why}. Scanned without root instead, which does not see everything.")),
+                }
+            }
+            let sys = SysRoot::new(root);
+            // compares with the automatic baseline, never writes it: only the nightly scan does
+            let report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, scanner::scan::Upkeep::Compare, &|m| {
+                if let Ok(mut p) = progress.lock() {
+                    *p = m.to_string();
+                }
+                ctx2.request_repaint();
+            });
+            let _ = tx.send(Msg::Scan(Box::new(report), note));
+            ctx2.request_repaint();
+        });
+        self.rx = Some(rx);
+    }
+
+    pub(super) fn start_self_test(&mut self, ctx: &egui::Context) {
+        if self.busy() {
+            return;
+        }
+        let (tx, rx) = channel();
+        let progress = self.progress.clone();
+        let ctx2 = ctx.clone();
+        self.set_progress("Building the sandbox …");
+        std::thread::spawn(move || {
+            let res = scanner::sandbox::run_self_test(&|m| {
+                if let Ok(mut p) = progress.lock() {
+                    *p = m.to_string();
+                }
+                ctx2.request_repaint();
+            });
+            let _ = tx.send(Msg::SelfTest(res.map(Box::new).map_err(|e| format!("{e:#}"))));
+            ctx2.request_repaint();
+        });
+        self.rx = Some(rx);
+    }
+
+    pub(super) fn poll(&mut self) {
+        let Some(rx) = &self.rx else { return };
+        if let Ok(msg) = rx.try_recv() {
+            match msg {
+                Msg::Scan(r, note) => {
+                    if note.is_some() {
+                        // asked once: the button asks again
+                        self.as_admin = false;
+                    }
+                    self.sudo_note = note;
+                    self.status = format!(
+                        "Scan done in {:.1} s: {} findings ({} critical, {} high).",
+                        r.duration_ms as f64 / 1000.0,
+                        r.summary.total,
+                        r.summary.critical,
+                        r.summary.high
+                    );
+                    if let Some(p) = &r.baseline_auto_saved {
+                        self.status.push_str(&format!(" A baseline was saved automatically ({p})."));
+                    }
+                    self.report = Some(*r);
+                    self.selected = None;
+                    if let Some(path) = self.lab_report.take() {
+                        self.write_lab_report(&path);
+                    }
+                    if std::mem::take(&mut self.auto_export) {
+                        self.export(false);
+                        let txt_status = self.status.clone();
+                        self.export(true);
+                        self.status = format!("{} · {}", self.status, txt_status);
+                    }
+                    if self.tab == Tab::SelfTest {
+                        self.tab = Tab::Findings;
+                    }
+                }
+                Msg::SelfTest(Ok(res)) => {
+                    self.status =
+                        format!("Self-test done: {} of {} rules fired as expected.", res.passed, res.checks.len());
+                    self.self_test = Some(*res);
+                    self.tab = Tab::SelfTest;
+                }
+                Msg::SelfTest(Err(e)) => self.status = format!("The self-test failed: {e}"),
+            }
+            self.rx = None;
+        }
+    }
+
+    pub(super) fn poll_sudo(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.sudo_result else { return };
+        if let Ok(res) = rx.try_recv() {
+            self.sudo_result = None;
+            match res {
+                // The root version has started in a new window – close this one.
+                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Err(msg) => self.sudo_note = Some(msg),
+            }
+        }
+    }
+
+    pub(super) fn handle_screenshot(&mut self, ctx: &egui::Context) {
+        let busy = self.busy();
+        let Some(shot) = &mut self.shot else { return };
+        shot.frames += 1;
+        ctx.request_repaint();
+        ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+        if shot.done.load(Ordering::SeqCst) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        // a fast screen draws thousands of frames while the scan runs, so the limit is a time
+        let ready = (shot.frames >= 120 && !busy) || ctx.input(|i| i.time) >= 15.0;
+        if ready && !shot.requested {
+            shot.requested = true;
+            let path = shot.path.clone();
+            let done = shot.done.clone();
+            let ctx2 = ctx.clone();
+            ctx.request_screenshot(move |img| {
+                if let Err(e) = save_png(&path, &img) {
+                    eprintln!("scanner: could not save the screenshot: {}", scanner::display::text(&e));
+                }
+                done.store(true, Ordering::SeqCst);
+                ctx2.request_repaint();
+            });
+        }
+    }
+
+    /// The offline lab's test of the helper: the report and the window's note, then close.
+    pub(super) fn write_lab_report(&mut self, path: &Path) {
+        let json = self.report.as_ref().and_then(|r| r.to_json().ok()).unwrap_or_default();
+        let note = self.sudo_note.clone().unwrap_or_default();
+        let written = std::fs::write(path, json).and_then(|_| std::fs::write(path.with_extension("note"), note));
+        if let Err(e) = written {
+            eprintln!("scanner: the lab report could not be written: {e}");
+        }
+        self.close_now = true;
+    }
+}
