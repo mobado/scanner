@@ -1224,14 +1224,19 @@ impl Config {
 
     fn suppresses_any(&self, f: &crate::finding::Finding) -> bool {
         self.ignore_rules.iter().any(|r| r == &f.rule)
-            || self
-                .ignore_evidence_containing
-                .iter()
-                .any(|needle| !needle.is_empty() && f.evidence.contains(needle.as_str()))
+            || f.severity < Severity::Critical && self.evidence_text_matches(f)
             || !f.cannot_be_approved()
                 && (self.ignores_by_name(f)
                     || self.unapproved(f).is_some_and(|left| left.nothing())
                         && !(f.severity >= Severity::High && f.rests_on_claim()))
+    }
+
+    /// Does a text in `ignore_evidence_containing` occur in the finding's evidence? Such a text hides
+    /// findings below Critical only: a word chosen to quiet one program's findings must not also hide
+    /// a Critical finding about malware that happens to name it. A Critical finding is hidden by its
+    /// rule or by approving it.
+    pub fn evidence_text_matches(&self, f: &crate::finding::Finding) -> bool {
+        self.ignore_evidence_containing.iter().any(|needle| !needle.is_empty() && f.evidence.contains(needle.as_str()))
     }
 
     /// Is it hidden by key alone (`ignore_findings`)?

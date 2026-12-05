@@ -225,7 +225,10 @@ they hide the finding **whatever it comes to hold and however serious it grows**
 an approval without a `severity` (version 0.21.0 wrote none) when the finding grows more
 serious. When such an entry hides a High or Critical finding, or one about several things, the
 scan says so under *Notes*; to be told, remove the entry, scan again and hide the finding.
-`ignore_rules` and `ignore_evidence_containing` also hide whatever comes later.
+`ignore_rules` and `ignore_evidence_containing` also hide whatever comes later, with one limit:
+a text in `ignore_evidence_containing` hides findings below Critical only. A word chosen to quiet
+one program must not also hide a Critical finding about malware that happens to name it; the scan
+says under *Notes* when such a text matched a Critical finding that it therefore left shown.
 
 On GitHub, every push runs the tests, builds the static binary and runs the self-test;
 the static binary can be downloaded from the run's *Artifacts*.

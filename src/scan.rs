@@ -414,6 +414,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         }
     }
     let mut hidden_for_good = Vec::new();
+    let mut shown_despite_text = Vec::new();
     let mut left_out = 0;
     let mut findings: Vec<Finding> = once
         .into_iter()
@@ -425,6 +426,9 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             let any_severity = f.severity >= Severity::High && cfg.approved_without_severity(f) && cfg.suppresses(f);
             if by_name || any_severity {
                 hidden_for_good.push(Config::finding_key(f));
+            }
+            if f.severity >= Severity::Critical && cfg.evidence_text_matches(f) && !cfg.suppresses(f) {
+                shown_despite_text.push(Config::finding_key(f));
             }
             true
         })
@@ -448,6 +452,13 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             "{} hidden finding(s) are hidden by name (ignore_findings) or approved without a severity, so they stay hidden when they grow more serious, and by name also when something is added to them: {}. To be told, remove the entry from the whitelist, scan again and choose \"Hide this finding\".",
             hidden_for_good.len(),
             crate::modules::common::clip(&hidden_for_good.join("; "), 900)
+        ));
+    }
+    if !shown_despite_text.is_empty() {
+        col.note(format!(
+            "{} Critical finding(s) contain a text from ignore_evidence_containing but are shown, since such a text hides findings below Critical only: {}. To hide one, choose \"Hide this finding\".",
+            shown_despite_text.len(),
+            crate::modules::common::clip(&shown_despite_text.join("; "), 900)
         ));
     }
     let hidden = suppressed_before - findings.len();

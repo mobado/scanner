@@ -109,3 +109,17 @@ fn every_report_says_what_the_whitelist_hides() {
     // nothing hidden: nothing mentioned
     assert!(Hidden::default().sentence().is_none());
 }
+
+#[test]
+fn a_text_in_the_evidence_never_hides_a_critical_finding() {
+    let cfg = Config { ignore_evidence_containing: vec!["node".into()], ..Config::default() };
+    let about = |severity| Finding::new(severity, "net_proc", "NET-REVSHELL", "t").evidence("/tmp/.x/node -e ...");
+    let mut high = about(Severity::High);
+    assert!(!cfg.judge(&mut high), "a High finding is hidden by the text");
+    let mut critical = about(Severity::Critical);
+    assert!(cfg.judge(&mut critical) && critical.severity == Severity::Critical, "a Critical one is not");
+    assert!(cfg.evidence_text_matches(&critical) && !cfg.suppresses(&critical));
+    // its rule, or approving it, still does
+    let by_rule = Config { ignore_rules: vec!["NET-REVSHELL".into()], ..cfg.clone() };
+    assert!(!by_rule.judge(&mut about(Severity::Critical)));
+}
