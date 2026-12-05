@@ -32,6 +32,7 @@ pub mod procinfo;
 pub mod programs;
 mod reading;
 pub mod report;
+pub mod rules;
 pub mod sandbox;
 pub mod saving;
 pub mod scan;

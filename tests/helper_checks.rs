@@ -121,11 +121,11 @@ fn only_rules_that_checks_md_lists_are_taken() {
         "BASE-BOOT-ENTRY-CHANGED",
         "KERN-EBPF-PINNED",
     ] {
-        assert!(scanner::helper::rule_known(rule), "{rule}");
+        assert!(scanner::rules::known(rule), "{rule}");
     }
-    assert!(!scanner::helper::rule_needs_confirmation("INT-CLOCK"));
-    assert!(scanner::helper::rule_needs_confirmation("NET-REVSHELL"));
-    assert!(scanner::helper::rule_needs_confirmation("NET-LISTEN-UNKNOWN"), "High–Info can be High");
+    assert!(!scanner::rules::can_be_serious("INT-CLOCK"));
+    assert!(scanner::rules::can_be_serious("NET-REVSHELL"));
+    assert!(scanner::rules::can_be_serious("NET-LISTEN-UNKNOWN"), "High–Info can be High");
 }
 
 #[test]
@@ -380,7 +380,7 @@ fn every_rule_in_the_source_is_listed_in_checks_md() {
                 && piece.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
                 && prefixes.iter().any(|p| piece.strip_prefix(p).is_some_and(|rest| rest.starts_with('-')));
             // "RULE-ORDINARY" is a key of src/context.rs for a rule's ordinary form, not a rule
-            if shaped && !piece.ends_with("-ORDINARY") && !scanner::helper::rule_known(piece) {
+            if shaped && !piece.ends_with("-ORDINARY") && !scanner::rules::known(piece) {
                 missing.insert(format!("{piece} ({})", path.display()));
             }
         }

@@ -2,7 +2,8 @@
 //! automatic baseline between two nightly runs is a High finding, and nothing in the whitelist
 //! (a rule switched off, text in the evidence, an approval, a finding hidden by name) hides it.
 
-use scanner::config::{can_be_hidden, Approval, Config};
+use scanner::config::{Approval, Config};
+use scanner::rules::can_be_hidden;
 use scanner::watch::{check, record, while_running, Watched, BASELINE_CHANGED, WHITELIST_CHANGED};
 use scanner::Severity;
 use std::fs;

@@ -295,7 +295,7 @@ pub fn check(request: &Request) -> Result<(), String> {
         }
         Request::HideRule { rule, confirm_rule_id } => {
             hideable_rule(rule)?;
-            if rule_needs_confirmation(rule) && confirm_rule_id.as_deref() != Some(rule.as_str()) {
+            if crate::rules::can_be_serious(rule) && confirm_rule_id.as_deref() != Some(rule.as_str()) {
                 return Err(format!("{rule} can be High or Critical: hiding it needs confirm_rule_id equal to the rule's id, as the person typed it"));
             }
             Ok(())
@@ -350,84 +350,13 @@ fn rule_shaped(rule: &str) -> Result<(), String> {
 /// A rule docs/CHECKS.md lists, that the whitelist may hide.
 fn hideable_rule(rule: &str) -> Result<(), String> {
     rule_shaped(rule)?;
-    if !rule_known(rule) {
+    if !crate::rules::known(rule) {
         return Err(format!("{rule} is not a rule docs/CHECKS.md lists"));
     }
-    if !crate::config::can_be_hidden(rule) {
+    if !crate::rules::can_be_hidden(rule) {
         return Err(format!("{rule} reports changes to the whitelist or baseline and cannot be hidden"));
     }
     Ok(())
-}
-
-/// The rules of docs/CHECKS.md (built into the program): each id, or a prefix ending in `*`,
-/// and whether its usual level can be High or Critical.
-struct KnownRule {
-    id: String,
-    serious: bool,
-}
-
-fn known_rules() -> &'static [KnownRule] {
-    static RULES: std::sync::OnceLock<Vec<KnownRule>> = std::sync::OnceLock::new();
-    RULES.get_or_init(|| rules_of(include_str!("../docs/CHECKS.md")))
-}
-
-/// The rule table rows of CHECKS.md: `| `ID` / `-SUFFIX` / `OTHER-ID` | level | meaning |`. The
-/// tables write a suffix two ways: replacing the last part of the id before it
-/// (`PERS-SSH-COMMAND` / `-ENV` is `PERS-SSH-ENV`) or added to it (`KERN-EBPF` / `-PINNED` is
-/// `KERN-EBPF-PINNED`); both are taken.
-fn rules_of(text: &str) -> Vec<KnownRule> {
-    let mut out = Vec::new();
-    for line in text.lines().filter(|l| l.starts_with("| `")) {
-        let cells: Vec<&str> = line.split('|').collect();
-        let (Some(names), Some(level)) = (cells.get(1), cells.get(2)) else { continue };
-        let serious = level.contains("High") || level.contains("Critical");
-        let mut last: Option<String> = None;
-        for (i, part) in names.split('`').enumerate() {
-            if i % 2 == 0 {
-                continue;
-            }
-            let ids = match (part.strip_prefix('-'), &last) {
-                (Some(suffix), Some(full)) => {
-                    let mut both = vec![format!("{full}-{suffix}")];
-                    if let Some((stem, _)) = full.rsplit_once('-') {
-                        both.push(format!("{stem}-{suffix}"));
-                    }
-                    both
-                }
-                (Some(_), None) => continue,
-                (None, _) => vec![part.to_string()],
-            };
-            for id in ids {
-                let shaped = id.split('-').count() >= 2
-                    && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'*');
-                if shaped {
-                    if part.strip_prefix('-').is_none() {
-                        last = Some(id.clone());
-                    }
-                    out.push(KnownRule { id, serious });
-                }
-            }
-        }
-    }
-    out
-}
-
-fn matching(rule: &str) -> impl Iterator<Item = &'static KnownRule> + '_ {
-    known_rules().iter().filter(move |k| match k.id.strip_suffix('*') {
-        Some(prefix) => rule.starts_with(prefix),
-        None => k.id == rule,
-    })
-}
-
-/// Does docs/CHECKS.md list this rule?
-pub fn rule_known(rule: &str) -> bool {
-    matching(rule).next().is_some()
-}
-
-/// Can findings of this rule be High or Critical, by docs/CHECKS.md? Hiding such a rule needs the
-/// rule's id typed by the person (`confirm_rule_id`).
-pub fn rule_needs_confirmation(rule: &str) -> bool {
-    matching(rule).any(|k| k.serious)
 }
 
 /// Do what a request asks, if it belongs to `mode` and passes its checks. `caller` is the user

@@ -1,7 +1,7 @@
 //! What the nightly scan keeps an eye on between two of its runs: the system whitelist and the
 //! automatic baseline. Both decide what the scanner shows; a program that can change them can
 //! make its own traces "known". So each change is a High finding that nothing in the whitelist
-//! can hide (see [`crate::config::UNHIDEABLE`]):
+//! can hide (see [`crate::rules::UNHIDEABLE`]):
 //!
 //! * `CFG-WHITELIST-CHANGED`: the whitelist is not the one the last nightly run saw. The finding
 //!   lists what it hides now that it did not hide before (and what it shows again).

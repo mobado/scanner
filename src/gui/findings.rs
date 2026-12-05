@@ -119,7 +119,7 @@ pub(super) fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding
     }
     ui.separator();
     // a change to the whitelist or the baseline: nothing may hide its report
-    if !scanner::config::can_be_hidden(&f.rule) {
+    if !scanner::rules::can_be_hidden(&f.rule) {
         ui.label(RichText::new("This finding cannot be hidden: it reports a change to what the scanner hides or compares with, and hiding it would let such a change silence itself. If you made the change, it goes away at the next nightly scan.").color(MUTED));
         return None;
     }
@@ -432,7 +432,7 @@ impl ScannerApp {
             // a whole rule is hidden only after the person confirmed it
             Some(HideAction::AskRule { rule, severity }) => {
                 // the id is typed for a High or Critical finding, and for every rule that can be one
-                let strict = severity >= Severity::High || scanner::helper::rule_needs_confirmation(&rule);
+                let strict = severity >= Severity::High || scanner::rules::can_be_serious(&rule);
                 self.rule_confirm = Some(RuleConfirm { rule, strict, typed: String::new() })
             }
             Some(a) => self.apply_hide(a),

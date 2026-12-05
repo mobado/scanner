@@ -5,6 +5,8 @@
 
 use crate::error::ScanError;
 use crate::finding::Severity;
+// which rules the whitelist may hide is decided by the rule registry
+use crate::rules::can_be_hidden;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -99,15 +101,6 @@ pub struct Config {
     /// gains something shows again. (A list of tables, so it comes last.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub approved_findings: Vec<Approval>,
-}
-
-/// Rules that nothing in the whitelist can hide: they tell of a change to the whitelist or to
-/// the baseline, so hiding them would let such a change silence its own report.
-pub const UNHIDEABLE: [&str; 2] = ["CFG-WHITELIST-CHANGED", "CFG-BASELINE-CHANGED"];
-
-/// Can the whitelist hide findings of this rule? Not those of [`UNHIDEABLE`].
-pub fn can_be_hidden(rule: &str) -> bool {
-    !UNHIDEABLE.contains(&rule)
 }
 
 /// What one whitelist hides that another did not, and the other way round: every entry of every
