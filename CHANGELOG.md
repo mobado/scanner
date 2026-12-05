@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.38.0
+* **Root reads nothing for a person that an access list keeps from them.** The check of what a
+  person may read went by owner, group and rights only, so an access list entry such as
+  `user:anna:---` was passed over when anna's group allowed reading. It now decides as the kernel
+  does, with named users, groups and the mask.
+* **A folder or file swapped while it is walked cannot lead the scanner elsewhere.** Walks find
+  each file and folder by its name in the folder that listed it, never through a link, and keep
+  a handle on it: its facts are those it had when found, a folder is walked through that handle,
+  and a file is read through it, so what is put at the same path later is not what is read.
+* **`--root` stays inside the root.** Scanning a mounted disk, an absolute link on it
+  (`/etc/shadow`) now means that path on the disk, never the computer the scanner runs on; `..`
+  does not climb above the disk's root; links of the kernel's own are not followed; and paths
+  outside the root are refused. Before, a link on the disk could make the scanner read and show
+  the rescue system's own files.
+
 ## 0.37.1
 * **No false alarm for the graphics driver's code in browsers and the desktop.** Some graphics
   drivers write the code they make while a program draws into a memory file named
