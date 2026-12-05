@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.37.1
+* **No false alarm for the graphics driver's code in browsers and the desktop.** Some graphics
+  drivers write the code they make while a program draws into a memory file named
+  `/.glXXXXXX`. Firefox was reported as `PROC-SECRET-ACCESS` Critical and KWin as
+  `PROC-INPUT-READER` High because that memory file counted as foreign code. It is now accepted,
+  by that name only, in installed programs that have an installed OpenGL or EGL library loaded.
+  Programs that handle keys and the password wallet still get no exceptions.
+* **Better at malware from the offline lab's third series of 50 samples.**
+  * A program of no package that runs straight from the download folder and hides behind
+    another name (`NET-ARGV0-MASK`) is High, not Medium. A miner did that and was found as
+    Medium only.
+  * A program packed with UPX, dropped into a home, temporary or download folder and started
+    by a program that removed its own file, is `CORR-SAME-PROGRAM` Critical also before it
+    reaches the network. A Prometei sample that had not opened its ports yet was High only.
+
 ## 0.37.0
 * **A compromise is not taken into the automatic baseline as an upgrade.** The nightly scan
   brought every verified apt upgrade into the baseline, also when the same scan found
