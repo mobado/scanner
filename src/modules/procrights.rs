@@ -1,5 +1,5 @@
-//! Special rights of running programs (part of `proc_audit`): a program that is not root but
-//! holds root-like capabilities, which no look at files would show.
+//! Special rights of running programs (part of `proc_audit`): a program that is not root but holds
+//! root-like capabilities, which inspecting files would not show.
 
 use super::common::{clip, risky_home_place};
 use super::proc_audit::MODULE;
@@ -9,7 +9,7 @@ use crate::finding::{Finding, Severity};
 use crate::procinfo::status_field;
 use crate::verify::Verify;
 
-/// Capabilities that are close to root: (bit, name).
+/// Capabilities close to root: (bit, name).
 const DANGEROUS: [(u32, &str); 15] = [
     (0, "chown"),
     (1, "dac_override"),
@@ -39,7 +39,7 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
     let mut unread: Vec<String> = Vec::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
         let Ok(status) = ctx.sys.read_string(format!("/proc/{}/status", p.pid)) else { continue };
-        // "Uid: real effective …": a set-uid program runs as root and has every right anyway
+        // "Uid: real effective ...": a set-uid program runs as root and has every right anyway
         let effective: Option<u32> =
             status_field(&status, "Uid").and_then(|v| v.split_whitespace().nth(1)).and_then(|v| v.parse().ok());
         if effective.map(|u| u == 0).unwrap_or(true) {
@@ -47,13 +47,13 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
         }
         let mask =
             |key: &str| status_field(&status, key).and_then(|v| u64::from_str_radix(v.trim(), 16).ok()).unwrap_or(0);
-        // permitted rights count too: the program can switch them on whenever it likes
+        // permitted capabilities count too: the program can enable them whenever it wants
         let active = mask("CapEff") | mask("CapAmb");
         let held = dangerous_capabilities(active | mask("CapPrm"));
         if held.is_empty() {
             continue;
         }
-        // rights inside a namespace of its own (browser sandboxes, containers) end there
+        // capabilities inside its own user namespace (browser sandboxes, containers) end there
         if let (Some(own), Some(host)) = (user_space(&p.pid.to_string()), &host) {
             if &own != host {
                 continue;
@@ -67,13 +67,13 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
             || exe.starts_with("/memfd:");
         let system = ["/usr/", "/lib/", "/bin/", "/sbin/", "/snap/"].iter().any(|d| exe.starts_with(d))
             && !exe.starts_with("/usr/local/");
-        // rights that a shell passes on to everything it starts
+        // capabilities that a shell passes on to everything it starts
         let shell = names.iter().any(|n| ctx.cfg.is_shell(n) || ctx.cfg.is_interpreter(n));
         if system && !shell && p.is_program(&exceptions::CAPABILITY_HOLDERS) {
             continue;
         }
-        // without root, another user's program file can't be read, and a name proves nothing:
-        // the ones that may well be services are listed in a note instead of judged
+        // without root, another user's program file cannot be read, and a name proves nothing:
+        // processes that may well be services are listed in a note instead of judged
         if exe.is_empty()
             && !ctx.privileged
             && !shell

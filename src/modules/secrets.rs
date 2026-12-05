@@ -1,6 +1,6 @@
-//! Secrets: who has the browser's saved passwords and cookies open, private keys and tokens
-//! that others can read, settings in the environment that load code into programs, and tokens
-//! carried by running programs. Secret values are never read into a report.
+//! Secrets: who has the browser's saved passwords and cookies open, private keys and tokens others
+//! can read, environment settings that load code into programs, and tokens held by running
+//! programs. Secret values are never put into a report.
 
 use super::common::{analyze_command, clip, risky_home_place};
 use super::{Collector, ScanCtx};
@@ -59,13 +59,13 @@ const READS_EVERYTHING: [&str; 11] = [
     "duplicity",
 ];
 
-/// What kind of password store a path is, if it is one.
+/// The kind of password store a path is, if it is one.
 pub fn secret_store(path: &str) -> Option<&'static str> {
     let name = crate::procinfo::basename(path);
     if name.ends_with(".keyring") && path.contains("/keyrings/") || name.ends_with(".kwl") {
         return Some("password wallet");
     }
-    // SQLite keeps changes in a "-journal" or "-wal" file beside the database
+    // SQLite keeps changes in a "-journal" or "-wal" file next to the database
     let name = name.trim_end_matches("-journal").trim_end_matches("-wal");
     (BROWSER_SECRETS.contains(&name) && PROFILE_MARKS.iter().any(|m| path.contains(m)))
         .then_some("browser passwords or cookies")
@@ -80,8 +80,8 @@ fn rightful(store: &str) -> &'static [&'static str] {
     }
 }
 
-/// Lines for the evidence of an expected program that lost its exception: the foreign code it
-/// runs (`Some`), or that its code could not be seen (`None`).
+/// Evidence lines for an expected program that lost its exception: the foreign code it runs
+/// (`Some`), or that its code could not be seen (`None`).
 pub(crate) fn foreign_note(code: &Option<Vec<String>>) -> String {
     match code {
         Some(files) => format!(
@@ -95,8 +95,8 @@ pub(crate) fn foreign_note(code: &Option<Vec<String>>) -> String {
     }
 }
 
-/// How much more an expected program weighs without its exception: `seen` when foreign code was
-/// found in it, `unseen` when nothing could be seen.
+/// The severity of an expected program without its exception: `seen` when foreign code was found in
+/// it, `unseen` when nothing could be seen.
 pub(crate) fn without_exception(code: &Option<Vec<String>>, seen: Severity, unseen: Severity) -> Severity {
     if code.is_some() {
         seen
@@ -105,16 +105,16 @@ pub(crate) fn without_exception(code: &Option<Vec<String>>, seen: Severity, unse
     }
 }
 
-/// The SHA-256 of the file a process has loaded, which in a mount namespace of its own need not
-/// be the file at the same path here. The process decides what lies there now, so only the file
-/// the mapping names is read, and only if it is a plain one.
+/// The SHA-256 of the file a process has loaded, which in its own mount namespace need not be the
+/// file at the same path here. The process controls what is at the path now, so only the file the
+/// mapping refers to is read, and only if it is a regular file.
 fn loaded_hash(ctx: &ScanCtx, p: &ProcInfo, m: &Mapping) -> Option<String> {
     let pid = p.pid;
-    // a file in a person's FUSE file system might never answer
+    // a file in a user's FUSE file system might never answer
     if p.mounts.as_ref().is_some_and(|mounts| mounts.in_fuse(m.path)) || ctx.sys.in_user_fuse(m.path) {
         return None;
     }
-    // root may ask for the mapped file itself
+    // root can open the mapped file itself
     let mapped = ctx.sys.find(format!("/proc/{pid}/map_files/{}", m.range)).ok();
     let found = mapped
         .filter(|f| f.metadata().is_ok_and(|f| f.ino() == m.inode))
@@ -122,10 +122,10 @@ fn loaded_hash(ctx: &ScanCtx, p: &ProcInfo, m: &Mapping) -> Option<String> {
     sha256_reader(read_found(&found).ok()?, 128 * 1024 * 1024)
 }
 
-/// Browsers running the video module from the person's profile: accepted, and shown, since any
-/// program of theirs could put its own file there.
+/// Browsers running the video module from the user's profile: accepted, but shown, since any
+/// program of the user could put its own file there.
 fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
-    // (module path, hash of what is loaded) → the processes running it
+    // (module path, hash of the loaded file) -> the processes running it
     let mut found: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     let mut hashes: BTreeMap<(String, u64, (u32, u32)), String> = BTreeMap::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
@@ -161,9 +161,9 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// How worrying it is that this program has the store open. `None` for its rightful users, who
-/// are known by their program file only: any process can call itself "firefox". The caller also
-/// checks that they run no foreign code ([`ProcInfo::is_clean_program`]).
+/// How worrying it is that this program has the store open. `None` for its legitimate users, who
+/// are recognised by their program file only, since any process can call itself "firefox". The
+/// caller also checks that they run no foreign code ([`ProcInfo::is_clean_program`]).
 pub fn judge_reader(cfg: &Config, store: &str, exe: &str) -> Option<Severity> {
     let system =
         ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
@@ -180,11 +180,11 @@ pub fn judge_reader(cfg: &Config, store: &str, exe: &str) -> Option<Severity> {
     })
 }
 
-/// A browser a person installed by hand in their home folder: Firefox or Thunderbird as
-/// Mozilla's archive unpacks (its own `libxul.so` and `application.ini` beside it), or a
-/// Chromium-like one with its own `icudtl.dat` and `chrome_crashpad_handler`, all of it belonging
-/// to the user who runs it and none of it writable by everyone. (Many users' files are writable by
-/// their own group, which only they are in.)
+/// A browser the user installed by hand in their home folder: Firefox or Thunderbird as Mozilla's
+/// archive unpacks (with its own `libxul.so` and `application.ini` next to it), or a Chromium-like
+/// browser with its own `icudtl.dat` and `chrome_crashpad_handler`, all owned by the user who runs
+/// it and none of it world-writable. (Many users' files are writable by their own group, which
+/// only they are in.)
 fn own_browser_install(ctx: &ScanCtx, p: &ProcInfo, exe: &str) -> bool {
     let Some((folder, name)) = exe.rsplit_once('/') else { return false };
     let home = ctx.accounts.iter().find(|a| a.uid == p.uid).map(|a| format!("{}/", a.home.trim_end_matches('/')));
@@ -215,9 +215,9 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
         let exe = p.exe_path().unwrap_or("");
         for (store, files) in open {
             let judged = judge_reader(ctx.cfg, store, exe);
-            // the rightful users and the programs that read everything get their exception only
-            // while they run no foreign code; with such code in them they weigh the most. A
-            // program file that is not the one its path names gets none at all
+            // the legitimate users and the programs that read everything keep their exception only
+            // while they run no foreign code; with such code they are the most severe. A program
+            // file that is not the file its path names gets no exception at all
             let clean = match judged {
                 _ if p.claimed().is_some() => true,
                 None => p.is_clean_program(ctx, rightful(store)),
@@ -235,8 +235,8 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
                 }
                 (judged, Some(_)) => judged.unwrap_or(Severity::High).max(Severity::High),
                 _ if !clean => without_exception(&p.foreign_code(ctx), Severity::Critical, Severity::High),
-                // the browser a person installed by hand, the way Mozilla hands it out (found with the
-                // offline lab's false-alarm test): to look at, not an alarm
+                // a browser the user installed by hand, as Mozilla distributes it (found by the lab's
+                // false-alarm test): worth a look, not an alarm
                 (Some(Severity::High), None)
                     if store == "browser passwords or cookies" && own_browser_install(ctx, p, exe) =>
                 {
@@ -266,7 +266,7 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
 
 // ---------------------------------------------------------------- environment variables
 
-/// Is a file named in an environment variable in a place where code to load does not belong?
+/// Is a file named in an environment variable in a place where loadable code does not belong?
 fn odd_file(cfg: &Config, path: &str) -> bool {
     let temp = cfg.is_temp_path(path) && !path.starts_with("/tmp/.mount_");
     let home = ["~/", "$HOME/", "${HOME}/", "%h/"]
@@ -276,7 +276,7 @@ fn odd_file(cfg: &Config, path: &str) -> bool {
     temp || path.starts_with("./") || risky_home_place(home.as_deref().unwrap_or(path), cfg).is_some()
 }
 
-/// Variables that make programs load or run extra code: (severity, why).
+/// Variables that make programs load or run extra code: (severity, reason).
 pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity, String)> {
     if value.trim().is_empty() {
         return None;
@@ -335,8 +335,8 @@ pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity
     }
 }
 
-/// A variable's value as it may be shown: passwords in options ("-Dproxy.password=x") and in
-/// addresses ("https://user:x@host") are hidden.
+/// A variable's value as it may be shown: passwords in options ("-Dproxy.password=x") and in URLs
+/// ("https://user:x@host") are hidden.
 pub fn hide_secrets(value: &str) -> String {
     let words = value.split(' ').map(|word| {
         if let Some((left, _)) = word.split_once('=') {
@@ -359,21 +359,21 @@ pub fn hide_secrets(value: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
-/// "http_proxy", "HTTPS_PROXY", "all_proxy" …
+/// "http_proxy", "HTTPS_PROXY", "all_proxy"...
 pub fn is_proxy_variable(name: &str) -> bool {
     ["http_proxy", "https_proxy", "all_proxy", "ftp_proxy", "auto_proxy"].contains(&name.to_ascii_lowercase().as_str())
 }
 
-/// A proxy on this computer is usually a tool of one's own; one elsewhere sees the traffic.
+/// A proxy on this computer is usually the user's own tool; one elsewhere sees the traffic.
 pub fn judge_proxy(value: &str) -> Severity {
     let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
     let rest = value.split_once("://").map(|(_, r)| r).unwrap_or(value);
-    // "user:password@host:port/path": the whole host name has to be this computer's
+    // "user:password@host:port/path": the whole host name must be this computer's
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
     let address = authority.rsplit('@').next().unwrap_or(authority);
     let host = match address.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
-        // an address without brackets and more than one colon is an IPv6 address
+        // an address without brackets and with more than one colon is an IPv6 address
         None if address.matches(':').count() > 1 => address,
         None => address.split(':').next().unwrap_or(""),
     };
@@ -389,7 +389,7 @@ pub fn judge_proxy(value: &str) -> Severity {
     }
 }
 
-/// Is an SSH agent socket somewhere agents normally put it?
+/// Is an SSH agent socket where agents normally put it?
 pub fn usual_agent_socket(path: &str) -> bool {
     let name = crate::procinfo::basename(path);
     path.starts_with("/run/user/")
@@ -399,7 +399,7 @@ pub fn usual_agent_socket(path: &str) -> bool {
         || path.starts_with("/tmp/keyring-")
 }
 
-/// Does a variable name say that its value is a secret?
+/// Does a variable's name say that its value is a secret?
 pub fn names_a_secret(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     // window activation tokens and the like are not secrets
@@ -412,19 +412,19 @@ pub fn names_a_secret(name: &str) -> bool {
         || ["PGPASSWORD", "MYSQL_PWD"].contains(&upper.as_str())
 }
 
-/// The programs that have no business holding keys.
+/// Programs that have no reason to hold keys.
 const SHOULD_NOT_HOLD: [&str; 10] =
     ["firefox", "firefox-esr", "chrome", "chromium", "brave", "thunderbird", "evince", "okular", "soffice.bin", "vlc"];
 
 fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
-    // (variable, value) → (severity, why, processes)
+    // (variable, value) -> (severity, reason, processes)
     let mut injected: BTreeMap<(String, String), (Severity, String, Vec<String>)> = BTreeMap::new();
     let mut sockets: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // "NAME=value" → the users whose processes have it: the same value run by root is news
+    // "NAME=value" -> the users whose processes have it: the same value in a root process is new
     let mut holders: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
-    // secret name → processes (names only, never values)
+    // secret name -> processes (names only, never values)
     let mut secrets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // proxy setting (passwords hidden) → (severity, processes)
+    // proxy setting (passwords hidden) -> (severity, processes)
     let mut proxies: BTreeMap<String, (Severity, BTreeSet<String>)> = BTreeMap::new();
     let mut misplaced = false;
     // the scanner only inherited these from whoever started it
@@ -538,10 +538,10 @@ const CREDENTIALS: [&str; 11] = [
     ".config/rclone/rclone.conf",
 ];
 
-/// Can users other than the owner open the file? Every folder from the home folder down has to
-/// let them pass.
+/// Can users other than the owner open the file? Every folder from the home folder down must let
+/// them pass.
 fn others_can_read(ctx: &ScanCtx, home: &str, path: &str, meta: &std::fs::Metadata) -> bool {
-    // a group of one's own is no other user
+    // a user's own group is not another user
     let group = meta.gid() != meta.uid() && meta.mode() & 0o040 != 0;
     let world = meta.mode() & 0o004 != 0;
     if !group && !world {

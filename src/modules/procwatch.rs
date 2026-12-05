@@ -1,5 +1,5 @@
-//! More process checks (part of `proc_audit`): processes that are being traced (code
-//! injection, password theft) and mounts that hide processes or replace system files.
+//! More process checks (part of `proc_audit`): traced processes (code injection, password theft)
+//! and mounts that hide processes or replace system files.
 
 use super::common::{clip, clip_id};
 use super::proc_audit::MODULE;
@@ -39,12 +39,12 @@ const SENSITIVE: [&str; 24] = [
 const DEBUGGERS: [&str; 10] =
     ["gdb", "lldb", "lldb-server", "strace", "ltrace", "rr", "perf", "valgrind", "dlv", "delve"];
 
-/// How worrying it is that the program in `tracer_exe` traces `tracee`. `None` for the normal
-/// cases, which the tracer earns by its program file only.
+/// How worrying it is that the program `tracer_exe` traces `tracee`. `None` for the normal cases,
+/// which the tracer qualifies for by its program file only.
 pub fn judge_trace(tracee: &str, tracee_exe: &str, tracer_exe: &str) -> Option<Severity> {
     let folder = |p: &str| p.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
-    // browsers watch their own parts, Wine its programs (also Steam's own Wine in the home
-    // folder, but only on Wine programs, and never on one that holds keys or logins)
+    // browsers trace their own parts, and Wine its programs (also Steam's own Wine in the home
+    // folder, but only for Wine programs, and never for one that holds keys or logins)
     let sensitive = SENSITIVE.contains(&tracee);
     let wine = !sensitive
         && is_program_path(tracer_exe, &["wineserver"])
@@ -96,7 +96,7 @@ pub(crate) fn check_tracing(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-// ---------------------------------------------------------------- tools started by apps
+// ---------------------------------------------------------------- tools started by applications
 
 const BROWSERS: [&str; 9] =
     ["firefox", "firefox-esr", "chromium", "chrome", "brave", "thunderbird", "msedge", "vivaldi-bin", "opera"];
@@ -107,8 +107,8 @@ const SCRIPTING: [&str; 7] = ["sh", "bash", "dash", "zsh", "python3", "perl", "r
 
 /// How worrying it is that `tool` was started below the application `app`.
 pub fn judge_spawn(app: &str, tool: &str, command: &str) -> Option<Severity> {
-    // browsers start their helpers with the helper's description file or the add-on's address,
-    // and open files through xdg-open
+    // browsers start their helpers with the helper's manifest file or the add-on's address, and
+    // open files through xdg-open
     if ["native-messaging-hosts", "NativeMessagingHosts", "chrome-extension://", "xdg-open", "xdg-mime", "xdg-settings"]
         .iter()
         .any(|n| command.contains(n))
@@ -127,12 +127,12 @@ pub fn judge_spawn(app: &str, tool: &str, command: &str) -> Option<Severity> {
     }
 }
 
-/// Shells, interpreters and download tools that a browser, mail program or document viewer started.
+/// Shells, interpreters and download tools started by a browser, mail client or document viewer.
 pub(crate) fn check_app_spawns(ctx: &ScanCtx, col: &mut Collector) {
     let by_pid: std::collections::HashMap<u32, &ProcInfo> = ctx.processes.iter().map(|p| (p.pid, p)).collect();
     for p in ctx.processes {
         let tool = p.display_name();
-        // look a few steps up: viewer → shell → curl
+        // look a few levels up: viewer -> shell -> curl
         let mut parent = by_pid.get(&p.ppid);
         for _ in 0..4 {
             let Some(app) = parent else { break };
@@ -166,10 +166,10 @@ pub fn parse_mount(line: &str) -> Option<(String, String, String, String)> {
     ))
 }
 
-/// Folders where nothing is normally mounted over single files or parts.
+/// Folders where nothing is normally mounted over single files or subfolders.
 const PROTECTED: [&str; 7] = ["/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/lib"];
 
-/// Is this mount hiding something? (severity, why)
+/// Does this mount hide something? (severity, reason)
 pub fn judge_mount(point: &str, root: &str, kind: &str) -> Option<(Severity, &'static str)> {
     if let Some(rest) = point.strip_prefix("/proc/") {
         let first = rest.split('/').next().unwrap_or("");
@@ -183,14 +183,14 @@ pub fn judge_mount(point: &str, root: &str, kind: &str) -> Option<(Severity, &'s
     if !inside || kind == "autofs" {
         return None;
     }
-    // a whole disk partition for /usr or /etc is ordinary; a part of one, or memory, is not
+    // a whole partition for /usr or /etc is ordinary; part of one, or memory, is not
     let part = root != "/";
     let memory = ["tmpfs", "ramfs", "overlay"].contains(&kind);
     (part || memory).then_some((Severity::High, "is mounted over system files, which replaces what programs see there"))
 }
 
 pub(crate) fn check_mounts(ctx: &ScanCtx, col: &mut Collector) {
-    // the first process shows the machine's own view, also from inside a sandboxed service
+    // PID 1 shows the machine's own view, also from inside a sandboxed service
     let Some((source, text)) =
         ["/proc/1/mountinfo", "/proc/self/mountinfo"].iter().find_map(|p| Some((*p, ctx.sys.read_string(p).ok()?)))
     else {

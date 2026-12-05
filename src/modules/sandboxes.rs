@@ -1,6 +1,6 @@
-//! Newer ways to stay out of sight (part of `proc_audit`): io_uring in unknown programs,
-//! programs that pose as installed ones inside a mount namespace, and processes in their own
-//! user, network or mount namespace that no known sandbox explains.
+//! Newer ways to stay hidden (part of `proc_audit`): io_uring in unknown programs, programs that
+//! pose as installed ones inside a mount namespace, and processes in their own user, network or
+//! mount namespace that no known sandbox explains.
 
 use super::common::{clip, clip_id, is_steam_path};
 use super::proc_audit::MODULE;
@@ -22,8 +22,8 @@ fn is_sandbox(p: &ProcInfo) -> bool {
 
 // ---------------------------------------------------------------- posing programs
 
-/// Is the program named like one that earns exceptions somewhere: it may read passwords, hold
-/// keys, answer for the wallet or read the keyboard?
+/// Does the program have the name of one that gets exceptions somewhere: it may read passwords,
+/// hold keys, answer for the wallet or read the keyboard?
 fn earns_exceptions(name: &str) -> bool {
     let lists: [&[&str]; 5] = [
         &super::secrets::BROWSERS,
@@ -36,9 +36,9 @@ fn earns_exceptions(name: &str) -> bool {
         || exceptions::SESSION_BUS_OWNERS.iter().any(|(_, usual)| usual.contains(&name))
 }
 
-/// Is the program one that shows another's path: not the installed file, in a namespace made
-/// without root, at a path where this computer has a program or by a name that earns exceptions?
-/// A Flatpak of the person's own shows paths of its own, so it only counts by such a name.
+/// Does the program show another program's path: not the installed file, in a namespace made
+/// without root, at a path where this computer has a program or with a name that gets exceptions?
+/// A user's own Flatpak shows paths of its own, so it only counts by such a name.
 fn poses(p: &ProcInfo) -> bool {
     let (Some(claimed), Some(mounts)) = (p.claimed(), &p.mounts) else { return false };
     p.forged() && (earns_exceptions(crate::procinfo::basename(claimed)) || mounts.installed_here && !mounts.own_flatpak)
@@ -49,14 +49,14 @@ pub(crate) struct Posing<'a> {
     pub claimed: &'a str,
     pub namespace: &'a str,
     pub processes: Vec<&'a ProcInfo>,
-    /// Nothing explains it: not a Flatpak of the person's own, and not a container or Steam
-    /// running its copy of an ordinary program.
+    /// Nothing explains it: not a user's own Flatpak, and not a container or Steam running its copy
+    /// of an ordinary program.
     pub unexplained: bool,
     severity: Severity,
     title: String,
 }
 
-/// The programs whose file is not the one their path names, by path and namespace.
+/// The programs whose file is not the file their path names, by path and namespace.
 pub(crate) fn posing<'a>(ctx: &ScanCtx<'a>) -> Vec<Posing<'a>> {
     let by_pid: HashMap<u32, &ProcInfo> = ctx.processes.iter().map(|p| (p.pid, p)).collect();
     let steam = steam_roots(ctx.processes);
@@ -72,7 +72,7 @@ pub(crate) fn posing<'a>(ctx: &ScanCtx<'a>) -> Vec<Posing<'a>> {
         let own_flatpak = first.mounts.as_ref().is_some_and(|m| m.own_flatpak);
         // containers and Steam's runtime bring their own copies of ordinary programs
         let of_steam = processes.iter().all(|p| p.uid != 0 && from_steam(p, &by_pid, &steam));
-        // only a container root runs counts: a person's own is theirs to fill, and to name
+        // only a container run by root counts: a user's own container is theirs to fill and name
         let contained = processes.iter().all(|p| {
             let cgroup = ctx.sys.read_string(format!("/proc/{}/cgroup", p.pid)).unwrap_or_default();
             roots_cgroup(&cgroup) && ["libpod", "docker", "/lxc", "/machine.slice/"].iter().any(|m| cgroup.contains(m))
@@ -89,7 +89,7 @@ pub(crate) fn posing<'a>(ctx: &ScanCtx<'a>) -> Vec<Posing<'a>> {
     out
 }
 
-/// Programs whose file is not the one their path names, one finding for each namespace and path.
+/// Programs whose file is not the file their path names: one finding per namespace and path.
 pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
     for Posing { claimed, namespace, processes, severity, title, .. } in posing(ctx) {
         let first = processes[0];
@@ -135,8 +135,8 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 // ---------------------------------------------------------------- Steam
-// Steam lives in a folder the user can write to, so nothing there is trusted outright: what
-// belongs to a running Steam client is reported quietly (Low), never hidden.
+// Steam lives in a folder the user can write to, so nothing there is trusted outright: what belongs
+// to a running Steam client is reported quietly (Low), never hidden.
 
 /// Steam's main program: "steam" in a Steam folder.
 fn is_steam_main(p: &ProcInfo) -> bool {
@@ -162,7 +162,7 @@ pub(crate) fn steam_roots(processes: &[ProcInfo]) -> BTreeSet<u32> {
     roots
 }
 
-/// Was the process started by a running Steam client (or is it one of its roots)?
+/// Was the process started by a running Steam client (or is it one of the client's roots)?
 fn from_steam(p: &ProcInfo, by_pid: &HashMap<u32, &ProcInfo>, roots: &BTreeSet<u32>) -> bool {
     let mut chain = Some(p);
     for _ in 0..12 {
@@ -185,9 +185,9 @@ pub(crate) fn is_steam_client(p: &ProcInfo, processes: &[ProcInfo]) -> bool {
 }
 
 /// The sandbox of an installed Chromium or Electron app, whatever the app is called: its helper
-/// processes are started with "--type=zygote", "--type=renderer" and the like. Any program can
-/// be given such an option, so its folder also has to hold Chromium's files (Qt keeps those
-/// elsewhere and names its helper).
+/// processes are started with "--type=zygote", "--type=renderer" and similar. Any program can be
+/// given such an option, so its folder must also contain Chromium's files (Qt keeps those elsewhere
+/// and names its helper).
 fn is_chromium_sandbox(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     let exe = p.exe_path().unwrap_or("");
     let installed =
@@ -201,8 +201,8 @@ fn is_chromium_sandbox(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     installed && !by_hand && chromium && p.cmdline_str().contains(" --type=")
 }
 
-/// An installed program that the person's systemd started, as it starts packaged services with
-/// isolation settings. Anyone can have it start one, so this only makes the finding quieter.
+/// An installed program started by the user's systemd, which starts packaged services with
+/// isolation settings. Anyone can make it start one, so this only makes the finding quieter.
 fn is_started_by_user_systemd(p: &ProcInfo, parent: Option<&ProcInfo>) -> bool {
     let exe = p.exe_path().unwrap_or("");
     let installed = exe.starts_with("/usr/") && !exe.starts_with("/usr/local/");
@@ -210,7 +210,7 @@ fn is_started_by_user_systemd(p: &ProcInfo, parent: Option<&ProcInfo>) -> bool {
         q.is_program(&["systemd"]) && q.exe_path().is_some_and(|e| e.starts_with("/usr/") || e.starts_with("/lib/"))
     });
     let by_hand = p.candidate_names().iter().any(|n| n == "unshare" || n == "nsenter");
-    // an interpreter in a service explains nothing at all
+    // an interpreter in a service explains nothing
     installed && p.program_name().is_some() && from_systemd && !by_hand
 }
 
@@ -254,9 +254,9 @@ pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Could only root have chosen this control group's name? Under their own `user@….service` a
-/// person creates and names groups as they like (`systemd-run --user --unit=docker-x`), and the
-/// job runners' groups hold whatever people schedule.
+/// Could only root have chosen this control group's name? Under their own `user@....service`, users
+/// create and name groups freely (`systemd-run --user --unit=docker-x`), and the job runners' groups
+/// contain whatever users schedule.
 fn roots_cgroup(cgroup: &str) -> bool {
     !["/user@", "/cron.service", "/atd.service"].iter().any(|theirs| cgroup.contains(theirs))
 }
@@ -271,16 +271,16 @@ pub fn managed_cgroup(cgroup: &str) -> bool {
 
 pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
     let space = |who: &str, kind: &str| ctx.sys.read_link(format!("/proc/{who}/ns/{kind}"));
-    // the first process shows the host's namespaces; without root, our own do
+    // PID 1 shows the host's namespaces; without root, our own do
     let host: Vec<(&str, String)> =
         ["user", "net", "mnt"].iter().filter_map(|k| Some((*k, space("1", k).or_else(|| space("self", k))?))).collect();
     if host.is_empty() {
         return;
     }
     let by_pid: HashMap<u32, &ProcInfo> = ctx.processes.iter().map(|p| (p.pid, p)).collect();
-    // the namespaces that differ → processes
+    // the namespaces that differ -> processes
     let mut odd: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
-    // processes only listed quietly: what the person's systemd started
+    // processes listed only quietly: those started by the user's systemd
     let mut services: BTreeSet<u32> = BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.pid != 1) {
         let differing: Vec<(&str, String)> = host
@@ -304,8 +304,8 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
             ancestors.push(current);
             chain = by_pid.get(&current.ppid).copied();
         }
-        // anyone can start bubblewrap: it explains that there is a namespace, not what runs in
-        // it, so a program from an odd place or one posing as another is still looked at
+        // anyone can start bubblewrap: it explains that there is a namespace, not what runs in it,
+        // so a program from an unusual place or one posing as another is still checked
         let in_bubblewrap = strange && ancestors.iter().any(|a| a.pid != p.pid && a.is_program(&["bwrap"]));
         // systemd (the system's and each user's) is above every program, so as an ancestor it
         // explains nothing
@@ -330,7 +330,7 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
             let strange = processes.iter().any(|p| is_odd_place(ctx, p.exe_path().unwrap_or("")) || poses(p));
             // Steam and its games run in containers of Steam's own runtime
             let of_steam = processes.iter().all(|p| p.uid != 0 && from_steam(p, &by_pid, &steam));
-            // programs that are files of a Flatpak installed for the whole system
+            // programs that are files of a system-wide Flatpak
             let of_flatpak = processes.iter().all(|p| p.mounts.as_ref().is_some_and(|m| m.system_flatpak));
             let of_services = processes.iter().all(|p| services.contains(&p.pid));
             let severity = if of_steam || of_flatpak || of_services {
@@ -343,7 +343,7 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
             (severity, of_steam, spaces, processes)
         })
         .collect();
-    // the worst first: many harmless-looking spaces must not push one out of the list
+    // the worst first: many harmless-looking namespaces must not push one out of the list
     judged.sort_by_key(|j| std::cmp::Reverse(j.0));
     if judged.len() > 10 {
         col.note(format!(

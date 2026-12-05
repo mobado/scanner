@@ -1,6 +1,6 @@
-//! Web browsers (part of `fs_perms`): add-ons that did not come from the official stores,
-//! settings that reroute or remote-control the browser, forced policies and changed launchers.
-//! Only add-on lists and a few settings are read – never history, cookies or passwords.
+//! Web browsers (part of `fs_perms`): add-ons that did not come from the official stores, settings
+//! that redirect or remote-control the browser, enforced policies, and modified launchers. Only
+//! add-on lists and a few settings are read, never history, cookies or passwords.
 
 use super::common::{clip, risky_home_place};
 use super::fs_perms::MODULE;
@@ -31,7 +31,7 @@ const FIREFOX_ROOTS: [&str; 3] =
 /// Permissions that let an add-on read or change everything.
 const BROAD: [&str; 7] = ["<all_urls>", "*://*/*", "http://*/*", "https://*/*", "nativeMessaging", "debugger", "proxy"];
 
-/// One add-on that deserves a look.
+/// An add-on that deserves a look.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AddOn {
     pub name: String,
@@ -44,7 +44,7 @@ fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Judge `extensions.settings` of a Chromium-family `Preferences` file.
+/// Evaluate `extensions.settings` of a Chromium-family `Preferences` file.
 pub fn chromium_addons(ctx: &ScanCtx, preferences: &Value) -> Vec<AddOn> {
     let Some(list) = preferences.pointer("/extensions/settings").and_then(Value::as_object) else { return Vec::new() };
     let mut out = Vec::new();
@@ -55,7 +55,7 @@ pub fn chromium_addons(ctx: &ScanCtx, preferences: &Value) -> Vec<AddOn> {
                 .map(|r| r.as_array().map(|a| !a.is_empty()).unwrap_or_else(|| r.as_i64().unwrap_or(0) != 0))
                 .unwrap_or(false);
         let path = text(entry, "path");
-        // add-ons that Debian packages install live under /usr
+        // add-ons that Debian packages install are under /usr
         if disabled || path.starts_with("/usr/") {
             continue;
         }
@@ -96,7 +96,7 @@ pub fn chromium_addons(ctx: &ScanCtx, preferences: &Value) -> Vec<AddOn> {
     out
 }
 
-/// Every add-on that is switched on, as "id name", for the baseline.
+/// Every enabled add-on, as "id name", for the baseline.
 pub fn enabled_addons(data: &Value) -> Vec<String> {
     let mut out = Vec::new();
     // Chromium's Preferences
@@ -142,7 +142,7 @@ fn record_addons(col: &mut Collector, profile: &str, data: &Value) {
     }
 }
 
-/// Judge Firefox's `extensions.json`.
+/// Evaluate Firefox's `extensions.json`.
 pub fn firefox_addons(data: &Value) -> Vec<AddOn> {
     let Some(list) = data.get("addons").and_then(Value::as_array) else { return Vec::new() };
     let mut out = Vec::new();
@@ -178,7 +178,7 @@ pub fn firefox_addons(data: &Value) -> Vec<AddOn> {
     out
 }
 
-/// "http://user:secret@host/x" → "http://host/x"
+/// "http://user:secret@host/x" -> "http://host/x"
 fn without_password(value: &str) -> String {
     match (value.find("://"), value.rfind('@')) {
         (Some(a), Some(b)) if b > a => format!("{}{}", &value[..a + 3], &value[b + 1..]),
@@ -186,7 +186,7 @@ fn without_password(value: &str) -> String {
     }
 }
 
-/// Settings in `prefs.js` / `user.js` that reroute or open up Firefox: (severity, description).
+/// Settings in `prefs.js` or `user.js` that redirect or open up Firefox: (severity, description).
 pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
     let mut map = std::collections::BTreeMap::new();
     for line in prefs.lines() {
@@ -222,7 +222,7 @@ pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
         }
         _ => {}
     }
-    // 2 and 3 send name lookups to the server in network.trr.uri
+    // modes 2 and 3 send name lookups to the server in network.trr.uri
     if ["2", "3"].contains(&get("network.trr.mode"))
         && !get("network.trr.uri").is_empty()
         && !is_known_dns(get("network.trr.uri"))
@@ -245,7 +245,7 @@ pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
     out
 }
 
-/// Is an address on one of these sites (or below it)?
+/// Is a URL on one of these sites (or a subdomain)?
 fn on_site(url: &str, sites: &[&str]) -> bool {
     let host = crate::modules::persistence::apt::host_of(url).unwrap_or_default();
     sites.iter().any(|s| host == *s || host.ends_with(&format!(".{s}")))
@@ -376,7 +376,7 @@ fn check_native_messaging(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
     for (path, own, program) in hosts {
         let odd = ctx.cfg.is_temp_path(&program) || risky_home_place(&program, ctx.cfg).is_some();
         let in_home = program.starts_with("/home/") || program.starts_with("/root/");
-        // a helper that is a script can be read: does it hold a break-in command?
+        // a helper that is a script can be read: does it contain an intrusion command?
         let script = ctx.sys.open(&program).ok().and_then(|file| {
             let mut data = Vec::new();
             std::io::Read::read_to_end(&mut std::io::Read::take(file, 256 * 1024), &mut data).ok()?;
@@ -511,7 +511,7 @@ fn check_firefox(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                 record_addons(col, &profile, &data);
                 report_addons(col, &profile, firefox_addons(&data));
             }
-            // user.js wins over prefs.js, so it comes last
+            // user.js overrides prefs.js, so it comes last
             let prefs: Vec<String> = ["prefs.js", "user.js"]
                 .iter()
                 .filter_map(|f| ctx.sys.read_string(format!("{profile}/{f}")).ok())
@@ -604,7 +604,7 @@ fn check_policies(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 pub(crate) fn check_browsers(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
-    // an empty list is a result too: the first add-on is then news
+    // an empty list is a result too: the first add-on is then new
     col.inventory.addons.get_or_insert_with(Vec::new);
     for home in homes {
         check_chromium(ctx, col, home);

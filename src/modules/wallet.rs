@@ -1,7 +1,7 @@
-//! Who asks the password wallet (part of `proc_audit`, full scan): listens on the user's D-Bus
-//! session for a short while for requests to the Secret Service (GNOME Keyring, KWallet,
-//! KeePassXC) and to KWallet. `dbus-monitor --profile` prints only who asked for what, so
-//! passwords never pass through the scanner.
+//! Who asks the password wallet (part of `proc_audit`, full scan only): listens on the user's D-Bus
+//! session bus for a short time for requests to the Secret Service (GNOME Keyring, KWallet,
+//! KeePassXC) and to KWallet. `dbus-monitor --profile` prints only who asked for what, so passwords
+//! never pass through the scanner.
 
 use super::common::{clip, risky_home_place};
 use super::proc_audit::MODULE;
@@ -45,14 +45,14 @@ const GENERAL_TOOLS: [&str; 14] = [
     "kwallet-query",
 ];
 
-/// A line of `dbus-monitor --profile` that is a method call: (sender, interface, member).
+/// A method call line of `dbus-monitor --profile`: (sender, interface, member).
 pub fn parse_call(line: &str) -> Option<(&str, &str, &str)> {
     // type, time, serial, sender, destination, path, interface, member
     let f: Vec<&str> = line.split('\t').collect();
     (f.len() >= 8 && f[0] == "mc").then(|| (f[3], f[6], f[7]))
 }
 
-/// Does this call open the wallet or fetch from it? Questions such as "is the wallet on?" do not.
+/// Does this call open the wallet or read from it? Queries such as "is the wallet enabled?" do not.
 pub fn asks_for_secrets(member: &str) -> bool {
     ["GetSecrets", "GetSecret", "SearchItems", "Unlock", "OpenSession", "open", "openAsync", "openPath"]
         .contains(&member)
@@ -60,7 +60,7 @@ pub fn asks_for_secrets(member: &str) -> bool {
         || member.ends_with("List")
 }
 
-/// How worrying it is that this program asks the wallet: (severity, why). `Low` is an installed
+/// How worrying it is that this program asks the wallet: (severity, reason). `Low` is an installed
 /// program doing so, which is normal.
 pub fn judge_caller(cfg: &Config, names: &[String], exe: &str) -> (Severity, &'static str) {
     if exe.starts_with("/memfd:") || cfg.is_temp_path(exe) && !exe.starts_with("/tmp/.mount_") {
@@ -107,7 +107,7 @@ pub(crate) fn sessions(ctx: &ScanCtx) -> Vec<(u32, u32, String)> {
 }
 
 /// The command that runs `program` on the user's bus: as that user when the scan runs as root,
-/// because a session bus only talks to its owner.
+/// because a session bus only accepts its owner.
 pub(crate) fn as_user(
     ctx: &ScanCtx,
     uid: u32,
@@ -129,8 +129,8 @@ pub(crate) fn as_user(
     Some((setpriv, all))
 }
 
-/// Can the user's session bus be asked at all? Else why not: a check that could not ask must not
-/// look like one that found nothing.
+/// Can the user's session bus be reached at all? Otherwise, why not: a check that could not connect
+/// must not look like one that found nothing.
 pub(crate) fn reach_bus(ctx: &ScanCtx, uid: u32, gid: u32, address: &str) -> Result<(), String> {
     let busctl = find_binary("busctl").ok_or("busctl is not installed")?;
     let args = vec![
@@ -147,7 +147,7 @@ pub(crate) fn reach_bus(ctx: &ScanCtx, uid: u32, gid: u32, address: &str) -> Res
     crate::external_tools::run_checked(&program, &args, 5).map(|_| ())
 }
 
-/// The program behind a bus name, asked while it is still connected.
+/// The program behind a bus name, looked up while it is still connected.
 fn caller(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, sender: &str) -> Option<ProcInfo> {
     let args = [
         "call",
@@ -168,7 +168,7 @@ fn caller(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, sender: &str) -> Opt
     read_proc(ctx.sys, pid)
 }
 
-/// Listen on one bus for `secs` seconds: program (if still known) → the calls it made.
+/// Listen on one bus for `secs` seconds: program (if still known) -> the calls it made.
 fn listen(
     ctx: &ScanCtx,
     uid: u32,
@@ -198,7 +198,7 @@ fn listen(
     });
     let end = Instant::now() + Duration::from_secs(secs);
     let mut calls: BTreeMap<String, (Option<ProcInfo>, BTreeSet<String>)> = BTreeMap::new();
-    // the channel closes early if the program could not listen
+    // the channel closes early if the listener could not start
     let mut heard_anything = false;
     while let Some(left) = end.checked_duration_since(Instant::now()) {
         let Ok(line) = receive.recv_timeout(left) else { break };
@@ -218,8 +218,8 @@ fn listen(
     (!failed).then(|| calls.into_values().collect())
 }
 
-/// How worrying it is that this program answers to the name. `None` for the usual providers,
-/// known by their program file only.
+/// How worrying it is that this program owns the name. `None` for the usual providers, recognised
+/// by their program file only.
 pub fn judge_owner(cfg: &Config, name: &str, exe: &str) -> Option<Severity> {
     let usual = exceptions::SESSION_BUS_OWNERS.iter().find(|o| o.0 == name)?.1;
     let installed =
@@ -233,17 +233,17 @@ pub fn judge_owner(cfg: &Config, name: &str, exe: &str) -> Option<Severity> {
     }
 }
 
-/// The finding about the program `p` holding `name`, if there is one: another program than the
-/// usual ones, or a usual one that runs foreign code.
+/// The finding about the program `p` that owns `name`, if any: a program other than the usual ones,
+/// or a usual one that runs foreign code.
 pub fn judge_holder(ctx: &ScanCtx, uid: u32, name: &str, p: &ProcInfo) -> Option<Finding> {
     let judged = judge_owner(ctx.cfg, name, p.exe_path().unwrap_or(""));
     let usual = exceptions::SESSION_BUS_OWNERS.iter().find(|o| o.0 == name)?.1;
-    // whoever holds a name of the password wallet gets no exceptions for the code it runs
+    // whoever owns a password wallet name gets no exceptions for the code it runs
     let code =
         if name == "org.freedesktop.portal.Desktop" { p.foreign_code(ctx) } else { p.foreign_code_strict(ctx.sys) };
     let clean = judged.is_some() || code.as_ref().is_some_and(|c| c.is_empty()) && p.is_program(usual);
     let (severity, title, foreign) = match judged {
-        // the path says nothing about what this program is
+        // the path proves nothing about what this program is
         judged if p.claimed().is_some() => (
             judged.unwrap_or(Severity::High).max(Severity::High),
             format!("A program that is not the installed one answers as {name}: {}", p.display_name()),
@@ -284,7 +284,7 @@ pub(crate) fn check_owners(ctx: &ScanCtx, col: &mut Collector) {
         }
         let mut usual = Vec::new();
         for (name, _) in exceptions::SESSION_BUS_OWNERS {
-            // a name nobody holds gives no answer
+            // a name nobody owns gives no answer
             let Some(p) = caller(ctx, uid, gid, &address, name) else { continue };
             if let Some(finding) = judge_holder(ctx, uid, name, &p) {
                 col.push(finding);
@@ -330,8 +330,8 @@ pub(crate) fn watch(ctx: &ScanCtx, col: &mut Collector) {
                 continue;
             };
             let (mut severity, mut why) = judge_caller(ctx.cfg, &p.candidate_names(), p.exe.as_deref().unwrap_or(""));
-            // being installed counts for nothing while the program runs foreign code, or when
-            // its code cannot be seen
+            // being installed counts for nothing while the program runs foreign code, or when its
+            // code cannot be seen
             if p.claimed().is_some() {
                 (severity, why) = (Severity::High, "its program file is not the one installed at the path it shows");
             }

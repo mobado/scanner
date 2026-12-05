@@ -1,4 +1,4 @@
-//! proc_audit: running processes and suspicious run paths.
+//! proc_audit: running processes and suspicious program locations.
 
 use super::common::{clip, is_appimage_mount, risky_home_place};
 use super::persistence::keys::in_writable_place;
@@ -47,9 +47,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let first_finding = col.findings.len();
     let uptime: Option<f64> =
         ctx.sys.read_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok()));
-    // library path entry → processes that use it
+    // library path entry -> processes that use it
     let mut library_paths: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
-    // program file (with "(deleted)") → processes, for those in places users can write to
+    // program file (with "(deleted)") -> processes, for files in places users can write to
     let mut writable: BTreeMap<&str, Vec<&ProcInfo>> = BTreeMap::new();
 
     for p in ctx.processes {
@@ -57,7 +57,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
 
-        // Known malware names
+        // known malware names
         let names = p.candidate_names();
         if let Some(bad) = names.iter().find(|n| cfg.known_malware_names.iter().any(|m| m.eq_ignore_ascii_case(n))) {
             col.push(
@@ -85,13 +85,13 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         }
 
         if let Some((percent, alive)) = uptime.and_then(|up| average_cpu(ctx, p.pid, up)) {
-            // compilers installed by rustup live in the home folder but are installed programs
+            // compilers installed by rustup are in the home folder but are installed programs
             let system = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d))
                 || exe.contains("/.rustup/toolchains/")
                 || is_appimage_mount(ctx.sys, exe);
-            // browsers, compilers, players and indexers are busy by nature (only the installed ones)
+            // browsers, compilers, players and indexers are busy by nature (installed ones only)
             let heavy = system && p.is_program(&cfg.cpu_heavy_programs);
-            // an installed program has to stay busy much longer than an unknown one
+            // an installed program must stay busy much longer than an unknown one
             let needed = if system { f64::from(cfg.high_cpu_minutes) * 60.0 } else { CPU_MIN_SECONDS };
             if !heavy && cfg.high_cpu_percent > 0 && alive >= needed && percent >= f64::from(cfg.high_cpu_percent) {
                 col.push(
@@ -147,9 +147,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
 
         if p.exe_deleted() {
             let pkg_dir = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d));
-            // an application that updated itself: the next version lies beside the old one
+            // an application that updated itself: the next version is next to the old one
             let updated = !pkg_dir && super::correlate::updated_away(ctx, exe);
-            // a program in a temporary folder that also removed itself is the clearest sign there is
+            // a program in a temporary folder that also deleted itself is the clearest sign there is
             let sev = if pkg_dir || updated {
                 Severity::Low
             } else if cfg.is_temp_path(exe) {
@@ -173,7 +173,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         }
 
         let preload = p.ld_preload.as_ref().filter(|pre| {
-            // skip known harmless libraries (Firefox sandbox, Flatpak etc.)
+            // skip known harmless libraries (Firefox sandbox, Flatpak and so on)
             !pre.split([':', ' '])
                 .filter(|l| !l.is_empty())
                 .all(|l| cfg.allowed_ld_preload.iter().any(|a| l.contains(a.as_str())))
@@ -257,13 +257,13 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     group_restart_needed(col, first_finding);
 }
 
-/// Rules that say something about a program: one finding, however many processes run it.
+/// Rules about a program: one finding, however many processes run it.
 const ABOUT_PROGRAMS: [&str; 3] = ["PROC-ROOT-ODD-PATH", "PROC-TMP-EXE", "PROC-DELETED"];
 
-/// The findings of those rules about the same program become one, which names every process.
+/// Merge findings of those rules about the same program into one, naming every process.
 fn one_for_each_program(col: &mut Collector, from: usize) {
     let tail: Vec<Finding> = col.findings.split_off(from);
-    // where each (rule, title) went, and how many processes it stands for
+    // where each (rule, title) went, and how many processes it covers
     let mut known: BTreeMap<(String, String), (usize, Vec<String>)> = BTreeMap::new();
     for f in tail {
         if !ABOUT_PROGRAMS.contains(&f.rule.as_str()) {
@@ -295,8 +295,8 @@ fn one_for_each_program(col: &mut Collector, from: usize) {
     }
 }
 
-/// Where in a home folder a program runs from, and how unexpected that is. Programs in the
-/// home folder come from no package.
+/// Where in a home folder a program runs from, and how unexpected that is. Programs in a home folder
+/// come from no package.
 fn home_place(exe: &str, cfg: &Config) -> Option<(Severity, &'static str)> {
     let rest = match exe.strip_prefix("/home/") {
         Some(rest) => rest.split_once('/')?.1,
@@ -312,8 +312,8 @@ fn home_place(exe: &str, cfg: &Config) -> Option<(Severity, &'static str)> {
     })
 }
 
-/// One finding for each program run from a home folder, and one for each packed program run
-/// from any place users can write to.
+/// One finding for each program run from a home folder, and one for each packed program run from
+/// any place users can write to.
 fn check_writable_programs(ctx: &ScanCtx, col: &mut Collector, programs_run: &BTreeMap<&str, Vec<&ProcInfo>>) {
     for processes in programs_run.values() {
         let Some((first, exe)) = processes.first().and_then(|p| Some((*p, p.exe_path()?))) else { continue };
@@ -365,20 +365,20 @@ the program: {}",
 /// Processes younger than this are not judged by their CPU use.
 const CPU_MIN_SECONDS: f64 = 600.0;
 
-/// Average CPU use of a process since it started, in percent of one core, and its age in
-/// seconds. `None` for young processes.
+/// Average CPU use of a process since it started, in percent of one core, and its age in seconds.
+/// `None` for young processes.
 fn average_cpu(ctx: &ScanCtx, pid: u32, uptime: f64) -> Option<(f64, f64)> {
     let stat = ctx.sys.read_string(format!("/proc/{pid}/stat")).ok()?;
     let rest: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
     let ticks = |i: usize| rest.get(i).and_then(|v| v.parse::<f64>().ok());
-    // fields 14, 15 and 22 of stat; Linux reports them in 1/100 seconds
+    // fields 14, 15 and 22 of stat; the kernel reports them in 1/100 seconds
     let (user, system, started) = (ticks(11)?, ticks(12)?, ticks(19)?);
     let alive = uptime - started / 100.0;
     (alive >= CPU_MIN_SECONDS).then(|| ((user + system) / 100.0 / alive * 100.0, alive))
 }
 
-/// After updates many running programs have a replaced binary. Several of those (Low, from
-/// package directories) become one finding that says what to restart.
+/// After updates, many running programs have a replaced binary. Several of those (Low, from package
+/// folders) become one finding that lists what to restart.
 fn group_restart_needed(col: &mut Collector, from: usize) {
     let tail: Vec<Finding> = col.findings.split_off(from);
     let (stale, mut keep): (Vec<Finding>, Vec<Finding>) =
@@ -393,7 +393,7 @@ fn group_restart_needed(col: &mut Collector, from: usize) {
     names.sort();
     names.dedup();
     let evidence: Vec<String> = stale.iter().map(|f| f.evidence.lines().next().unwrap_or("").to_string()).collect();
-    // each program, from "…: /usr/bin/name"
+    // each program, from "...: /usr/bin/name"
     let programs: Vec<String> =
         stale.iter().filter_map(|f| f.title.split_once(": ").map(|(_, exe)| exe.to_string())).collect();
     keep.push(
