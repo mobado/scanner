@@ -19,6 +19,7 @@ pub mod config_update;
 pub mod context;
 pub mod display;
 pub mod error;
+pub mod exceptions;
 pub mod external_tools;
 pub mod finding;
 pub mod helper;

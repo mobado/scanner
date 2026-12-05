@@ -265,8 +265,7 @@ pub fn odd_libraries(maps: &str) -> Vec<String> {
 /// Is an installed OpenGL/EGL library among the code a process runs (libglvnd's dispatcher, or a
 /// driver's own GL or EGL library)?
 pub fn loads_gl_driver(maps: &str) -> bool {
-    const GL: [&str; 5] =
-        ["libGLdispatch.so", "libnvidia-glcore.so", "libnvidia-eglcore.so", "libGLX_nvidia.so", "libEGL_nvidia.so"];
+    use crate::exceptions::GL_LIBRARIES as GL;
     executable_files(maps).any(|path| {
         path.starts_with("/usr/")
             && !path.starts_with("/usr/local/")

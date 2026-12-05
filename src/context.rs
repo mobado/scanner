@@ -3,6 +3,7 @@
 //! names a process or a file says who started it, which package it comes from and when.
 
 use crate::clock;
+use crate::exceptions;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, is_appimage_mount};
 use crate::modules::net_proc::names_match;
@@ -14,35 +15,6 @@ use crate::programs;
 use crate::sys::SysRoot;
 use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
-
-/// Rules whose Low findings are everyday life on a desktop: listed, but out of the way.
-const ORDINARY: [&str; 18] = [
-    "AUTH-ADMIN-ACTIONS",
-    "FS-DOWNLOAD-PROGRAM",
-    "DESK-APPIMAGE",
-    "DESK-FLATPAK-ACCESS",
-    "DESK-SNAP",
-    "PERS-AUTOSTART",
-    "PERS-SESSION-SCRIPT-ORDINARY",
-    "PROC-APPIMAGE",
-    "PROC-ENV-SECRETS",
-    "KERN-THUNDERBOLT",
-    "NET-LOCAL-SERVER",
-    "NET-BLUETOOTH",
-    "EXT-LYNIS-SUGGEST",
-    "PERS-GNOME-EXTENSION",
-    "PERS-SYSTEMD-USER",
-    "PROC-HIGH-CPU",
-    "AUTH-NEW-USER-ORDINARY",
-    "NET-ORPHAN-LISTEN-ORDINARY",
-];
-
-/// Folders in a home where installed programs live: the Steam client and Rust's toolchains.
-const OWN_INSTALLATIONS: [&str; 3] = ["/.local/share/Steam/", "/.steam/", "/.rustup/toolchains/"];
-
-/// Rules whose Low findings are ordinary when the program comes from a package.
-const ORDINARY_WHEN_PACKAGED: [&str; 5] =
-    ["NET-OUTBOUND-UNUSUAL", "NET-LISTEN-UNKNOWN", "PROC-DELETED", "PROC-ROOT-ODD-PATH", "PROC-IO-URING"];
 
 /// Modules whose findings about files under /home are the user's own to review.
 const USER_MODULES: [&str; 4] = ["persistence", "desktop_session", "fs_perms", "proc_audit"];
@@ -174,10 +146,11 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                 }
             }
         }
-        let own_installation = f.rule == "PROC-HOME-EXE" && OWN_INSTALLATIONS.iter().any(|d| f.title.contains(d));
+        let own_installation =
+            f.rule == "PROC-HOME-EXE" && exceptions::OWN_INSTALLATIONS.iter().any(|d| f.title.contains(d));
         let ordinary = own_installation
-            || ORDINARY.contains(&rule_key(f).as_str())
-            || (packaged && ORDINARY_WHEN_PACKAGED.contains(&f.rule.as_str()));
+            || exceptions::ORDINARY_RULES.contains(&rule_key(f).as_str())
+            || (packaged && exceptions::ORDINARY_WHEN_PACKAGED.contains(&f.rule.as_str()));
         if f.severity == Severity::Low && ordinary {
             f.severity = Severity::Info;
         }

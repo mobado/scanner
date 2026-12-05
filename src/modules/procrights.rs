@@ -4,6 +4,7 @@
 use super::common::{clip, risky_home_place};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
+use crate::exceptions;
 use crate::finding::{Finding, Severity};
 use crate::procinfo::status_field;
 use crate::verify::Verify;
@@ -25,45 +26,6 @@ const DANGEROUS: [(u32, &str); 15] = [
     (31, "setfcap"),
     (38, "perfmon"),
     (39, "bpf"),
-];
-
-/// Installed services and tools that hold such rights as part of their job.
-const EXPECTED: [&str; 34] = [
-    "systemd",
-    "systemd-networkd",
-    "systemd-network",
-    "systemd-resolved",
-    "systemd-resolve",
-    "systemd-timesyncd",
-    "systemd-timesyn",
-    "systemd-oomd",
-    "rtkit-daemon",
-    "dnsmasq",
-    "avahi-daemon",
-    "chronyd",
-    "NetworkManager",
-    "ping",
-    "dumpcap",
-    "gnome-keyring-daemon",
-    "gnome-keyring-d",
-    "kwin_wayland",
-    "ksysguardd",
-    "ksgrd_network_helper",
-    // (shortened names are how the kernel shows them, for processes whose file cannot be read)
-    "ksgrd_network_h",
-    "dbus-daemon",
-    "polkitd",
-    "named",
-    "unbound",
-    "squid",
-    "haproxy",
-    "tor",
-    "openvpn",
-    "ntpd",
-    "lldpd",
-    "mtr-packet",
-    "fping",
-    "wpa_supplicant",
 ];
 
 /// The dangerous capabilities in a mask such as `CapEff: 0000000000003400`.
@@ -107,12 +69,16 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
             && !exe.starts_with("/usr/local/");
         // rights that a shell passes on to everything it starts
         let shell = names.iter().any(|n| ctx.cfg.is_shell(n) || ctx.cfg.is_interpreter(n));
-        if system && !shell && p.is_program(&EXPECTED) {
+        if system && !shell && p.is_program(&exceptions::CAPABILITY_HOLDERS) {
             continue;
         }
         // without root, another user's program file can't be read, and a name proves nothing:
         // the ones that may well be services are listed in a note instead of judged
-        if exe.is_empty() && !ctx.privileged && !shell && names.iter().any(|n| EXPECTED.contains(&n.as_str())) {
+        if exe.is_empty()
+            && !ctx.privileged
+            && !shell
+            && names.iter().any(|n| exceptions::CAPABILITY_HOLDERS.contains(&n.as_str()))
+        {
             unread.push(format!("{} (PID {})", p.display_name(), p.pid));
             continue;
         }

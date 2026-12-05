@@ -2,6 +2,7 @@
 //! users, current login sessions, XWayland exposure and programs that can type for you.
 
 use super::MODULE;
+use crate::exceptions;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, risky_home_place};
 use crate::modules::persistence::{parse_unit, record};
@@ -204,26 +205,6 @@ fn check_x_servers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 /// Programs that send key presses and clicks to other windows.
 const INJECTORS: [&str; 7] = ["ydotool", "ydotoold", "wtype", "dotool", "dotoold", "wlrctl", "xdotool"];
 
-/// Programs that create virtual input devices as part of their job.
-pub(crate) const UINPUT_USERS: [&str; 16] = [
-    "systemd",
-    "systemd-logind",
-    "systemd-udevd",
-    "keyd",
-    "input-remapper-service",
-    "input-remapper-reader-service",
-    "steam",
-    "kwin_wayland",
-    "gnome-shell",
-    "Xwayland",
-    "solaar",
-    "logid",
-    "sunshine",
-    "bluetoothd",
-    "interception",
-    "udevmon",
-];
-
 /// The helpers that let the computer running a virtual machine share its mouse, clipboard and
 /// screen with it: where Debian's packages (and VirtualBox's) put them, and which package.
 const GUEST_AGENTS: [(&str, &[&str]); 9] = [
@@ -276,7 +257,7 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
             .dir_names(format!("/proc/{}/fd", p.pid))
             .iter()
             .any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some("/dev/uinput"));
-        let expected = uinput && !typing && system && p.is_clean_program(ctx, &UINPUT_USERS);
+        let expected = uinput && !typing && system && p.is_clean_program(ctx, &exceptions::UINPUT_USERS);
         if !typing && !uinput || expected {
             continue;
         }
@@ -290,7 +271,8 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         }
         // an expected user of the virtual keyboard that runs foreign code is no longer excused;
         // nor is one whose code cannot be seen
-        let unexcused = (uinput && !typing && system && p.is_program(&UINPUT_USERS)).then(|| p.foreign_code(ctx));
+        let unexcused =
+            (uinput && !typing && system && p.is_program(&exceptions::UINPUT_USERS)).then(|| p.foreign_code(ctx));
         let tainted = unexcused.as_ref().is_some_and(|code| code.is_some());
         let severity = if odd || tainted {
             Severity::High

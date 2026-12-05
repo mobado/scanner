@@ -1,5 +1,6 @@
 //! Who reads the keyboard, and what kind of session (Wayland or X11) is running.
 
+use crate::exceptions;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 use crate::modules::secrets::foreign_note;
@@ -7,44 +8,6 @@ use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
 use std::collections::BTreeSet;
-
-/// Programs that read the keyboard and mouse devices as part of their job.
-pub(crate) const INPUT_READERS: [&str; 34] = [
-    "systemd",
-    "systemd-logind",
-    "Xorg",
-    "Xwayland",
-    "kwin_wayland",
-    "gnome-shell",
-    "mutter",
-    "sway",
-    "Hyprland",
-    "wayfire",
-    "labwc",
-    "weston",
-    "cosmic-comp",
-    "upowerd",
-    "thermald",
-    "acpid",
-    "thd",
-    "keyd",
-    "input-remapper-service",
-    "interception",
-    "ydotoold",
-    "org_kde_powerdevil",
-    "gsd-media-keys",
-    "steam",
-    "sddm",
-    "lightdm",
-    "gdm3",
-    "bluetoothd",
-    "solaar",
-    "brltty",
-    "touchegg",
-    "logid",
-    "iio-sensor-proxy",
-    "systemd-udevd",
-];
 
 /// Names of programs written to record what is typed.
 const KEYLOGGERS: [&str; 6] = ["logkeys", "xspy", "lkl", "uberkey", "xkbcat", "xmacrorec2"];
@@ -70,13 +33,13 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
                     || t.starts_with("/dev/input/mouse")
             })
             .collect();
-        let expected = system && p.is_clean_program(ctx, &INPUT_READERS);
+        let expected = system && p.is_clean_program(ctx, &exceptions::INPUT_READERS);
         if !spying && (devices.is_empty() || expected) {
             continue;
         }
         // an expected reader that runs foreign code is no longer excused, and weighs more; nor
         // is one whose code cannot be seen
-        let unexcused = (system && p.is_program(&INPUT_READERS) && !expected).then(|| p.foreign_code(ctx));
+        let unexcused = (system && p.is_program(&exceptions::INPUT_READERS) && !expected).then(|| p.foreign_code(ctx));
         let tainted = unexcused.as_ref().is_some_and(|code| code.is_some());
         let severity = if spying || !system || tainted { Severity::High } else { Severity::Medium };
         let foreign = unexcused.as_ref().map(foreign_note).unwrap_or_else(|| p.mount_note());

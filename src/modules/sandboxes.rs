@@ -5,55 +5,11 @@
 use super::common::{clip, clip_id, is_steam_path};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
+use crate::exceptions;
 use crate::finding::{Finding, Severity};
 use crate::procinfo::ProcInfo;
 use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-
-/// Programs that isolate themselves or others as part of their job (matched as prefixes for
-/// families like `systemd-` and `containerd-`).
-const SANDBOXES: [&str; 40] = [
-    "systemd",
-    "bwrap",
-    "flatpak",
-    "xdg-",
-    "chrome",
-    "chromium",
-    "brave",
-    "firefox",
-    "thunderbird",
-    "msedge",
-    "vivaldi",
-    "opera",
-    "electron",
-    "code",
-    "codium",
-    "slack",
-    "discord",
-    "Discord",
-    "signal-desktop",
-    "spotify",
-    "steam",
-    "pressure-vessel",
-    "docker",
-    "containerd",
-    "podman",
-    "conmon",
-    "runc",
-    "crun",
-    "snap",
-    "lxc",
-    "lxd",
-    "incus",
-    "libvirt",
-    "qemu",
-    "waydroid",
-    "firejail",
-    "evince",
-    "glycin",
-    "tracker",
-    "localsearch",
-];
 
 fn is_sandbox(p: &ProcInfo) -> bool {
     let exe = p.exe_path().unwrap_or("");
@@ -61,7 +17,7 @@ fn is_sandbox(p: &ProcInfo) -> bool {
     let installed =
         ["/usr/", "/opt/", "/snap/", "/app/", "/var/lib/flatpak/", "/lib/"].iter().any(|d| exe.starts_with(d));
     // only the program file's name counts, and never an interpreter's
-    installed && p.program_name().is_some_and(|n| SANDBOXES.iter().any(|s| n.starts_with(s)))
+    installed && p.program_name().is_some_and(|n| exceptions::SANDBOXES.iter().any(|s| n.starts_with(s)))
 }
 
 // ---------------------------------------------------------------- posing programs
@@ -73,11 +29,11 @@ fn earns_exceptions(name: &str) -> bool {
         &super::secrets::BROWSERS,
         &super::secrets::KEYRINGS,
         &super::persistence::keys::KEY_PROGRAMS,
-        &super::desktop_session::input::INPUT_READERS,
-        &super::desktop_session::session::UINPUT_USERS,
+        &exceptions::INPUT_READERS,
+        &exceptions::UINPUT_USERS,
     ];
     lists.iter().any(|list| list.contains(&name))
-        || super::wallet::OWNERS.iter().any(|(_, usual)| usual.contains(&name))
+        || exceptions::SESSION_BUS_OWNERS.iter().any(|(_, usual)| usual.contains(&name))
 }
 
 /// Is the program one that shows another's path: not the installed file, in a namespace made
@@ -182,9 +138,6 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
 // Steam lives in a folder the user can write to, so nothing there is trusted outright: what
 // belongs to a running Steam client is reported quietly (Low), never hidden.
 
-/// The parts of the Steam Linux Runtime that start the client inside a container.
-const STEAM_RUNTIME: [&str; 4] = ["srt-bwrap", "pv-bwrap", "pv-adverb", "pressure-vessel-wrap"];
-
 /// Steam's main program: "steam" in a Steam folder.
 fn is_steam_main(p: &ProcInfo) -> bool {
     p.claimed().is_none() && p.exe_path().is_some_and(|e| is_steam_path(e) && crate::procinfo::basename(e) == "steam")
@@ -200,7 +153,7 @@ pub(crate) fn steam_roots(processes: &[ProcInfo]) -> BTreeSet<u32> {
         let mut chain = by_pid.get(&main.ppid).copied();
         for _ in 0..8 {
             let Some(parent) = chain else { break };
-            if parent.is_program(&STEAM_RUNTIME) {
+            if parent.is_program(&exceptions::STEAM_RUNTIME) {
                 roots.insert(parent.pid);
             }
             chain = by_pid.get(&parent.ppid).copied();
@@ -231,10 +184,6 @@ pub(crate) fn is_steam_client(p: &ProcInfo, processes: &[ProcInfo]) -> bool {
         && from_steam(p, &by_pid, &steam_roots(processes))
 }
 
-/// Files that lie beside the program in every Chromium, Electron and CEF app.
-const CHROMIUM_FILES: [&str; 5] =
-    ["resources.pak", "chrome_100_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin"];
-
 /// The sandbox of an installed Chromium or Electron app, whatever the app is called: its helper
 /// processes are started with "--type=zygote", "--type=renderer" and the like. Any program can
 /// be given such an option, so its folder also has to hold Chromium's files (Qt keeps those
@@ -246,7 +195,8 @@ fn is_chromium_sandbox(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     let by_hand = p.candidate_names().iter().any(|n| n == "unshare" || n == "nsenter");
     let folder = exe.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let chromium = p.is_program(&["QtWebEngineProcess"])
-        || p.program_name().is_some() && CHROMIUM_FILES.iter().any(|f| ctx.sys.exists(format!("{folder}/{f}")));
+        || p.program_name().is_some()
+            && exceptions::CHROMIUM_FILES.iter().any(|f| ctx.sys.exists(format!("{folder}/{f}")));
     // Chromium rewrites its command line, so the options may be one long word
     installed && !by_hand && chromium && p.cmdline_str().contains(" --type=")
 }

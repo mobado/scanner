@@ -8,6 +8,7 @@ use super::proc_audit::MODULE;
 use super::secrets::{foreign_note, without_exception};
 use super::{Collector, ScanCtx};
 use crate::config::Config;
+use crate::exceptions;
 use crate::external_tools::{find_binary, run_capture};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::{read_proc, ProcInfo};
@@ -217,22 +218,10 @@ fn listen(
     (!failed).then(|| calls.into_values().collect())
 }
 
-/// Names on the session bus that receive passwords or hand out files and the screen, with the
-/// programs that normally provide them.
-pub(crate) const OWNERS: [(&str, &[&str]); 4] = [
-    (
-        "org.freedesktop.secrets",
-        &["gnome-keyring-daemon", "ksecretd", "kwalletd5", "kwalletd6", "keepassxc", "oo7-daemon"],
-    ),
-    ("org.kde.kwalletd6", &["ksecretd", "kwalletd6"]),
-    ("org.kde.kwalletd5", &["ksecretd", "kwalletd5", "kwalletd6"]),
-    ("org.freedesktop.portal.Desktop", &["xdg-desktop-portal"]),
-];
-
 /// How worrying it is that this program answers to the name. `None` for the usual providers,
 /// known by their program file only.
 pub fn judge_owner(cfg: &Config, name: &str, exe: &str) -> Option<Severity> {
-    let usual = OWNERS.iter().find(|o| o.0 == name)?.1;
+    let usual = exceptions::SESSION_BUS_OWNERS.iter().find(|o| o.0 == name)?.1;
     let installed =
         ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
     if installed && crate::procinfo::is_program_path(exe, usual) {
@@ -248,7 +237,7 @@ pub fn judge_owner(cfg: &Config, name: &str, exe: &str) -> Option<Severity> {
 /// usual ones, or a usual one that runs foreign code.
 pub fn judge_holder(ctx: &ScanCtx, uid: u32, name: &str, p: &ProcInfo) -> Option<Finding> {
     let judged = judge_owner(ctx.cfg, name, p.exe_path().unwrap_or(""));
-    let usual = OWNERS.iter().find(|o| o.0 == name)?.1;
+    let usual = exceptions::SESSION_BUS_OWNERS.iter().find(|o| o.0 == name)?.1;
     // whoever holds a name of the password wallet gets no exceptions for the code it runs
     let code =
         if name == "org.freedesktop.portal.Desktop" { p.foreign_code(ctx) } else { p.foreign_code_strict(ctx.sys) };
@@ -294,7 +283,7 @@ pub(crate) fn check_owners(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         let mut usual = Vec::new();
-        for (name, _) in OWNERS {
+        for (name, _) in exceptions::SESSION_BUS_OWNERS {
             // a name nobody holds gives no answer
             let Some(p) = caller(ctx, uid, gid, &address, name) else { continue };
             if let Some(finding) = judge_holder(ctx, uid, name, &p) {

@@ -1,6 +1,7 @@
 //! Reads processes from /proc. Processes can disappear at any time, so every
 //! read is tolerant: missing files give empty fields, never a panic.
 
+use crate::exceptions;
 use crate::finding::UNKNOWN;
 use crate::modules::persistence::keys::in_writable_place;
 use crate::modules::ScanCtx;
@@ -472,14 +473,15 @@ impl ProcInfo {
         // programs that compile QML may run memory files with Qt's name
         let installed = self.claimed().is_none()
             && self.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"));
-        let compiles_qml =
-            installed && self.is_program(&QML_PROGRAMS) && crate::modules::persistence::keys::loads_qml(&maps);
+        let compiles_qml = installed
+            && self.is_program(&exceptions::QML_PROGRAMS)
+            && crate::modules::persistence::keys::loads_qml(&maps);
         let draws_gl = installed && crate::modules::persistence::keys::loads_gl_driver(&maps);
         let module = browser_module_of(self, &ctx.accounts);
         code.retain(|path| {
             let file = path.strip_suffix(" (deleted)").unwrap_or(path);
             !(compiles_qml && path.starts_with("/memfd:JITCode:"))
-                && !(draws_gl && path == GL_DRIVER_MEMFD)
+                && !(draws_gl && path == exceptions::GL_DRIVER_MEMFD)
                 && !module.as_ref().is_some_and(|m| m.accepts(file))
         });
         Some(code)
@@ -553,46 +555,6 @@ pub fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
-/// The memory file in which the graphics driver (OpenGL/EGL) of an installed program writes the
-/// code it makes while it runs: the name is the driver's file name template, left unfilled.
-const GL_DRIVER_MEMFD: &str = "/memfd:/.glXXXXXX (deleted)";
-
-/// Installed programs whose QML is compiled to machine code in memory files while they run.
-const QML_PROGRAMS: [&str; 17] = [
-    "plasmashell",
-    "kwin_wayland",
-    "kwin_x11",
-    "systemsettings",
-    "krunner",
-    "kscreenlocker_greet",
-    "ksmserver-logout-greeter",
-    "ksplashqml",
-    "plasma-discover",
-    "plasma-systemmonitor",
-    "kinfocenter",
-    "plasmawindowed",
-    "spectacle",
-    "sddm-greeter",
-    "sddm-greeter-qt6",
-    "xdg-desktop-portal-kde",
-    "polkit-kde-authentication-agent-1",
-];
-
-/// Browsers that fetch the Widevine module (protected video) into their profile and load it:
-/// (program file, profile folder in the user's home).
-const BROWSER_PROFILES: [(&str, &str); 9] = [
-    ("/opt/google/chrome/chrome", ".config/google-chrome"),
-    ("/opt/google/chrome-beta/chrome", ".config/google-chrome-beta"),
-    ("/opt/google/chrome-unstable/chrome", ".config/google-chrome-unstable"),
-    // the Flatpak of Google Chrome
-    ("/app/extra/chrome", ".var/app/com.google.Chrome/config/google-chrome"),
-    ("/usr/lib/chromium/chromium", ".config/chromium"),
-    ("/opt/brave.com/brave/brave", ".config/BraveSoftware/Brave-Browser"),
-    ("/opt/microsoft/msedge/msedge", ".config/microsoft-edge"),
-    ("/opt/vivaldi/vivaldi-bin", ".config/vivaldi"),
-    ("/opt/vivaldi-snapshot/vivaldi-bin", ".config/vivaldi-snapshot"),
-];
-
 /// Where one browser, run by one user, keeps its video module.
 pub struct BrowserModule {
     /// The folder holding one sub-folder per version.
@@ -614,7 +576,7 @@ impl BrowserModule {
 /// the home of the user it runs as.
 pub fn browser_module_of(p: &ProcInfo, accounts: &[Account]) -> Option<BrowserModule> {
     let exe = p.exe_path().filter(|_| p.claimed().is_none())?;
-    let profile = BROWSER_PROFILES.iter().find(|(program, _)| *program == exe)?.1;
+    let profile = exceptions::BROWSER_PROFILES.iter().find(|(program, _)| *program == exe)?.1;
     let home = &accounts.iter().find(|a| a.uid == p.uid)?.home;
     (home.len() > 1).then(|| BrowserModule { folder: format!("{}/{profile}/WidevineCdm", home.trim_end_matches('/')) })
 }

@@ -4,6 +4,7 @@
 use super::common::{clip, mode_string};
 use super::fs_perms::MODULE;
 use super::{Collector, ScanCtx};
+use crate::exceptions;
 use crate::finding::{Finding, Severity};
 use crate::pkgverify::{self, Verdict};
 use crate::sys::SysRoot;
@@ -257,9 +258,6 @@ pub(crate) fn program_kind(sys: &SysRoot, real: &Path) -> Option<&'static str> {
     }
 }
 
-/// Where git keeps the hooks it copies into a new repository.
-const GIT_HOOK_TEMPLATES: &str = "/usr/share/git-core/templates/hooks";
-
 /// Is this one of git's sample hooks, unchanged: `…/.git/hooks/NAME.sample` with the very bytes of
 /// the template git installed? Git never runs those (only a hook without `.sample` runs), so they
 /// are no program in a temporary folder. One that differs from the template, or has no template,
@@ -269,7 +267,7 @@ fn git_sample_hook(ctx: &ScanCtx, path: &str) -> bool {
     if !folder.ends_with("/.git/hooks") || !name.ends_with(".sample") || name.contains('/') {
         return false;
     }
-    let template = format!("{GIT_HOOK_TEMPLATES}/{name}");
+    let template = format!("{}/{name}", exceptions::GIT_HOOK_TEMPLATES);
     // templates are a few KiB: a bigger file is no template
     let most = 64 * 1024;
     match (ctx.sys.read_bytes_max(&template, most), ctx.sys.read_bytes_max(path, most)) {
