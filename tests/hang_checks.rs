@@ -255,3 +255,24 @@ fn a_walk_asks_before_it_opens_and_goes_as_deep_as_told() {
     }
     fs::set_permissions(root.join("t/closed"), fs::Permissions::from_mode(0o755)).expect("mode");
 }
+
+#[test]
+fn mounts_are_known_by_their_ids() {
+    let table = "36 35 98:0 / / rw - ext4 /dev/sda1 rw\n\
+        90 36 0:72 / /home/anna/x rw - fuse.sshfs anna@host: rw,user_id=1000,group_id=1000\n\
+        93 36 0:75 / /srv/share rw - fuse.sshfs root@host: rw,user_id=0,group_id=0\n\
+        broken line\n";
+    assert_eq!(scanner::sys::user_fuse_mounts_by_id(table), [(90, "/home/anna/x".to_string(), 1000)]);
+    assert_eq!(scanner::sys::mount_ids(table).into_iter().collect::<Vec<_>>(), [36, 90, 93]);
+    // the id of a handle's mount, asked without a request to its file system: the same within one
+    // file system, different on another mount, and listed in the running system's table
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::create_dir(dir.path().join("sub")).expect("mkdir");
+    let find = |p: &Path| scanner::sys::find_file(p).expect("find");
+    let Some(here) = scanner::sys::mount_of(&find(dir.path())) else { return };
+    assert_eq!(scanner::sys::mount_of(&find(&dir.path().join("sub"))), Some(here));
+    let proc = scanner::sys::mount_of(&find(Path::new("/proc"))).expect("proc");
+    assert_ne!(proc, here);
+    let own = fs::read_to_string("/proc/self/mountinfo").expect("mountinfo");
+    assert!(scanner::sys::mount_ids(&own).contains(&proc));
+}

@@ -64,8 +64,11 @@ struct Shared {
     log: Mutex<ReadLog>,
     /// Does the scanner run as root?
     root_runs: OnceLock<bool>,
-    /// The FUSE file systems mounted by users, as last read.
+    /// The FUSE file systems mounted by users, as last read from the root's mount table.
     fuse: Mutex<Option<(Instant, Arc<UserMounts>)>>,
+    /// The running system's own mount table, by mount id, as last read: the ids of every mount,
+    /// and the user FUSE mounts among them.
+    host_mounts: Mutex<Option<HostMounts>>,
     /// The root with every link in its own path resolved, as the kernel names the files in it.
     canonical_root: OnceLock<PathBuf>,
     /// Hashes made by [`SysRoot::sha256_once`], keyed by the file's state.
@@ -82,6 +85,16 @@ type FileState = (u64, u64, u64, i64, i64);
 
 /// FUSE file systems mounted by users other than root: (mount point, user id).
 type UserMounts = Vec<(PathBuf, u32)>;
+
+/// The running system's mounts: every id, and the user FUSE mounts by id (mount point, user id).
+#[derive(Debug, Default)]
+struct HostMounts {
+    ids: BTreeSet<u64>,
+    fuse: BTreeMap<u64, (String, u32)>,
+    /// Ids still missing after the table was read again: mounts of another mount namespace (seen
+    /// through `/proc/<pid>/root`), which this table never lists. Not read again for them.
+    elsewhere: BTreeSet<u64>,
+}
 
 /// What reading left out, for the report (by system path).
 #[derive(Debug, Default)]
@@ -281,7 +294,9 @@ impl SysRoot {
     fn find_raw(&self, real: &Path) -> io::Result<fs::File> {
         match self.confined() {
             None => find_file(real),
-            Some(root) => Ok(follow(Some(root), self.inside(real)?, self.own_folders(), true, &|_| false)?.found),
+            Some(root) => {
+                Ok(follow(Some(root), self.inside(real)?, self.own_folders(), true, &|_| false, &|_| false)?.found)
+            }
         }
     }
 
@@ -501,6 +516,13 @@ impl SysRoot {
     }
 
     /// The trail to the contents of `folder` (found by a walk at the end of `up`).
+    /// Did the walk step from `from` onto a user's FUSE mount at `to`? Asked by mount id, without a
+    /// request to that file system (see [`mount_of`]).
+    pub(crate) fn entered_user_fuse(&self, from: &fs::File, to: &fs::File) -> bool {
+        let to = mount_of(to);
+        to.is_some() && to != mount_of(from) && to.is_some_and(|id| self.user_fuse_mount(id))
+    }
+
     pub(crate) fn trail_below(&self, up: &Arc<Trail>, folder: &fs::File, meta: &fs::Metadata) -> Arc<Trail> {
         let mut choosers = up.choosers.clone();
         if meta.uid() != 0 && !self.own_folders().contains(&(meta.dev(), meta.ino())) && !kernels(folder) {
@@ -536,9 +558,10 @@ impl SysRoot {
     fn walk_to(&self, real: &Path, follow_last: bool) -> io::Result<Way> {
         let fuse = self.user_fuse();
         let keep_out = |path: &Path| self.leave_alone(&fuse, path);
+        let mounted = |id: u64| self.user_fuse_mount(id);
         match self.confined() {
-            None => follow(None, real, self.own_folders(), follow_last, &keep_out),
-            Some(root) => follow(Some(root), self.inside(real)?, self.own_folders(), follow_last, &keep_out),
+            None => follow(None, real, self.own_folders(), follow_last, &keep_out, &mounted),
+            Some(root) => follow(Some(root), self.inside(real)?, self.own_folders(), follow_last, &keep_out, &mounted),
         }
     }
 
@@ -551,7 +574,8 @@ impl SysRoot {
     fn user_fuse(&self) -> Arc<UserMounts> {
         let mut cache = self.shared.fuse.lock().unwrap_or_else(|broken| broken.into_inner());
         match &*cache {
-            // read again regularly: a mount may appear during the scan
+            // read again regularly: a mount may appear during the scan (and every step onto another
+            // mount is checked by its id as well, see `user_fuse_mount`)
             Some((when, mounts)) if when.elapsed() < Duration::from_secs(1) => mounts.clone(),
             _ => {
                 let mut table = String::new();
@@ -565,6 +589,34 @@ impl SysRoot {
                 mounts
             }
         }
+    }
+
+    /// Is the mount with this id (as [`mount_of`] gives it) a user's FUSE file system on the running
+    /// system? The mount ids are those of the running system, also when scanning another root, so
+    /// its own mount table is read for this. A mount it does not know yet (mounted since it was
+    /// read) makes it be read again at once, so a mount that appears during the scan is recognised
+    /// before anything in it is asked. A user FUSE mount is noted.
+    fn user_fuse_mount(&self, id: u64) -> bool {
+        let mut cache = self.shared.host_mounts.lock().unwrap_or_else(|broken| broken.into_inner());
+        if !cache.as_ref().is_some_and(|known| known.ids.contains(&id) || known.elsewhere.contains(&id)) {
+            let mut table = String::new();
+            if let Ok(file) = find_file(Path::new("/proc/self/mountinfo")).and_then(|f| read_found(&f)) {
+                let _ = file.take(LARGE_READ).read_to_string(&mut table);
+            }
+            let fuse =
+                user_fuse_mounts_by_id(&table).into_iter().map(|(id, point, user)| (id, (point, user))).collect();
+            let mut elsewhere = cache.take().map(|known| known.elsewhere).unwrap_or_default();
+            let ids = mount_ids(&table);
+            if !ids.contains(&id) {
+                elsewhere.insert(id);
+            }
+            *cache = Some(HostMounts { ids, fuse, elsewhere });
+        }
+        let Some((point, user)) = cache.as_ref().and_then(|known| known.fuse.get(&id)).cloned() else { return false };
+        drop(cache);
+        let name = self.person(user).0;
+        self.log().fuse.insert(point, name);
+        true
     }
 
     /// Is `real` inside one of these mounts? Then it is noted, and nothing there is touched.
@@ -601,9 +653,6 @@ impl SysRoot {
 
     /// [`Self::metadata`] for a real path under the root.
     pub fn metadata_real(&self, real: &Path) -> io::Result<fs::Metadata> {
-        if self.is_live() && self.user_fuse().is_empty() {
-            return fs::metadata(real);
-        }
         self.walk_to(real, true)?.found.metadata()
     }
 
@@ -616,19 +665,12 @@ impl SysRoot {
 
     /// `fs::symlink_metadata` of a system path, without sending requests to a user's FUSE file system.
     pub fn symlink_metadata(&self, abs: impl AsRef<Path>) -> io::Result<fs::Metadata> {
-        let real = self.path(abs);
-        if self.is_live() && self.user_fuse().is_empty() {
-            return fs::symlink_metadata(real);
-        }
-        self.walk_to(&real, false)?.found.metadata()
+        self.walk_to(&self.path(abs), false)?.found.metadata()
     }
 
     /// `fs::canonicalize` of a real path under the root, without sending requests to a user's FUSE
     /// file system.
     pub fn canonicalize_real(&self, real: &Path) -> io::Result<PathBuf> {
-        if self.is_live() && self.user_fuse().is_empty() {
-            return fs::canonicalize(real);
-        }
         let found = self.walk_to(real, true)?.found;
         fs::read_link(format!("/proc/self/fd/{}", found.as_raw_fd()))
     }
@@ -636,14 +678,9 @@ impl SysRoot {
     /// The target of a symbolic link as text (such as `/proc/<pid>/exe`).
     pub fn read_link(&self, abs: impl AsRef<Path>) -> Option<String> {
         let real = self.path(abs);
-        let target = if self.is_live() && self.user_fuse().is_empty() {
-            fs::read_link(real).ok()?
-        } else {
-            let found = self.walk_to(&real, false).ok()?.found;
-            let target = rustix::fs::readlinkat(&found, "", Vec::new()).ok()?;
-            PathBuf::from(OsStr::from_bytes(target.as_bytes()))
-        };
-        Some(target.to_string_lossy().into_owned())
+        let found = self.walk_to(&real, false).ok()?.found;
+        let target = rustix::fs::readlinkat(&found, "", Vec::new()).ok()?;
+        Some(String::from_utf8_lossy(target.as_bytes()).into_owned())
     }
 
     pub fn exists(&self, abs: impl AsRef<Path>) -> bool {
@@ -731,6 +768,7 @@ fn follow(
     system: &[(u64, u64)],
     follow_last: bool,
     keep_out: &dyn Fn(&Path) -> bool,
+    mounted: &dyn Fn(u64) -> bool,
 ) -> io::Result<Way> {
     use rustix::fs::{openat, readlinkat, Mode, OFlags, CWD};
     let step = OFlags::PATH | OFlags::CLOEXEC;
@@ -763,6 +801,12 @@ fn follow(
     // the path of `at`
     let mut here = if absolute { top.to_path_buf() } else { PathBuf::new() };
     let kept_out = || io::Error::other("in a FUSE file system that somebody mounted");
+    // a step onto another mount is checked by its id, which needs no request to that file system:
+    // a user FUSE mount that appeared since the table was read is caught before it is asked
+    let entered = |from: &fs::File, to: &fs::File| {
+        let to = mount_of(to);
+        to.is_some() && to != mount_of(from) && to.is_some_and(mounted)
+    };
     let (mut folders, mut choosers, mut links, mut through_link) = (Vec::new(), BTreeSet::new(), 0, false);
     while let Some(name) = names.pop_front() {
         // `..` never goes above another root (at `/` the kernel already stays put)
@@ -779,6 +823,9 @@ fn follow(
             return Err(kept_out());
         }
         let mut next = fs::File::from(openat(&at, &name, step | OFlags::NOFOLLOW, Mode::empty())?);
+        if entered(&at, &next) {
+            return Err(kept_out());
+        }
         let mut meta = next.metadata()?;
         if meta.file_type().is_symlink() && (follow_last || !names.is_empty()) {
             links += 1;
@@ -797,7 +844,7 @@ fn follow(
                 next = fs::File::from(openat(&at, &name, step, Mode::empty())?);
                 // where it led, found without sending a request to the file system there
                 there = fs::read_link(format!("/proc/self/fd/{}", next.as_raw_fd()))?;
-                if keep_out(&there) {
+                if keep_out(&there) || entered(&at, &next) {
                     return Err(kept_out());
                 }
                 meta = next.metadata()?;
@@ -1008,6 +1055,33 @@ pub fn user_fuse_mounts(table: &str) -> Vec<(String, u32)> {
             (user != 0).then(|| (unescape_mount(point), user))
         })
         .collect()
+}
+
+/// [`user_fuse_mounts`] with each mount's id: (mount id, mount point, user id).
+pub fn user_fuse_mounts_by_id(table: &str) -> Vec<(u64, String, u32)> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let id = line.split_whitespace().next()?.parse().ok()?;
+            let (point, user) = user_fuse_mounts(line).pop()?;
+            Some((id, point, user))
+        })
+        .collect()
+}
+
+/// The id of every mount in a `/proc/self/mountinfo` table.
+pub fn mount_ids(table: &str) -> BTreeSet<u64> {
+    table.lines().filter_map(|line| line.split_whitespace().next()?.parse().ok()).collect()
+}
+
+/// The id of the mount a handle is on (as in `/proc/self/mountinfo`), asked without a request to
+/// its file system: nothing is asked for (`statx` with an empty mask, and `AT_STATX_DONT_SYNC`), and
+/// the kernel adds the mount id itself. `None` on a kernel that does not.
+pub fn mount_of(file: &fs::File) -> Option<u64> {
+    use rustix::fs::{statx, AtFlags, StatxFlags};
+    let flags = AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_DONT_SYNC;
+    let found = statx(file, "", flags, StatxFlags::empty()).ok()?;
+    (found.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(found.stx_mnt_id)
 }
 
 /// A mount point as the kernel writes it: space, tab, newline and backslash as `\040` and so on.

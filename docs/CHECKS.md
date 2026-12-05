@@ -149,8 +149,11 @@ it answers, and when. Root is turned away at once from one a person mounted, unl
 answers would stop the scan, and nothing makes the kernel give up. So nothing in a FUSE file
 system that somebody other than root mounted is looked at; a note says which. The mounts come
 from `/proc/self/mountinfo`, read again every second, because even `fstatfs` asks the program.
-Every folder walk asks before it opens a folder. A mount made in the moment between could still
-hold the scan, which the nightly time limit then ends.
+On top of that, every step of every path and folder walk compares the mount id of what it just
+opened with the folder it came from (`statx` with nothing asked for and `AT_STATX_DONT_SYNC`, which
+the kernel answers without the program). A step onto a mount the table does not know yet makes it
+read the running system's table again at once, so a FUSE file system mounted during the scan is
+recognised before anything in it is asked (`scripts/fuse-test.sh` checks both cases).
 
 **Tools.** Programs the scanner runs have a time limit; when it is reached, everything they
 started is stopped with them, also what left their process group (`setsid`, coreutils'

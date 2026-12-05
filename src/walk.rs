@@ -240,6 +240,9 @@ impl<'a> Walk<'a> {
             self.levels[open].handle.clone().ok_or_else(|| io::Error::other("no folder of the walk is open"))?;
         for folder in &self.levels[open + 1..] {
             let found = look_in(&at, &folder.name, true)?;
+            if self.sys.entered_user_fuse(&at, &found) {
+                return Err(io::Error::other(format!("{} was replaced while it was walked", folder.path.display())));
+            }
             let m = found.metadata()?;
             if (m.dev(), m.ino()) != folder.id {
                 return Err(io::Error::other(format!("{} was replaced while it was walked", folder.path.display())));
@@ -311,10 +314,16 @@ impl Iterator for Walk<'_> {
                     return Some(Err(e));
                 }
             };
-            let entry = match look_in(&folder, &name, false)
-                .and_then(|found| Ok(Entry { path, depth, meta: found.metadata()?, found, trail }))
-            {
-                Ok(entry) => entry,
+            let found = match look_in(&folder, &name, false) {
+                Ok(found) => found,
+                Err(e) => return Some(Err(e)),
+            };
+            // a user's FUSE file system mounted here since the walk began: nothing in it is asked
+            if self.sys.entered_user_fuse(&folder, &found) {
+                continue;
+            }
+            let entry = match found.metadata() {
+                Ok(meta) => Entry { path, depth, meta, found, trail },
                 Err(e) => return Some(Err(e)),
             };
             if !self.accept(&entry) {
