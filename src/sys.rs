@@ -1,19 +1,19 @@
-//! Access to the system's files through a selectable root.
+//! Access to the system's files through a configurable root.
 //!
-//! On a real system the root is `/`. In tests and the self-test the root points to
-//! a temporary directory with made-up `/proc`, `/etc` and systemd files.
+//! On a real system the root is `/`. In tests and the self-test the root is a temporary directory
+//! with made-up `/proc`, `/etc` and systemd files.
 //!
-//! Another root is treated as `chroot` would treat it, also when its files were made by somebody
-//! who wants the scanner to read elsewhere:
+//! Another root is treated like a `chroot`, also when its files were made by someone who wants the
+//! scanner to read elsewhere:
 //!
-//! * every path is followed inside it: `..` at the root stays at the root, and a path the caller
-//!   gives that lies outside it is refused;
-//! * an absolute link target (`/etc/shadow`) means that path under the root, never the path on
-//!   the computer the scanner runs on ([`SysRoot::resolve_link_target`] says the same in text);
-//! * a link of the kernel's own (`/proc/self/root`, a process's open files) is not followed: it
-//!   leads wherever the kernel says, which is outside any other root;
-//! * what a path leads to is checked to lie under the root once it is found, so a folder moved
-//!   away while it was followed does not take the scanner out of it.
+//! * every path is resolved inside it: `..` at the root stays at the root, and a path outside the
+//!   root is refused;
+//! * an absolute link target (`/etc/shadow`) means that path under the root, never the path on the
+//!   host ([`SysRoot::resolve_link_target`] does the same for text);
+//! * the kernel's own magic links (`/proc/self/root`, a process's open files) are not followed:
+//!   they lead wherever the kernel says, which is outside any other root;
+//! * the result of a lookup is checked to be under the root, so a folder moved away during the
+//!   lookup cannot take the scanner outside it.
 
 use crate::error::{Result, ScanError};
 use crate::walk::{Entry, Walk};
@@ -29,12 +29,12 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The most of a file that is read into memory, unless its reader asks for more. A person can
-/// make a file of any size that takes no room on the disk.
+/// The maximum part of a file read into memory, unless the caller asks for more. Anyone can create
+/// a sparse file of any size that takes no disk space.
 pub const READ_LIMIT: u64 = 16 * 1024 * 1024;
 
-/// The limit for the few files that really are large: apt's and dpkg's records, logs, network
-/// tables and boot programs.
+/// The limit for the few files that really are large: apt and dpkg records, logs, network tables
+/// and boot programs.
 pub const LARGE_READ: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
@@ -43,7 +43,7 @@ pub struct SysRoot {
     shared: Arc<Shared>,
 }
 
-/// Why a package's list is all that says a file is the package's.
+/// Why a package's file list is the only evidence that a file belongs to the package.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unproven {
     /// The package records no checksum for it.
@@ -54,43 +54,43 @@ pub enum Unproven {
     NoSuchPackage,
 }
 
-/// What every copy of a [`SysRoot`] shares.
+/// State shared by every copy of a [`SysRoot`].
 #[derive(Debug, Default)]
 struct Shared {
-    /// User id → (name, group ids), from the root's passwd and group files.
+    /// User id -> (name, group ids), from the root's passwd and group files.
     people: OnceLock<BTreeMap<u32, (String, BTreeSet<u32>)>>,
-    /// The root's own folder and those above it, as (device, inode).
+    /// The root folder and its ancestors, as (device, inode).
     own_folders: OnceLock<Vec<(u64, u64)>>,
     log: Mutex<ReadLog>,
-    /// Is the scanner root?
+    /// Does the scanner run as root?
     root_runs: OnceLock<bool>,
-    /// The FUSE file systems people have mounted, as last read.
+    /// The FUSE file systems mounted by users, as last read.
     fuse: Mutex<Option<(Instant, Arc<UserMounts>)>>,
-    /// The root with every link in its own path resolved, as the kernel names what lies in it.
+    /// The root with every link in its own path resolved, as the kernel names the files in it.
     canonical_root: OnceLock<PathBuf>,
-    /// Hashes made by [`SysRoot::sha256_once`], by what tells one state of a file from another.
+    /// Hashes made by [`SysRoot::sha256_once`], keyed by the file's state.
     hashes: Mutex<BTreeMap<FileState, String>>,
     /// The same for [`SysRoot::md5_once`], the checksum dpkg records.
     md5s: Mutex<BTreeMap<FileState, String>>,
-    /// Files that only a list says are a package's, as noticed during the scan: path → (the
-    /// list's package, why the list is all there is).
+    /// Files that only a package's file list claims, as noticed during the scan:
+    /// path -> (the package, why the list is the only evidence).
     false_listings: Mutex<BTreeMap<String, (String, Unproven)>>,
 }
 
 /// (device, inode, size, change time in seconds and nanoseconds)
 type FileState = (u64, u64, u64, i64, i64);
 
-/// Where somebody other than root has mounted a FUSE file system, and who.
+/// FUSE file systems mounted by users other than root: (mount point, user id).
 type UserMounts = Vec<(PathBuf, u32)>;
 
-/// What reading left out, for the report (by the path the system knows).
+/// What reading left out, for the report (by system path).
 #[derive(Debug, Default)]
 pub struct ReadLog {
-    /// Files larger than their reader takes in.
+    /// Files larger than their reader's limit.
     pub cut: BTreeMap<String, Cut>,
-    /// Files not read on a person's behalf.
+    /// Files not read on behalf of a user who may not read them.
     pub refused: BTreeMap<String, Refusal>,
-    /// People's FUSE file systems left alone: where, and whose.
+    /// Users' FUSE file systems that were skipped: mount point -> user.
     pub fuse: BTreeMap<String, String>,
 }
 
@@ -98,15 +98,15 @@ pub struct ReadLog {
 pub struct Cut {
     /// How much was read.
     pub limit: u64,
-    /// The end of the file was read (a log or a history), not its start.
+    /// The end of the file was read (a log or history), not the start.
     pub end: bool,
-    /// Somebody other than root chose what lies there.
+    /// A user other than root controls what is at this path.
     pub by_person: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct Refusal {
-    /// Who may not read the file, though they chose where the path leads.
+    /// The user who may not read the file, though they control where the path leads.
     pub user: String,
     pub through_link: bool,
 }
@@ -118,12 +118,12 @@ impl Default for SysRoot {
 }
 
 impl SysRoot {
-    /// The real system.
+    /// The running system.
     pub fn live() -> Self {
         SysRoot::new("/")
     }
 
-    /// Another root (e.g. a mounted disk or a test directory).
+    /// Another root (such as a mounted disk or a test directory).
     pub fn new(root: impl Into<PathBuf>) -> Self {
         SysRoot { root: root.into(), shared: Arc::default() }
     }
@@ -132,8 +132,8 @@ impl SysRoot {
         &self.root
     }
 
-    /// True when scanning the running system (then external tools and `ss` can be
-    /// used, and processes can disappear in the middle of the scan).
+    /// True when scanning the running system: external tools and `ss` can be used, and processes
+    /// can exit during the scan.
     pub fn is_live(&self) -> bool {
         self.root == Path::new("/")
     }
@@ -149,7 +149,7 @@ impl SysRoot {
         }
     }
 
-    /// Reverse translation: real path → system path for the report.
+    /// Reverse translation: real path -> system path, for the report.
     pub fn display(&self, real: &Path) -> String {
         if self.is_live() {
             return real.display().to_string();
@@ -160,7 +160,7 @@ impl SysRoot {
         }
     }
 
-    /// The text of a plain file, at most [`READ_LIMIT`] bytes of it (see [`Self::read_bytes`]).
+    /// The text of a regular file, at most [`READ_LIMIT`] bytes (see [`Self::read_bytes`]).
     pub fn read_string(&self, abs: impl AsRef<Path>) -> Result<String> {
         self.read_string_max(abs, READ_LIMIT)
     }
@@ -171,24 +171,24 @@ impl SysRoot {
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// The contents of a plain file, at most [`READ_LIMIT`] bytes: a larger one is cut there and
-    /// noted. `/dev/null`, which people link files to, reads as empty. See [`Self::open`] for
-    /// what is not read at all.
+    /// The contents of a regular file, at most [`READ_LIMIT`] bytes: a larger file is cut and the
+    /// cut is noted. `/dev/null`, which files are sometimes linked to, reads as empty. See
+    /// [`Self::open`] for what is not read at all.
     pub fn read_bytes(&self, abs: impl AsRef<Path>) -> Result<Vec<u8>> {
         self.read_bytes_max(abs, READ_LIMIT)
     }
 
-    /// [`Self::read_bytes`] with a limit of its own.
+    /// [`Self::read_bytes`] with its own limit.
     pub fn read_bytes_max(&self, abs: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>> {
         self.read_part(abs.as_ref(), limit, false).map(|(data, _)| data)
     }
 
-    /// The last `limit` bytes of a file, for logs and histories, where the newest lines count.
+    /// The last `limit` bytes of a file, for logs and histories, where the newest lines matter.
     pub fn read_tail(&self, abs: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>> {
         self.read_part(abs.as_ref(), limit, true).map(|(data, _)| data)
     }
 
-    /// The whole of a file, or an error: for what means nothing in part.
+    /// The whole file, or an error: for data that is useless in part.
     pub fn read_whole(&self, abs: impl AsRef<Path>, limit: u64) -> Result<Vec<u8>> {
         let (data, cut) = self.read_part(abs.as_ref(), limit, false)?;
         if cut {
@@ -207,8 +207,8 @@ impl SysRoot {
                 return Ok((Vec::new(), false));
             }
             let mut file = read_found(&found)?;
-            // what the file says its size is; files of the kernel's say 0 or nonsense, so the
-            // limit also holds while reading
+            // the size the file reports; kernel files report 0 or nonsense, so the limit is also
+            // enforced while reading
             let size = file.metadata()?.len();
             if end && size > limit {
                 file.seek(SeekFrom::Start(size - limit))?;
@@ -225,27 +225,27 @@ impl SysRoot {
         read().map_err(|e| ScanError::io(&p, e))
     }
 
-    /// Open a plain file to read it. Nothing is opened that is not a plain file, and nothing on
-    /// behalf of a person who could not read it themselves (see [`Self::find_for_reading`]).
-    /// Whoever reads from it sets a limit.
+    /// Open a regular file for reading. Nothing but regular files is opened, and nothing on behalf
+    /// of a user who could not read it themselves (see [`Self::find_for_reading`]). The caller
+    /// sets a read limit.
     pub fn open(&self, abs: impl AsRef<Path>) -> io::Result<fs::File> {
         self.open_real(&self.path(abs))
     }
 
-    /// [`Self::open`] for a path as it lies under the root (from a walk through its folders).
+    /// [`Self::open`] for a real path under the root (from a walk).
     pub fn open_real(&self, real: &Path) -> io::Result<fs::File> {
         read_found(&self.find_for_reading(real)?.0)
     }
 
-    /// Open a plain file whose path a process named in its command line. On top of the rules of
-    /// [`Self::open`], only what that process's user (`user`) could read is opened, and none of
-    /// the kernel's own files, some of which never end. Nothing is noted: what a process says
-    /// is no reason to report on a file.
+    /// Open a regular file whose path a process named in its command line. In addition to the
+    /// rules of [`Self::open`], only files that process's user (`user`) could read are opened, and
+    /// no kernel files (some never end). Nothing is noted: what a process says is no reason to
+    /// report on a file.
     pub fn open_named_by(&self, abs: impl AsRef<Path>, user: u32) -> io::Result<fs::File> {
         let way = self.walk_to(&self.path(abs), true)?;
         let target = Held::of(&way.found)?;
         let restricted = !self.is_live() || *self.shared.root_runs.get_or_init(is_root);
-        // whoever chose what lies there, as find_for_reading counts them, and the process
+        // the users who control the path, as find_for_reading counts them, plus the process's user
         let choosers = way.choosers.iter().copied().filter(|&u| way.through_link || (u >= 1000 && u != 65534));
         for person in choosers.chain([user]).filter(|&u| u != 0 && restricted) {
             let (_, groups) = self.person(person);
@@ -260,22 +260,22 @@ impl SysRoot {
         read_found(&way.found)
     }
 
-    /// Open the plain file a process holds as one of its descriptors, on the running system:
-    /// the kernel's way to exactly that file, also one that has been removed.
+    /// Open the regular file a process holds as one of its descriptors, on the running system:
+    /// the kernel's link to exactly that file, even if it has been deleted.
     pub fn open_descriptor(&self, pid: u32, fd: u32) -> io::Result<fs::File> {
         read_found(&self.find(format!("/proc/{pid}/fd/{fd}"))?)
     }
 
-    /// A handle on what a system path leads to, for looking at it (`O_PATH`), with no check of who
-    /// may read it: on the running system the kernel follows every link, the kernel's own ones
-    /// too (a process's open files, `/proc/<pid>/map_files`); under another root the path is
-    /// followed inside it (see the module's documentation).
+    /// An `O_PATH` handle on what a system path leads to, with no read permission check. On the
+    /// running system the kernel follows every link, including its own magic links (a process's
+    /// open files, `/proc/<pid>/map_files`); under another root the path is resolved inside it
+    /// (see the module documentation).
     pub fn find(&self, abs: impl AsRef<Path>) -> io::Result<fs::File> {
         self.find_raw(&self.path(abs))
     }
 
-    /// [`Self::find`] for a path as it lies under the root, without the FUSE check, for the
-    /// tables the FUSE check itself reads.
+    /// [`Self::find`] for a real path under the root, without the FUSE check, for the tables the
+    /// FUSE check itself reads.
     fn find_raw(&self, real: &Path) -> io::Result<fs::File> {
         match self.confined() {
             None => find_file(real),
@@ -283,7 +283,7 @@ impl SysRoot {
         }
     }
 
-    /// The root, if it is not the computer's own `/`: then every path is followed inside it.
+    /// The root, if it is not the host's own `/`; then every path is resolved inside it.
     fn confined(&self) -> Option<&Path> {
         (!self.is_live()).then(|| self.canonical_root())
     }
@@ -292,15 +292,15 @@ impl SysRoot {
         self.shared.canonical_root.get_or_init(|| fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone()))
     }
 
-    /// The part of `real` below another root: a path outside it is refused.
+    /// The part of `real` below another root; a path outside it is refused.
     fn inside<'p>(&self, real: &'p Path) -> io::Result<&'p Path> {
         real.strip_prefix(&self.root)
             .or_else(|_| real.strip_prefix(self.canonical_root()))
             .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "outside the root the scanner was given"))
     }
 
-    /// The SHA-256 of an opened file, hashed once however often it is asked about while it stays
-    /// the same: its first `max_bytes`, and whether that is all of it.
+    /// The SHA-256 of an open file, computed once per file state however often it is asked for:
+    /// the hash of its first `max_bytes`, and whether that covers the whole file.
     pub fn sha256_once(&self, file: fs::File, max_bytes: u64) -> Option<(String, bool)> {
         let m = file.metadata().ok()?;
         let key = (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
@@ -313,8 +313,8 @@ impl SysRoot {
         Some((hash, whole))
     }
 
-    /// The MD5 of what the file at this path holds, as dpkg records it, made once for each state
-    /// of a file. `None` if it cannot be read, or is larger than any packaged file (4 GiB).
+    /// The MD5 of the file at this path, as dpkg records it, computed once per file state. `None`
+    /// if it cannot be read or is larger than any packaged file (4 GiB).
     pub fn md5_once(&self, abs: &str) -> Option<String> {
         use md5::{Digest, Md5};
         const MOST: u64 = 4 << 30;
@@ -341,7 +341,7 @@ impl SysRoot {
         Some(sum)
     }
 
-    /// Note that only the list of `package` says the file at `path` is its own.
+    /// Note that only the file list of `package` claims the file at `path`.
     pub fn note_false_listing(&self, path: &str, package: &str, why: Unproven) {
         self.shared
             .false_listings
@@ -359,14 +359,13 @@ impl SysRoot {
         std::mem::take(&mut *self.shared.false_listings.lock().unwrap_or_else(|broken| broken.into_inner()))
     }
 
-    /// SHA-256 of a plain file (up to `max_bytes`), as hex. `None` if it cannot be read.
+    /// SHA-256 of a regular file (up to `max_bytes`), as hex. `None` if it cannot be read.
     pub fn sha256_real(&self, real: &Path, max_bytes: u64) -> Option<String> {
         sha256_reader(self.open_real(real).ok()?, max_bytes)
     }
 
-    /// Is there something here that may be read: a file, or a folder to walk through? Not on
-    /// behalf of somebody who could not read it. Ask before walking a folder whose own path may
-    /// be a link.
+    /// Is there something here that may be read: a file, or a folder to walk? Not on behalf of a
+    /// user who could not read it. Call this before walking a folder whose own path may be a link.
     pub fn may_read(&self, abs: impl AsRef<Path>) -> bool {
         self.find_for_reading(&self.path(abs)).is_ok()
     }
@@ -380,24 +379,24 @@ impl SysRoot {
         self.shared.log.lock().unwrap_or_else(|broken| broken.into_inner())
     }
 
-    /// Find what lies at `real` for reading, and whether somebody other than root chose it.
+    /// Find what is at `real` for reading, and whether a user other than root controls the path.
     ///
-    /// Root reads much that others may not, and findings show lines of what was read. A person
-    /// who links `~/.bashrc` to `/root/.bash_history` must not get root to read it for them. So
-    /// whoever could have chosen what is there has to be able to read it themselves (pass every
-    /// folder on the way and read the file, going by owner, group and rights), or it is left
-    /// unread and noted. Those are the people who own a folder on the way (a home folder's
-    /// owner), and, where such a path leads on through a link, also the service accounts among
-    /// them. A service account's folder without a link is the system's own arrangement (`at`
-    /// keeps everybody's jobs in a folder of `daemon`).
+    /// Root can read much that others cannot, and findings show lines of what was read. A user who
+    /// links `~/.bashrc` to `/root/.bash_history` must not get root to read it for them. So every
+    /// user who could control what is at the path must be able to read it themselves (pass every
+    /// folder on the path and read the file, by owner, group, mode and access list), or it is not
+    /// read and a note is added. Those users are the owners of folders on the path (such as a home
+    /// folder's owner) and, where such a path continues through a link, also the service accounts
+    /// among them. A service account's folder without a link is the system's own layout (`at`
+    /// keeps everybody's jobs in a folder owned by `daemon`).
     fn find_for_reading(&self, real: &Path) -> io::Result<(fs::File, bool)> {
         let way = self.walk_to(real, true)?;
         let by_person = self.check_reading(way.folders.iter(), &way.choosers, way.through_link, &way.found, real)?;
         Ok((way.found, by_person))
     }
 
-    /// May everybody who chose the way to `found` read it themselves (see
-    /// [`Self::find_for_reading`])? `Ok(true)`: somebody other than root chose it, and may.
+    /// May every user who controls the path to `found` read it themselves (see
+    /// [`Self::find_for_reading`])? `Ok(true)`: a user other than root controls it, and may.
     fn check_reading<'h>(
         &self,
         folders: impl Iterator<Item = &'h Held> + Clone,
@@ -406,13 +405,13 @@ impl SysRoot {
         found: &fs::File,
         real: &Path,
     ) -> io::Result<bool> {
-        // without root the scanner reads nothing the person running it could not
-        // people's user ids start at 1000; 65534 is "nobody"
+        // without root, the scanner reads nothing the user running it could not read anyway;
+        // regular user ids start at 1000, and 65534 is "nobody"
         let choosers: Vec<u32> =
             choosers.iter().copied().filter(|&user| through_link || (user >= 1000 && user != 65534)).collect();
         if !choosers.is_empty() && (!self.is_live() || *self.shared.root_runs.get_or_init(is_root)) {
             let target = Held::of(found)?;
-            // a folder has to be listed and passed through
+            // a folder must be both listable and passable
             let rights = if target.meta.is_dir() { 0o5 } else { 0o4 };
             for &user in &choosers {
                 let (name, groups) = self.person(user);
@@ -427,9 +426,9 @@ impl SysRoot {
         Ok(!choosers.is_empty())
     }
 
-    /// Open the very file a walk found (not whatever lies at its path now), for reading, on the
-    /// rules of [`Self::open`]: only a plain file, and only what whoever chose the way to it may
-    /// read themselves, going by the folders the walk passed. A link is followed by its path, as
+    /// Open exactly the file a walk found (not whatever is at its path now) for reading, under the
+    /// rules of [`Self::open`]: only a regular file, and only if every user who controls the path
+    /// may read it, judged by the folders the walk passed. A link is followed by its path, as
     /// [`Self::open_real`] does.
     pub fn open_entry(&self, entry: &Entry) -> io::Result<fs::File> {
         if entry.path_is_symlink() {
@@ -446,9 +445,9 @@ impl SysRoot {
         read_found(entry.handle())
     }
 
-    /// Where a walk starts: a handle on the start itself (a link not followed), its facts and the
-    /// way to it; and, if it is (or leads to) a folder, a handle on that folder and the way to
-    /// what is in it.
+    /// The start of a walk: a handle on the start itself (a link is not followed), its metadata and
+    /// the path to it; and, if it is (or leads to) a folder, a handle on that folder and the trail
+    /// to its contents.
     pub(crate) fn walk_start(&self, real: &Path) -> io::Result<StartFound> {
         let own = self.walk_to(real, false)?;
         let meta = own.found.metadata()?;
@@ -474,7 +473,7 @@ impl SysRoot {
         Ok(StartFound { found: own.found, meta, trail, folder })
     }
 
-    /// The way to what is in `folder` (found by a walk at the end of `up`).
+    /// The trail to the contents of `folder` (found by a walk at the end of `up`).
     pub(crate) fn trail_below(&self, up: &Arc<Trail>, folder: &fs::File, meta: &fs::Metadata) -> Arc<Trail> {
         let mut choosers = up.choosers.clone();
         if meta.uid() != 0 && !self.own_folders().contains(&(meta.dev(), meta.ino())) && !kernels(folder) {
@@ -506,7 +505,7 @@ impl SysRoot {
         people.get(&uid).cloned().unwrap_or_else(|| (uid.to_string(), BTreeSet::new()))
     }
 
-    /// [`follow`], keeping out of the FUSE file systems people mounted.
+    /// [`follow`], skipping the FUSE file systems mounted by users.
     fn walk_to(&self, real: &Path, follow_last: bool) -> io::Result<Way> {
         let fuse = self.user_fuse();
         let keep_out = |path: &Path| self.leave_alone(&fuse, path);
@@ -516,16 +515,16 @@ impl SysRoot {
         }
     }
 
-    // A FUSE file system is a program: it decides what each question about it answers, and when.
-    // Root is turned away at once from one a person mounted, unless /etc/fuse.conf says
-    // `user_allow_other`; then the person can let root in and never answer, and nothing makes the
-    // kernel give up. So the scanner does not ask. Which mounts those are comes from the kernel's
-    // own table: even `fstatfs` would be a question to the program.
+    // A FUSE file system is a program: it decides what each request returns, and when. Root is
+    // refused at once by a FUSE mount of another user, unless /etc/fuse.conf has
+    // `user_allow_other`; then the user can let root in and never reply, and nothing makes the
+    // kernel give up. So the scanner never sends such requests. The mounts are taken from the
+    // kernel's own table: even `fstatfs` would be a request to the program.
 
     fn user_fuse(&self) -> Arc<UserMounts> {
         let mut cache = self.shared.fuse.lock().unwrap_or_else(|broken| broken.into_inner());
         match &*cache {
-            // read again now and then: one may be mounted while the scan runs
+            // read again regularly: a mount may appear during the scan
             Some((when, mounts)) if when.elapsed() < Duration::from_secs(1) => mounts.clone(),
             _ => {
                 let mut table = String::new();
@@ -541,7 +540,7 @@ impl SysRoot {
         }
     }
 
-    /// Is `real` in one of these mounts? Then it is noted, and nothing there is looked at.
+    /// Is `real` inside one of these mounts? Then it is noted, and nothing there is touched.
     fn leave_alone(&self, fuse: &UserMounts, real: &Path) -> bool {
         let Some((point, user)) = fuse.iter().find(|(point, _)| real.starts_with(point)) else { return false };
         let name = self.person(*user).0;
@@ -549,13 +548,13 @@ impl SysRoot {
         true
     }
 
-    /// A walk through what is below `top`. It never opens or asks about anything in a FUSE file
-    /// system somebody mounted; if `top` lies in one, there is nothing to walk. What it finds is
-    /// read with [`Self::open_entry`].
+    /// A walk of everything below `top`. It never opens or asks about anything in a FUSE file
+    /// system mounted by a user; if `top` is in one, there is nothing to walk. Read what it finds
+    /// with [`Self::open_entry`].
     pub fn walk<'a>(&'a self, top: &Path) -> Walk<'a> {
         let fuse = self.user_fuse();
         let start = top.to_path_buf();
-        // where the folder really is, so that links on the way to it hide nothing
+        // the folder's real location, so that links on the path to it hide nothing
         let real_start = (!fuse.is_empty()).then(|| self.canonicalize_real(&start).ok());
         let keep_out = move |path: &Path| match &real_start {
             None => false,
@@ -568,12 +567,12 @@ impl SysRoot {
         Walk::new(self, top, keep_out)
     }
 
-    /// `fs::metadata` of a system path, without asking a person's file system.
+    /// `fs::metadata` of a system path, without sending requests to a user's FUSE file system.
     pub fn metadata(&self, abs: impl AsRef<Path>) -> io::Result<fs::Metadata> {
         self.metadata_real(&self.path(abs))
     }
 
-    /// [`Self::metadata`] for a path as it lies under the root.
+    /// [`Self::metadata`] for a real path under the root.
     pub fn metadata_real(&self, real: &Path) -> io::Result<fs::Metadata> {
         if self.is_live() && self.user_fuse().is_empty() {
             return fs::metadata(real);
@@ -581,7 +580,7 @@ impl SysRoot {
         self.walk_to(real, true)?.found.metadata()
     }
 
-    /// `fs::symlink_metadata` of a system path, without asking a person's file system.
+    /// `fs::symlink_metadata` of a system path, without sending requests to a user's FUSE file system.
     pub fn symlink_metadata(&self, abs: impl AsRef<Path>) -> io::Result<fs::Metadata> {
         let real = self.path(abs);
         if self.is_live() && self.user_fuse().is_empty() {
@@ -590,8 +589,8 @@ impl SysRoot {
         self.walk_to(&real, false)?.found.metadata()
     }
 
-    /// `fs::canonicalize` of a path as it lies under the root, without asking a person's file
-    /// system.
+    /// `fs::canonicalize` of a real path under the root, without sending requests to a user's FUSE
+    /// file system.
     pub fn canonicalize_real(&self, real: &Path) -> io::Result<PathBuf> {
         if self.is_live() && self.user_fuse().is_empty() {
             return fs::canonicalize(real);
@@ -600,7 +599,7 @@ impl SysRoot {
         fs::read_link(format!("/proc/self/fd/{}", found.as_raw_fd()))
     }
 
-    /// Read a symbolic link target as text (e.g. `/proc/<pid>/exe`).
+    /// The target of a symbolic link as text (such as `/proc/<pid>/exe`).
     pub fn read_link(&self, abs: impl AsRef<Path>) -> Option<String> {
         let real = self.path(abs);
         let target = if self.is_live() && self.user_fuse().is_empty() {
@@ -617,16 +616,16 @@ impl SysRoot {
         self.symlink_metadata(abs).is_ok()
     }
 
-    /// Is a system path in a FUSE file system somebody mounted?
+    /// Is a system path inside a FUSE file system mounted by a user?
     pub fn in_user_fuse(&self, abs: impl AsRef<Path>) -> bool {
         let fuse = self.user_fuse();
         !fuse.is_empty() && self.leave_alone(&fuse, &self.path(abs))
     }
 
-    /// Names in a directory, sorted. Errors (missing/denied) give an empty list, and so does a
-    /// folder that whoever chose the path may not list.
+    /// Sorted names in a directory. Errors (missing, denied) give an empty list, and so does a
+    /// folder that a user who controls the path may not list.
     pub fn dir_names(&self, abs: impl AsRef<Path>) -> Vec<String> {
-        // the folder is found and checked first, then that very folder is listed
+        // the folder is found and checked first, then exactly that folder is listed
         let Ok((found, _)) = self.find_for_reading(&self.path(abs)) else { return Vec::new() };
         let same = format!("/proc/self/fd/{}", found.as_raw_fd());
         let mut names: Vec<String> = match fs::read_dir(same) {
@@ -637,9 +636,9 @@ impl SysRoot {
         names
     }
 
-    /// The system path a link at `link_abs` names with `target`, as text: an absolute target is
-    /// that path under the root (as every reading of it is), a relative one is taken from the
-    /// link's folder. `..` is left for the reading to follow, which never leads above the root.
+    /// The system path that a link at `link_abs` with `target` refers to, as text: an absolute
+    /// target is that path under the root (as every lookup treats it); a relative one is taken from
+    /// the link's folder. `..` is left to the lookup, which never goes above the root.
     pub fn resolve_link_target(&self, link_abs: &str, target: &str) -> String {
         if target.starts_with('/') {
             target.to_string()
@@ -650,48 +649,48 @@ impl SysRoot {
     }
 }
 
-// Files the scanner reads may be anyone's, and whoever owns one can put something else in its
-// place at any moment: a pipe, which makes a reader wait for ever, or a link to a device, where
-// merely opening it can have an effect. So a file is first only found (`O_PATH`, which opens
-// nothing), looked at through that handle, and then that very file is opened.
+// Files the scanner reads may belong to anyone, and the owner can replace one at any moment: with
+// a pipe, which makes a reader wait forever, or with a link to a device, where merely opening it
+// can have an effect. So a file is first only looked up (`O_PATH`, which opens nothing), checked
+// through that handle, and then exactly that file is opened.
 
-/// A handle on what lies at `path`, for looking at it. Links are followed.
+/// An `O_PATH` handle on what is at `path`, for inspection. Links are followed.
 pub fn find_file(path: &Path) -> io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags};
     Ok(fs::File::from(rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?))
 }
 
-/// Open what `found` (from [`find_file`] or the like) points at for reading, if that is a plain
-/// file.
+/// Open the file that `found` (from [`find_file`] or similar) refers to for reading, if it is a
+/// regular file.
 pub fn read_found(found: &fs::File) -> io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags};
     if !found.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file"));
     }
-    // the kernel's own way back to exactly the file the handle is on
+    // the kernel's link back to exactly the file the handle refers to
     let same = format!("/proc/self/fd/{}", found.as_raw_fd());
     Ok(fs::File::from(rustix::fs::open(same, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?))
 }
 
-/// What [`follow`] saw on the way to a file.
+/// What [`follow`] saw on the path to a file.
 struct Way {
-    /// A handle on what the path leads to (`O_PATH`).
+    /// An `O_PATH` handle on what the path leads to.
     found: fs::File,
-    /// The folders passed through.
+    /// The folders passed.
     folders: Vec<Held>,
-    /// The users other than root who own a folder or link on the way, and so could change it.
+    /// The users other than root who own a folder or link on the path, and so could change it.
     choosers: BTreeSet<u32>,
-    /// A link on the way is one of theirs, or lies in a folder of theirs.
+    /// A link on the path belongs to one of them, or is in one of their folders.
     through_link: bool,
 }
 
-/// Walk to `path` as the kernel would, one name at a time, noting whose folders and links lead
-/// there. Folders in `system` (the root's own and those above it) are nobody's choice, and
-/// neither is anything the kernel itself shows in `/proc` and `/sys`. A last link is only
-/// followed with `follow_last`. Nothing `keep_out` names is opened or asked about.
+/// Resolve `path` as the kernel would, one component at a time, recording who owns the folders
+/// and links on the way. Folders in `system` (the root folder and its ancestors) are controlled by
+/// nobody, and neither is anything the kernel itself shows in `/proc` and `/sys`. A final link is
+/// followed only with `follow_last`. Nothing `keep_out` names is opened or queried.
 ///
-/// With `root` (another root, with every link in its own path resolved), `path` is taken below
-/// it and followed as inside a `chroot`: see the module's documentation.
+/// With `root` (another root, with every link in its own path resolved), `path` is taken relative
+/// to it and resolved as inside a `chroot` (see the module documentation).
 fn follow(
     root: Option<&Path>,
     path: &Path,
@@ -704,7 +703,7 @@ fn follow(
     let open_dir = |path: &Path| -> io::Result<fs::File> {
         Ok(fs::File::from(openat(CWD, path, step | OFlags::DIRECTORY, Mode::empty())?))
     };
-    // the folder an absolute path starts at, and its name
+    // the folder absolute paths start at, and its path
     let top = root.unwrap_or(Path::new("/"));
     let top_dir = open_dir(top)?;
     let top_id = {
@@ -727,12 +726,12 @@ fn follow(
     let mut names: VecDeque<OsString> = names_of(path).into();
     let absolute = path.is_absolute() || root.is_some();
     let mut at = start(absolute)?;
-    // where `at` is, by name
+    // the path of `at`
     let mut here = if absolute { top.to_path_buf() } else { PathBuf::new() };
     let kept_out = || io::Error::other("in a FUSE file system that somebody mounted");
     let (mut folders, mut choosers, mut links, mut through_link) = (Vec::new(), BTreeSet::new(), 0, false);
     while let Some(name) = names.pop_front() {
-        // `..` never leads above another root (the kernel keeps `/` where it is by itself)
+        // `..` never goes above another root (at `/` the kernel already stays put)
         if name == ".." && root.is_some() && at.metadata().is_ok_and(|m| (m.dev(), m.ino()) == top_id) {
             continue;
         }
@@ -753,8 +752,8 @@ fn follow(
                 return Err(rustix::io::Errno::LOOP.into());
             }
             if kernels(&next) {
-                // "/proc/self", or a process's open files: only the kernel can follow these, and
-                // it follows them on the computer's own root, never inside another one
+                // "/proc/self" or a process's open files: only the kernel can follow these, and it
+                // follows them on the host's root, never inside another root
                 if root.is_some() {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
@@ -762,7 +761,7 @@ fn follow(
                     ));
                 }
                 next = fs::File::from(openat(&at, &name, step, Mode::empty())?);
-                // where it led, learnt without asking the file system there
+                // where it led, found without sending a request to the file system there
                 there = fs::read_link(format!("/proc/self/fd/{}", next.as_raw_fd()))?;
                 if keep_out(&there) {
                     return Err(kept_out());
@@ -775,7 +774,7 @@ fn follow(
                 through_link |= !choosers.is_empty();
                 let target = readlinkat(&next, "", Vec::new())?;
                 let target = Path::new(OsStr::from_bytes(target.as_bytes()));
-                // an absolute target starts again at the root (another root's, not the computer's)
+                // an absolute target starts again at the root (the given root, not the host's)
                 if target.is_absolute() {
                     at = start(true)?;
                     here = top.to_path_buf();
@@ -800,8 +799,8 @@ fn follow(
     within(root, Way { found: at, folders, choosers, through_link })
 }
 
-/// The way, if what it found lies under `root`: a folder on it may have been moved elsewhere
-/// while it was followed, and `..` from there goes wherever it now is.
+/// Accept the result only if it is under `root`: a folder on the path may have been moved during
+/// the lookup, and `..` from there leads wherever it is now.
 fn within(root: Option<&Path>, way: Way) -> io::Result<Way> {
     let Some(root) = root else { return Ok(way) };
     let place = fs::read_link(format!("/proc/self/fd/{}", way.found.as_raw_fd()))?;
@@ -812,19 +811,19 @@ fn within(root: Option<&Path>, way: Way) -> io::Result<Way> {
     }
 }
 
-/// Is this one of the kernel's own file systems (`/proc`, `/sys`)?
+/// Is this file on one of the kernel's own file systems (`/proc`, `/sys`)?
 fn kernels(file: &fs::File) -> bool {
     // PROC_SUPER_MAGIC and SYSFS_MAGIC
     rustix::fs::fstatfs(file).is_ok_and(|s| [0x9fa0, 0x6265_6572].contains(&(s.f_type as u32)))
 }
 
-/// A file or folder found on the way, with what says who may use it.
+/// A file or folder passed on a path, with what decides who may use it.
 #[derive(Debug)]
 pub(crate) struct Held {
-    /// A handle on it (`O_PATH`), until its access list is read.
+    /// An `O_PATH` handle on it, kept until its access list has been read.
     file: Option<fs::File>,
     meta: fs::Metadata,
-    /// Read when it is first needed.
+    /// Read when first needed.
     acl: OnceLock<Acl>,
 }
 
@@ -833,7 +832,7 @@ impl Held {
         Ok(Held { file: Some(file.try_clone()?), meta: file.metadata()?, acl: OnceLock::new() })
     }
 
-    /// The same, with its access list read and its handle closed: for a walk, which may keep many.
+    /// A copy with the access list read and the handle closed: a walk may keep many of these.
     fn settled(&self) -> io::Result<Held> {
         Ok(Held { file: None, meta: self.meta.clone(), acl: OnceLock::from(self.acl().clone()) })
     }
@@ -842,13 +841,13 @@ impl Held {
         self.acl.get_or_init(|| self.file.as_ref().map_or(Acl::Unknown, access_list))
     }
 
-    /// May this user do `rights` with it, by owner, group, rights and its access list?
+    /// May this user do `rights` with it, by owner, group, mode and access list?
     fn permits(&self, user: u32, groups: &BTreeSet<u32>, rights: u32) -> bool {
         permits(self.meta.uid(), self.meta.gid(), self.meta.mode(), self.acl(), user, groups, rights)
     }
 }
 
-/// The way a walk took to a folder: the folders on it and who could change them.
+/// The path a walk took to a folder: the folders on it and who could change them.
 #[derive(Debug)]
 pub struct Trail {
     up: Option<Arc<Trail>>,
@@ -858,7 +857,7 @@ pub struct Trail {
 }
 
 impl Trail {
-    /// Every folder on the way, from the top.
+    /// Every folder on the path, from the top.
     fn folders(&self) -> Vec<&Held> {
         let mut out: Vec<&Held> = self.up.as_ref().map(|up| up.folders()).unwrap_or_default();
         out.extend(self.folders.iter());
@@ -877,18 +876,18 @@ pub(crate) struct StartFound {
 /// A file's POSIX access list (`setfacl`), as far as the scanner can tell.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Acl {
-    /// It has none: owner, group and rights say it all.
+    /// No access list: owner, group and mode decide.
     Plain,
     /// Its entries: (tag, rights, id).
     Entries(Vec<(u16, u16, u32)>),
-    /// It has one that could not be read: nobody is let through on its account.
+    /// It has an access list that could not be read: it grants nobody access.
     Unknown,
 }
 
-/// The access list of what `file` (a handle from [`find_file`] or the like) is on.
+/// The access list of the file `file` refers to (a handle from [`find_file`] or similar).
 pub fn access_list(file: &fs::File) -> Acl {
     let mut value = [0u8; 4096];
-    // the attribute is asked of the file the handle is on, through the kernel's own way to it
+    // read the attribute of the file the handle refers to, through the kernel's link to it
     match rustix::fs::getxattr(format!("/proc/self/fd/{}", file.as_raw_fd()), "system.posix_acl_access", &mut value[..])
     {
         Ok(length) => value
@@ -900,13 +899,13 @@ pub fn access_list(file: &fs::File) -> Acl {
     }
 }
 
-/// The FUSE mounts of a `/proc/self/mountinfo` table that somebody other than root made:
+/// The FUSE mounts in a `/proc/self/mountinfo` table that a user other than root made:
 /// (mount point, user id).
 pub fn user_fuse_mounts(table: &str) -> Vec<(String, u32)> {
     table
         .lines()
         .filter_map(|line| {
-            // id parent device root point options … - type source super-options
+            // id parent device root point options ... - type source super-options
             let (left, right) = line.split_once(" - ")?;
             let point = left.split_whitespace().nth(4)?;
             let mut right = right.split_whitespace();
@@ -921,17 +920,17 @@ pub fn user_fuse_mounts(table: &str) -> Vec<(String, u32)> {
         .collect()
 }
 
-/// A mount point as the kernel writes it: space, tab, line break and backslash as `\040` etc.
+/// A mount point as the kernel writes it: space, tab, newline and backslash as `\040` and so on.
 fn unescape_mount(point: &str) -> String {
     point.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
 }
 
-/// Do owner, group, rights and access list let this user do `rights` (4 read, 1 pass) with a
-/// file of `owner` and `group`? As the kernel decides (POSIX.1e): the owner goes by the owner's
-/// rights; then an entry for the user by name, limited by the mask; then every group of the
-/// user's that has an entry (the file's own group too), limited by the mask, and any one of them
-/// is enough; only somebody in none of these goes by the rights for others. A group entry that
-/// says no is not passed over for the rights of others.
+/// Do owner, group, mode and access list let `user` do `rights` (4 read, 1 pass) with a file of
+/// `owner` and `group`? Decided as the kernel does (POSIX.1e): the owner gets the owner bits; then
+/// a named entry for the user, limited by the mask; then every group of the user that has an entry
+/// (including the file's own group), limited by the mask, where any one granting access is enough;
+/// only a user in none of these gets the bits for others. A group entry that denies access does not
+/// fall through to the bits for others.
 pub fn permits(owner: u32, group: u32, mode: u32, acl: &Acl, user: u32, groups: &BTreeSet<u32>, rights: u32) -> bool {
     const USER: u16 = 0x02;
     const OWNING_GROUP: u16 = 0x04;
@@ -961,7 +960,7 @@ pub fn permits(owner: u32, group: u32, mode: u32, acl: &Acl, user: u32, groups: 
     by_mode(0)
 }
 
-/// User id → (name, group ids) from the text of passwd and group.
+/// User id -> (name, group ids), from the text of passwd and group.
 fn people_of(passwd: &str, group: &str) -> BTreeMap<u32, (String, BTreeSet<u32>)> {
     let mut people: BTreeMap<u32, (String, BTreeSet<u32>)> = BTreeMap::new();
     for fields in passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).filter(|f| f.len() >= 4) {
@@ -985,7 +984,7 @@ fn is_dev_null(meta: &fs::Metadata) -> bool {
     meta.file_type().is_char_device() && meta.rdev() == rustix::fs::makedev(1, 3)
 }
 
-/// SHA-256 of what an open file holds (up to `max_bytes`), as hex.
+/// SHA-256 of the contents of an open file (up to `max_bytes`), as hex.
 pub fn sha256_reader(file: fs::File, max_bytes: u64) -> Option<String> {
     let mut reader = file.take(max_bytes);
     let mut hasher = Sha256::new();
@@ -1014,8 +1013,8 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
-/// Effective user id of this process (read from /proc/self/status,
-/// so no `unsafe` is needed). `None` if it cannot be determined.
+/// Effective user id of this process, read from /proc/self/status (so no `unsafe` is needed).
+/// `None` if it cannot be determined.
 pub fn current_euid() -> Option<u32> {
     let status = fs::read_to_string("/proc/self/status").ok()?;
     for line in status.lines() {
