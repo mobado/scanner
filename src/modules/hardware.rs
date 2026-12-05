@@ -1,5 +1,5 @@
-//! Plugged-in hardware (part of `kernel`): USB devices that are both a keyboard and a drive
-//! (BadUSB) now or in the kernel log, and Thunderbolt devices, which can read memory.
+//! Attached hardware (part of `kernel`): USB devices that are both a keyboard and a drive (BadUSB),
+//! now or in the kernel log, and Thunderbolt devices, which can read memory.
 
 use super::common::clip;
 use super::kernel::MODULE;
@@ -33,7 +33,7 @@ fn usb_roles(ctx: &ScanCtx) -> BTreeMap<String, (bool, bool)> {
 pub fn log_keyboard_drives(lines: &[&str]) -> Vec<String> {
     let mut keyboards: BTreeMap<String, &str> = BTreeMap::new();
     let mut drives: BTreeSet<String> = BTreeSet::new();
-    // "…/usb1/1-2/1-2:1.0/…" or "usb-storage 1-2:1.1: USB Mass Storage device detected"
+    // ".../usb1/1-2/1-2:1.0/..." or "usb-storage 1-2:1.1: USB Mass Storage device detected"
     let port = |text: &str| {
         text.split(['/', ' ']).find_map(|part| {
             let (device, interface) = part.split_once(':')?;
@@ -77,7 +77,7 @@ fn check_usb(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<String>) 
     if !combined.is_empty() {
         col.push(
             Finding::new(Severity::High, MODULE, "KERN-USB-BADUSB", "A USB device is both a keyboard and a drive")
-                // the device, in whichever port it sits
+                // the device, whichever port it is in
                 .about(combined.iter().map(|c| c.split_once(": ").map_or(c.as_str(), |(_, device)| device)))
                 .evidence(combined.join("\n"))
                 .description("A memory stick that also acts as a keyboard can type commands by itself (Rubber Ducky, BadUSB). A few combined gadgets are honest; unplug it if you do not know it, and look at what was typed.")
@@ -92,13 +92,13 @@ fn check_usb(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<String>) 
     let since = format!("--since=-{}days", ctx.cfg.log_days.max(1));
     let args = ["--no-pager", "-q", "-o", "short-iso", "--dmesg", "--boot=all", "-n", "200000", since.as_str()];
     let Ok(out) = crate::external_tools::run_capture(&journalctl, &args, 60) else { return };
-    // `--dmesg` with `--boot=all` covers earlier boots; each line keeps its time
+    // `--dmesg` with `--boot=all` covers earlier boots; each line keeps its time stamp
     let lines: Vec<&str> = out.stdout.lines().filter(|l| l.contains("usb") || l.contains("USB")).collect();
     let seen = log_keyboard_drives(&lines);
     if !seen.is_empty() && combined.is_empty() {
         col.push(
             Finding::new(Severity::Medium, MODULE, "KERN-USB-HISTORY", "A keyboard that was also a drive has been plugged in")
-                // the port and the keyboard, without the time of the log line
+                // the port and the keyboard, without the log line's time stamp
                 .about(seen.iter().map(|s| {
                     let port = s.split_once(": ").map_or(s.as_str(), |(port, _)| port);
                     let keyboard = s.split_once("input: ").and_then(|(_, rest)| rest.split(" as ").next()).unwrap_or("a keyboard");
@@ -119,7 +119,7 @@ fn check_thunderbolt(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<S
         if name.starts_with("domain") {
             let level = value(ctx, format!("{base}/security"));
             if level == "none" {
-                // with an IOMMU a device cannot reach memory it was not given
+        // with an IOMMU, a device cannot reach memory it was not given
                 let protected = value(ctx, format!("{base}/iommu_dma_protection")) == "1";
                 if !protected {
                     open.push(format!("{name}: security=none and no IOMMU protection"));

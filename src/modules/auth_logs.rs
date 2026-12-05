@@ -2,8 +2,8 @@
 //!
 //! Debian 13 keeps logins in the systemd journal; `/var/log/auth.log` exists when rsyslog is
 //! installed. The live system is read through `journalctl` (falling back to the files), only
-//! lines from the programs that write them (see [`super::journal`]); a mounted disk or test root
-//! is read from the files.
+//! lines from the programs that legitimately write them (see [`super::journal`]); a mounted disk
+//! or test root is read from the files.
 
 use super::{journal, Collector, ScanCtx};
 use crate::clock;
@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MODULE: &str = "auth_logs";
 
-/// Failed attempts from one address before a successful login that make it critical.
+/// The number of failed attempts from one address before a successful login that makes it Critical.
 const SUCCESS_AFTER_FAILS: usize = 5;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +33,7 @@ pub enum Kind {
     PkexecRun {
         command: String,
     },
-    /// Administrator rights given or refused through a desktop password dialog.
+    /// Administrator rights granted or refused through a desktop password dialog.
     PolkitApproved {
         action: String,
     },
@@ -43,7 +43,7 @@ pub enum Kind {
     SuFailed {
         target: String,
     },
-    /// Login on the machine itself: console, desktop login or screen unlock, polkit ...
+    /// Login on the machine itself: console, desktop login, screen unlock, polkit...
     LocalFailed {
         service: String,
     },
@@ -67,9 +67,9 @@ pub struct Event {
     pub line: String,
 }
 
-/// Split a syslog or `journalctl -o short-iso` line into (time, program, message). The message
-/// is taken only from after the program tag, so text an attacker puts in a user name can't
-/// pose as another log message.
+/// Split a syslog or `journalctl -o short-iso` line into (time, program, message). The message is
+/// taken only from after the program tag, so text an attacker puts in a user name cannot pose as
+/// another log message.
 fn split_line(line: &str) -> Option<(String, &str, &str)> {
     let mut rest = line;
     let mut next = || -> Option<&str> {
@@ -94,7 +94,7 @@ fn split_line(line: &str) -> Option<(String, &str, &str)> {
     tag.ends_with(':').then_some((time, program, message))
 }
 
-/// "invalid user bob from 1.2.3.4 port 22 ssh2" → ("bob", "1.2.3.4")
+/// "invalid user bob from 1.2.3.4 port 22 ssh2" -> ("bob", "1.2.3.4")
 fn user_and_source(rest: &str) -> Option<(String, String)> {
     let at = rest.rfind(" from ")?;
     let user = rest[..at].trim_start_matches("invalid user ").trim().to_string();
@@ -183,7 +183,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
             return event(Kind::GroupAdded { group }, user.to_string(), String::new());
         }
     }
-    // "bob : Error executing command as another user: Not authorized [USER=root] [COMMAND=…]"
+    // "bob : Error executing command as another user: Not authorized [USER=root] [COMMAND=...]"
     if program == "pkexec" {
         let (user, detail) = message.split_once(": ")?;
         if detail.starts_with("Error executing command as another user: Not authorized") {
@@ -199,7 +199,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
         return None;
     }
     // "Operator of unix-session:2 successfully authenticated as unix-user:root to gain ONE-SHOT
-    // authorization for action a.b.c for … (owned by unix-user:bob)"
+    // authorization for action a.b.c for ... (owned by unix-user:bob)"
     if program == "polkitd" && message.starts_with("Operator of ") {
         let action = message.split_once("for action ")?.1.split_whitespace().next()?.to_string();
         let user = message
@@ -214,7 +214,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
         }
         return None;
     }
-    // Other logins (console, desktop, screen unlock, polkit) report through PAM.
+    // other logins (console, desktop, screen unlock, polkit) are logged through PAM
     if let Some(rest) = message.strip_prefix("pam_unix(") {
         let (service, detail) = rest.split_once(':')?;
         if detail.contains("authentication failure") && !["sshd", "sudo", "sudo-i", "su", "su-l"].contains(&service) {
@@ -226,22 +226,22 @@ pub fn parse_line(line: &str) -> Option<Event> {
     None
 }
 
-/// Most lines read for each group of senders in the journal.
+/// The maximum number of lines read per group of senders in the journal.
 const LINES_PER_GROUP: usize = 300_000;
-/// Most of the newest lines of any sender that are looked through for ones that are not counted.
+/// The maximum number of newest lines from any sender searched for lines that are not counted.
 const OTHER_LINES: usize = 20_000;
 
 /// The log lines to judge.
 struct Logs {
     lines: Vec<String>,
-    /// Lines of the journal that look like login messages but come from another program.
+    /// Journal lines that look like login messages but come from another program.
     unconfirmed: Vec<(String, String)>,
-    /// Read from `auth.log`, which does not say which program wrote a line.
+    /// Read from `auth.log`, which does not record which program wrote a line.
     from_files: bool,
 }
 
-/// The journal of the live system, only lines from the programs that write them. `None` when
-/// there is no journal to read.
+/// The journal of the live system, only lines from the programs that legitimately write them.
+/// `None` when there is no journal to read.
 fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
     let journalctl = crate::external_tools::find_binary("journalctl")?;
     let days = ctx.cfg.log_days.max(1);
@@ -288,7 +288,7 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
     for name in full {
         col.note(format!("auth_logs: only the newest {LINES_PER_GROUP} journal lines of {name} were read"));
     }
-    // root's sudo is in two groups
+    // root's sudo lines are in two groups
     let mut seen = HashSet::new();
     entries.retain(|e| seen.insert(e.cursor.clone()));
     entries.sort_by_key(|e| e.time);
@@ -304,14 +304,14 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
     Some(Logs { lines: entries.iter().map(journal::to_line).collect(), unconfirmed, from_files: false })
 }
 
-/// Read the log lines: the journal on the live system, else the auth.log files.
+/// Read the log lines: the journal on the live system, otherwise the auth.log files.
 fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
     if ctx.sys.is_live() {
         if let Some(logs) = read_journal(ctx, col) {
             return logs;
         }
     }
-    // Rotated file first, so the events stay in order of time.
+    // the rotated file first, so that the events stay in chronological order
     let mut lines = Vec::new();
     let mut used = Vec::new();
     for path in ["/var/log/auth.log.1", "/var/log/auth.log"] {
@@ -339,7 +339,7 @@ fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
     }
 }
 
-/// Login-like lines that some other program wrote: shown, never counted.
+/// Login-like lines written by some other program: shown, never counted.
 pub fn unconfirmed_lines(lines: &[(String, String)], col: &mut Collector) {
     if lines.is_empty() {
         return;
@@ -366,10 +366,10 @@ pub fn unconfirmed_lines(lines: &[(String, String)], col: &mut Collector) {
     );
 }
 
-/// The KDE lock screen asks for a password and listens to the fingerprint reader (or smart
-/// card) at once. When the finger unlocks, the waiting password check is cancelled and logs
-/// "authentication failure". Returns the numbers of those lines: a failure of service "kde"
-/// within 3 seconds of a "kde-fingerprint"/"kde-smartcard" success in the same process.
+/// The KDE lock screen asks for a password and listens to the fingerprint reader (or smart card) at
+/// the same time. When the fingerprint unlocks, the pending password check is cancelled and logs
+/// "authentication failure". Returns the indices of those lines: a failure of service "kde" within
+/// 3 seconds of a "kde-fingerprint" or "kde-smartcard" success in the same process.
 pub fn closed_password_boxes(lines: &[String]) -> HashSet<usize> {
     // (the process from "kscreenlocker_greet[91820]:", the time in seconds)
     let stamp = |line: &str| {
@@ -422,7 +422,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     unconfirmed_lines(&logs.unconfirmed, col);
 }
 
-/// "12 attempts, first … last …" plus the latest log lines.
+/// "12 attempts, first ... last ..." plus the latest log lines.
 fn describe_events(events: &[&Event], attempts: usize) -> String {
     let first = events.first().map(|e| e.time.as_str()).unwrap_or("?");
     let last = events.last().map(|e| e.time.as_str()).unwrap_or("?");
@@ -432,7 +432,7 @@ fn describe_events(events: &[&Event], attempts: usize) -> String {
     let shown: Vec<&str> = users.iter().take(15).copied().collect();
     let more = if users.len() > 15 { format!(" (+{} more)", users.len() - 15) } else { String::new() };
     let latest: Vec<String> = events.iter().rev().take(3).rev().map(|e| clip(&e.line, 220)).collect();
-    // Enter pressed at an empty login prompt leaves no name
+    // pressing Enter at an empty login prompt leaves no name
     let names = if shown.is_empty() { "(none given)".to_string() } else { clip(&shown.join(", "), 300) };
     format!(
         "{attempts} attempt(s) between {first} and {last}\nuser names: {names}{more}\nlatest:\n{}",
@@ -493,7 +493,7 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
     // what was done, without when and how often
     let about: Vec<String> =
         done.iter().map(|line| line.split_once(' ').map_or(line.as_str(), |(_, what)| what).to_string()).collect();
-    // the odd ones first, then the newest
+    // the unusual ones first, then the newest
     done.reverse();
     done.sort_by_key(|l| !l.ends_with("unusual place"));
     done.truncate(20);
@@ -506,7 +506,7 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
     );
 }
 
-/// Logins that succeeded from an address on the internet.
+/// Successful logins from an internet address.
 fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &dyn Fn(&str) -> Verify) {
     if !source.parse().map(|ip| super::netwatch::is_public(&ip)).unwrap_or(false) {
         return;
@@ -536,13 +536,13 @@ fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &d
 
 /// Turn the events into findings.
 pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
-    // sshd logs as root; _UID=0 leaves out lines that other programs wrote under its name
+    // sshd logs as root; _UID=0 excludes lines other programs wrote under its name
     let journal = |filter: &str| {
         Verify::cmd("sudo journalctl --since=-28days _UID=0 SYSLOG_FACILITY=4 SYSLOG_FACILITY=10")
             .pipe(Verify::cmd("grep -F --").arg(filter))
     };
 
-    // SSH, per source address, in order of time.
+    // SSH, per source address, in chronological order
     let mut by_source: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
     for e in
         events.iter().filter(|e| matches!(e.kind, Kind::SshFailed | Kind::SshInvalidUser | Kind::SshAccepted { .. }))
@@ -655,7 +655,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
         );
     }
 
-    // New accounts and group memberships.
+    // new accounts and group memberships
     for e in events {
         match &e.kind {
             Kind::Created { what: "user" } => col.push(
@@ -678,7 +678,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
 
     administrator_actions(events, col);
 
-    // Local events, grouped per rule and user.
+    // local events, grouped per rule and user
     let mut groups: BTreeMap<(&str, String), (usize, Vec<&Event>)> = BTreeMap::new();
     for e in events {
         let (rule, who, n) = match &e.kind {

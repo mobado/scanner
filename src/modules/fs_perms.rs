@@ -1,7 +1,7 @@
 //! fs_perms: SUID/SGID files and dangerous file permissions on local file systems.
 //!
-//! Virtual file systems are skipped both by path (/proc, /sys, /dev, /run …)
-//! and by `st_dev`: only devices of local file systems in /proc/mounts are walked.
+//! Virtual file systems are skipped both by path (/proc, /sys, /dev, /run...) and by `st_dev`: only
+//! devices of local file systems listed in /proc/mounts are walked.
 
 use super::common::mode_string;
 use super::{browsers, filemarks, homefiles};
@@ -39,7 +39,7 @@ pub struct SuidEntry {
     pub sha256: Option<String>,
 }
 
-/// Avkoda \040 m.fl. i /proc/mounts.
+/// Decode the escapes (`\040` and so on) in /proc/mounts.
 fn unescape_mount(s: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
     let b = s.as_bytes();
@@ -58,7 +58,7 @@ fn unescape_mount(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Device numbers of all local file systems according to /proc/mounts.
+/// Device numbers of all local file systems, according to /proc/mounts.
 fn local_devices(ctx: &ScanCtx) -> Option<HashSet<u64>> {
     let mounts = ctx.sys.read_string("/proc/mounts").ok()?;
     let mut devs = HashSet::new();
@@ -148,7 +148,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 entries.push(e);
             }
 
-            // World-writable files and directories in system locations
+            // world-writable files and folders in system locations
             if mode & 0o002 != 0 && in_dirs(&shown, &SYSTEM_DIRS) {
                 let dir_ok = ft.is_dir() && mode & S_ISVTX != 0;
                 if (ft.is_file() || ft.is_dir()) && !dir_ok {
@@ -178,7 +178,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         ));
     }
 
-    // Temporary folders are often memory file systems that the walk above skips.
+    // temporary folders are often memory file systems that the walk above skips
     for t in filemarks::check_temp_programs(ctx, col) {
         if !entries.iter().any(|e| e.path == t.path) {
             let e = suid_entry(ctx.sys, &t.path, &t.real, &t.meta);
@@ -230,7 +230,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         e.size,
         e.sha256.as_deref().unwrap_or("?")
     );
-    // the file as it is now: other content, owner or mode is something else than what was approved
+    // the file as it is now: different content, owner or mode is not what was approved
     let about = format!(
         "{} sha256 {} mode {} owner {}:{}",
         e.path,

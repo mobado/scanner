@@ -1,8 +1,7 @@
 //! updates: pending package updates (security updates first) and "reboot required".
 //!
-//! Runs `apt-get -s upgrade` (a simulation: nothing is installed or downloaded) and
-//! reads the answer. It only knows what the package lists say, so it also reports
-//! how old the lists are.
+//! Runs `apt-get -s upgrade` (a simulation: nothing is installed or downloaded) and parses the
+//! output. It only knows what the package lists say, so it also reports how old the lists are.
 
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -61,7 +60,7 @@ fn age_days(ctx: &ScanCtx, abs: &str) -> Option<u64> {
     SystemTime::now().duration_since(m).ok().map(|d| d.as_secs() / 86_400)
 }
 
-/// Is the security source there, and do the Debian sources point at this release?
+/// Is the security source configured, and do the Debian sources point at this release?
 fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
     let (sources, _) = super::persistence::apt::read_sources(ctx);
     let debian: Vec<_> = sources
@@ -75,7 +74,7 @@ fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
     let release = ctx.sys.read_string("/etc/os-release").ok().and_then(|t| {
         t.lines().find_map(|l| l.strip_prefix("VERSION_CODENAME=").map(|v| v.trim_matches('"').to_string()))
     });
-    // mirrors under other names also carry "<release>-security"
+    // mirrors with other names also carry "<release>-security"
     let secured = sources.iter().any(|s| {
         s.suites.split_whitespace().any(|w| w.ends_with("-security") || w.ends_with("/updates"))
             || s.uri.contains("security.debian.org")
@@ -117,7 +116,7 @@ fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Is this package installed according to dpkg's status file?
+/// Is this package installed, according to dpkg's status file?
 fn installed(status: &str, package: &str) -> bool {
     status.split("\n\n").any(|block| {
         block.lines().any(|l| l == format!("Package: {package}"))
@@ -125,7 +124,7 @@ fn installed(status: &str, package: &str) -> bool {
     })
 }
 
-/// Processor microcode and firmware updates on real (not virtual) machines.
+/// Processor microcode and firmware updates on physical (not virtual) machines.
 fn check_firmware(ctx: &ScanCtx, col: &mut Collector) {
     let (Ok(cpu), Ok(status)) =
         (ctx.sys.read_string("/proc/cpuinfo"), ctx.sys.read_string_max("/var/lib/dpkg/status", LARGE_READ))
@@ -240,7 +239,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
 
-    // How fresh is the information above?
+    // how fresh is the information above?
     let stamp =
         age_days(ctx, "/var/lib/apt/periodic/update-success-stamp").or_else(|| age_days(ctx, "/var/lib/apt/lists"));
     if let Some(days) = stamp.filter(|d| *d >= 7) {

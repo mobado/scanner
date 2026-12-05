@@ -52,7 +52,7 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = 0usize;
     for root in &ctx.cfg.web_roots {
         let real = ctx.sys.path(root);
-        // asked first: it keeps out of file systems that must not be looked at
+        // checked first: it keeps out of file systems that must not be touched
         if !ctx.sys.may_read(root) || !ctx.sys.metadata_real(&real).is_ok_and(|m| m.is_dir()) {
             continue;
         }
@@ -100,7 +100,7 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
 fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
     let mut sockets: Vec<String> =
         ["/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock"].map(String::from).to_vec();
-    // rootless Podman and Docker keep a socket for each user
+    // rootless Podman and Docker have a socket per user
     for user in ctx.sys.dir_names("/run/user") {
         sockets.extend([format!("/run/user/{user}/podman/podman.sock"), format!("/run/user/{user}/docker.sock")]);
     }

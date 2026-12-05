@@ -1,6 +1,6 @@
 //! One walk through each home folder, shared by the checks that look for files anywhere in it:
-//! Python environments, VS Code folder tasks, `.env` files and proxy auto-config files. Large
-//! home folders are walked once per scan instead of once per check.
+//! Python environments, VS Code folder tasks, `.env` files and proxy auto-config files. Large home
+//! folders are walked once per scan instead of once per check.
 
 use super::common::cut_short;
 use super::ScanCtx;
@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// The files and folders of one home that the checks look at.
+/// The files and folders of one home folder that the checks need.
 #[derive(Debug, Default)]
 pub struct HomeIndex {
     /// Folders named `site-packages` (up to 7 levels down).
@@ -23,10 +23,10 @@ pub struct HomeIndex {
     pub pac_files: Vec<String>,
 }
 
-/// Folders none of the checks look in, wherever they are: they are always what their name says.
+/// Folders that none of the checks need, wherever they are: their contents are always what the name says.
 const SKIPPED: [&str; 2] = ["node_modules", ".git"];
-/// Caches, package stores, games and containers at their usual place below a home folder, often
-/// with hundreds of thousands of files. A folder of the same name elsewhere is searched.
+/// Caches, package stores, games and containers at their usual location below a home folder, often
+/// with hundreds of thousands of files. A folder with the same name elsewhere is searched.
 const CACHES: [&str; 35] = [
     ".cache",
     ".var",
@@ -64,8 +64,8 @@ const CACHES: [&str; 35] = [
     ".opam",
     ".android",
 ];
-/// Hidden folders that hold Python environments or proxy files. Each is searched on its own, so
-/// that nothing else in a big home can push it past the limit.
+/// Hidden folders that contain Python environments or proxy files. Each is searched separately, so
+/// that nothing else in a large home can push it past the limit.
 const NEEDED: [&str; 9] = [
     ".local/lib",
     ".virtualenvs",
@@ -77,22 +77,22 @@ const NEEDED: [&str; 9] = [
     ".cache/pypoetry/virtualenvs",
     ".config",
 ];
-/// How far below the home the checks look, and how far inside the needed folders.
+/// How deep below the home folder the checks look, and how deep inside the needed folders.
 const DEPTH: usize = 8;
 const NEEDED_DEPTH: usize = 10;
 const LIMIT: usize = 1_000_000;
 
 thread_local! {
-    /// The homes already walked by the running scan.
+    /// The home folders already walked by the running scan.
     static WALKED: RefCell<HashMap<PathBuf, Rc<HomeIndex>>> = RefCell::default();
 }
 
-/// Forget what an earlier scan saw.
+/// Forget what an earlier scan found.
 pub fn forget() {
     WALKED.with(|w| w.borrow_mut().clear());
 }
 
-/// The index of a home folder, made at the first question about it.
+/// The index of a home folder, built on first use.
 pub fn of(ctx: &ScanCtx, home: &str) -> Rc<HomeIndex> {
     let root = ctx.sys.path(home);
     if let Some(known) = WALKED.with(|w| w.borrow().get(&root).cloned()) {
@@ -103,8 +103,8 @@ pub fn of(ctx: &ScanCtx, home: &str) -> Rc<HomeIndex> {
     index
 }
 
-/// Search a home folder, looking at no more than `limit` files and folders per part: first each
-/// of the needed hidden folders, then the rest with ordinary folders before hidden ones.
+/// Search a home folder, looking at no more than `limit` files and folders per part: first each of
+/// the needed hidden folders, then the rest, with ordinary folders before hidden ones.
 pub fn build(ctx: &ScanCtx, home: &str, limit: usize) -> HomeIndex {
     let root = ctx.sys.path(home);
     let mut index = HomeIndex::default();

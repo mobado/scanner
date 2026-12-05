@@ -1,17 +1,17 @@
-//! Login messages from the systemd journal, only from the programs that write them.
+//! Login messages from the systemd journal, only from the programs that legitimately write them.
 //!
-//! Anyone may log with any facility and any program name (`logger -p authpriv.notice -t sshd
-//! "Accepted password for root …"`). The journal itself records who sent each message in fields
-//! that start with `_`, which a sender cannot set. A line counts when root sent it, when it comes
-//! from the polkit service, or when it comes from one of the few programs that log logins while
-//! running as the person (`sudo`, `su`, `pkexec`, screen locks), under their own name. Each of
-//! these groups is asked for separately, so a flood of other messages cannot push the real lines
-//! out of what is read.
+//! Anyone can log with any facility and any program name (`logger -p authpriv.notice -t sshd
+//! "Accepted password for root ..."`). The journal records the real sender of each message in
+//! fields starting with `_`, which a sender cannot set. A line counts when root sent it, when it
+//! comes from the polkit service, or when it comes from one of the few programs that log logins
+//! while running as the user (`sudo`, `su`, `pkexec`, screen locks), under their own name. Each of
+//! these groups is queried separately, so a flood of other messages cannot push the real lines out
+//! of what is read.
 //!
-//! A program of a user can still imitate the last group: it can run them in ways that let it add
-//! code to them, or mount a file of its own at their path in a mount namespace it made, whose
-//! path the journal then records (it records nothing about namespaces). Their lines never lead to
-//! more than a Medium finding.
+//! A user's program can still imitate the last group: it can run those programs in ways that let it
+//! add code to them, or mount its own file at their path in a mount namespace it made, whose path
+//! the journal then records (it records nothing about namespaces). Their lines therefore never lead
+//! to more than a Medium finding.
 
 use crate::clock;
 use jiff::Timestamp;
@@ -20,11 +20,11 @@ use serde_json::Value;
 /// Facilities Debian logs logins with: auth and authpriv.
 const FACILITIES: [&str; 2] = ["SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10"];
 
-/// Programs that log what a person does while running with that person's id, by full path.
+/// Programs that log what a user does while running with that user's id, by full path.
 const HELPERS: [&str; 5] =
     ["/usr/bin/sudo", "/usr/bin/su", "/usr/bin/pkexec", "/usr/bin/gpasswd", "/usr/lib/polkit-1/polkit-agent-helper-1"];
 
-/// Screen locks. `*` stands for the folder of the computer's architecture.
+/// Screen lockers. `*` stands for the computer's architecture folder.
 const LOCKERS: [&str; 12] = [
     "/usr/lib/*/libexec/kscreenlocker_greet",
     "/usr/libexec/kscreenlocker_greet",
@@ -133,8 +133,8 @@ pub fn queries() -> Vec<(&'static str, Vec<String>)> {
     ]
 }
 
-/// The query for every login message, whoever sent it: only to see whether the journal can be
-/// read and which lines are not counted.
+/// The query for every login message, whoever sent it: only to see whether the journal can be read
+/// and which lines are not counted.
 pub fn any_sender() -> Vec<String> {
     FACILITIES.iter().map(|f| f.to_string()).collect()
 }

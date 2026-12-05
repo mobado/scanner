@@ -1,6 +1,6 @@
 //! Kernel state beyond modules (part of `kernel`): eBPF programs, why the kernel is marked as
-//! "tainted", Secure Boot and lockdown, and the firmware's boot entries. Everything is read
-//! from /proc, /sys and, when installed, `bpftool` (list commands only).
+//! tainted, Secure Boot and lockdown, and the firmware's boot entries. Everything is read from
+//! /proc, /sys and, when installed, `bpftool` (list commands only).
 
 use super::kernel::{parse_modules, MODULE};
 use super::{Collector, ScanCtx};
@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------- eBPF
 
-/// Program types that can watch or change system calls and network traffic.
+/// Program types that can observe or change system calls and network traffic.
 const WATCHING: [(u64, &str); 11] = [
     (2, "kprobe"),
     (3, "sched_cls"),
@@ -55,7 +55,7 @@ pub struct BpfProgram {
     pub id: u64,
     pub kind: String,
     pub name: String,
-    /// Names of the processes that hold it (empty when only pinned or attached).
+    /// Names of the processes that hold it (empty when it is only pinned or attached).
     pub holders: Vec<String>,
 }
 
@@ -71,7 +71,7 @@ impl BpfProgram {
     }
 }
 
-/// The watching programs in the output of `bpftool -j prog show`.
+/// The observing programs in the output of `bpftool -j prog show`.
 pub fn parse_bpftool(json: &str) -> Vec<BpfProgram> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
     list.iter()
@@ -95,8 +95,8 @@ pub fn parse_bpftool(json: &str) -> Vec<BpfProgram> {
         .collect()
 }
 
-/// What to call a process that holds a program: the name of its installed program file, which is
-/// what the list of known loaders is about. A process chooses its other names itself, so for
+/// The name for a process that holds a program: the name of its installed program file, which is
+/// what the list of known loaders refers to. A process chooses its other names itself, so for
 /// anything else both are shown and neither counts as known.
 fn holder_name(p: &ProcInfo) -> String {
     let installed =
@@ -133,7 +133,7 @@ fn holders_by_file(programs: &mut [BpfProgram], json: &str, processes: &[ProcInf
     }
 }
 
-/// The watching programs that processes hold open, from /proc/<pid>/fdinfo.
+/// The observing programs that processes hold open, from /proc/<pid>/fdinfo.
 fn programs_from_proc(ctx: &ScanCtx) -> Vec<BpfProgram> {
     let mut found: BTreeMap<u64, BpfProgram> = BTreeMap::new();
     for p in ctx.processes {
@@ -147,7 +147,7 @@ fn programs_from_proc(ctx: &ScanCtx) -> Vec<BpfProgram> {
             };
             let (Some(kind), Some(id)) = (field("prog_type"), field("prog_id")) else { continue };
             let Some((_, kind)) = WATCHING.iter().find(|(n, _)| *n == kind) else { continue };
-            // systemd's own file system filter, held by the first process
+            // systemd's own file system filter, held by PID 1
             let own = p.pid == 1 && *kind == "lsm" && p.exe_path() == Some("/usr/lib/systemd/systemd");
             let name = if own { "restrict_filesystems" } else { "" };
             let entry = found.entry(id).or_insert_with(|| BpfProgram {
@@ -165,7 +165,7 @@ fn programs_from_proc(ctx: &ScanCtx) -> Vec<BpfProgram> {
     found.into_values().collect()
 }
 
-/// "eth0 (2) generic id 42" without the numbers the kernel hands out.
+/// "eth0 (2) generic id 42" without the ids the kernel assigns.
 fn without_ids(line: &str) -> String {
     let mut words = line.split_whitespace();
     let mut kept = Vec::new();
@@ -185,7 +185,7 @@ pub fn judge_bpf(programs: &[BpfProgram], network: &[String], col: &mut Collecto
         return;
     }
     let unexpected = listed.iter().filter(|p| !p.is_expected()).count();
-    // what each program is and who holds it; its number is new at every load
+    // what each program is and who holds it; its id changes at every load
     let about: Vec<String> = listed
         .iter()
         .map(|p| match p.holders.is_empty() {
@@ -266,7 +266,7 @@ fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     judge_bpf(&programs, &network, col);
-    // objects "pinned" here stay loaded without any process
+    // objects pinned here stay loaded without any process
     let mut pinned = Vec::new();
     let walk = ctx
         .sys
@@ -333,7 +333,7 @@ fn check_taint(ctx: &ScanCtx, col: &mut Collector) {
         .read_string("/proc/modules")
         .map(|t| parse_modules(&t).values().flat_map(|v| v.chars().collect::<Vec<_>>()).collect())
         .unwrap_or_default();
-    // a module mark that no loaded module carries: the module is gone again
+    // a module taint flag that no loaded module carries: the module has been unloaded
     let gone: Vec<char> = marks.iter().map(|m| m.0).filter(|l| "PFOE".contains(*l) && !loaded.contains(l)).collect();
     let forced_removal = marks.iter().any(|m| m.0 == 'R');
     let severity = if forced_removal {
@@ -379,8 +379,8 @@ fn utf16_until_nul(data: &[u8]) -> (String, usize) {
     (String::from_utf16_lossy(&units), used)
 }
 
-/// (description, file path) of an EFI boot entry variable (with the 4 attribute bytes that
-/// efivarfs puts first).
+/// (description, file path) of an EFI boot entry variable (with the 4 attribute bytes efivarfs puts
+/// first).
 pub fn parse_boot_entry(data: &[u8]) -> Option<(String, String)> {
     let option = data.get(4..)?;
     let length = u16::from_le_bytes(option.get(4..6)?.try_into().ok()?) as usize;
@@ -388,7 +388,7 @@ pub fn parse_boot_entry(data: &[u8]) -> Option<(String, String)> {
     let mut devices = option.get(6 + used..)?;
     devices = &devices[..length.min(devices.len())];
     let mut path = String::new();
-    // a list of nodes: type, subtype, length
+    // a list of device path nodes: type, subtype, length
     while devices.len() >= 4 {
         let size = u16::from_le_bytes([devices[2], devices[3]]) as usize;
         if size < 4 || size > devices.len() || devices[0] == 0x7f {
@@ -406,7 +406,7 @@ fn efi_variable(ctx: &ScanCtx, name: &str) -> Option<Vec<u8>> {
     ctx.sys.read_bytes(format!("{EFI_DIR}/{name}-{EFI_GLOBAL}")).ok()
 }
 
-/// "none [integrity] confidentiality" → "integrity"
+/// "none [integrity] confidentiality" -> "integrity"
 fn selected(text: &str) -> Option<String> {
     Some(text.split_once('[')?.1.split_once(']')?.0.to_string())
 }
@@ -481,7 +481,7 @@ fn check_boot(ctx: &ScanCtx, col: &mut Collector) {
 
 // ---------------------------------------------------------------- AppArmor and SELinux
 
-/// (profiles that enforce, names of profiles that only complain) from
+/// (number of enforcing profiles, names of complain-mode profiles) from
 /// /sys/kernel/security/apparmor/profiles ("name (enforce)").
 pub fn apparmor_profiles(text: &str) -> (usize, Vec<String>) {
     let mut enforcing = 0;
@@ -496,7 +496,7 @@ pub fn apparmor_profiles(text: &str) -> (usize, Vec<String>) {
     (enforcing, complaining)
 }
 
-/// Names of the profiles that a configuration file puts in complain mode
+/// Names of the profiles a configuration file puts in complain mode
 /// ("profile name /path flags=(complain) {").
 pub fn complain_profiles(text: &str) -> Vec<String> {
     text.lines()
@@ -517,8 +517,8 @@ pub fn complain_profiles(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// Profiles whose own package ships them in complain mode (the file is unchanged, and nobody
-/// forced complain mode).
+/// Profiles that their own package ships in complain mode (the file is unchanged, and nobody forced
+/// complain mode).
 fn shipped_complaining(ctx: &ScanCtx) -> BTreeSet<String> {
     let declared: Vec<(String, Vec<String>)> = ctx
         .sys
@@ -557,7 +557,7 @@ fn check_security_module(ctx: &ScanCtx, col: &mut Collector) {
         return;
     }
     let enabled = ctx.sys.read_string("/sys/module/apparmor/parameters/enabled").map(|v| v.trim() == "Y").ok();
-    // a machine without AppArmor's files at all is not a Debian with AppArmor switched off
+    // a machine without AppArmor's files at all is not a Debian with AppArmor disabled
     if enabled.is_none() && !ctx.sys.exists("/etc/apparmor.d") {
         return;
     }

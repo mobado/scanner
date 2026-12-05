@@ -1,5 +1,5 @@
 //! File checks beyond permissions (part of `fs_perms`): programs in temporary folders, file
-//! capabilities, locked (immutable) files and system programs that differ from their package.
+//! capabilities, immutable files, file times, and system programs that differ from their package.
 
 use super::common::{clip, mode_string};
 use super::fs_perms::MODULE;
@@ -86,7 +86,7 @@ const ANY_COMMAND: [&str; 24] = [
     "gawk", "find", "vim", "vi", "nano", "tar", "env", "gdb", "socat", "openssl",
 ];
 
-/// "python3.13" → "python", "bash" → "bash".
+/// Does this program run any command it is given? ("python3.13" counts as "python".)
 pub(crate) fn runs_any_command(path: &str) -> bool {
     let name = crate::procinfo::basename(path);
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '-');
@@ -116,14 +116,14 @@ fn read_capabilities(real: &Path) -> Vec<&'static str> {
     }
 }
 
-/// Rights that Debian's own packages give their programs: (program, package, the rights). They
-/// are expected only while the file is exactly what that package ships.
+/// Capabilities that Debian's own packages give their programs: (program, package, capabilities).
+/// They are expected only while the file is exactly what that package ships.
 const PACKAGE_CAPS: [(&str, &str, &[&str]); 1] = [
     // the screen locker of suckless-tools guards itself against being killed
     ("/usr/bin/slock", "suckless-tools", &["cap_dac_override", "cap_sys_resource"]),
 ];
 
-/// Does the file carry only the rights its own, unchanged package gives it?
+/// Does the file have only the capabilities its own, unchanged package gives it?
 fn from_its_package(ctx: &ScanCtx, path: &str, caps: &[&str]) -> bool {
     let Some((_, package, _)) = PACKAGE_CAPS
         .iter()
@@ -190,7 +190,7 @@ const LOCK_DIRS: [&str; 7] = [
     "/var/spool/cron",
 ];
 
-/// Is this a place where a locked (immutable) file is worth knowing about?
+/// Is this a place where an immutable file is worth knowing about?
 pub fn lock_matters(path: &str) -> bool {
     path.contains("/.ssh/") || LOCK_DIRS.iter().any(|d| path.starts_with(&format!("{d}/")))
 }
@@ -203,7 +203,7 @@ fn is_immutable(real: &Path) -> bool {
 }
 
 pub fn immutable_finding(path: &str) -> Finding {
-    // some people lock resolv.conf on purpose, so their DNS setting is not overwritten
+    // some users make resolv.conf immutable on purpose, so their DNS setting is not overwritten
     let severity = if path == "/etc/resolv.conf" { Severity::Low } else { Severity::High };
     Finding::new(severity, MODULE, "FS-IMMUTABLE", format!("Locked (immutable) file: {path}"))
         .evidence(format!("{path} has the immutable attribute (chattr +i)"))
@@ -245,7 +245,7 @@ fn foreign_mounts(ctx: &ScanCtx) -> HashSet<String> {
         .collect()
 }
 
-/// "ELF program", "script" or `None` for ordinary data.
+/// "ELF program", "script", or `None` for ordinary data.
 pub(crate) fn program_kind(sys: &SysRoot, real: &Path) -> Option<&'static str> {
     let mut head = [0u8; 4];
     let n = sys.open_real(real).ok()?.read(&mut head).ok()?;
@@ -258,17 +258,17 @@ pub(crate) fn program_kind(sys: &SysRoot, real: &Path) -> Option<&'static str> {
     }
 }
 
-/// Is this one of git's sample hooks, unchanged: `…/.git/hooks/NAME.sample` with the very bytes of
-/// the template git installed? Git never runs those (only a hook without `.sample` runs), so they
-/// are no program in a temporary folder. One that differs from the template, or has no template,
-/// still counts.
+/// Is this one of git's sample hooks, unchanged: `.../.git/hooks/NAME.sample` with exactly the bytes
+/// of the template git installed? Git never runs those (only a hook without `.sample` runs), so
+/// they are not programs in a temporary folder. One that differs from the template, or has no
+/// template, still counts.
 fn git_sample_hook(ctx: &ScanCtx, path: &str) -> bool {
     let Some((folder, name)) = path.rsplit_once('/') else { return false };
     if !folder.ends_with("/.git/hooks") || !name.ends_with(".sample") || name.contains('/') {
         return false;
     }
     let template = format!("{}/{name}", exceptions::GIT_HOOK_TEMPLATES);
-    // templates are a few KiB: a bigger file is no template
+    // templates are a few KiB: a larger file is not a template
     let most = 64 * 1024;
     match (ctx.sys.read_bytes_max(&template, most), ctx.sys.read_bytes_max(path, most)) {
         (Ok(packaged), Ok(here)) => !packaged.is_empty() && packaged == here,
@@ -277,14 +277,14 @@ fn git_sample_hook(ctx: &ScanCtx, path: &str) -> bool {
 }
 
 /// Walk the temporary folders. Executable programs are reported (grouped per folder), and every
-/// SUID/SGID or capability file is returned/assessed, also when /tmp is a memory file system
-/// that the main walk does not visit.
+/// SUID/SGID or capability file is returned or assessed, also when /tmp is a memory file system
+/// that the main walk skips.
 pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<TempFile> {
     let skip = foreign_mounts(ctx);
     let mut special = Vec::new();
     let mut seen_roots = HashSet::new();
     let mut seen_files = 0usize;
-    // top folder below a temporary directory → (severity, files)
+    // top folder below a temporary folder -> (severity, files)
     let mut groups: BTreeMap<String, (Severity, Vec<String>)> = BTreeMap::new();
     for root in &ctx.cfg.temp_dirs {
         let real_root = ctx.sys.path(root);
@@ -310,9 +310,9 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
                 check_capabilities(ctx, col, &path, entry.path(), &meta);
             }
             if executable {
-                // /run/user holds each desktop session's own files; scripts there are ordinary
-                // git's sample hooks, as `git init` copies them into every repository: git never
-                // runs a hook whose name ends in .sample
+                // /run/user holds each desktop session's own files, so scripts there are ordinary;
+                // git's sample hooks, which `git init` copies into every repository, never run,
+                // since git skips hooks whose name ends in .sample
                 let sample_hook = git_sample_hook(ctx, &path);
                 if let Some(kind) = program_kind(ctx.sys, entry.path())
                     .filter(|k| !(root == "/run/user" && *k == "script") && !sample_hook)
@@ -345,7 +345,7 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
     let total = groups.len();
     for (top, (severity, mut files)) in groups.into_iter().take(40) {
         files.sort();
-        // every file, also those the evidence only counts
+        // every file, including those the evidence only counts
         let about: Vec<String> =
             files.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(path, _)| path).to_string()).collect();
         let count = files.len();
@@ -377,7 +377,7 @@ const DAY: i64 = 86_400;
 const TIMED_ETC: [&str; 6] =
     ["/etc/cron", "/etc/systemd/system", "/etc/profile.d", "/etc/init.d", "/etc/ssh", "/etc/ld.so"];
 
-/// Which package lists each wanted file: path → time the package's file list was written.
+/// Which package lists each requested file: path -> time the package's file list was written.
 fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String, i64> {
     let mut out = HashMap::new();
     for file in ctx.sys.dir_names("/var/lib/dpkg/info") {
@@ -387,7 +387,7 @@ fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String, i64
         let list = format!("/var/lib/dpkg/info/{file}");
         let Ok(written) = ctx.sys.metadata(&list).map(|m| m.ctime()) else { continue };
         for line in ctx.sys.read_string(&list).unwrap_or_default().lines() {
-            // before the "merged /usr" move packages listed /bin and /sbin
+            // before the merged-/usr move, packages listed /bin and /sbin
             let moved = ["/bin/", "/sbin/"].iter().any(|d| line.starts_with(d)).then(|| format!("/usr{line}"));
             for path in std::iter::once(line.to_string()).chain(moved) {
                 if wanted.contains(&path) {
@@ -403,7 +403,7 @@ fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String, i64
 /// Settings files that a package's install script copies from a template, keeping its dates.
 const TEMPLATES: [(&str, &str); 1] = [("/etc/ssh/sshd_config", "/usr/share/openssh/sshd_config")];
 
-/// A settings file that still is what the package put there: `ucf`, which manages such files,
+/// A settings file that is still what the package installed: `ucf`, which manages such files,
 /// recorded its checksum, or it equals the unchanged template it was copied from. An old date is
 /// then the package's own.
 fn kept_copy(ctx: &ScanCtx, path: &str) -> bool {
@@ -421,8 +421,8 @@ fn kept_copy(ctx: &ScanCtx, path: &str) -> bool {
         })
 }
 
-/// Times that do not fit. A file's change time (ctime) is set by the kernel; its modification
-/// time (mtime) can be set to anything with `touch`.
+/// Times that do not fit. A file's change time (ctime) is set by the kernel; its modification time
+/// (mtime) can be set to anything with `touch`.
 pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &HashSet<String>) {
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return;
@@ -459,7 +459,7 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
             }
             None => {
                 let watched = program || TIMED_ETC.iter().any(|d| path.starts_with(d));
-                // `touch -d` leaves whole seconds; so do archives, hence /etc needs both signs
+                // `touch -d` leaves whole seconds, and so do archives, so /etc needs both signs
                 let backdated = changed - modified > 30 * DAY && (program || m.mtime_nsec() == 0);
                 if modified > changed + DAY {
                     odd.push((
@@ -551,9 +551,8 @@ const SYSTEM_PROGRAMS: [&str; 32] = [
     "/usr/bin/kmod",
 ];
 
-/// Compare the programs an attacker likes to replace (and every PAM module) with the
-/// checksums their packages ship.
-/// Returns the files that were compared.
+/// Compare the programs attackers like to replace (and every PAM module) with the checksums their
+/// packages ship. Returns the files that were compared.
 pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashSet<String> {
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return HashSet::new();
@@ -603,7 +602,7 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
     paths.into_iter().collect()
 }
 
-/// A file's path with the fingerprint of its content: changed once more is news once more.
+/// A file's path with a fingerprint of its content: a further change is reported again.
 fn content_of(ctx: &ScanCtx, path: &str) -> String {
     format!(
         "{path} sha256 {}",

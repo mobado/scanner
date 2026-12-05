@@ -1,6 +1,6 @@
-//! The boot chain and disk health (part of `integrity`): start options of the running and the
+//! The boot chain and disk health (part of `integrity`): boot options of the running and the
 //! configured kernel, GRUB scripts, the kernel file against its package, and disk errors that
-//! look like damaged files.
+//! suggest damaged files.
 
 use super::common::{analyze_command, clip, max_severity, reasons};
 use super::integrity::MODULE;
@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
-/// Kernel options that weaken the system or take over the start.
+/// Kernel options that weaken the system or take over the boot.
 pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
     line.split_whitespace()
         .filter_map(|word| {
@@ -36,7 +36,7 @@ pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
                 ("nokaslr", _) => (Severity::Medium, "switches off address randomisation"),
                 ("mitigations", "off") => (Severity::Medium, "switches off protection against processor flaws"),
                 ("audit", "0") => (Severity::Low, "switches off the kernel's audit log"),
-                // the Linux security modules that start: AppArmor left out means switched off
+                // the Linux security modules to start: leaving AppArmor out disables it
                 ("lsm", list) if !list.split(',').any(|m| m == "apparmor") => {
                     (Severity::High, "starts without AppArmor")
                 }
@@ -59,7 +59,7 @@ pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
 }
 
 fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
-    // option → where it appears
+    // option -> where it appears
     let mut found: BTreeMap<String, (Severity, Vec<String>)> = BTreeMap::new();
     let mut add = |place: &str, line: &str| {
         for (severity, what) in weakening_options(line) {
@@ -72,7 +72,7 @@ fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
     if let Ok(text) = ctx.sys.read_string("/proc/cmdline") {
         add("the running kernel (/proc/cmdline)", &text);
     }
-    // the settings that the next update of the boot menu or kernel uses
+    // the settings used by the next update of the boot menu or kernel
     let mut settings = vec!["/etc/default/grub".to_string()];
     settings.extend(
         ctx.sys
@@ -165,7 +165,7 @@ fn check_grub_scripts(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// The installed kernel files against the checksums of their packages.
+/// The installed kernel files against their packages' checksums.
 fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return;
@@ -219,7 +219,7 @@ pub fn disk_error_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str
     ];
     lines
         .filter(|l| SIGNS.iter().any(|s| l.contains(s)))
-        // XFS also reports normal mounts
+        // XFS also logs normal mounts
         .filter(|l| !l.contains("XFS (") || l.to_lowercase().contains("error") || l.to_lowercase().contains("corrupt"))
         .collect()
 }
@@ -267,7 +267,7 @@ fn check_disk_errors(ctx: &ScanCtx, col: &mut Collector) {
 
 /// The package files that a boot file on the EFI partition may be a copy of.
 fn efi_originals(name: &str) -> Vec<String> {
-    // "shimx64.efi" → shim, x64
+    // "shimx64.efi" -> shim, x64
     let Some(stem) = name.strip_suffix(".efi") else { return Vec::new() };
     let Some((program, arch)) = ["x64", "aa64", "ia32"].iter().find_map(|a| stem.strip_suffix(a).map(|p| (p, *a)))
     else {
@@ -279,8 +279,8 @@ fn efi_originals(name: &str) -> Vec<String> {
         _ => "x86_64-efi",
     };
     let shim = |n: &str| vec![format!("/usr/lib/shim/{n}{arch}.efi.signed"), format!("/usr/lib/shim/{n}{arch}.efi")];
-    // Only the signed images are copied as they are. Without them grub-install builds an image
-    // for this computer, which matches no file of any package.
+    // only the signed images are copied as they are; without them, grub-install builds an image
+    // for this computer, which matches no package file
     let grub = |n: &str| vec![format!("/usr/lib/grub/{platform}-signed/{n}{arch}.efi.signed")];
     match program {
         "shim" | "mm" | "fb" => shim(program),
@@ -324,10 +324,10 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
     for (removable, name, path) in files {
         let Ok(data) = ctx.sys.read_whole(&path, LARGE_READ) else { continue };
         let originals: Vec<String> = efi_originals(&name).into_iter().filter(|o| ctx.sys.exists(o)).collect();
-        // Windows keeps its own loader under the standard name too
+        // Windows also keeps its own loader under the standard name
         if originals.is_empty() {
             if !removable {
-                // remembered in the baseline, so a later change is seen
+                // recorded in the baseline, so a later change is noticed
                 col.inventory.boot.insert(
                     format!("efi_file {path}"),
                     Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect(),
@@ -344,7 +344,7 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         let written = |p: &str| ctx.sys.metadata(p).ok().and_then(|m| m.modified().ok());
-        // a file from before the package's newest copy was simply not written again
+        // a file older than the package's newest copy was simply not rewritten
         let newest = originals.iter().filter_map(|o| written(o)).max();
         let line = format!("{path} differs from {}", originals[0]);
         if removable {
@@ -377,7 +377,7 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         lines.sort();
-        // each file with what it holds, so that one replaced again is told
+        // each file with a fingerprint of its content, so that a further replacement is noticed
         let about: Vec<String> = lines.iter().map(|line| with_content(ctx, line.split([' ', ':']).next().unwrap_or(line))).collect();
         col.push(
             Finding::new(severity, MODULE, "INT-EFI-FILE", title)
@@ -398,7 +398,7 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_disk_errors(ctx, col);
 }
 
-/// A file's path with the fingerprint of its content.
+/// A file's path with a fingerprint of its content.
 fn with_content(ctx: &ScanCtx, path: &str) -> String {
     format!(
         "{path} sha256 {}",

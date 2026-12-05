@@ -1,5 +1,5 @@
-//! Files in home folders (part of `fs_perms`): what lies in the download folder, scripts in
-//! `~/.local/bin` and program files hidden in dot folders. Nothing is executed or changed.
+//! Files in home folders (part of `fs_perms`): the contents of the download folder, scripts in
+//! `~/.local/bin`, and program files hidden in dot folders. Nothing is executed or changed.
 
 use super::common::{analyze_user_command, capped, clip, reasons};
 use super::filemarks::program_kind;
@@ -14,17 +14,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 
-/// Most files looked at per folder tree.
+/// The maximum number of files checked per folder tree.
 const LIMIT: usize = 300_000;
-/// Scripts bigger than this are not read.
+/// Scripts larger than this are not read.
 const SCRIPT_LIMIT: u64 = 256 * 1024;
-/// Most single findings per kind and user.
+/// The maximum number of single findings per kind and user.
 const SHOWN: usize = 20;
 
 const DOCUMENT_LIKE: [&str; 11] = ["pdf", "doc", "docx", "xls", "xlsx", "odt", "jpg", "jpeg", "png", "txt", "mp4"];
 const RUNNABLE: [&str; 9] = ["desktop", "sh", "run", "bin", "elf", "appimage", "exe", "scr", "bat"];
 
-/// Folders that hold thousands of ordinary program files (games, sandboxes, the wastebasket).
+/// Folders that hold thousands of ordinary program files (games, sandboxes, the trash).
 const SKIPPED: [&str; 8] =
     ["Trash", "Steam", "flatpak", "containers", "docker", "node_modules", "ms-playwright", ".git"];
 
@@ -56,7 +56,7 @@ pub fn download_folders(ctx: &ScanCtx, home: &str) -> BTreeSet<String> {
 }
 
 fn files<'a>(ctx: &'a ScanCtx, folder: &str, depth: usize) -> impl Iterator<Item = DirEntry> + 'a {
-    // a folder that is a link to one the person cannot read is not walked for them
+    // a folder that is a link to one the user cannot read is not walked on their behalf
     let top = if ctx.sys.may_read(folder) { ctx.sys.path(folder) } else { Default::default() };
     let walk = ctx
         .sys
@@ -83,7 +83,7 @@ fn suspicious_line(ctx: &ScanCtx, entry: &DirEntry) -> Option<String> {
     let shell = hands_over_a_shell(&text);
     text.lines()
         .map(str::trim)
-        // lines that search for or print such text are what security scripts are full of
+        // lines that search for or print such text are common in security scripts
         .filter(|l| !l.starts_with('#') && !l.contains("grep") && !l.starts_with("echo ") && !l.starts_with("printf "))
         .find_map(|l| match judge_command(ctx, l) {
             Some((Severity::High | Severity::Critical, why)) if shell || !why.starts_with("uses /dev/tcp") => {
@@ -277,11 +277,11 @@ fn disguised(path: &str, entry: &DirEntry) -> Finding {
         .verify(Verify::cmd("less").arg(path))
 }
 
-/// Most programs recorded for the baseline, and the most bytes hashed for it.
+/// The maximum number of programs recorded for the baseline.
 const PROGRAMS: usize = 5000;
 const PROGRAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Note every program in a home folder itself, its download folders and `~/.local/bin`, so that
+/// Record every program directly in a home folder, its download folders and `~/.local/bin`, so that
 /// the baseline can show new ones: compiled programs and scripts that may be run.
 fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
     let mut found = BTreeMap::new();

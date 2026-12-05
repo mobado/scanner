@@ -1,5 +1,5 @@
-//! Debian's own integrity (part of `fs_perms`): the merged /usr layout, and diversions that
-//! quietly put another file where a program was.
+//! Debian's own integrity (part of `fs_perms`): the merged /usr layout, and diversions that quietly
+//! put another file where a program was.
 
 use super::common::clip;
 use super::fs_perms::MODULE;
@@ -12,7 +12,7 @@ const MERGED: [(&str, &str); 4] =
     [("/bin", "usr/bin"), ("/sbin", "usr/sbin"), ("/lib", "usr/lib"), ("/lib64", "usr/lib64")];
 
 fn check_usr_merge(ctx: &ScanCtx, col: &mut Collector) {
-    // only systems that say they are merged
+    // only systems that declare the merged layout
     if !ctx.sys.exists("/var/lib/dpkg/info/usr-is-merged.list") {
         return;
     }
@@ -38,8 +38,8 @@ fn check_usr_merge(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// (original path, new name, package) from `/var/lib/dpkg/diversions`; the package ":" means
-/// someone ran `dpkg-divert` by hand.
+/// (original path, new name, package) from `/var/lib/dpkg/diversions`; the package ":" means someone
+/// ran `dpkg-divert` by hand.
 pub fn diversions(text: &str) -> Vec<(String, String, String)> {
     let lines: Vec<&str> = text.lines().collect();
     lines.as_chunks::<3>().0.iter().map(|c| (c[0].to_string(), c[1].to_string(), c[2].to_string())).collect()

@@ -1,5 +1,5 @@
-//! integrity: signs that logs were cleared or logging stopped, damaged login records, and a
-//! clock that can't be trusted (which breaks the timeline of an investigation).
+//! integrity: signs that logs were cleared or logging stopped, damaged login records, and a clock
+//! that cannot be trusted (which breaks the timeline of an investigation).
 
 use super::{Collector, ScanCtx};
 use crate::clock;
@@ -93,15 +93,15 @@ fn check_empty_logs(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// (damaged size, number of completely empty records)
+/// (the size is damaged, number of completely empty records)
 pub fn utmp_damage(data: &[u8]) -> (bool, usize) {
     let torn = !data.len().is_multiple_of(UTMP_RECORD);
     let zero = data.as_chunks::<UTMP_RECORD>().0.iter().filter(|r| r.iter().all(|b| *b == 0)).count();
     (torn, zero)
 }
 
-/// The last `max` bytes of a file (rounded to start on a multiple of `align`), and its size.
-/// Logs on a server under attack can be gigabytes, so they are never read whole.
+/// The last `max` bytes of a file (rounded to start at a multiple of `align`), and its size. Logs on
+/// a server under attack can be gigabytes, so they are never read whole.
 fn read_tail(ctx: &ScanCtx, path: &str, max: u64, align: u64) -> Option<(Vec<u8>, u64)> {
     let mut f = ctx.sys.open(path).ok()?;
     let len = f.metadata().ok()?.len();
@@ -209,8 +209,8 @@ fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
         col.note("integrity: the journal is only verified as root");
         return;
     }
-    // Verifying reads every journal file and can take minutes on a large journal, so it only
-    // runs in the full (deep) scan and stops after a time limit.
+    // verifying reads every journal file and can take minutes on a large journal, so it only runs in
+    // the full (deep) scan, with a time limit
     let limit = ctx.cfg.journal_verify_secs;
     if !ctx.deep_pid_scan || limit == 0 {
         col.note("integrity: the journal is verified only in the full scan (it can take a minute)");
@@ -232,8 +232,8 @@ fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// The finding for "FAIL: /var/log/journal/…" lines. journald itself renames a file that was
-/// not closed properly (crash, power cut) to "….journal~" and starts a new one.
+/// The finding for "FAIL: /var/log/journal/..." lines. journald itself renames a file that was not
+/// closed properly (crash, power loss) to "....journal~" and starts a new one.
 pub fn journal_finding(failed: &[&str]) -> Finding {
     let leftovers =
         failed.iter().all(|l| l.split_whitespace().nth(1).map(|path| path.ends_with(".journal~")).unwrap_or(false));

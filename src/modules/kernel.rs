@@ -1,5 +1,5 @@
-//! kernel: loaded and hidden modules, module taint, dangerous kernel settings and
-//! modprobe commands – places rootkits and container escapes use.
+//! kernel: loaded and hidden modules, module taint, dangerous kernel settings and modprobe
+//! commands, which rootkits and container escapes use.
 
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 pub const MODULE: &str = "kernel";
 
-/// name → taint letters from /proc/modules ("nvidia 123 0 - Live 0x0 (POE)").
+/// Module name -> taint flags, from /proc/modules ("nvidia 123 0 - Live 0x0 (POE)").
 pub fn parse_modules(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|l| {
@@ -35,8 +35,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_fuse_conf(ctx, col);
 }
 
-/// `user_allow_other` lets any user open their own FUSE file systems to everybody, root
-/// included, and a program behind one may answer what it likes, or never.
+/// `user_allow_other` lets any user open their own FUSE file systems to everyone, root included,
+/// and the program behind one may answer whatever it wants, or never.
 fn check_fuse_conf(ctx: &ScanCtx, col: &mut Collector) {
     let Ok(text) = ctx.sys.read_string("/etc/fuse.conf") else { return };
     if !text.lines().any(|line| line.split('#').next().unwrap_or("").trim() == "user_allow_other") {
@@ -56,7 +56,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
         return;
     };
     let loaded = parse_modules(&text);
-    // Loadable modules have an "initstate" file; built-in ones don't.
+    // loadable modules have an "initstate" file; built-in ones do not
     let mut in_sys = Vec::new();
     for name in ctx.sys.dir_names("/sys/module") {
         if let Ok(state) = ctx.sys.read_string(format!("/sys/module/{name}/initstate")) {
@@ -66,7 +66,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     let mut hidden: Vec<String> = in_sys.iter().filter(|m| !loaded.contains_key(*m)).cloned().collect();
-    // A module being loaded or removed right now would appear on one side only: look again.
+    // a module being loaded or removed right now would appear on one side only: check again
     if !hidden.is_empty() && ctx.sys.is_live() {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let again = ctx.sys.read_string("/proc/modules").map(|t| parse_modules(&t)).unwrap_or_default();
@@ -93,7 +93,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
                     .verify(Verify::cmd("modinfo").arg(name)),
             );
         }
-        // O = built outside the kernel, E = not signed, F = forced
+        // O = built outside the kernel tree, E = unsigned, F = force-loaded
         if taint.chars().any(|c| matches!(c, 'O' | 'E' | 'F'))
             && !ctx.cfg.allowed_out_of_tree_modules.iter().any(|p| lower.starts_with(&p.to_lowercase()))
         {
