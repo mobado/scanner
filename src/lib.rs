@@ -1,15 +1,14 @@
-//! `scanner` – a read-only intrusion and backdoor scanner for Debian 13 ("Trixie").
+//! `scanner`: a read-only intrusion and backdoor scanner for Debian 13 ("Trixie").
 //!
-//! The library holds all detection logic. The binary (`src/main.rs`) adds
-//! the CLI (clap) and, with the `gui` feature, a window (egui).
+//! The library holds all detection logic. The binary (`src/main.rs`) adds the CLI (clap) and,
+//! with the `gui` feature, the window (egui).
 //!
 //! Principles:
-//! * Strictly read-only: the scanner only reads. The only writes are report
-//!   and baseline files that the user explicitly asks for.
-//! * No `.unwrap()` on system data: missing /proc files or processes that
-//!   disappear mid-scan become notes, never a crash.
-//! * All modules read through [`sys::SysRoot`], so the same code can run against a
-//!   made-up file system in a temporary directory (tests and self-test).
+//! * Read-only: the scanner writes only the report and baseline files the user asks for.
+//! * No `.unwrap()` on system data: a missing /proc file or a process that exits during the scan
+//!   becomes a note in the report, never a crash.
+//! * All modules read through [`sys::SysRoot`], so the same code runs against a made-up file
+//!   system in a temporary directory (tests and the self-test).
 
 pub mod autobaseline;
 pub mod baseline;

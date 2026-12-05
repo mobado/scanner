@@ -1,5 +1,5 @@
-//! Clock times: those the logs hold and those the reports write, in the machine's own time
-//! zone (`TZ`, `/etc/localtime`).
+//! Time stamps: parsing the times in logs and formatting the times in reports, in the local
+//! time zone (`TZ`, `/etc/localtime`).
 
 use jiff::civil::DateTime;
 use jiff::fmt::temporal::Pieces;
@@ -8,16 +8,16 @@ use jiff::Timestamp;
 use std::sync::OnceLock;
 use std::time::SystemTime;
 
-/// "2026-11-29 03:12:00 +0100", as reports, nightly marks and baselines write a time.
+/// Format of time stamps in reports, nightly marks and baselines: "2026-11-29 03:12:00 +0100".
 pub const STAMP: &str = "%Y-%m-%d %H:%M:%S %z";
 
-/// "2026-11-29T03:12:00.5+01:00", as the nightly summary does.
+/// Format of time stamps in the nightly summary: "2026-11-29T03:12:00.5+01:00".
 pub const ISO: &str = "%Y-%m-%dT%H:%M:%S%.f%:z";
 
-/// The same without the offset, as dpkg and apt write a time.
+/// Format of local times without an offset, as dpkg and apt write them.
 const WALL: &str = "%Y-%m-%d %H:%M:%S";
 
-/// The local time zone, looked up once. A `TZ` that means nothing leaves the machine's own.
+/// The local time zone, looked up once. An invalid `TZ` falls back to the system's zone.
 fn zone() -> TimeZone {
     static ZONE: OnceLock<TimeZone> = OnceLock::new();
     ZONE.get_or_init(|| {
@@ -31,51 +31,51 @@ pub fn now() -> Timestamp {
     Timestamp::now()
 }
 
-/// What the clock on the wall showed at `time`.
+/// `time` as local civil time.
 pub fn wall(time: Timestamp) -> DateTime {
     time.to_zoned_datetime(zone()).datetime()
 }
 
-/// `time` in the local time zone, written as `format` says (strftime).
+/// `time` in the local time zone, formatted with `format` (strftime syntax).
 pub fn local(time: Timestamp, format: &str) -> String {
     time.to_zoned_datetime(zone()).strftime(format).to_string()
 }
 
-/// A file's or a process's time as a [`STAMP`].
+/// A file or process time formatted as [`STAMP`].
 pub fn stamp(time: SystemTime) -> String {
-    // a file can be given a time outside the calendar
+    // a file's time stamp can be set outside the range jiff accepts
     Timestamp::try_from(time).map(|t| local(t, STAMP)).unwrap_or_else(|_| "at an unknown time".into())
 }
 
-/// The same moment as files and processes count it.
+/// `time` as a `SystemTime`, the type used for file and process times.
 pub fn system_time(time: Timestamp) -> Option<SystemTime> {
     SystemTime::try_from(time).ok()
 }
 
-/// Read a [`STAMP`].
+/// Parse a time formatted as [`STAMP`].
 pub fn parse_stamp(text: &str) -> Option<Timestamp> {
     Timestamp::strptime(STAMP, text).ok()
 }
 
-/// An ISO time that says its offset, such as "2026-11-29T03:12:00.5+01:00" (also "+0100" and
-/// "Z"): the moment, and what the clock showed where it was written.
+/// Parse an ISO 8601 time with an offset, such as "2026-11-29T03:12:00.5+01:00" (also "+0100"
+/// and "Z"). Returns the instant and the local civil time it was written in.
 pub fn parse_iso(text: &str) -> Option<(Timestamp, DateTime)> {
     let pieces = Pieces::parse(text).ok()?;
     let wall = pieces.date().to_datetime(pieces.time()?);
     Some((pieces.to_numeric_offset()?.to_timestamp(wall).ok()?, wall))
 }
 
-/// "2026-11-29 03:12:00", a clock time that does not say its offset.
+/// Parse a local time without an offset, such as "2026-11-29 03:12:00".
 pub fn parse_wall(text: &str) -> Option<DateTime> {
     DateTime::strptime(WALL, text).ok()
 }
 
-/// The first moment the local clock showed `wall`. None for a time it skipped.
+/// The first instant at which the local clock showed `wall`; `None` for a time skipped by a DST change.
 pub fn earliest(wall: DateTime) -> Option<SystemTime> {
     moment(wall, false)
 }
 
-/// The last one: the two differ in the hour that is repeated when summer time ends.
+/// The last such instant. The two differ during the hour that repeats when DST ends.
 pub fn latest(wall: DateTime) -> Option<SystemTime> {
     moment(wall, true)
 }

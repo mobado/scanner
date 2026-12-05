@@ -1,4 +1,4 @@
-//! HTML export: a self-contained page (no scripts, no external files) for reading or sharing.
+//! HTML export: a self-contained page (no scripts, no external files) to read or share.
 
 use crate::finding::{Finding, Severity};
 use crate::report::{related, Report, VerdictLevel};
@@ -79,7 +79,7 @@ details{margin:8px 0}summary{cursor:pointer;font-weight:bold}details .f{backgrou
     }
 }
 
-/// One finding as a box, with `inside` at its end.
+/// One finding as a card, with `inside` appended.
 fn card(f: &Finding, inside: &str) -> String {
     let mut o = String::new();
     let c = match f.severity {

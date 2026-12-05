@@ -1,14 +1,14 @@
-//! Text from the system, made safe to show.
+//! Making text from the system safe to show.
 //!
-//! Whoever creates a file or a process chooses its name, and a name may hold escape sequences
-//! that move the terminal's cursor and erase a finding, end the terminal's protection of pasted
-//! text, or turn the writing direction so a name reads as another one. Everything shown to a
-//! person, or copied by them, has such characters written out as escapes, such as `\x1b`.
+//! File and process names are chosen by whoever creates them, and may contain escape sequences
+//! that move the terminal cursor and erase a finding, end bracketed paste mode, or reverse the
+//! text direction so that one name looks like another. All text shown to the user, or copied by
+//! them, has such characters written as escapes, such as `\x1b`.
 
 use std::fmt::Write as _;
 
-/// A character that is not seen for what it is: control characters, and the ones that change
-/// the direction of text, break lines or take no room.
+/// A character that is not displayed as itself: control characters, and characters that change
+/// the text direction, break lines or have zero width.
 pub fn is_hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
@@ -40,19 +40,18 @@ fn replace(text: &str, keep: &[char]) -> String {
     out
 }
 
-/// Text of several lines (evidence, notes): line breaks and tabs stay.
+/// Multi-line text (evidence, notes): line breaks and tabs are kept.
 pub fn text(s: &str) -> String {
     replace(&s.replace("\r\n", "\n"), &['\n', '\t'])
 }
 
-/// Text that must stay on one line (a title, a command to copy, a table cell).
+/// Single-line text (a title, a command to copy, a table cell).
 pub fn line(s: &str) -> String {
     replace(s, &[])
 }
 
-/// JSON as `serde_json` writes it, with the remaining hidden characters as `\u….` escapes: the
-/// same data, and safe to `cat`. (Only strings can hold them; the line breaks between values
-/// stay.)
+/// JSON as `serde_json` writes it, with the remaining hidden characters as `\u....` escapes:
+/// the same data, safe to `cat`. Only strings can contain them; line breaks between values stay.
 pub fn json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

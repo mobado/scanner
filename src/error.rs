@@ -1,5 +1,5 @@
-//! Error types. Modules return `Result<_, ScanError>`; the orchestration
-//! turns errors into notes in the report instead of aborting.
+//! Error types. Modules return `Result<_, ScanError>`; the scan turns errors into notes in the
+//! report instead of stopping.
 
 use std::path::PathBuf;
 use thiserror::Error;
@@ -35,12 +35,12 @@ impl ScanError {
         ScanError::Parse { path: path.into(), msg: msg.into() }
     }
 
-    /// True when the error only means the file does not exist (common and harmless).
+    /// The error only means that the file does not exist (common and harmless).
     pub fn is_not_found(&self) -> bool {
         matches!(self, ScanError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound)
     }
 
-    /// True when the error is caused by missing permissions (the scanner is not running as root).
+    /// The error is a permission error (the scanner is not running as root).
     pub fn is_permission_denied(&self) -> bool {
         matches!(self, ScanError::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied)
     }

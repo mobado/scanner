@@ -1,16 +1,16 @@
-//! Restart the program with sudo.
+//! Restarting the program with sudo.
 //!
-//! Flow:
-//! 1. `sudo -v` asks for the password – in the terminal if there is one, otherwise in a
-//!    small password window of our own (the program then acts as sudo's SUDO_ASKPASS).
-//! 2. The root version is started as a *child* of this process:
-//!    `sudo -n -- env DISPLAY=… <program> <same flags> --no-sudo`.
-//!    (Without a terminal sudo ties the cached password to the parent process, so
-//!    the process must not be replaced with exec – then sudo would ask again.)
-//!    If sudo still does not accept the cached password, it asks once more.
-//! 3. This process waits and exits with the root version's exit code. If the root
-//!    version does not start (e.g. the window cannot open as root), the program continues
-//!    without root and shows why, instead of just disappearing.
+//! Steps:
+//! 1. `sudo -v` asks for the password: in the terminal if there is one, otherwise in a small
+//!    password window of our own (the program then acts as sudo's `SUDO_ASKPASS`).
+//! 2. The root process is started as a child of this process:
+//!    `sudo -n -- env DISPLAY=... <program> <same flags> --no-sudo`.
+//!    Without a terminal, sudo ties the cached credentials to the parent process, so this
+//!    process must not `exec` it (sudo would ask again). If sudo still rejects the cached
+//!    credentials, it asks once more.
+//! 3. This process waits and exits with the root process's exit code. If the root process does
+//!    not start (for example, the window cannot open as root), the program continues without
+//!    root and shows why.
 
 use std::ffi::OsString;
 use std::io::{IsTerminal, Read, Write};
@@ -19,13 +19,13 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Environment variable that says the process is sudo's password prompt.
+/// Environment variable that marks the process as sudo's password prompt.
 pub const ASKPASS_ENV: &str = "SCANNER_ASKPASS";
 
 pub enum Outcome {
-    /// The root version finished; exit with this exit code.
+    /// The root process finished; exit with this code.
     Ran(u8),
-    /// It did not work – continue without root and show the message.
+    /// It failed: continue without root and show the message.
     Declined(String),
 }
 
@@ -33,8 +33,8 @@ const NO_SUDO: &str = "sudo is not installed – run the program as root (apt in
 const NOT_AUTH: &str = "No valid sudo password – the scanner runs without root and does not see everything.";
 const CANNOT_ASK: &str = "Could not ask for the sudo password (no terminal or screen) – running without root.";
 
-/// Debian's sudo. Never looked up in PATH: a program of the user could put a fake one there and
-/// collect the password.
+/// Debian's sudo, at a fixed path. It is never looked up in PATH: a program of the user could put
+/// a fake sudo there and collect the password.
 const SUDO: &str = "/usr/bin/sudo";
 
 fn sudo_path() -> Result<PathBuf, String> {
@@ -50,7 +50,7 @@ fn sudo_path() -> Result<PathBuf, String> {
     }
 }
 
-/// This program, if only root can change it: it is what gets root rights.
+/// This program's own file, if only root can change it: this is the file that gets root rights.
 fn self_exe() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|_| CANNOT_ASK.to_string())?;
     match scanner::trust::changeable_by_others(&exe) {
@@ -65,7 +65,7 @@ fn has_display() -> bool {
     std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
-/// The display variables the root process needs to draw the window.
+/// The display variables the root process needs to open the window.
 fn display_env() -> Vec<String> {
     let mut out = Vec::new();
     for key in [
@@ -92,12 +92,12 @@ fn display_env() -> Vec<String> {
     out
 }
 
-/// Add the password window (askpass) to a sudo command.
+/// Make a sudo command use the password window (askpass).
 fn with_askpass(cmd: &mut Command, exe: &Path) {
     cmd.arg("-A").env("SUDO_ASKPASS", exe).env(ASKPASS_ENV, "1");
 }
 
-/// Ask for the password (once). True if sudo accepted it.
+/// Ask for the password once. Returns true if sudo accepted it.
 fn validate(sudo: &Path, exe: &Path, askpass: bool, terminal: bool) -> bool {
     let mut v = Command::new(sudo);
     if askpass {
@@ -110,8 +110,8 @@ fn validate(sudo: &Path, exe: &Path, askpass: bool, terminal: bool) -> bool {
     matches!(v.status(), Ok(st) if st.success())
 }
 
-/// Build the command that starts the root version. Uses the cached password if sudo
-/// accepts it (`sudo -n true` succeeds), otherwise sudo asks once more.
+/// The command that starts the root process. It uses the cached credentials if sudo accepts
+/// them (`sudo -n true` succeeds); otherwise sudo asks once more.
 fn root_command(sudo: &Path, exe: &Path, args: &[OsString], askpass: bool) -> Command {
     let cached = Command::new(sudo)
         .args(["-n", "true"])
@@ -132,9 +132,9 @@ fn root_command(sudo: &Path, exe: &Path, args: &[OsString], askpass: bool) -> Co
     cmd
 }
 
-/// Ask for the password and run the root version. See the module description.
+/// Ask for the password and run the root process (see the module documentation).
 pub fn relaunch_with_sudo(args: &[OsString], gui: bool) -> Outcome {
-    // both are checked before any password is typed
+    // both are checked before the password is typed
     let sudo = match sudo_path() {
         Ok(p) => p,
         Err(why) => return Outcome::Declined(why),
@@ -145,7 +145,7 @@ pub fn relaunch_with_sudo(args: &[OsString], gui: bool) -> Outcome {
     };
 
     let terminal = std::io::stdin().is_terminal();
-    // Window mode always asks in a window; terminal mode asks in the terminal when there is one.
+    // window mode always asks in a window; terminal mode asks in the terminal when there is one
     let askpass = cfg!(feature = "gui") && has_display() && (gui || !terminal);
     if !askpass && !terminal {
         return Outcome::Declined(CANNOT_ASK.into());
@@ -165,7 +165,7 @@ pub fn relaunch_with_sudo(args: &[OsString], gui: bool) -> Outcome {
         Err(e) => return Outcome::Declined(format!("Could not restart with sudo: {e} – running without root.")),
     };
 
-    // Pass the root version's error output on and keep the last lines.
+    // pass the root process's error output through and keep its last lines
     let tail = Arc::new(Mutex::new(String::new()));
     let reader = child.stderr.take().map(|mut err| {
         let tail = tail.clone();
@@ -201,9 +201,9 @@ pub fn relaunch_with_sudo(args: &[OsString], gui: bool) -> Outcome {
 
     match code {
         Some(0) => Outcome::Ran(0),
-        // Terminal mode: the exit code means something (1 = high findings, 2 = critical) – pass it on.
+        // terminal mode: the exit code is meaningful (1 = High findings, 2 = Critical), pass it on
         Some(c) if !gui => Outcome::Ran(c.clamp(0, 255) as u8),
-        // Window mode: the root version did not start or crashed at once – open without root instead.
+        // window mode: the root process did not start or crashed at once, so open without root
         _ if gui && started.elapsed() < Duration::from_secs(20) => Outcome::Declined(format!(
             "The root version could not start{} – the scanner runs without root.",
             if last_line.is_empty() { String::new() } else { format!(" ({last_line})") }
@@ -225,7 +225,7 @@ pub fn spawn_with_sudo(args: &[OsString]) -> Result<(), String> {
         .stdin(Stdio::null())
         .spawn()
         .map_err(|_| "Could not restart with sudo.".to_string())?;
-    // If the root version dies at once, this window stays open.
+    // if the root process exits at once, this window stays open
     std::thread::sleep(Duration::from_secs(3));
     match child.try_wait() {
         Ok(Some(st)) if !st.success() => {

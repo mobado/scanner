@@ -1,16 +1,15 @@
-//! Keeping the whitelist up to date with new program versions.
+//! Adding the default entries of new versions to the whitelist.
 //!
-//! A new version may ship new default entries (a newly recognised harmless program, a new
-//! PAM module ...). This adds them to the person's whitelist:
+//! A new version may add default entries (a newly recognised harmless program, a new PAM module
+//! and so on). They are added to the user's whitelist:
 //!
-//! * when the program **loads** a whitelist, new defaults are added in memory, and
-//! * `scanner --update-config` (run by the Debian package on every install and upgrade)
-//!   writes them into the file, keeping comments and the person's own entries, after saving
-//!   a `.bak` copy.
+//! * in memory, whenever the program loads a whitelist;
+//! * to the file by `scanner --update-config` (run by the Debian package on every install and
+//!   upgrade), keeping comments and the user's own entries, after saving a `.bak` copy.
 //!
-//! A small record next to the file (`whitelist.defaults.json`) remembers which defaults have
-//! been offered, so an entry the person removed is not added again. `add_new_defaults = false`
-//! in the file switches all of this off.
+//! A record next to the file (`whitelist.defaults.json`) lists the defaults already offered, so
+//! an entry the user removed is not added again. `add_new_defaults = false` in the file turns
+//! this off.
 
 use crate::config::Config;
 use crate::error::ScanError;
@@ -18,8 +17,8 @@ use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The lists that new versions may add entries to. Lists that only the person fills
-/// (ignored findings, own units, key comments, roots to scan) are never touched.
+/// The lists that new versions may add entries to. Lists only the user fills (ignored findings,
+/// own units, key comments, scan roots) are never changed.
 const GROWING_LISTS: [&str; 25] = [
     "remote_desktop_programs",
     "tunnel_programs",
@@ -110,7 +109,7 @@ pub fn read_record(file: &Path) -> BTreeSet<String> {
     std::fs::read_to_string(record_path(file)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// Remember that every current default has been offered for this file.
+/// Record that every current default has been offered for this file.
 pub fn write_record(file: &Path) -> Result<(), ScanError> {
     let defaults = to_map(&Config::default());
     let mut all = BTreeSet::new();
@@ -128,7 +127,7 @@ pub fn write_record(file: &Path) -> Result<(), ScanError> {
 pub enum Update {
     /// There was no file; one with the defaults was written.
     Created,
-    /// Entries were added (listed as "list: value"); the old file was saved as the backup.
+    /// Entries were added ("list: value" each); the old file was saved as the backup.
     Added {
         entries: Vec<String>,
         backup: PathBuf,
@@ -178,13 +177,13 @@ pub fn update_file(path: &Path) -> Result<Update, ScanError> {
     }
     let text = std::fs::read_to_string(path).map_err(|e| ScanError::io(path, e))?;
     let is_json = path.extension().map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false);
-    // What the file itself contains (fields it lacks count as empty here).
+    // what the file itself contains (missing fields count as empty here)
     let present: Value = if is_json {
         serde_json::from_str(&text).map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?
     } else {
         toml::from_str(&text).map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?
     };
-    // A file that does not load must not be rewritten.
+    // a file that does not load is never rewritten
     let cfg: Config =
         serde_json::from_value(present.clone()).map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?;
     if !cfg.add_new_defaults {

@@ -1,6 +1,6 @@
-//! Context for the findings, added after the modules ran: ordinary desktop activity becomes
-//! Info, findings about a user's own files are marked as user level, and every finding that
-//! names a process or a file says who started it, which package it comes from and when.
+//! Context added to findings after the modules have run: ordinary desktop activity becomes Info,
+//! findings about a user's own files are marked as user level, and every finding about a process
+//! or file gets its parent process, package and start or change time.
 
 use crate::clock;
 use crate::exceptions;
@@ -16,7 +16,7 @@ use crate::sys::SysRoot;
 use std::collections::HashMap;
 use std::time::{Duration, UNIX_EPOCH};
 
-/// Modules whose findings about files under /home are the user's own to review.
+/// Modules whose findings about files under /home are for the user to review.
 const USER_MODULES: [&str; 4] = ["persistence", "desktop_session", "fs_perms", "proc_audit"];
 
 /// "PID 123 …" in a line of evidence.
@@ -32,7 +32,7 @@ fn file_in(evidence: &str) -> Option<String> {
     }
     let end = [" mode ", " sha256 ", " (", ": "].iter().filter_map(|s| first.find(s)).min().unwrap_or(first.len());
     let path = first[..end].trim();
-    // "path:12" points at a line of the file
+    // "path:12" refers to line 12 of the file
     Some(
         path.rsplit_once(':')
             .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
@@ -42,14 +42,14 @@ fn file_in(evidence: &str) -> Option<String> {
     )
 }
 
-/// When a process started: the kernel's boot time plus the ticks in /proc/<pid>/stat.
+/// The start time of a process: the boot time plus the start ticks in /proc/<pid>/stat.
 fn started(sys: &SysRoot, pid: u32) -> Option<String> {
     let stat = sys.read_string(format!("/proc/{pid}/stat")).ok()?;
-    // field 22; the name in parentheses may contain spaces
+    // field 22; the process name in parentheses may contain spaces
     let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
     let boot: u64 =
         sys.read_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
-    // Linux reports these ticks at 100 per second
+    // the kernel reports these at 100 ticks per second
     Some(clock::stamp(UNIX_EPOCH + Duration::from_secs(boot + ticks / 100)))
 }
 
@@ -58,8 +58,8 @@ fn program(p: &ProcInfo) -> Option<String> {
     p.exe_path().filter(|e| e.starts_with('/')).map(str::to_string)
 }
 
-/// The name a program from a home or temporary folder (or from memory) gives itself in its
-/// command line, when that is nothing like the name of its file.
+/// The name a process from a home or temporary folder (or from memory) uses in its command line,
+/// when that name does not resemble the name of its program file.
 fn other_name(sys: &SysRoot, p: &ProcInfo) -> Option<String> {
     let exe = program(p)?;
     if !(in_writable_place(&exe) || exe.starts_with("/memfd:")) || p.claimed().is_some() || is_appimage_mount(sys, &exe)
@@ -67,19 +67,19 @@ fn other_name(sys: &SysRoot, p: &ProcInfo) -> Option<String> {
         return None;
     }
     let said = p.cmdline.first()?.trim_start_matches('-');
-    // the whole path (spaces and all), or how browsers start their helpers
+    // the full path (including spaces), or how browsers start their helper processes
     if said == exe || said == "/proc/self/exe" {
         return None;
     }
     let name = basename(said.split([':', ' ']).next().unwrap_or(said));
     let file = basename(&exe).to_ascii_lowercase();
     let lower = name.to_ascii_lowercase();
-    // "~/.local/share/<name>/versions/1.2.3" is how some programs are installed
+    // some programs install themselves as "~/.local/share/<name>/versions/1.2.3"
     let alike = names_match(&lower, &file) || exe.to_ascii_lowercase().contains(&format!("/{lower}/"));
     (!name.is_empty() && !alike).then(|| clip(name, 60))
 }
 
-/// Mark levels and add the context lines. `processes` is the snapshot the modules used.
+/// Set the levels and add the context lines. `processes` is the snapshot the modules used.
 pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
     let by_pid: HashMap<u32, &ProcInfo> = processes.iter().map(|p| (p.pid, p)).collect();
     let mut paths: Vec<String> = Vec::new();
@@ -111,13 +111,13 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                 line.push_str(&format!(", started {time}"));
             }
             lines.push(line);
-            // not a rule of its own (programs may rename themselves), but telling beside others
+            // not a rule of its own (programs may rename themselves), but useful beside other findings
             if !packaged {
                 lines.extend(other_name(sys, p).map(|name| {
                     format!("context: PID {} calls itself \"{name}\", which is not the name of its program file", p.pid)
                 }));
             }
-            // what to look the program up by, also when it has been deleted
+            // the hash to look the program up by, also when its file has been deleted
             if f.severity >= Severity::High {
                 if let Some(facts) = programs::of_process(sys, p).filter(|facts| !f.evidence.contains(&facts.sha256)) {
                     lines.push(format!("context: program of PID {}: {}", p.pid, facts.line()));
@@ -125,8 +125,8 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
             }
         } else if let Some(path) = file_in(&f.evidence) {
             if let Ok(meta) = sys.symlink_metadata(&path) {
-                // only where packages put files: "package: none" says nothing about a log or
-                // a file in a home folder
+                // only where packages install files: "package: none" means nothing for a log
+                // or a file in a home folder
                 let packaged_place = ["/usr/", "/etc/", "/bin/", "/sbin/", "/lib/", "/boot/", "/opt/"]
                     .iter()
                     .any(|d| path.starts_with(d));
@@ -163,8 +163,8 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
     }
 }
 
-/// The rule, or a name for its ordinary cases: a session script of the user's own, an account
-/// without a login that a package made, and the sockets of the kernel's NFS client.
+/// The rule id, or a separate key for its ordinary cases: a user's own session script, a
+/// system account created by a package, and the sockets of the kernel's NFS client.
 fn rule_key(f: &Finding) -> String {
     let ordinary = match f.rule.as_str() {
         "PERS-SESSION-SCRIPT" => f.evidence.starts_with("/home/"),

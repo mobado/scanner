@@ -1,8 +1,7 @@
 //! External Debian tools: debsums and lynis.
 //!
-//! Each tool is first looked up in PATH and in /usr/sbin, /sbin etc. If it is missing
-//! a note is logged and the scan continues. The tools run with a timeout
-//! and their output is turned into [`Finding`] entries.
+//! Each tool is looked up in the system folders. If it is missing, a note is added and the scan
+//! continues. The tools run with a timeout, and their output is turned into [`Finding`]s.
 
 use crate::config::Config;
 use crate::error::ScanError;
@@ -72,14 +71,14 @@ impl std::str::FromStr for Tool {
 /// The only folders programs are run from: Debian's own, which only root can write to.
 pub const SYSTEM_DIRS: [&str; 4] = ["/usr/sbin", "/usr/bin", "/sbin", "/bin"];
 
-/// The PATH of the scanner and of everything it starts.
+/// The PATH used by the scanner and by every program it starts.
 pub fn system_path() -> String {
     SYSTEM_DIRS.join(":")
 }
 
-/// Look up a program in the system folders. The caller's PATH is ignored: it may start with
-/// folders in the home (`~/.local/bin`), where any program of the user could put a fake `ss`
-/// that hides its own connections.
+/// Find a program in the system folders. The caller's PATH is ignored: it may start with a folder
+/// in the home folder (`~/.local/bin`), where any program of the user could put a fake `ss` that
+/// hides its own connections.
 pub fn find_binary(name: &str) -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     if name.contains('/') {
@@ -101,14 +100,14 @@ pub struct CmdOutput {
     pub stdout: String,
     pub stderr: String,
     pub timed_out: bool,
-    /// It wrote more than was kept.
+    /// The program wrote more output than was kept.
     pub cut: bool,
-    /// It, or something it started, was still running after it ended or was stopped.
+    /// The program, or a process it started, was still running after it ended or was stopped.
     pub unfinished: bool,
 }
 
 impl CmdOutput {
-    /// Why a program that did not succeed says it failed, in a few words, for a note.
+    /// A short reason why the program failed, for a note.
     pub fn reason(&self) -> String {
         if self.timed_out {
             return "it did not answer in time".into();
@@ -128,7 +127,7 @@ impl CmdOutput {
     }
 }
 
-/// Run a program and give its output only if it succeeded, else why it did not.
+/// Run a program and return its output if it succeeded, or the reason it failed.
 pub fn run_checked(program: &Path, args: &[&str], timeout_secs: u64) -> Result<String, String> {
     match run_capture(program, args, timeout_secs) {
         Ok(out) if out.status == Some(0) => Ok(out.stdout),
@@ -137,14 +136,14 @@ pub fn run_checked(program: &Path, args: &[&str], timeout_secs: u64) -> Result<S
     }
 }
 
-/// The most of a program's output (each of stdout and stderr) that is kept.
+/// The maximum output kept from a program (for each of stdout and stderr).
 pub const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 
-/// How long after a program has ended, or been stopped, its output may take to close.
+/// How long a program's output may take to close after the program ended or was stopped.
 const GRACE: Duration = Duration::from_secs(5);
 
-/// One of a program's pipes, read by a thread of its own: what has come so far, whether more
-/// came than is kept, and a signal when the pipe has closed.
+/// One of a program's pipes, read by its own thread: the output so far, whether more came than
+/// was kept, and a signal when the pipe closed.
 struct Pipe {
     data: Arc<Mutex<(Vec<u8>, bool)>>,
     closed: mpsc::Receiver<()>,
@@ -167,7 +166,7 @@ fn gather(pipe: Option<impl Read + Send + 'static>, limit: usize) -> Pipe {
                 let mut kept = shared.lock().unwrap_or_else(|broken| broken.into_inner());
                 let room = limit.saturating_sub(kept.0.len());
                 kept.0.extend_from_slice(&buf[..n.min(room)]);
-                // read on and throw away, so the program is not left waiting to write
+                // keep reading and discard, so the program does not block on a full pipe
                 kept.1 |= n > room;
             }
         }
@@ -179,7 +178,7 @@ fn gather(pipe: Option<impl Read + Send + 'static>, limit: usize) -> Pipe {
 impl Pipe {
     fn wait(&self, until: Instant) -> bool {
         match self.closed.recv_timeout(until.saturating_duration_since(Instant::now())) {
-            // disconnected: it said so earlier
+            // disconnected: the reader already signalled
             Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => true,
             Err(mpsc::RecvTimeoutError::Timeout) => false,
         }
@@ -192,14 +191,13 @@ impl Pipe {
     }
 }
 
-/// Run a program, read stdout/stderr and stop it, with everything it started, after
-/// `timeout_secs`. `status` is only set when the program ended in time and all its output was
-/// read.
+/// Run a program, read stdout and stderr, and stop it (with every process it started) after
+/// `timeout_secs`. `status` is set only when the program ended in time and all output was read.
 pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<CmdOutput, ScanError> {
     run_limited(program, args, timeout_secs, OUTPUT_LIMIT)
 }
 
-/// [`run_capture`] with more in the program's environment.
+/// [`run_capture`] with extra environment variables.
 pub fn run_with_env(
     program: &Path,
     args: &[&str],
@@ -209,7 +207,7 @@ pub fn run_with_env(
     run(program, args, env, timeout_secs, OUTPUT_LIMIT)
 }
 
-/// [`run_capture`] with an output limit of its own.
+/// [`run_capture`] with its own output limit.
 pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
     run(program, args, &[], timeout_secs, limit)
 }
@@ -233,7 +231,7 @@ fn run(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        // a group of its own, so that what it starts can be stopped with it
+        // its own process group, so that everything it starts can be stopped with it
         .process_group(0);
     let (mut child, run) =
         offspring::start(&mut command).map_err(|e| ScanError::Tool { tool: tool.clone(), msg: e.to_string() })?;
@@ -265,12 +263,12 @@ fn run(
             }
         }
     };
-    // the pipes close when everything that holds them has ended
+    // the pipes close when every process holding them has exited
     let closed = |until: Instant| out.wait(until) & err.wait(until);
     let mut finished = closed(Instant::now() + GRACE);
     let mut left_behind = false;
     if !finished {
-        // something it started still runs, or writes
+        // a process it started is still running or writing
         left_behind = true;
         run.stop();
         finished = closed(Instant::now() + GRACE);
@@ -290,7 +288,7 @@ fn run(
             "Incomplete: {name}, or something it started, did not finish; {how}"
         ));
     }
-    // collects what ended meanwhile
+    // reap processes that exited meanwhile
     drop(run);
     Ok(CmdOutput {
         status: status.filter(|_| !cut && !left_behind),
@@ -302,7 +300,7 @@ fn run(
     })
 }
 
-/// Run a tool if it exists and put the findings in `col`.
+/// Run a tool if it is installed and add its findings to `col`.
 pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
     let Some(bin) = find_binary(tool.binary()) else {
         col.note(format!("{} is missing – skipped (install with: apt install {})", tool.binary(), tool.binary()));
@@ -321,7 +319,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
     let findings = match tool {
         Tool::Debsums => {
             let mut found = parse_debsums(&out.stdout, &out.stderr);
-            // a changed file with what it holds now: changed once more is news once more
+            // record a changed file with its current content, so that a further change is reported again
             let live = crate::sys::SysRoot::live();
             for f in &mut found {
                 if let Some(path) = f.title.strip_prefix("Changed package file: ").map(str::to_string) {
@@ -360,8 +358,8 @@ fn debsums_severity(path: &str) -> Severity {
     }
 }
 
-/// `debsums -c` prints changed files on stdout (one per line) and
-/// "debsums: missing file X (from Y package)" / "changed file" on stderr.
+/// `debsums -c` prints changed files on stdout (one per line), and
+/// "debsums: missing file X (from Y package)" or "changed file" on stderr.
 pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
     let module = Tool::Debsums.module();
     let mut out = Vec::new();
@@ -402,7 +400,7 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
             );
         }
     }
-    // Several changed documentation/theme files (Low, under /usr/share) become one finding.
+    // several changed documentation or theme files (Low, under /usr/share) become one finding
     let (low, mut rest): (Vec<Finding>, Vec<Finding>) =
         out.into_iter().partition(|f| f.rule == "EXT-DEBSUMS-CHANGED" && f.severity == Severity::Low);
     if low.len() >= 3 {
@@ -422,7 +420,7 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
     rest
 }
 
-/// What a Lynis warning id means in plain words.
+/// What a Lynis warning id means, in plain words.
 fn lynis_note(id: &str) -> String {
     match id {
         "PKGS-7392" => "Lynis found installed packages with known vulnerabilities, which usually means security updates are waiting. The \"updates\" check of this scanner lists them; install them with: apt update && apt upgrade (as root).".into(),
@@ -431,7 +429,7 @@ fn lynis_note(id: &str) -> String {
     }
 }
 
-/// Lynis: warnings from the report file (warning[]=ID|text|…) or from the output ("! text [ID]").
+/// Lynis warnings, from the report file (`warning[]=ID|text|...`) or from the output (`! text [ID]`).
 pub fn parse_lynis(stdout: &str, report_dat: &str) -> Vec<Finding> {
     let module = Tool::Lynis.module();
     let mut warnings: Vec<(String, String)> = report_dat
@@ -466,7 +464,7 @@ pub fn parse_lynis(stdout: &str, report_dat: &str) -> Vec<Finding> {
     if suggestions > 0 {
         out.push(
             Finding::new(Severity::Low, &module, "EXT-LYNIS-SUGGEST", format!("Lynis has {suggestions} hardening suggestions"))
-                // each suggestion, also those the evidence only counts
+                // each suggestion, including those the evidence only counts
                 .about(report_dat.lines().filter_map(|l| l.strip_prefix("suggestion[]=")).map(|l| l.split('|').take(2).collect::<Vec<_>>().join(": ")))
                 .evidence({
                     let mut lines: Vec<String> = report_dat

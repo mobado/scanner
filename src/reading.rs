@@ -1,5 +1,5 @@
-//! Says in the report what reading left out (see [`crate::sys::SysRoot::take_read_log`]): files
-//! cut short because of their size, and files not read for a person who may not read them.
+//! Report notes about what reading left out (see [`crate::sys::SysRoot::take_read_log`]): files
+//! cut short because of their size, and files not read on behalf of a user who may not read them.
 
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
@@ -8,10 +8,10 @@ use crate::sys::ReadLog;
 use crate::verify::Verify;
 use std::collections::BTreeSet;
 
-/// The most notes of one kind from one module; people can make any number of files.
+/// The maximum number of notes of one kind per module; a user can create any number of files.
 const NOTES: usize = 20;
 
-/// What has been said already, so a file that several modules read is named once.
+/// What has been reported already, so a file read by several modules is named once.
 #[derive(Default)]
 pub struct Reported {
     cut: BTreeSet<String>,
@@ -35,7 +35,7 @@ impl Reported {
                 if cut.end { "last" } else { "first" },
                 size(cut.limit)
             ));
-            // a log or history grows large by itself; a settings file or script does not
+            // logs and histories grow large on their own; settings files and scripts do not
             if cut.by_person && !cut.end {
                 padded.push((path, cut.limit));
             }

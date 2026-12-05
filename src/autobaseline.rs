@@ -1,7 +1,7 @@
-//! Automatic baseline: the nightly scan saves a baseline of the machine by itself after its first
-//! complete run, and every scan compares against it afterwards, so nobody has to remember to.
-//! Only the nightly scan writes it ([`crate::scan::Upkeep::Keep`]): a change by anything else is
-//! reported as `CFG-BASELINE-CHANGED`.
+//! The automatic baseline: after its first complete run, the nightly scan saves a baseline of the
+//! machine, and every later scan compares against it, so nobody has to remember to save one.
+//! Only the nightly scan writes it ([`crate::scan::Upkeep::Keep`]); a change made by anything
+//! else is reported as `CFG-BASELINE-CHANGED`.
 
 use crate::baseline::Baseline;
 use crate::report::Report;
@@ -9,35 +9,35 @@ use crate::scan::ModuleId;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// Where the automatic baseline lives (root only; the folder is mode 0700).
+/// Path of the automatic baseline (readable by root only; the folder has mode 0700).
 pub const DEFAULT_PATH: &str = "/var/lib/scanner/baseline.json";
 
 pub fn default_path() -> PathBuf {
     PathBuf::from(DEFAULT_PATH)
 }
 
-/// The automatic baseline, if it exists and can be read by this user.
+/// The automatic baseline, if it exists and this user can read it.
 pub fn default_if_exists() -> Option<PathBuf> {
     let p = default_path();
     p.is_file().then_some(p)
 }
 
-/// What `auto_save` did.
+/// The result of `auto_save`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AutoBaseline {
-    /// A baseline already exists (or this is not a scan of the live system) – nothing to do.
+    /// A baseline already exists, or this is not a scan of the live system: nothing to do.
     NotNeeded,
     /// A new baseline was saved here.
     Saved(PathBuf),
     /// An existing baseline lacked these parts and they were added from this scan.
     Completed(PathBuf, Vec<String>),
-    /// Not saved, and why (shown to the person).
+    /// Not saved, with the reason (shown to the user).
     Skipped(String),
 }
 
-/// Save a baseline after the first complete scan as root. It is deliberately NOT saved when
-/// the scan is incomplete or found something serious: a baseline made on a compromised
-/// system would make the intrusion look normal.
+/// Save a baseline after the first complete scan as root. It is deliberately not saved when the
+/// scan is incomplete or found something serious: a baseline of a compromised system would make
+/// the intrusion look normal.
 pub fn auto_save(report: &Report) -> AutoBaseline {
     auto_save_to(report, &default_path())
 }
@@ -46,7 +46,7 @@ pub fn auto_save_to(report: &Report, path: &std::path::Path) -> AutoBaseline {
     auto_save_written(report, path).0
 }
 
-/// [`auto_save_to`], and the SHA-256 of what it wrote, if it wrote the baseline.
+/// [`auto_save_to`], plus the SHA-256 of the file it wrote, if it wrote one.
 pub fn auto_save_written(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
     if report.scan_root != "/" {
         return (AutoBaseline::NotNeeded, None);
@@ -85,33 +85,33 @@ fn auto_save_new(report: &Report, path: &std::path::Path) -> (AutoBaseline, Opti
     }
 }
 
-/// Put the current state of files verified as apt upgrades into the baseline.
+/// Record the current state of files verified as apt upgrades in the baseline.
 pub fn refresh_upgraded(report: &Report, path: &std::path::Path) -> Result<usize, crate::error::ScanError> {
     refresh_upgraded_written(report, path).map(|refresh| refresh.updated)
 }
 
-/// What [`refresh_upgraded_written`] did.
+/// The result of [`refresh_upgraded_written`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Refresh {
-    /// Files and packages brought into the baseline.
+    /// Number of files and packages updated in the baseline.
     pub updated: usize,
-    /// The SHA-256 of what was written, if the baseline was written.
+    /// SHA-256 of the written baseline, if it was written.
     pub written: Option<String>,
-    /// Why nothing was brought in although there was something to bring.
+    /// Why nothing was updated although there were verified upgrades.
     pub held_back: Option<String>,
 }
 
-/// Where apt's trust lies: the software sources, their signing keys, the preferences that pick
-/// between them and apt's own settings. A package counts as from "a source" when one of these
-/// offers it; whoever can change them can offer their own.
+/// Where apt's trust is configured: the software sources, their signing keys, the pin
+/// preferences and apt's own settings. Whoever can change these files can make apt install
+/// packages of their own.
 const APT_TRUST: &str = "/etc/apt/";
 
-/// May the upgrades this scan verified go into the baseline? Not when the scan found something
-/// Critical or High: the system may be compromised, and what is taken in now would be taken as
-/// normal. Not when apt's sources, keys, preferences or settings changed since the baseline,
-/// other than by a verified package upgrade: a source added by an intruder offers "upgrades"
-/// that apt installs and dpkg's checksums agree with. Until a person has looked (and saved a new
-/// baseline as root), the upgrades stay verified in each scan's report but are not taken in.
+/// May the upgrades verified by this scan be recorded in the baseline? Not when the scan found
+/// anything Critical or High: the system may be compromised, and whatever is recorded now would
+/// later look normal. Not when apt's sources, keys, preferences or settings changed since the
+/// baseline other than through a verified package upgrade: a source added by an intruder offers
+/// "upgrades" that apt installs and that match dpkg's checksums. Until the user has checked
+/// (and saved a new baseline as root), the upgrades are verified in each report but not recorded.
 pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
     if report.summary.critical > 0 || report.summary.high > 0 {
         return Err(format!(
@@ -135,7 +135,7 @@ pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
         }
     }
     changed.extend(then.keys().filter(|p| !now.contains_key(*p)).map(|p| format!("{p} was removed")));
-    // an apt module that ran no file check knows nothing of them: only when both sides have them
+    // only compare when both sides have file states (an apt module run without file checks has none)
     if !changed.is_empty() && !now.is_empty() {
         changed.truncate(5);
         return Err(format!(
@@ -146,7 +146,7 @@ pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
     Ok(())
 }
 
-/// [`refresh_upgraded`], and what it wrote. Nothing is taken in when [`may_take_in`] says no.
+/// [`refresh_upgraded`], plus what it wrote. Nothing is recorded when [`may_take_in`] refuses.
 pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Result<Refresh, crate::error::ScanError> {
     let mut base = Baseline::load(path)?;
     if !report.upgraded_files.is_empty() || !report.updated_packages.is_empty() {
@@ -156,7 +156,7 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
     }
     let mut n = 0;
     for file in &report.upgraded_files {
-        // a boot file that GRUB or fwupd wrote again after their update
+        // a boot file that GRUB or fwupd rewrote after their own update
         let key = format!("efi_file {file}");
         if let Some(hash) = report.inventory.boot.get(&key) {
             base.boot.insert(key, hash.clone());
@@ -179,7 +179,7 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
         }
     }
     base.suid.sort_by(|a, b| a.path.cmp(&b.path));
-    // packages apt installed from a source: their new version and fingerprint are protected too
+    // packages installed from an apt source: their new version and fingerprint are recorded too
     let name_of = |p: &str| p.split([' ', ':']).next().unwrap_or(p).to_string();
     if let (Some(then), Some(now)) = (&mut base.installed_packages, &report.inventory.installed_packages) {
         for package in &report.updated_packages {
@@ -194,7 +194,7 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
             n += 1;
         }
     }
-    // a removed package is forgotten, so that putting something back under its name is seen
+    // a removed package is dropped from the baseline, so a different package with its name is noticed
     let mut removed = false;
     if let (Some(then), Some(now)) =
         (&mut base.installed_packages, report.inventory.installed_packages.as_ref().filter(|n| !n.is_empty()))
@@ -212,7 +212,7 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
 }
 
 /// An old baseline may lack a part (made by a quick scan without the file system walk). After a
-/// clean scan as root that did run the part, add it, so everything is compared from now on.
+/// clean scan as root that included that part, add it, so that it is compared from now on.
 fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
     if !report.running_as_root || report.summary.critical > 0 || report.summary.high > 0 {
         return (AutoBaseline::NotNeeded, None);
@@ -229,7 +229,7 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             ModuleId::NetProc => base.listeners = crate::baseline::listener_keys(&report.inventory),
             ModuleId::Persistence => base.persistence_files.extend(report.inventory.persistence_files.clone()),
             ModuleId::DesktopSession => {
-                // older versions recorded the same files under persistence; only add what is missing
+                // older versions recorded the same files under persistence; add only what is missing
                 let had_persistence = base.modules.iter().any(|x| x == "persistence");
                 for (path, hash) in &report.inventory.persistence_files {
                     if crate::modules::desktop_session::is_desktop_path(path)
@@ -266,7 +266,7 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         base.local_programs = report.inventory.local_programs.clone();
         added.push("the programs in /usr/local".to_string());
     }
-    // listening ports recorded before their programs' paths were: installed programs get theirs
+    // listening ports recorded before their program paths were: add the paths of installed programs
     if ran("net_proc") {
         let now = crate::baseline::listener_keys(&report.inventory);
         let mut paths = Vec::new();
@@ -301,7 +301,7 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         }
     }
     if ran("persistence") {
-        // packages the comparison still has to report are not taken as known back then
+        // packages that the comparison still has to report are not recorded as known
         let name = |p: &str| p.strip_suffix(crate::modules::persistence::packages::RETIRED).unwrap_or(p).to_string();
         let known: Vec<String> = base.local_packages.iter().flatten().map(|p| name(p)).collect();
         let news: Vec<String> = report
@@ -318,8 +318,8 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
                 Some(now.iter().filter(|p| !p.split(' ').next().is_some_and(reported)).cloned().collect());
             added.push("the installed packages".to_string());
         }
-        // fingerprints from before the debconf script, triggers and file list were included get
-        // them, when the parts that were recorded still match
+        // fingerprints recorded before the debconf script, triggers and file list were included
+        // get those parts, as long as the parts that were recorded still match
         if let (Some(sums), Some(now)) = (&mut base.package_sums, &report.inventory.package_sums) {
             let mut upgraded = 0;
             for (key, before) in sums.iter_mut().filter(|(_, v)| v.matches('+').count() < 2) {
@@ -333,7 +333,7 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             }
         }
         if let (None, Some(now)) = (&base.package_sums, &report.inventory.package_sums) {
-            // only for packages still in the version the baseline knows
+            // only for packages still at the version the baseline recorded
             let then: Vec<&String> = base.installed_packages.iter().flatten().collect();
             let current: std::collections::BTreeSet<&String> =
                 report.inventory.installed_packages.iter().flatten().collect();
@@ -348,7 +348,7 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             added.push("the package fingerprints".to_string());
         }
     }
-    // Kinds of files that later versions started to track.
+    // kinds of files that later versions started to track
     if base.scanner_version != env!("CARGO_PKG_VERSION") && report.modules.iter().any(|m| m == "persistence") {
         let mut new_files = 0;
         for (path, hash) in &report.inventory.persistence_files {
@@ -379,7 +379,7 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             base.editor_plugins = report.inventory.editor_plugins.clone();
             added.push("the editor extensions".to_string());
         }
-        // plugins of editors that earlier versions did not look at
+        // editor plugins, which earlier versions did not record
         if let (Some(known), Some(now)) = (&mut base.editor_plugins, &report.inventory.editor_plugins) {
             let fresh: Vec<String> =
                 now.iter().filter(|p| p.contains("/.local/share/JetBrains/") && !known.contains(p)).cloned().collect();
@@ -413,8 +413,8 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             base.bluetooth = report.inventory.bluetooth.clone();
             added.push("the Bluetooth devices".to_string());
         }
-        // Until every module that records files has run, new kinds of files stay "newly
-        // tracked": otherwise a scan with a module left out would turn them into alarms.
+        // until every module that records files has run, new kinds of files stay "newly tracked";
+        // otherwise a scan that left a module out would report them as new
         if report.modules.iter().any(|m| m == "desktop_session") {
             base.scanner_version = env!("CARGO_PKG_VERSION").to_string();
             if added.is_empty() {

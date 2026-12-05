@@ -1,10 +1,10 @@
-//! A second look at a warning the scanner can check itself: Lynis' package check, run again.
+//! A second check of a warning the scanner can verify itself: Lynis' package check, run again.
 
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 
-/// Lynis runs `apt-get check` once; another package program holding the lock also makes it
-/// fail. `check` gets the output of a second try: (succeeded, messages).
+/// Lynis runs `apt-get check` once, and it also fails while another package tool holds the
+/// lock. `check` returns the result of a second run: (succeeded, messages).
 pub fn explain_apt_check(findings: &mut [Finding], check: impl FnOnce() -> Option<(bool, String)>) {
     let Some(f) = findings.iter_mut().find(|f| f.rule == "EXT-LYNIS-WARN" && f.evidence.starts_with("PKGS-7390"))
     else {
@@ -23,7 +23,7 @@ pub fn explain_apt_check(findings: &mut [Finding], check: impl FnOnce() -> Optio
     }
 }
 
-/// `apt-get check` and `dpkg --audit` without locks or caches, so nothing is written.
+/// `apt-get check` and `dpkg --audit` without locks or caches, so that nothing is written.
 pub fn apt_check() -> Option<(bool, String)> {
     let apt = crate::external_tools::find_binary("apt-get")?;
     let dpkg = crate::external_tools::find_binary("dpkg")?;
