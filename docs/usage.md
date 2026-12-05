@@ -254,7 +254,9 @@ change of the file is reported the next night as `CFG-BASELINE-CHANGED`.
   scanner looks up the owning package in dpkg's records, compares the file with the package's
   checksum, and checks `/var/log/dpkg.log` for an install/upgrade after the baseline. Verified
   upgrades are **not flagged** (they are listed under *Notes*, and the nightly scan adds them to
-  the baseline). Files
+  the baseline). Files that do not match their package, that no package owns, or that apt did
+  not touch (for example a SUID bit set by hand) are still flagged. A new SUID program installed
+  by apt is shown as Low.
 * **A compromise is never taken into the baseline as an "upgrade".** The nightly scan brings
   verified upgrades into the baseline only when that same scan found nothing Critical or High,
   and only when apt's sources, signing keys, preferences and settings (everything under
@@ -263,8 +265,18 @@ change of the file is reported the next night as `CFG-BASELINE-CHANGED`.
   dpkg agrees with; those are not taken in. Until then the upgrades stay verified in each scan
   and *Notes* says why the baseline was not updated. If the change is yours, check it, then
   save a new baseline as root.
-  that do not match their package, that no package owns, or that apt did not touch (for example
-  a SUID bit set by hand) are still flagged. A new SUID program installed by apt is shown as Low.
+* **A scan where a module failed is not complete.** The report lists each module's outcome
+  (`module_status` in JSON; *FAILED* and *Limited* lines in the text): `complete`, `limited`
+  (it ran, but some files could not be looked at; the notes say which) or `failed` (it stopped
+  with an internal error). A failed module is left out of the modules that ran, so no baseline
+  is saved from that scan and nothing is compared for it.
+* **The baseline file is checked before it is used.** One larger than 512 MB, with more than 5
+  million entries, without a known format version, or that changed while it was read is
+  refused, and so is one that is cut off or damaged; the message says where and what to do.
+  Every save writes a new file and renames it over the old one, and keeps the baseline it
+  replaced as `baseline.json.bak`, so a damaged baseline can be replaced by the previous one
+  (as root: `cp -p /var/lib/scanner/baseline.json.bak /var/lib/scanner/baseline.json`, which the
+  next night reports as `CFG-BASELINE-CHANGED`, as it should).
 * `--no-auto-baseline` turns the automatic baseline off; `--baseline-compare FILE` compares
   with another file. As root it has to be a file only root can change:
   `sudo scanner --cli --baseline-save /var/lib/scanner/saved-before.json`, later

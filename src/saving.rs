@@ -73,9 +73,45 @@ pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(path, data)
+            replace_whole(path, data)
         }
     }
+}
+
+/// Write a regular file whole: a new file next to it, flushed, then renamed over it, keeping the
+/// old file's permissions, and the folder flushed. Readers see the old content or the new, never a
+/// part. Anything that is not a regular file (a device, a pipe) is written to directly.
+fn replace_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let old = std::fs::symlink_metadata(path).ok();
+    if old.as_ref().is_some_and(|m| !m.is_file()) {
+        return std::fs::write(path, data);
+    }
+    let folder = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let mut name = std::ffi::OsString::from(".");
+    name.push(path.file_name().unwrap_or_default());
+    name.push(format!(".new-{}", std::process::id()));
+    let new = folder.join(name);
+    let mode = old.as_ref().map_or(0o666, |m| m.mode() & 0o7777);
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
+        file.write_all(data)?;
+        if old.is_some() {
+            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        }
+        file.sync_all()?;
+        std::fs::rename(&new, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written?;
+    // the rename has happened; flushing the folder only makes it survive a power cut
+    let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
+    Ok(())
 }
 
 /// Create the folders and write the file in child processes that run as `user`; privileges are

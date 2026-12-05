@@ -19,6 +19,13 @@ use std::path::Path;
 pub const MODULE: &str = "baseline";
 pub const FORMAT_VERSION: u32 = 1;
 
+/// The largest baseline read. One of a large desktop with every package file is tens of MB; a
+/// larger file is not one the scanner wrote.
+pub const MOST_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The most entries (files, packages, ports, keys...) a baseline may hold in all.
+pub const MOST_ENTRIES: usize = 5_000_000;
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ListenerKey {
     pub proto: String,
@@ -643,27 +650,112 @@ impl Baseline {
     }
 
     /// Save the baseline. Returns the SHA-256 of the written bytes, so that the nightly scan can
-    /// recognise its own write (see [`crate::watch`]).
+    /// recognise its own write (see [`crate::watch`]). The file is replaced whole (a new file,
+    /// renamed over it), and the one it replaces is kept as `<name>.bak`, so an interrupted or
+    /// damaged write never leaves no usable baseline behind.
     pub fn save(&self, path: &Path) -> Result<String, ScanError> {
         use sha2::{Digest, Sha256};
         let json =
             crate::display::json(&serde_json::to_string_pretty(self).map_err(|e| ScanError::Baseline(e.to_string()))?);
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+            let old = std::fs::read(path).map_err(|e| ScanError::io(path, e))?;
+            let backup = backup_path(path);
+            crate::saving::save(&backup, &old).map_err(|e| ScanError::io(&backup, e))?;
+        }
         crate::saving::save(path, json.as_bytes()).map_err(|e| ScanError::io(path, e))?;
         Ok(format!("{:x}", Sha256::digest(json.as_bytes())))
     }
 
+    /// Read a baseline, checking that it is one the scanner could have written: at most
+    /// [`MOST_BYTES`] and [`MOST_ENTRIES`], a known format version, and unchanged
+    /// while it was read. Each refusal says what is wrong and what to do.
     pub fn load(path: &Path) -> Result<Baseline, ScanError> {
-        let text = std::fs::read_to_string(path).map_err(|e| ScanError::io(path, e))?;
-        let b: Baseline =
-            serde_json::from_str(&text).map_err(|e| ScanError::Baseline(format!("{}: {e}", path.display())))?;
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let shown = path.display();
+        let advice = format!(
+            "Use the previous one ({}) if it is intact, or save a new baseline as root: sudo scanner --cli --baseline-save {shown}",
+            backup_path(path).display()
+        );
+        let refuse = |what: String| ScanError::Baseline(format!("the baseline {shown} {what}. {advice}"));
+        let file = std::fs::File::open(path).map_err(|e| ScanError::io(path, e))?;
+        let before = file.metadata().map_err(|e| ScanError::io(path, e))?;
+        if !before.is_file() {
+            return Err(refuse("is not a regular file".into()));
+        }
+        if before.len() > MOST_BYTES {
+            return Err(refuse(format!(
+                "is {} MB, larger than any baseline the scanner writes (at most {} MB)",
+                before.len() >> 20,
+                MOST_BYTES >> 20
+            )));
+        }
+        let mut bytes = Vec::new();
+        (&file).take(MOST_BYTES + 1).read_to_end(&mut bytes).map_err(|e| ScanError::io(path, e))?;
+        let after = file.metadata().map_err(|e| ScanError::io(path, e))?;
+        let state = |m: &std::fs::Metadata| (m.len(), m.mtime(), m.mtime_nsec(), m.ctime(), m.ctime_nsec());
+        if state(&before) != state(&after) || bytes.len() as u64 != after.len() {
+            return Err(ScanError::Baseline(format!(
+                "the baseline {shown} changed while it was being read; it was not used. Scan again."
+            )));
+        }
+        let b: Baseline = serde_json::from_slice(&bytes).map_err(|e| {
+            use serde_json::error::Category;
+            refuse(match e.classify() {
+                Category::Eof => {
+                    format!("ends too early (line {}), as after a full disk or an interrupted write", e.line())
+                }
+                Category::Syntax | Category::Io => format!("is damaged at line {}, column {}", e.line(), e.column()),
+                Category::Data => format!("holds something a baseline does not: {e}"),
+            })
+        })?;
+        if b.format_version == 0 {
+            return Err(refuse("has no valid format version".into()));
+        }
         if b.format_version > FORMAT_VERSION {
             return Err(ScanError::Baseline(format!(
                 "the baseline has a newer version ({}) than the scanner supports",
                 b.format_version
             )));
         }
+        if b.entries() > MOST_ENTRIES {
+            return Err(refuse(format!("holds {} entries, more than any machine has ({MOST_ENTRIES})", b.entries())));
+        }
         Ok(b)
     }
+
+    /// How many entries it holds in all.
+    pub fn entries(&self) -> usize {
+        let list = |l: &Option<Vec<String>>| l.as_ref().map_or(0, Vec::len);
+        let map = |m: &Option<BTreeMap<String, String>>| m.as_ref().map_or(0, BTreeMap::len);
+        self.modules.len()
+            + self.suid.len()
+            + self.listeners.len()
+            + self.persistence_files.len()
+            + self.accounts.len()
+            + self.boot.len()
+            + list(&self.desktop)
+            + list(&self.ssh_keys)
+            + list(&self.bluetooth)
+            + list(&self.peripherals)
+            + list(&self.addons)
+            + list(&self.editor_plugins)
+            + list(&self.local_packages)
+            + list(&self.firewall_rules)
+            + list(&self.installed_packages)
+            + map(&self.package_sums)
+            + map(&self.home_programs)
+            + map(&self.enabled_units)
+            + map(&self.local_programs)
+            + list(&self.shell_addons)
+    }
+}
+
+/// Where [`Baseline::save`] keeps the baseline it replaced: `<name>.bak` next to it.
+pub fn backup_path(path: &Path) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".bak");
+    path.with_file_name(name)
 }
 
 /// Why someone other than root can change a baseline. Root must not compare against such a file:

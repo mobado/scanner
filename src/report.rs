@@ -77,6 +77,20 @@ pub struct Verdict {
     pub detail: String,
 }
 
+/// How one module's run went.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModuleStatus {
+    pub module: String,
+    /// `complete`; `limited` (it ran, but some things were not looked at, see `gaps` and the
+    /// notes); or `failed` (it stopped with an internal error: its checks are missing, and the
+    /// module is not listed among those that ran).
+    pub outcome: String,
+    /// What was not looked at, in a few words each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<String>,
+    pub duration_ms: u128,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Report {
     pub scanner: String,
@@ -92,6 +106,13 @@ pub struct Report {
     pub scan_root: String,
     pub duration_ms: u128,
     pub modules: Vec<String>,
+    /// How each module that was asked for went, in the order they ran.
+    #[serde(default)]
+    pub module_status: Vec<ModuleStatus>,
+    /// When the processes were read (`/proc`), which the process and network checks look at:
+    /// what started or ended after that is not in this report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes_read_at: Option<String>,
     pub tools_run: Vec<String>,
     pub baseline_compared: Option<String>,
     /// Set when the scanner saved a baseline on its own during this scan.
@@ -321,6 +342,19 @@ impl Report {
             if self.scan_root != "/" { format!("   Scanned root: {}", self.scan_root) } else { String::new() }
         );
         let _ = writeln!(o, " Modules:   {}", self.modules.join(", "));
+        let with = |outcome: &str| -> Vec<&str> {
+            self.module_status.iter().filter(|s| s.outcome == outcome).map(|s| s.module.as_str()).collect()
+        };
+        let (limited, failed) = (with("limited"), with("failed"));
+        if !failed.is_empty() {
+            let _ = writeln!(o, " FAILED:    {} – their checks are missing (see the notes)", failed.join(", "));
+        }
+        if !limited.is_empty() {
+            let _ = writeln!(o, " Limited:   {} – some things were not looked at (see the notes)", limited.join(", "));
+        }
+        if let Some(at) = &self.processes_read_at {
+            let _ = writeln!(o, " Processes: read at {at}");
+        }
         if !self.tools_run.is_empty() {
             let _ = writeln!(o, " Tools:     {}", self.tools_run.join(", "));
         }

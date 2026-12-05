@@ -235,6 +235,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Services, ModuleId::Kernel, ModuleId::DesktopSession]
             .iter()
             .any(|m| opts.modules.contains(m));
+    let processes_read_at = need_procs.then(|| clock::local(clock::now(), clock::STAMP));
     let processes = if need_procs {
         progress("Reading processes in /proc …");
         procinfo::snapshot(sys)
@@ -258,6 +259,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     crate::modules::common::take_cut_short();
     crate::modules::homeindex::forget();
     let mut modules_run = Vec::new();
+    let mut module_status = Vec::new();
     let mut reads = crate::reading::Reported::default();
     for m in ModuleId::ALL {
         if !opts.modules.contains(&m) {
@@ -277,7 +279,10 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             String::new()
         };
         progress(&format!("Running {} – {}{slow} …", m.id(), m.label()));
-        match m {
+        let began = Instant::now();
+        let notes_before = col.notes.len();
+        // a module that stops with an internal error loses its own checks, never the whole scan
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match m {
             ModuleId::NetProc => net_proc::run(&ctx, &mut col),
             ModuleId::ProcAudit => proc_audit::run(&ctx, &mut col),
             ModuleId::FsPerms => fs_perms::run(&ctx, &mut col),
@@ -288,12 +293,46 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             ModuleId::Kernel => kernel::run(&ctx, &mut col),
             ModuleId::Services => services::run(&ctx, &mut col),
             ModuleId::Integrity => integrity::run(&ctx, &mut col),
-        }
+        }));
         for note in crate::modules::common::take_cut_short() {
             col.note(format!("{}: {note}", m.id()));
         }
-        reads.report(m.id(), sys.take_read_log(), &mut col);
-        modules_run.push(m.id().to_string());
+        let log = sys.take_read_log();
+        let mut gaps = gaps_of(&log);
+        reads.report(m.id(), log, &mut col);
+        gaps.extend(
+            col.notes[notes_before.min(col.notes.len())..]
+                .iter()
+                .filter(|n| is_gap(n))
+                .map(|n| crate::modules::common::clip(n, 200)),
+        );
+        let duration_ms = began.elapsed().as_millis();
+        let module = m.id().to_string();
+        match ran {
+            Ok(()) => {
+                let outcome = if gaps.is_empty() { "complete" } else { "limited" };
+                module_status.push(crate::report::ModuleStatus {
+                    module: module.clone(),
+                    outcome: outcome.into(),
+                    gaps,
+                    duration_ms,
+                });
+                modules_run.push(module);
+            }
+            Err(panic) => {
+                let why = panic
+                    .downcast_ref::<&str>()
+                    .map(|s| s.to_string())
+                    .or_else(|| panic.downcast_ref::<String>().cloned())
+                    .unwrap_or_else(|| "an internal error".into());
+                let why = crate::modules::common::clip(&why, 200);
+                col.note(format!(
+                    "{module}: stopped with an internal error, so its checks are missing from this report: {why}"
+                ));
+                gaps.insert(0, format!("stopped with an internal error: {why}"));
+                module_status.push(crate::report::ModuleStatus { module, outcome: "failed".into(), gaps, duration_ms });
+            }
+        }
     }
 
     let mut tools_run = Vec::new();
@@ -478,6 +517,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         scan_root: sys.root().display().to_string(),
         duration_ms: start.elapsed().as_millis(),
         modules: modules_run,
+        module_status,
+        processes_read_at,
         tools_run,
         baseline_compared,
         baseline_auto_saved: None,
@@ -512,4 +553,37 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     }
     progress("Done.");
     report
+}
+
+/// What a module's read log says was not looked at, in a few words each.
+fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
+    let count = |n: usize, one: &str, many: &str| match n {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{n} {many}")),
+    };
+    [
+        count(log.cut.len(), "file read only in part", "files read only in part"),
+        count(
+            log.refused.len(),
+            "file not read for a user who may not read it",
+            "files not read for users who may not read them",
+        ),
+        count(log.fuse.len(), "FUSE file system left alone", "FUSE file systems left alone"),
+        count(
+            log.unsteady.len(),
+            "file that kept changing while it was hashed",
+            "files that kept changing while they were hashed",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Does a note say that something was not looked at?
+fn is_gap(note: &str) -> bool {
+    ["not checked", "could not be read", "was not run", "were not checked", "was stopped after", "is missing – skipped"]
+        .iter()
+        .any(|words| note.contains(words))
 }

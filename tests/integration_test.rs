@@ -1298,3 +1298,31 @@ fn an_unanswered_call_counts_for_a_program_outside_the_system_folders() {
     assert_eq!(out[0].severity, Severity::Medium);
     assert!(out[0].description.contains("tries to connect"));
 }
+
+#[test]
+fn each_module_says_how_its_run_went() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/sh\n");
+    let sys = SysRoot::new(root);
+    let modules = [ModuleId::NetProc, ModuleId::Persistence, ModuleId::FsPerms];
+    let report = run_scan(&sys, &Config::default(), &opts(&modules), &|_| {});
+    let status: Vec<(&str, &str)> =
+        report.module_status.iter().map(|s| (s.module.as_str(), s.outcome.as_str())).collect();
+    assert_eq!(status.len(), modules.len(), "{status:?}");
+    for (module, outcome) in &status {
+        assert!(["complete", "limited"].contains(outcome), "{module}: {outcome}");
+        assert!(report.modules.iter().any(|m| m == module), "{module} ran");
+    }
+    // the process checks say when the processes were read
+    assert!(report.processes_read_at.is_some());
+    let without = run_scan(&sys, &Config::default(), &opts(&[ModuleId::FsPerms]), &|_| {});
+    assert!(without.processes_read_at.is_none());
+    // the text report names modules that were limited or failed
+    let mut limited = report.clone();
+    limited.module_status[0].outcome = "failed".into();
+    limited.module_status[1].outcome = "limited".into();
+    let text = limited.to_text(false);
+    assert!(text.contains(&format!("FAILED:    {}", limited.module_status[0].module)), "{text}");
+    assert!(text.contains(&format!("Limited:   {}", limited.module_status[1].module)), "{text}");
+}
