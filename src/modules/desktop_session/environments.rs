@@ -1,7 +1,7 @@
-//! Path rules for single desktops: session D-Bus services and portals (all desktops), KDE
-//! Plasma, GNOME, XFCE and the lighter window managers. Only commands that are suspicious or
-//! start something from an odd place are reported, plus settings that reroute traffic, open
-//! the screen to others or switch the screen lock off.
+//! Path rules for individual desktops: session D-Bus services and portals (all desktops), KDE
+//! Plasma, GNOME, Xfce and the lighter window managers. Only commands that are suspicious or start
+//! something from an unusual place are reported, plus settings that redirect traffic, share the
+//! screen or disable the screen lock.
 
 use super::gvdb::{self, Setting};
 use super::{addons, desktops, MODULE};
@@ -25,7 +25,7 @@ pub fn judge_desktop_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, 
     Some((worst, crate::modules::common::reasons(&issues)))
 }
 
-/// One finding for the commands of one file that deserve a look.
+/// One finding for the commands in one file that deserve a look.
 pub(super) fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, kind: &str, commands: &[String]) {
     let mut worst = None;
     let mut lines = Vec::new();
@@ -68,7 +68,7 @@ pub(super) fn setting_finding(
     );
 }
 
-/// "http://user:secret@host" → "http://host"
+/// "http://user:secret@host" -> "http://host"
 fn without_password(value: &str) -> String {
     match value.rsplit_once('@') {
         Some((before, after)) => {
@@ -80,7 +80,7 @@ fn without_password(value: &str) -> String {
 
 // ---------------------------------------------------------------- D-Bus services and portals
 
-/// Service names that give whoever owns them passwords, files or the screen.
+/// Service names whose owner receives passwords, files or the screen.
 const SENSITIVE_NAMES: [&str; 6] = [
     "org.freedesktop.secrets",
     "org.kde.kwalletd5",
@@ -91,7 +91,7 @@ const SENSITIVE_NAMES: [&str; 6] = [
 ];
 
 fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bool) {
-    // names that the installed system already provides
+    // names the installed system already provides
     let system: HashSet<String> = ctx
         .sys
         .dir_names("/usr/share/dbus-1/services")
@@ -113,7 +113,7 @@ fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has
             let (service, exec) = (get("Name"), get("Exec"));
             let judged = judge_desktop_command(ctx, &exec);
             let replaces = system.contains(&service);
-            // whoever answers to these names gets passwords, files or the screen
+            // whoever owns these names receives passwords, files or the screen
             let sensitive = SENSITIVE_NAMES.contains(&service.as_str());
             let severity = match &judged {
                 _ if sensitive => Severity::High,
@@ -148,7 +148,7 @@ fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has
     for (_, _, home) in homes {
         let dir = format!("{home}/.config/xdg-desktop-portal");
         for name in ctx.sys.dir_names(&dir) {
-            // choosing a portal is recorded so that the baseline notices a change
+            // the portal choice is recorded so that the baseline notices a change
             record(ctx, col, &format!("{dir}/{name}"));
         }
     }
@@ -156,7 +156,7 @@ fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has
 
 // ---------------------------------------------------------------- KDE Plasma
 
-/// Lines "key=value" whose key starts with `prefix`.
+/// The "key=value" lines whose key starts with `prefix`.
 fn values_of(text: &str, prefix: &str) -> Vec<String> {
     parse_unit(text).into_iter().filter(|(_, k, v)| k.starts_with(prefix) && !v.is_empty()).map(|(_, _, v)| v).collect()
 }
@@ -170,7 +170,7 @@ pub fn weak_kde_lock(text: &str) -> Vec<String> {
                 && match k.as_str() {
                     "Autolock" | "LockOnResume" | "RequirePassword" => v == "false",
                     "Timeout" => v == "0",
-                    // seconds after locking during which no password is asked
+                    // seconds after locking during which no password is required
                     "LockGrace" => v.parse::<u64>().map(|n| n > 300).unwrap_or(false),
                     _ => false,
                 }
@@ -199,7 +199,7 @@ fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let config = format!("{home}/.config");
     let restore = format!("{config}/ksmserverrc");
     if let Ok(text) = ctx.sys.read_string(&restore) {
-        // programs that Plasma starts again at login
+        // programs that Plasma restarts at login
         let commands: Vec<String> = values_of(&text, "restoreCommand").iter().map(|v| v.replace(',', " ")).collect();
         report_commands(ctx, col, &restore, "Plasma's saved session", &commands);
     }
@@ -299,7 +299,7 @@ fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
 
 // ---------------------------------------------------------------- GNOME
 
-/// Judge GNOME settings (from a user database or a system key file).
+/// Evaluate GNOME settings (from a user database or a system key file).
 fn judge_gnome(ctx: &ScanCtx, col: &mut Collector, path: &str, settings: &BTreeMap<String, Setting>) {
     let text = |key: &str| settings.get(key).and_then(Setting::text).unwrap_or("");
     let flag = |key: &str, value: bool| settings.get(key) == Some(&Setting::Flag(value));
@@ -357,7 +357,7 @@ fn check_gnome(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             None => col.note(format!("{database} is not a settings database that can be read")),
         }
     }
-    // GNOME starts saved-session programs again at login
+    // GNOME restarts saved-session programs at login
     for dir in [format!("{home}/.config/gnome-session/saved-session"), format!("{home}/.config/gnome-session/sessions")]
     {
         for name in ctx.sys.dir_names(&dir) {
@@ -379,7 +379,7 @@ fn attribute<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split_once(&format!(" {name}=\""))?.1.split('"').next()
 }
 
-/// Commands in an XFCE settings file: the values of `Client…_Command` lists (joined) and of
+/// Commands in an Xfce settings file: the values of `Client..._Command` lists (joined) and of
 /// string properties.
 pub fn xfconf_commands(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -438,15 +438,15 @@ fn quoted(line: &str) -> impl Iterator<Item = &str> {
     line.split(['\'', '"']).skip(1).step_by(2)
 }
 
-/// Is it a window manager's file whose commands run by themselves?
+/// Is it a window manager file whose commands run automatically?
 pub fn is_window_manager_file(path: &str) -> bool {
     HOME_MANAGERS.iter().any(|f| path.ends_with(&format!("/{f}")))
         || path.starts_with("/etc/sway/")
         || path.ends_with("/autostart") && (path.contains("/openbox/") || path.contains("/lxsession/"))
 }
 
-/// The commands that a window manager or idle daemon configuration starts. Shell-like files
-/// (openbox, LXDE, labwc, fluxbox autostart) are commands line by line.
+/// The commands a window manager or idle daemon configuration starts. Shell-like files (openbox,
+/// LXDE, labwc, fluxbox autostart) contain one command per line.
 pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
     let shell_like = path.ends_with("/autostart") || path.ends_with("/startup");
     let idle = path.ends_with("swayidle/config");
@@ -468,8 +468,8 @@ pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
                 out.extend(line.split_once(':').map(|(_, v)| v.trim().to_string()));
             }
         } else {
-            // sway, i3 and Hyprland: "exec …", "bindsym … exec …", "bind = …, exec, …", "lock_cmd = …",
-            // and Hyprland's compositor plugins ("plugin = /path.so")
+            // sway, i3 and Hyprland: "exec ...", "bindsym ... exec ...", "bind = ..., exec, ...",
+            // "lock_cmd = ...", and Hyprland's compositor plugins ("plugin = /path.so")
             let command = if let Some(rest) = line.strip_prefix("exec_always ").or_else(|| line.strip_prefix("exec ")) {
                 Some(rest)
             } else if line.starts_with("exec-once")
@@ -571,7 +571,7 @@ pub fn check_environments(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         desktops::check_home(ctx, col, home);
     }
     desktops::check_system(ctx, col);
-    // settings an administrator (or someone with root) imposes on every GNOME user
+    // settings an administrator (or anyone with root) imposes on every GNOME user
     for database in ctx.sys.dir_names("/etc/dconf/db") {
         if !database.ends_with(".d") {
             continue;

@@ -1,6 +1,6 @@
-//! Reader for the settings database of dconf (`~/.config/dconf/user`, the GVDB format).
-//! Only the value types the checks need are decoded. Every offset is checked, so a damaged
-//! or hostile file gives fewer settings, never a crash.
+//! Reader for dconf's settings database (`~/.config/dconf/user`, the GVDB format). Only the value
+//! types the checks need are decoded. Every offset is checked, so a damaged or hostile file gives
+//! fewer settings, never a crash.
 
 use std::collections::BTreeMap;
 
@@ -77,7 +77,7 @@ fn decode(variant: &[u8]) -> Setting {
     }
 }
 
-/// Every setting in a database, by its full path ("/org/gnome/…/key"). `None` when the file is
+/// Every setting in a database, by its full path ("/org/gnome/.../key"). `None` when the file is
 /// not a (little-endian) GVDB file.
 pub fn read_database(data: &[u8]) -> Option<BTreeMap<String, Setting>> {
     if !data.starts_with(SIGNATURE) {
@@ -91,7 +91,7 @@ pub fn read_database(data: &[u8]) -> Option<BTreeMap<String, Setting>> {
     let first = 8usize.checked_add(bloom.checked_mul(4)?)?.checked_add(buckets.checked_mul(4)?)?;
     let items: Vec<&[u8]> =
         table.get(first..)?.as_chunks::<ITEM>().0.iter().take(LIMIT).map(|item| item.as_slice()).collect();
-    // an item holds only the last part of its key; its parents hold the rest
+    // an item holds only the last component of its key; its parents hold the rest
     let part = |item: &[u8]| -> Option<String> {
         let at = u32_at(item, 8)? as usize;
         let size = u16::from_le_bytes(item.get(12..14)?.try_into().ok()?) as usize;

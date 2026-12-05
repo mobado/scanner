@@ -1,4 +1,4 @@
-//! Applications outside apt and ways to see the screen: remote-desktop programs, Flatpak
+//! Applications outside apt and ways to see the screen: remote desktop programs, Flatpak
 //! permissions and sources, Snap packages and AppImages.
 
 use super::MODULE;
@@ -15,7 +15,7 @@ type Homes = [(String, u32, String)];
 
 // ---------------------------------------------------------------- remote screens
 
-/// Programs that let someone elsewhere see or control the screen. Runs on any machine.
+/// Programs that let someone elsewhere see or control the screen. Runs on every machine.
 pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
     let mut seen = std::collections::BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
@@ -186,7 +186,7 @@ fn check_snaps(ctx: &ScanCtx, col: &mut Collector) {
     for name in ctx.sys.dir_names("/snap").into_iter().filter(|n| n != "bin") {
         let current = format!("/snap/{name}/current");
         let Ok(yaml) = ctx.sys.read_string(format!("{current}/meta/snap.yaml")) else { continue };
-        // revisions "x1", "x2" … are installed from a local file, without the store's signature
+        // revisions "x1", "x2"... are installed from a local file, without the store's signature
         let local =
             ctx.sys.read_link(&current).map(|t| crate::procinfo::basename(&t).starts_with('x')).unwrap_or(false);
         let confinement = yaml.lines().find_map(|l| l.strip_prefix("confinement:")).map(str::trim).unwrap_or("strict");
@@ -221,7 +221,7 @@ fn check_snaps(ctx: &ScanCtx, col: &mut Collector) {
 
 // ---------------------------------------------------------------- AppImage
 
-/// Does the file start like an AppImage (an ELF with "AI" and its type at byte 8)?
+/// Does the file start like an AppImage (an ELF file with "AI" and its type at byte 8)?
 fn is_appimage(ctx: &ScanCtx, path: &str) -> bool {
     let mut head = [0u8; 11];
     ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()

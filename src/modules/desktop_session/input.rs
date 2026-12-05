@@ -9,7 +9,7 @@ use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
 use std::collections::BTreeSet;
 
-/// Names of programs written to record what is typed.
+/// Names of programs written to record keystrokes.
 const KEYLOGGERS: [&str; 6] = ["logkeys", "xspy", "lkl", "uberkey", "xkbcat", "xmacrorec2"];
 
 /// Report programs that read the keyboard directly.
@@ -37,8 +37,8 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
         if !spying && (devices.is_empty() || expected) {
             continue;
         }
-        // an expected reader that runs foreign code is no longer excused, and weighs more; nor
-        // is one whose code cannot be seen
+        // an expected reader that runs foreign code is no longer excused, and is more severe; the
+        // same applies when its code cannot be seen
         let unexcused = (system && p.is_program(&exceptions::INPUT_READERS) && !expected).then(|| p.foreign_code(ctx));
         let tainted = unexcused.as_ref().is_some_and(|code| code.is_some());
         let severity = if spying || !system || tainted { Severity::High } else { Severity::Medium };
@@ -84,7 +84,7 @@ pub(super) fn sessions(ctx: &ScanCtx) -> Vec<Session> {
         }
     }
     // programs of one session may name the desktop differently ("X-Cinnamon", "Cinnamon"):
-    // one entry for each person and kind of session
+    // one entry per user and session type
     let mut one: Vec<Session> = Vec::new();
     for (uid, x11, desktop) in found {
         match one.iter_mut().find(|s| s.uid == uid && s.x11 == x11) {
@@ -96,7 +96,7 @@ pub(super) fn sessions(ctx: &ScanCtx) -> Vec<Session> {
     one
 }
 
-/// Say which kind of session each user runs, and for X11 what that means.
+/// Report which session type each user runs, and what X11 means for it.
 pub(super) fn report_sessions(ctx: &ScanCtx, col: &mut Collector, sessions: &[Session]) {
     for session in sessions {
         let Session { uid, desktop, .. } = session;
@@ -123,8 +123,8 @@ pub(super) fn report_sessions(ctx: &ScanCtx, col: &mut Collector, sessions: &[Se
     }
 }
 
-/// Findings about reading the keyboard or typing into windows weigh more where X11 lets such a
-/// program reach every window: Low becomes Medium, and Medium High for a program that no
+/// Findings about reading the keyboard or typing into windows are more severe where X11 lets such
+/// a program reach every window: Low becomes Medium, and Medium becomes High for a program that no
 /// package installed.
 pub(super) fn weigh_for_x11(ctx: &ScanCtx, findings: &mut [Finding]) {
     const RULES: [&str; 3] = ["PROC-INPUT-READER", "DESK-INPUT-INJECT", "PERS-X11-OPEN"];

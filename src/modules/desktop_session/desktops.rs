@@ -1,5 +1,5 @@
-//! Path rules for Cinnamon, MATE and LXQt, and the screen locks of Xfce, LightDM's
-//! light-locker, Cinnamon and MATE. (KDE and GNOME are in `environments`.)
+//! Path rules for Cinnamon, MATE and LXQt, and the screen locks of Xfce, LightDM's light-locker,
+//! Cinnamon and MATE. (KDE and GNOME are in `environments`.)
 
 use super::environments::{judge_desktop_command, report_commands, setting_finding};
 use super::gvdb::Setting;
@@ -63,7 +63,7 @@ pub(super) fn judge_settings(ctx: &ScanCtx, col: &mut Collector, path: &str, set
     }
 }
 
-/// The properties of an Xfce settings file, as ("/lock/enabled", "false").
+/// The properties in an Xfce settings file, such as ("/lock/enabled", "false").
 pub fn xfconf_properties(text: &str) -> Vec<(String, String)> {
     let attribute = |line: &str, name: &str| {
         line.split_once(&format!(" {name}=\"")).and_then(|(_, rest)| rest.split('"').next()).map(str::to_string)
@@ -87,7 +87,7 @@ pub fn xfconf_properties(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// A user's own file in `autostart` that switches off the program that locks the screen.
+/// A user's own `autostart` file that disables the screen locker.
 const LOCKERS: [(&str, &str); 4] = [
     ("light-locker.desktop", "light-locker"),
     ("xfce4-screensaver.desktop", "Xfce"),
@@ -166,7 +166,7 @@ fn packaged_program(ctx: &ScanCtx, command: &str) -> bool {
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return ["/usr/", "/bin/"].iter().any(|d| path.starts_with(d)) && !path.starts_with("/usr/local/");
     }
-    // a link of update-alternatives leads to the packaged program
+    // a link from update-alternatives leads to the packaged program
     let mut at = path;
     for _ in 0..8 {
         let Some(target) = ctx.sys.read_link(&at) else { break };
@@ -202,7 +202,7 @@ fn check_lxqt_session(ctx: &ScanCtx, col: &mut Collector, path: &str) {
     let command = lxqt_window_manager(&text);
     let judged = command.as_deref().and_then(|command| judge_desktop_command(ctx, command));
     let installed = command.as_deref().is_none_or(|command| judged.is_none() && packaged_program(ctx, command));
-    // LXQt writes the file at the first login: only a choice of its own is worth watching
+    // LXQt writes the file at the first login: only a user's own choice is worth watching
     let usual = ctx.sys.read_string("/etc/xdg/lxqt/session.conf").ok().and_then(|t| lxqt_window_manager(&t));
     if path.starts_with("/etc/") || !installed || command != usual && usual.is_some() {
         record(ctx, col, path);

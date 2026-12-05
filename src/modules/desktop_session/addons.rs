@@ -1,5 +1,5 @@
 //! Code that runs inside the desktop shell: GNOME Shell extensions, and Cinnamon's applets,
-//! desklets and extensions. One's own are listed (and weigh more when they came after the
+//! desklets and extensions. A user's own are listed (and are more severe when added after the
 //! baseline); those in system folders must come from a package.
 
 use super::gvdb::Setting;
@@ -13,8 +13,8 @@ use crate::verify::Verify;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-/// A kind of add-on: its name, the setting that lists the switched-on ones, which part of a
-/// list entry is the add-on's id, and its folder under `.local/share` or `/usr/share`.
+/// A kind of add-on: its name, the setting that lists the enabled ones, which part of a list entry
+/// is the add-on's id, and its folder under `.local/share` or `/usr/share`.
 struct Kind {
     rule: &'static str,
     shell: &'static str,
@@ -61,8 +61,8 @@ const KINDS: [Kind; 4] = [
     },
 ];
 
-/// The switched-on add-ons that lie in this home folder, one finding for each shell. Each is
-/// noted in the inventory, so that the baseline tells which came later.
+/// The enabled add-ons in this home folder, one finding per shell. Each is recorded in the
+/// inventory, so that the baseline shows which were added later.
 pub(super) fn check_own(
     ctx: &ScanCtx,
     col: &mut Collector,
@@ -104,7 +104,7 @@ pub(super) fn check_own(
     }
 }
 
-/// Add-ons in the system's folders that no package installed, or that were changed.
+/// Add-ons in the system folders that no package installed, or that were changed.
 pub(super) fn check_system(ctx: &ScanCtx, col: &mut Collector) {
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return;
@@ -119,7 +119,7 @@ pub(super) fn check_system(ctx: &ScanCtx, col: &mut Collector) {
                 .max_depth(4)
                 .filter_map(|e| e.ok())
                 .filter(|e| !e.file_type().is_dir());
-            // the code and its description; packages build other files while they are installed
+            // the code and its manifest; packages generate other files when they are installed
             let files: Vec<String> = capped(walk, 500, folder.as_str())
                 .map(|e| ctx.sys.display(e.path()))
                 .filter(|p| p.ends_with(".js") || p.ends_with("/metadata.json"))
@@ -160,7 +160,7 @@ pub(super) fn check_system(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Own add-ons that the baseline does not know weigh more: they were added since.
+/// A user's own add-ons that the baseline does not know are more severe: they were added since.
 pub fn raise_new(findings: &mut [Finding], known: &[String]) {
     for f in findings.iter_mut().filter(|f| KINDS.iter().any(|k| k.rule == f.rule)) {
         let new: Vec<String> = f

@@ -1,6 +1,6 @@
-//! What file managers run from their own menus: right-click actions and scripts (Dolphin,
-//! Nautilus, Nemo, Caja, Thunar, PCManFM-Qt), and the Python extensions that Nautilus, Nemo and
-//! Caja load every time they start.
+//! What file managers run from their menus: right-click actions and scripts (Dolphin, Nautilus,
+//! Nemo, Caja, Thunar, PCManFM-Qt), and the Python extensions that Nautilus, Nemo and Caja load
+//! every time they start.
 
 use super::environments::{judge_desktop_command, report_commands};
 use super::MODULE;
@@ -12,15 +12,15 @@ use crate::verify::Verify;
 
 type Homes = [(String, u32, String)];
 
-/// Folders of scripts that the right-click menu offers: (folder in a home, what it is).
+/// Script folders offered by the right-click menu: (folder in a home, description).
 const SCRIPTS: [(&str, &str); 3] = [
     (".local/share/nautilus/scripts", "A Nautilus script in the right-click menu"),
     (".local/share/nemo/scripts", "A Nemo script in the right-click menu"),
     (".config/caja/scripts", "A Caja script in the right-click menu"),
 ];
 
-/// Folders of menu actions: (folder in a home, the ending of an action's file, what it is).
-/// Other files there are the scripts those actions run.
+/// Menu action folders: (folder in a home, action file suffix, description). Other files there are
+/// the scripts the actions run.
 const ACTIONS: [(&str, &str, &str); 4] = [
     (".local/share/kio/servicemenus", ".desktop", "A Dolphin right-click action"),
     (".local/share/kservices5/ServiceMenus", ".desktop", "A Dolphin right-click action"),
@@ -28,7 +28,7 @@ const ACTIONS: [(&str, &str, &str); 4] = [
     (".local/share/file-manager/actions", ".desktop", "A file manager's right-click action"),
 ];
 
-/// Folders of Python extensions: (folder in a home, the file manager that loads them).
+/// Python extension folders: (folder in a home, the file manager that loads them).
 const EXTENSIONS: [(&str, &str); 3] = [
     (".local/share/nautilus-python/extensions", "Nautilus"),
     (".local/share/nemo-python/extensions", "Nemo"),
@@ -38,10 +38,10 @@ const EXTENSIONS: [(&str, &str); 3] = [
 /// Thunar keeps its menu actions in one file.
 const THUNAR: &str = ".config/Thunar/uca.xml";
 
-/// The most files looked at in one such folder.
+/// The maximum number of files checked in one such folder.
 const MOST: usize = 500;
 
-/// Is it a file whose commands run only when somebody chooses them in a menu?
+/// Is it a file whose commands run only when someone chooses them in a menu?
 pub fn runs_only_on_request(path: &str) -> bool {
     SCRIPTS
         .iter()
@@ -56,8 +56,8 @@ pub fn is_extension(path: &str) -> bool {
     path.ends_with(".py") && EXTENSIONS.iter().any(|(place, _)| path.contains(&format!("/{place}/")))
 }
 
-/// The text inside the quotes of each line that is not a comment: where a Python file names the
-/// programs it starts.
+/// The text inside the quotes of each non-comment line: where a Python file names the programs it
+/// starts.
 pub fn quoted_strings(text: &str) -> Vec<(String, String)> {
     text.lines()
         .map(str::trim)
@@ -89,7 +89,7 @@ pub fn thunar_commands(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The commands a script holds, line by line.
+/// The commands in a script, one per line.
 fn lines_of(text: &str) -> Vec<String> {
     text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect()
 }

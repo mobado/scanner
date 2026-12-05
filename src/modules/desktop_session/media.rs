@@ -1,6 +1,6 @@
-//! Sound, camera and screen: PipeWire and WirePlumber settings that run programs, send audio
-//! over the network or add virtual devices; programs recording right now; programs holding the
-//! camera or microphone device; and the standing permissions of the desktop portals.
+//! Sound, camera and screen: PipeWire and WirePlumber settings that run programs, send audio over
+//! the network or add virtual devices; programs recording right now; programs holding the camera or
+//! microphone device; and the stored permissions of the desktop portals.
 
 use super::MODULE;
 use crate::finding::{Finding, Severity};
@@ -15,8 +15,8 @@ use std::collections::BTreeSet;
 
 type Homes = [(String, u32, String)];
 
-/// Make a finding. It is about each line of its evidence; where a line holds something that
-/// changes between scans, such as a process number, the caller says what it is about instead.
+/// Create a finding. Its subjects are the lines of its evidence; where a line contains something
+/// that changes between scans, such as a process id, the caller provides the subjects instead.
 fn finding<'a>(
     col: &'a mut Collector,
     severity: Severity,
@@ -80,7 +80,7 @@ pub fn audio_settings(text: &str) -> AudioSettings {
     const VIRTUAL: [&str; 4] =
         ["libpipewire-module-loopback", "module-null-sink", "module-loopback", "support.null-audio-sink"];
     let mut out = AudioSettings::default();
-    // inside "context.exec = [ … ]" or "pulse.cmd = [ … ]"
+    // inside "context.exec = [ ... ]" or "pulse.cmd = [ ... ]"
     let mut exec_depth: Option<i32> = None;
     for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
         let line = line.split(" #").next().unwrap_or(line);
@@ -195,7 +195,7 @@ pub struct Recording {
     pub of_speakers: bool,
 }
 
-/// Programs that are taking sound or pictures, from the output of `pw-dump`.
+/// Programs that are capturing sound or video, from the output of `pw-dump`.
 pub fn recordings(json: &str) -> Vec<Recording> {
     let Ok(Value::Array(objects)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
     let text = |v: &Value| v.as_str().map(String::from).or_else(|| v.as_u64().map(|n| n.to_string()));
@@ -208,7 +208,7 @@ pub fn recordings(json: &str) -> Vec<Recording> {
             Some("Stream/Input/Video") => "video",
             _ => continue,
         };
-        // the stream may leave the process to the client that made it
+        // the stream may leave the process to the client that created it
         let client =
             get("client.id").and_then(|id| objects.iter().find(|o| o.get("id").and_then(text) == Some(id.clone())));
         let from_client =
@@ -256,7 +256,7 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
             let exe = process.as_ref().and_then(|p| p.exe_path()).unwrap_or("").to_string();
             let name = process.as_ref().map(|p| p.display_name()).unwrap_or_else(|| r.app.clone());
             let odd = !exe.is_empty() && (ctx.cfg.is_temp_path(&exe) || risky_home_place(&exe, ctx.cfg).is_some());
-            // a name only adds suspicion here, so every one the process goes by counts
+            // a name only adds suspicion here, so every name the process uses counts
             let tool = RECORDERS.contains(&name.as_str())
                 || process
                     .as_ref()
@@ -297,7 +297,7 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Programs that open the camera or the microphone device themselves, past the sound server.
+/// Programs that open the camera or microphone device themselves, bypassing the sound server.
 fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
     let mut normal = BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
@@ -370,7 +370,7 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
 
 // ---------------------------------------------------------------- portal permissions
 
-/// Apps with a standing "yes" (or a stored permission) in the output of the permission store's
+/// Apps with a stored "yes" (or a stored permission) in the output of the permission store's
 /// `Lookup` call, as `busctl --json=short` prints it.
 pub fn permitted_apps(json: &str) -> Vec<(String, String)> {
     let Ok(value) = serde_json::from_str::<Value>(json) else { return Vec::new() };

@@ -13,7 +13,7 @@ use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
 use std::collections::{HashMap, HashSet};
 
-/// Folders and files with scripts that run when a graphical session or login screen starts.
+/// Folders and files with scripts that run when a graphical session or the login screen starts.
 const SESSION_DIRS: [&str; 9] = [
     "/etc/X11/Xsession.d",
     "/etc/X11/xinit/xinitrc.d",
@@ -122,7 +122,7 @@ fn check_display_manager(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// The first `Exec=` and whether the entry is switched off, from the `[Desktop Entry]` group.
+/// The first `Exec=` line, and whether the entry is disabled, from the `[Desktop Entry]` group.
 fn desktop_entry(text: &str) -> (Option<String>, bool) {
     let (mut exec, mut hidden, mut inside) = (None, false, true);
     for line in text.lines().map(str::trim) {
@@ -156,7 +156,7 @@ fn starts_installed_program(ctx: &ScanCtx, exec: &str) -> bool {
 const SYSTEM_AUTOSTART: [&str; 4] =
     ["/etc/xdg/autostart", "/usr/share/autostart", "/usr/share/gnome/autostart", "/usr/local/share/autostart"];
 
-/// The file a program word stands for, following links; `None` when there is no such program.
+/// The file a program word refers to, following links; `None` when there is no such program.
 fn program_file(ctx: &ScanCtx, word: &str) -> Option<String> {
     let mut path = if word.starts_with('/') {
         word.to_string()
@@ -191,9 +191,9 @@ struct Entry {
     programs: Vec<String>,
 }
 
-/// The entries that start programs at a desktop login. Without a desktop only the users' own
-/// are read, and only suspicious ones are reported: nothing runs them there, but a dropped
-/// program writes one either way, and the baseline notes each.
+/// The entries that start programs at a desktop login. Without a desktop only users' own entries
+/// are read, and only suspicious ones are reported: nothing runs them there, but a dropped program
+/// writes one anyway, and the baseline records each.
 pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)], desktop: bool) {
     let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();
     let system: &[&str] = if desktop { &SYSTEM_AUTOSTART } else { &[] };
@@ -203,7 +203,7 @@ pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(Stri
     }
     let mut seen = HashSet::new();
     let mut entries = Vec::new();
-    // file name → program of the system-wide entry with that name
+    // file name -> program of the system-wide entry with that name
     let mut system_programs: HashMap<String, String> = HashMap::new();
     for (dir, in_home) in dirs {
         for name in ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(".desktop")) {
@@ -345,7 +345,7 @@ pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[
     }
 }
 
-/// Kinds of files and links where a planted handler would see or run the most.
+/// File and link types where a planted handler would see or run the most.
 const SENSITIVE_TYPES: [&str; 12] = [
     "x-scheme-handler/http",
     "x-scheme-handler/https",
@@ -380,7 +380,7 @@ pub fn mime_handlers(text: &str) -> Vec<(String, String)> {
     out
 }
 
-/// Which programs open links and files: entries of one's own that take over common types, and
+/// Which programs open links and files: a user's own entries that take over common types, and
 /// handlers with suspicious commands.
 pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     let mut lists: Vec<(String, String)> = ["/etc/xdg/mimeapps.list", "/usr/local/share/applications/mimeapps.list"]
@@ -389,7 +389,7 @@ pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(
         .collect();
     for (_, _, home) in homes {
         let config = format!("{home}/.config");
-        // "kde-mimeapps.list" and the like rule for one desktop
+        // "kde-mimeapps.list" and similar apply to one desktop
         let names = ctx.sys.dir_names(&config).into_iter().filter(|n| n.ends_with("mimeapps.list"));
         lists.extend(names.map(|n| (format!("{config}/{n}"), home.clone())));
         lists.push((format!("{home}/.local/share/applications/mimeapps.list"), home.clone()));

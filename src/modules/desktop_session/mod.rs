@@ -1,11 +1,11 @@
-//! desktop_session: everything tied to a graphical session, gathered in one module. Shared XDG
-//! standards (autostart, portals, session and login-screen scripts), path rules for KDE Plasma,
-//! GNOME, Cinnamon, MATE, Xfce, LXQt and lighter window managers, what file managers run from
-//! their menus, code inside the desktop shells, keyboard readers, and whether sessions run
-//! Wayland or X11. Every finding is labelled with its desktop ([kde], [gnome], [cinnamon],
-//! [mate], [xfce], [lxqt], [wm]) or subject ([xdg], [login], [x11], [input] …). On a machine
-//! without a graphical desktop (a server) only the checks of keyboard readers, remote screens
-//! and the users' own autostart entries run, and the baseline tells when a desktop appears there.
+//! desktop_session: everything tied to a graphical session. Shared XDG standards (autostart,
+//! portals, session and login screen scripts), path rules for KDE Plasma, GNOME, Cinnamon, MATE,
+//! Xfce, LXQt and lighter window managers, what file managers run from their menus, code inside the
+//! desktop shells, keyboard readers, and whether sessions run Wayland or X11. Every finding is
+//! labelled with its desktop ([kde], [gnome], [cinnamon], [mate], [xfce], [lxqt], [wm]) or subject
+//! ([xdg], [login], [x11], [input]...). On a machine without a graphical desktop (a server), only
+//! the checks of keyboard readers, remote screens and users' own autostart entries run, and the
+//! baseline notices when a desktop appears.
 
 pub mod addons;
 pub mod apps;
@@ -56,7 +56,7 @@ const GRAPHICAL_PROCESSES: [&str; 20] = [
     "Xvfb",
 ];
 
-/// What shows that this machine has (or runs) a graphical desktop. Empty on a plain server.
+/// Evidence that this machine has (or runs) a graphical desktop. Empty on a plain server.
 pub fn graphical_signs(ctx: &ScanCtx) -> Vec<String> {
     let mut signs = Vec::new();
     for dir in ["/usr/share/xsessions", "/usr/share/wayland-sessions"] {
@@ -141,7 +141,7 @@ pub fn is_desktop_path(path: &str) -> bool {
     PARTS.iter().any(|p| path.contains(p))
 }
 
-/// Findings about what a desktop is told to run say in their title whose it is: one settings
+/// Findings about what a desktop is told to run name the desktop in their title: one settings
 /// database holds the settings of several desktops.
 fn named_in(title: &str) -> Option<&'static str> {
     const NAMES: [(&str, &str); 10] = [
@@ -184,7 +184,7 @@ pub fn label_of(rule: &str, evidence: &str) -> &'static str {
     }
     let path = evidence.lines().next().unwrap_or("");
     let has = |parts: &[&str]| parts.iter().any(|p| path.contains(p));
-    // one settings database holds what several desktops are told
+    // one settings database holds the settings of several desktops
     let keys = |part: &str| evidence.lines().skip(1).any(|line| line.starts_with(part));
     if keys("/org/cinnamon/") {
         "cinnamon"
@@ -238,7 +238,7 @@ pub fn label_of(rule: &str, evidence: &str) -> &'static str {
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let first = col.findings.len();
-    // a program that records the keyboard or shows the screen matters on any machine
+    // a program that records the keyboard or shares the screen matters on every machine
     input::check_input(ctx, col);
     let sessions = input::sessions(ctx);
     apps::check_remote_screens(ctx, col);

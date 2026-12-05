@@ -1,5 +1,5 @@
-//! Getting into a session without a password and reaching into it: automatic login, lingering
-//! users, current login sessions, XWayland exposure and programs that can type for you.
+//! Getting into a session without a password, and reaching into one: automatic login, lingering
+//! users, current login sessions, XWayland exposure, and programs that can type for the user.
 
 use super::MODULE;
 use crate::exceptions;
@@ -17,8 +17,8 @@ use std::time::SystemTime;
 
 type Homes = [(String, u32, String)];
 
-/// Make a finding. It is about each line of its evidence; where a line holds something that
-/// changes between scans, such as a process number, the caller says what it is about instead.
+/// Create a finding. Its subjects are the lines of its evidence; where a line contains something
+/// that changes between scans, such as a process id, the caller provides the subjects instead.
 fn finding<'a>(
     col: &'a mut Collector,
     severity: Severity,
@@ -133,7 +133,7 @@ fn check_sessions(ctx: &ScanCtx, col: &mut Collector) {
             get("SERVICE"),
             if remote { format!(" from {}", get("REMOTE_HOST")) } else { String::new() }
         );
-        // a session's number changes at every login; who, how and from where do not
+        // a session's id changes at every login; who, how and from where do not
         let about = vec![line.split_once(": ").map_or(line.as_str(), |(_, who)| who).to_string()];
         if remote && (graphical || get("SERVICE").contains("xrdp")) {
             finding(
@@ -205,8 +205,8 @@ fn check_x_servers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 /// Programs that send key presses and clicks to other windows.
 const INJECTORS: [&str; 7] = ["ydotool", "ydotoold", "wtype", "dotool", "dotoold", "wlrctl", "xdotool"];
 
-/// The helpers that let the computer running a virtual machine share its mouse, clipboard and
-/// screen with it: where Debian's packages (and VirtualBox's) put them, and which package.
+/// The helpers that let a virtual machine's host share its mouse, clipboard and screen with it:
+/// where Debian's packages (and VirtualBox's) install them, and which package.
 const GUEST_AGENTS: [(&str, &[&str]); 9] = [
     ("/usr/sbin/spice-vdagentd", &["spice-vdagent"]),
     ("/usr/bin/spice-vdagent", &["spice-vdagent"]),
@@ -219,8 +219,8 @@ const GUEST_AGENTS: [(&str, &[&str]); 9] = [
     ("/usr/bin/qemu-ga", &["qemu-guest-agent"]),
 ];
 
-/// The package of a virtual machine's guest agent that runs as that package ships it, with no
-/// code from places users can write to.
+/// The package of a virtual machine guest agent that runs as its package ships it, with no code from
+/// places users can write to.
 fn guest_agent(ctx: &ScanCtx, p: &ProcInfo) -> Option<String> {
     let exe = p.exe.as_deref()?;
     let (_, packages) = GUEST_AGENTS.iter().find(|(path, _)| *path == exe)?;
@@ -235,7 +235,7 @@ fn guest_agent(ctx: &ScanCtx, p: &ProcInfo) -> Option<String> {
     }
 }
 
-/// udev rules that open the keyboard devices or the virtual keyboard to everybody.
+/// udev rules that open the keyboard devices or the virtual keyboard to everyone.
 pub fn open_input_rules(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -269,8 +269,8 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
                 .subjects = vec![p.subject(ctx)];
             continue;
         }
-        // an expected user of the virtual keyboard that runs foreign code is no longer excused;
-        // nor is one whose code cannot be seen
+        // an expected user of the virtual keyboard that runs foreign code is no longer excused; the
+        // same applies when its code cannot be seen
         let unexcused =
             (uinput && !typing && system && p.is_program(&exceptions::UINPUT_USERS)).then(|| p.foreign_code(ctx));
         let tainted = unexcused.as_ref().is_some_and(|code| code.is_some());
@@ -335,7 +335,7 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Runs on any machine: typing tools and open input devices.
+/// Runs on every machine: typing tools and open input devices.
 pub(super) fn check_input_reach(ctx: &ScanCtx, col: &mut Collector) {
     check_injection(ctx, col);
 }
