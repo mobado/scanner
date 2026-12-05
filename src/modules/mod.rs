@@ -1,4 +1,4 @@
-//! The four internal detection modules and what they share.
+//! The detection modules and the types they share.
 
 pub mod auth_logs;
 pub mod bootchain;
@@ -47,7 +47,7 @@ pub struct ScanCtx<'a> {
     pub deep_pid_scan: bool,
     /// How long to listen for requests to the password wallet (0 = not at all).
     pub wallet_watch_secs: u64,
-    /// Are we running with root privileges (or against a test root, where everything is readable)?
+    /// Is the scanner running as root (or against a test root, where everything is readable)?
     pub privileged: bool,
     /// Processes read once and shared between the modules.
     pub processes: &'a [ProcInfo],
@@ -55,12 +55,12 @@ pub struct ScanCtx<'a> {
     pub accounts: Vec<Account>,
 }
 
-/// Collected data that is not findings but is needed for baselines and the window.
+/// Data collected besides findings, needed for baselines and the window.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Inventory {
     pub connections: Vec<net_proc::Connection>,
     pub suid: Vec<fs_perms::SuidEntry>,
-    /// Path → SHA-256 for files that control persistence (cron, systemd, ssh, pam ...).
+    /// Path -> SHA-256 of files that control persistence (cron, systemd, ssh, pam...).
     pub persistence_files: BTreeMap<String, String>,
     pub units: Vec<persistence::UnitSummary>,
     /// Accounts with their privileged groups (compared with the baseline).
@@ -78,25 +78,25 @@ pub struct Inventory {
     /// Paired Bluetooth devices; `None` when they could not be read.
     #[serde(default)]
     pub bluetooth: Option<Vec<String>>,
-    /// Browser add-ons that are switched on ("profile: id name"); `None` when not read.
+    /// Enabled browser add-ons ("profile: id name"); `None` when not read.
     #[serde(default)]
     pub addons: Option<Vec<String>>,
     /// Editor extensions ("folder: id"); `None` when persistence did not run.
     #[serde(default)]
     pub editor_plugins: Option<Vec<String>>,
-    /// Programs lying in home folders, their download folders and `~/.local/bin`: path → what
-    /// it is and its SHA-256; `None` when fs_perms did not run.
+    /// Programs in home folders, their download folders and `~/.local/bin`: path -> description and
+    /// SHA-256; `None` when fs_perms did not run.
     #[serde(default)]
     pub home_programs: Option<BTreeMap<String, String>>,
-    /// The links that switch units on (`*.wants`, `*.requires`, `*.upholds`): link → what it
-    /// points to; `None` when persistence did not run.
+    /// The links that enable units (`*.wants`, `*.requires`, `*.upholds`): link -> target; `None`
+    /// when persistence did not run.
     #[serde(default)]
     pub enabled_units: Option<BTreeMap<String, String>>,
-    /// What lies in `/usr/local/bin` and `/usr/local/sbin`: path → what it is; `None` when
+    /// The contents of `/usr/local/bin` and `/usr/local/sbin`: path -> description; `None` when
     /// persistence did not run.
     #[serde(default)]
     pub local_programs: Option<BTreeMap<String, String>>,
-    /// Own add-ons of the desktop shells that are switched on ("home: kind id").
+    /// Enabled add-ons of the desktop shells installed by users ("home: kind id").
     #[serde(default)]
     pub shell_addons: Option<Vec<String>>,
     /// Names of packages no software source offers; `None` when they could not be compared.
@@ -118,14 +118,14 @@ pub struct Inventory {
     pub fs_files_scanned: u64,
 }
 
-/// Collects findings and notes from the modules.
+/// Collects the findings and notes of the modules.
 #[derive(Debug, Default)]
 pub struct Collector {
     pub findings: Vec<Finding>,
-    /// Things that were skipped or could not be read.
+    /// What was skipped or could not be read.
     pub notes: Vec<String>,
     pub inventory: Inventory,
-    /// The programs several signs point to, with what belongs to each.
+    /// Programs that several findings point to, with what belongs to each.
     pub linked: Vec<correlate::Linked>,
 }
 

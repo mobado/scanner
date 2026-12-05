@@ -1,5 +1,5 @@
-//! Shared rules: assessment of command lines (systemd, cron, rc.local,
-//! shell files), file permissions and a small base64 decoder.
+//! Shared helpers: assessing command lines (systemd, cron, rc.local, shell files), file
+//! permissions, quoting, log times and a small base64 decoder.
 
 use crate::clock;
 use crate::config::Config;
@@ -12,11 +12,11 @@ use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 thread_local! {
-    /// Searches of the running scan that stopped at their limit.
+    /// Searches in the running scan that stopped at their limit.
     static CUT_SHORT: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
-/// Remember that a search stopped at its limit, so an incomplete scan does not look clean.
+/// Record that a search stopped at its limit, so that an incomplete scan does not look clean.
 pub fn cut_short(what: &str, limit: usize) {
     CUT_SHORT.with(|s| {
         s.borrow_mut().insert(format!(
@@ -25,17 +25,17 @@ pub fn cut_short(what: &str, limit: usize) {
     });
 }
 
-/// A note for the report from where there is no collector to give it to.
+/// Add a note for the report from code that has no collector at hand.
 pub fn note_later(note: String) {
     CUT_SHORT.with(|s| s.borrow_mut().insert(note));
 }
 
-/// The notes about searches that stopped early since the last call.
+/// The notes about searches that stopped early, since the last call.
 pub fn take_cut_short() -> Vec<String> {
     CUT_SHORT.with(|s| std::mem::take(&mut *s.borrow_mut())).into_iter().collect()
 }
 
-/// Like `take(limit)`, but notes it when there was more.
+/// Like `take(limit)`, but records when there was more.
 pub fn capped<I: Iterator>(items: I, limit: usize, what: impl Into<String>) -> Capped<I> {
     Capped { items, left: limit, limit, what: Some(what.into()) }
 }
@@ -52,7 +52,7 @@ impl<I: Iterator> Iterator for Capped<I> {
 
     fn next(&mut self) -> Option<I::Item> {
         if self.left == 0 {
-            // look one further, once, to know whether anything was left out
+            // look one item further, once, to know whether anything was left out
             if let Some(what) = self.what.take() {
                 if self.items.next().is_some() {
                     cut_short(&what, self.limit);
@@ -65,8 +65,8 @@ impl<I: Iterator> Iterator for Capped<I> {
     }
 }
 
-/// Is this a program of the Steam client in someone's home folder? Valve installs it there
-/// (also for Debian's `steam-installer` package and the Flatpak), so no package owns it.
+/// Is this a program of the Steam client in a home folder? Valve installs it there (also for
+/// Debian's `steam-installer` package and the Flatpak), so no package owns it.
 pub fn is_steam_path(exe: &str) -> bool {
     exe.starts_with("/home/")
         && ["/.local/share/Steam/", "/.steam/debian-installation/", "/.steam/steam/", "/.steam/root/"]
@@ -74,13 +74,13 @@ pub fn is_steam_path(exe: &str) -> bool {
             .any(|d| exe.contains(d))
 }
 
-/// Ports the Steam client uses: games and Remote Play (27000–27100) and the local discovery of
-/// other Steam machines (4380).
+/// Ports the Steam client uses: games and Remote Play (27000-27100) and local discovery of other
+/// Steam machines (4380).
 pub fn is_steam_port(port: u16) -> bool {
     (27000..=27100).contains(&port) || port == 4380
 }
 
-/// The word for settings that only a cryptocurrency miner has (also matched in shell histories).
+/// The reason given for settings that only a cryptocurrency miner uses (also matched in shell histories).
 pub const MINER_REASON: &str = "cryptocurrency miner settings";
 
 /// A suspicious trait in a command.
@@ -90,7 +90,7 @@ pub struct CmdIssue {
     pub reason: String,
 }
 
-/// Highest severity in a list, if any.
+/// The highest severity in a list, if any.
 pub fn max_severity(issues: &[CmdIssue]) -> Option<Severity> {
     issues.iter().map(|i| i.severity).max()
 }
@@ -105,8 +105,8 @@ fn is_b64_char(c: char) -> bool {
 
 const HOME_REASON: &str = "points to a home directory (/home)";
 
-/// The words of a command that name something that gets run: the first one of every command,
-/// and what a shell, interpreter or wrapper is given.
+/// The words of a command that name a program to run: the first word of every command, and what a
+/// shell, interpreter or wrapper is given.
 pub fn program_words(cmd: &str) -> Vec<String> {
     const WRAPPERS: [&str; 15] = [
         "sh", "bash", "dash", "zsh", "env", "nohup", "setsid", "exec", "nice", "ionice", "python", "python3", "perl",
@@ -155,9 +155,9 @@ pub fn risky_home_place(path: &str, cfg: &Config) -> Option<&'static str> {
     }
 }
 
-/// Like [`analyze_command`], for what a user starts from their own files (autostart, user
-/// services, own cron jobs, shell files): pointing into a home folder is normal there, but
-/// running something from the download folder, a cache or a hidden file is not.
+/// Like [`analyze_command`], for what a user starts from their own files (autostart, user services,
+/// own cron jobs, shell files): pointing into a home folder is normal there, but running something
+/// from the download folder, a cache or a hidden file is not.
 pub fn analyze_user_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     let mut out = analyze_command(cmd, cfg);
     out.retain(|i| i.reason != HOME_REASON);
@@ -193,7 +193,7 @@ pub fn is_appimage_mount(sys: &crate::sys::SysRoot, exe: &str) -> bool {
         })
 }
 
-/// Assess a command or a script line. Empty list = nothing suspicious.
+/// Assess a command or script line. An empty list means nothing suspicious.
 pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     let mut out = Vec::new();
     let lower = cmd.to_lowercase();
@@ -203,7 +203,7 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         }
     };
 
-    // Executables in temporary directories
+    // programs in temporary folders
     for d in &cfg.temp_dirs {
         let needle = format!("{d}/");
         // desktops keep sockets and settings under /run; only a program started from there counts
@@ -224,7 +224,7 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         add(Severity::High, HOME_REASON);
     }
 
-    // Decoding and obfuscation
+    // decoding and obfuscation
     if lower.contains("base64 -d")
         || lower.contains("base64 --decode")
         || lower.contains("b64decode")
@@ -246,21 +246,21 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         add(Severity::Medium, "uses eval/exec");
     }
 
-    // Reverse shells and downloads
+    // reverse shells and downloads
     if cmd.contains("/dev/tcp/") || cmd.contains("/dev/udp/") {
         add(Severity::Critical, "uses /dev/tcp or /dev/udp (bash networking, typical reverse shell)");
     }
     // quotes around words must not hide them: sh -c 'curl ... | sh'
     let tokens: Vec<&str> = cmd.split_whitespace().map(|t| t.trim_matches(|c| c == '\'' || c == '"')).collect();
     let has_tool = |names: &[&str]| tokens.iter().any(|t| names.contains(&crate::procinfo::basename(t)));
-    // the options have to be netcat's own: "sh -c 'echo x | nc -U socket | sh'" gives -c to the
-    // shell (cloud-init's units are written like that)
+    // the options must be netcat's own: "sh -c 'echo x | nc -U socket | sh'" gives -c to the shell
+    // (cloud-init writes its units like that)
     let netcat_runs_a_program = tokens.iter().enumerate().any(|(i, t)| {
         ["nc", "ncat", "netcat", "nc.traditional", "nc.openbsd"].contains(&crate::procinfo::basename(t)) && {
             let own: Vec<&&str> =
                 tokens[i + 1..].iter().take_while(|a| !["|", "||", "&&", ";", "&"].contains(a)).collect();
             own.iter().enumerate().any(|(n, a)| {
-                // "-e", "-c", "--exec", "--sh-exec", and bundled as in "-lvpe /bin/sh"
+                // "-e", "-c", "--exec", "--sh-exec", and combined as in "-lvpe /bin/sh"
                 ["-e", "-c", "--exec", "--sh-exec", "--lua-exec"].contains(*a)
                     || a.starts_with('-')
                         && !a.starts_with("--")
@@ -342,7 +342,7 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     out
 }
 
-/// Permission problem on a file that controls the system.
+/// Can others write to a file that controls the system?
 pub fn writable_by_others(meta: &std::fs::Metadata) -> bool {
     meta.mode() & 0o022 != 0
 }
@@ -357,7 +357,7 @@ pub fn perm_summary(path: &Path) -> Option<String> {
     Some(format!("mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
 }
 
-/// Small standard base64 decoder (to read the SSH key length).
+/// Small standard base64 decoder (to read the length of SSH keys).
 pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
     fn val(c: u8) -> Option<u32> {
         match c {
@@ -384,7 +384,7 @@ pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Split a line into words, respecting quotes ("a b" becomes one word).
+/// Split a line into words, respecting quotes ("a b" is one word).
 pub fn split_quoted(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -408,9 +408,9 @@ pub fn split_quoted(line: &str) -> Vec<String> {
     out
 }
 
-/// The time of a log line: ISO ("2026-11-25T10:00:00+01:00", journal or rsyslog) or the old
-/// syslog form "Nov 25 10:00:00", whose year is taken from `reference` (the year before when
-/// that would put the line in the future).
+/// The time of a log line: ISO ("2026-11-25T10:00:00+01:00", journal or rsyslog) or the old syslog
+/// format "Nov 25 10:00:00", whose year is taken from `reference` (the previous year when that
+/// would put the line in the future).
 pub fn log_line_time(line: &str, reference: DateTime) -> Option<DateTime> {
     let mut words = line.split_whitespace();
     let first = words.next()?;
@@ -425,13 +425,13 @@ pub fn log_line_time(line: &str, reference: DateTime) -> Option<DateTime> {
     }
 }
 
-/// Keep only the log lines from the last `days` days. On the running system "now" is the end
-/// of that window; for a mounted disk or test folder it is the newest line in the log. Lines
-/// without a readable time are kept.
+/// Keep only the log lines of the last `days` days. On the running system, "now" is the end of that
+/// window; for a mounted disk or test folder, it is the newest line in the log. Lines without a
+/// readable time are kept.
 pub fn recent_lines(lines: Vec<&str>, days: u32, live: bool) -> Vec<&str> {
     let now = clock::wall(clock::now());
     let reference = if live { now } else { lines.iter().filter_map(|l| log_line_time(l, now)).max().unwrap_or(now) };
-    // more days than the calendar holds: keep everything
+    // more days than the calendar supports: keep everything
     let oldest =
         reference.checked_sub(SignedDuration::from_hours(24 * i64::from(days.max(1)))).unwrap_or(DateTime::MIN);
     lines.into_iter().filter(|l| log_line_time(l, reference).map(|t| t >= oldest).unwrap_or(true)).collect()
@@ -447,8 +447,8 @@ pub fn clip(s: &str, max: usize) -> String {
     }
 }
 
-/// [`clip`] for text that is also a finding's subject: a cut one ends in a fingerprint of the
-/// whole, so that a change past the cut is still a change.
+/// [`clip`] for text that is also a finding's subject: a cut text ends with a fingerprint of the
+/// whole text, so that a change after the cut is still a change.
 pub fn clip_id(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
@@ -457,13 +457,13 @@ pub fn clip_id(s: &str, max: usize) -> String {
     }
 }
 
-/// Quote a path or name for a shell command. A name with hidden characters is written as
-/// `$'…'` with escapes, so nothing in a copied command can end the terminal's protection of
-/// pasted text or look like something else. Otherwise single quotes, with quotes and
-/// backslashes outside them, which bash, zsh, dash and fish all read the same way.
+/// Quote a path or name for a shell command. A name with hidden characters is written as `$'...'`
+/// with escapes, so that nothing in a copied command can end bracketed paste mode or look like
+/// something else. Otherwise single quotes are used, with quotes and backslashes outside them,
+/// which bash, zsh, dash and fish all parse the same way.
 ///
-/// fish does not know `$'…'`: there such a command (only for names with hidden characters)
-/// fails without running anything; run it in bash. There is no one form that every shell reads.
+/// fish does not support `$'...'`: there such a command (only for names with hidden characters)
+/// fails without running anything; run it in bash. No single form works in every shell.
 pub fn shq(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c)) {
         return s.to_string();
@@ -487,8 +487,8 @@ pub fn shq(s: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\t' => out.push_str("\\t"),
             '\r' => out.push_str("\\r"),
-            // the bytes of the character, so the command means the same in every locale; "!"
-            // too, which an interactive shell may expand
+            // the character's bytes, so the command means the same in every locale; also "!",
+            // which an interactive shell may expand
             c if crate::display::is_hidden(c) || c == '!' => {
                 for byte in c.to_string().bytes() {
                     out.push_str(&format!("\\x{byte:02x}"));
