@@ -1,19 +1,33 @@
 //! Services a desktop has and a server usually not (part of `net_proc`): paired Bluetooth
 //! devices, shared folders, where DNS questions go, and DNS that slips past a VPN.
 
-use crate::verify::Verify;
 use super::common::clip;
 use super::net_proc::MODULE;
 use super::netwatch::{default_routes, is_public};
 use super::persistence::parse_unit;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
+use crate::verify::Verify;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
-fn finding(col: &mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: impl Into<crate::verify::Line>) {
+fn finding(
+    col: &mut Collector,
+    severity: Severity,
+    rule: &str,
+    title: String,
+    evidence: String,
+    description: &str,
+    verify: impl Into<crate::verify::Line>,
+) {
     // every line of the evidence is a thing of its own
-    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify));
+    col.push(
+        Finding::new(severity, MODULE, rule, title)
+            .about(evidence.lines())
+            .evidence(clip(&evidence, 900))
+            .description(description.to_string())
+            .verify(verify),
+    );
 }
 
 // ---------------------------------------------------------------- Bluetooth
@@ -21,16 +35,23 @@ fn finding(col: &mut Collector, severity: Severity, rule: &str, title: String, e
 /// Is a paired device a keyboard? From its class of device or its low-energy appearance.
 pub fn is_bluetooth_keyboard(info: &str) -> bool {
     let number = |key: &str| {
-        parse_unit(info).into_iter().find(|(_, k, _)| k == key).and_then(|(_, _, v)| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
+        parse_unit(info)
+            .into_iter()
+            .find(|(_, k, _)| k == key)
+            .and_then(|(_, _, v)| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok())
     };
     // major class 5 = peripheral, bit 6 = keyboard; appearance 0x03c1 = keyboard
-    number("Class").map(|c| (c >> 8) & 0x1f == 5 && c & 0x40 != 0).unwrap_or(false) || number("Appearance") == Some(0x03c1)
+    number("Class").map(|c| (c >> 8) & 0x1f == 5 && c & 0x40 != 0).unwrap_or(false)
+        || number("Appearance") == Some(0x03c1)
 }
 
 fn check_bluetooth(ctx: &ScanCtx, col: &mut Collector) {
     let base = "/var/lib/bluetooth";
     // listed through the folder found inside the root, as reading it later will be
-    let listable = ctx.sys.find(base).and_then(|f| std::fs::read_dir(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))));
+    let listable = ctx
+        .sys
+        .find(base)
+        .and_then(|f| std::fs::read_dir(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))));
     if listable.is_err() {
         if ctx.sys.exists(base) {
             col.note("Bluetooth: the paired devices can only be read as root");
@@ -42,11 +63,23 @@ fn check_bluetooth(ctx: &ScanCtx, col: &mut Collector) {
     for adapter in ctx.sys.dir_names(base) {
         let settings = ctx.sys.read_string(format!("{base}/{adapter}/settings")).unwrap_or_default();
         if parse_unit(&settings).iter().any(|(_, k, v)| k == "Discoverable" && v == "true") {
-            finding(col, Severity::Low, "NET-BLUETOOTH", format!("Bluetooth is visible to everyone nearby: {adapter}"), format!("{base}/{adapter}/settings: Discoverable=true"), "Other devices can find this computer and try to connect. Visibility is only needed while pairing.", "bluetoothctl show");
+            finding(
+                col,
+                Severity::Low,
+                "NET-BLUETOOTH",
+                format!("Bluetooth is visible to everyone nearby: {adapter}"),
+                format!("{base}/{adapter}/settings: Discoverable=true"),
+                "Other devices can find this computer and try to connect. Visibility is only needed while pairing.",
+                "bluetoothctl show",
+            );
         }
         for device in ctx.sys.dir_names(format!("{base}/{adapter}")) {
             let Ok(info) = ctx.sys.read_string(format!("{base}/{adapter}/{device}/info")) else { continue };
-            let name = parse_unit(&info).into_iter().find(|(g, k, _)| g == "General" && k == "Name").map(|(_, _, v)| v).unwrap_or_default();
+            let name = parse_unit(&info)
+                .into_iter()
+                .find(|(g, k, _)| g == "General" && k == "Name")
+                .map(|(_, _, v)| v)
+                .unwrap_or_default();
             let keyboard = is_bluetooth_keyboard(&info);
             let entry = format!("{device} {name}{}", if keyboard { " [keyboard]" } else { "" });
             if keyboard {
@@ -56,7 +89,15 @@ fn check_bluetooth(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if !keyboards.is_empty() {
-        finding(col, Severity::Low, "NET-BLUETOOTH", "Paired Bluetooth keyboards".into(), keyboards.join("\n"), "A paired keyboard can type commands. Check that every one of these is yours and remove old ones.", "bluetoothctl devices Paired");
+        finding(
+            col,
+            Severity::Low,
+            "NET-BLUETOOTH",
+            "Paired Bluetooth keyboards".into(),
+            keyboards.join("\n"),
+            "A paired keyboard can type commands. Check that every one of these is yours and remove old ones.",
+            "bluetoothctl devices Paired",
+        );
     }
     devices.sort();
     col.inventory.bluetooth = Some(devices);
@@ -69,7 +110,10 @@ pub fn risky_exports(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter(|l| l.contains("no_root_squash") || l.split_whitespace().skip(1).any(|c| c.starts_with("*(") && c.contains("rw")))
+        .filter(|l| {
+            l.contains("no_root_squash")
+                || l.split_whitespace().skip(1).any(|c| c.starts_with("*(") && c.contains("rw"))
+        })
         .map(str::to_string)
         .collect()
 }
@@ -90,7 +134,11 @@ pub fn open_shares(text: &str) -> Vec<String> {
             _ => {}
         }
     }
-    shares.into_iter().filter(|(name, guest, writable)| *guest && *writable && name != "global").map(|s| format!("[{}] guest ok, writable", s.0)).collect()
+    shares
+        .into_iter()
+        .filter(|(name, guest, writable)| *guest && *writable && name != "global")
+        .map(|s| format!("[{}] guest ok, writable", s.0))
+        .collect()
 }
 
 fn check_sharing(ctx: &ScanCtx, col: &mut Collector) {
@@ -109,7 +157,15 @@ fn check_sharing(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if !shares.is_empty() {
-        finding(col, Severity::Medium, "NET-SHARE", "Folders shared with guests who may write".into(), shares.join("\n"), "Anyone on the network can add or change files here without a password.", "testparm -s; net usershare list");
+        finding(
+            col,
+            Severity::Medium,
+            "NET-SHARE",
+            "Folders shared with guests who may write".into(),
+            shares.join("\n"),
+            "Anyone on the network can add or change files here without a password.",
+            "testparm -s; net usershare list",
+        );
     }
 }
 
@@ -137,8 +193,18 @@ fn check_dns_settings(ctx: &ScanCtx, col: &mut Collector) {
     let trusted = &ctx.cfg.trusted_resolvers;
     // servers written into this machine's own settings
     let mut files = vec!["/etc/systemd/resolved.conf".to_string()];
-    files.extend(ctx.sys.dir_names("/etc/systemd/resolved.conf.d").into_iter().map(|n| format!("/etc/systemd/resolved.conf.d/{n}")));
-    files.extend(ctx.sys.dir_names("/etc/NetworkManager/system-connections").into_iter().map(|n| format!("/etc/NetworkManager/system-connections/{n}")));
+    files.extend(
+        ctx.sys
+            .dir_names("/etc/systemd/resolved.conf.d")
+            .into_iter()
+            .map(|n| format!("/etc/systemd/resolved.conf.d/{n}")),
+    );
+    files.extend(
+        ctx.sys
+            .dir_names("/etc/NetworkManager/system-connections")
+            .into_iter()
+            .map(|n| format!("/etc/NetworkManager/system-connections/{n}")),
+    );
     let mut set = Vec::new();
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
@@ -166,9 +232,24 @@ fn check_dns_settings(ctx: &ScanCtx, col: &mut Collector) {
     for name in ctx.sys.dir_names("/etc/NetworkManager/dnsmasq.d") {
         let path = format!("/etc/NetworkManager/dnsmasq.d/{name}");
         let text = ctx.sys.read_string(&path).unwrap_or_default();
-        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with("address=/") && ["debian.org", "github.com", "kernel.org", "pypi.org"].iter().any(|d| l.contains(d))).collect();
+        let lines: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| {
+                l.starts_with("address=/")
+                    && ["debian.org", "github.com", "kernel.org", "pypi.org"].iter().any(|d| l.contains(d))
+            })
+            .collect();
         if !lines.is_empty() {
-            finding(col, Severity::High, "NET-DNS-CONFIG", "DNS settings redirect update or developer sites".into(), format!("{path}\n{}", lines.join("\n")), "Names of update and developer sites are answered with a fixed address, which can serve fake software.", Verify::cmd("cat").arg(&path));
+            finding(
+                col,
+                Severity::High,
+                "NET-DNS-CONFIG",
+                "DNS settings redirect update or developer sites".into(),
+                format!("{path}\n{}", lines.join("\n")),
+                "Names of update and developer sites are answered with a fixed address, which can serve fake software.",
+                Verify::cmd("cat").arg(&path),
+            );
         }
     }
 }
@@ -193,23 +274,34 @@ fn is_vpn_interface(name: &str) -> bool {
 
 /// DNS servers on the ordinary network while all other traffic goes through a VPN.
 pub fn dns_outside_vpn(route: &str, resolv: &str) -> Vec<String> {
-    if !default_routes(route).iter().any(|(dev, _, _)| is_vpn_interface(dev)) && !route.lines().skip(1).any(|l| {
-        let f: Vec<&str> = l.split_whitespace().collect();
-        f.len() > 7 && is_vpn_interface(f[0]) && f[1] == "00000000" && f[7] == "00000000"
-    }) {
+    if !default_routes(route).iter().any(|(dev, _, _)| is_vpn_interface(dev))
+        && !route.lines().skip(1).any(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            f.len() > 7 && is_vpn_interface(f[0]) && f[1] == "00000000" && f[7] == "00000000"
+        })
+    {
         return Vec::new();
     }
-    let outside: Vec<(String, u32, u32)> = local_networks(route).into_iter().filter(|n| !is_vpn_interface(&n.0)).collect();
+    let outside: Vec<(String, u32, u32)> =
+        local_networks(route).into_iter().filter(|n| !is_vpn_interface(&n.0)).collect();
     resolv
         .lines()
         .filter_map(|l| l.trim().strip_prefix("nameserver")?.trim().parse::<Ipv4Addr>().ok())
-        .filter_map(|ip| outside.iter().find(|(_, net, mask)| u32::from(ip) & mask == *net).map(|n| format!("{ip} is reached through {}", n.0)))
+        .filter_map(|ip| {
+            outside
+                .iter()
+                .find(|(_, net, mask)| u32::from(ip) & mask == *net)
+                .map(|n| format!("{ip} is reached through {}", n.0))
+        })
         .collect()
 }
 
 fn check_dns_leak(ctx: &ScanCtx, col: &mut Collector) {
     let route = ctx.sys.read_string("/proc/net/route").unwrap_or_default();
-    let resolv = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"].iter().find_map(|p| ctx.sys.read_string(p).ok()).unwrap_or_default();
+    let resolv = ["/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"]
+        .iter()
+        .find_map(|p| ctx.sys.read_string(p).ok())
+        .unwrap_or_default();
     let leaks = dns_outside_vpn(&route, &resolv);
     if !leaks.is_empty() {
         finding(col, Severity::Low, "NET-DNS-LEAK", "Name lookups may go around the VPN".into(), leaks.join("\n"), "Traffic goes through the VPN, but a DNS server sits on the local network, so the local network can see which sites you look up. Set the VPN to use its own DNS, and check its kill switch.", "ip route show; resolvectl status");

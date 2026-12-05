@@ -116,7 +116,14 @@ pub struct ScannerApp {
 }
 
 impl ScannerApp {
-    fn new(egui_ctx: &egui::Context, cfg: Config, cfg_path: Option<PathBuf>, shot: Option<PathBuf>, sudo_note: Option<String>, show_nightly: bool) -> Self {
+    fn new(
+        egui_ctx: &egui::Context,
+        cfg: Config,
+        cfg_path: Option<PathBuf>,
+        shot: Option<PathBuf>,
+        sudo_note: Option<String>,
+        show_nightly: bool,
+    ) -> Self {
         let mut visuals = egui::Visuals::dark();
         visuals.panel_fill = PANEL;
         visuals.window_fill = PANEL;
@@ -177,7 +184,8 @@ impl ScannerApp {
             let why = app.status.clone();
             app.start_scan(egui_ctx);
             if show_nightly {
-                app.sudo_note = Some(format!("The nightly report is not shown: {why}. A new scan was started instead."));
+                app.sudo_note =
+                    Some(format!("The nightly report is not shown: {why}. A new scan was started instead."));
             }
         }
         app
@@ -192,7 +200,11 @@ impl ScannerApp {
     fn load_nightly(&mut self) -> bool {
         if self.helper {
             // the answer comes in poll_helper; the window goes on meanwhile
-            return self.start_helper(scanner::helper::Request::NightlyReport {}, AfterHelper::Nightly, "opening the nightly report");
+            return self.start_helper(
+                scanner::helper::Request::NightlyReport {},
+                AfterHelper::Nightly,
+                "opening the nightly report",
+            );
         }
         self.show_nightly_report(nightly::latest_report(Path::new(nightly::REPORT_DIR)))
     }
@@ -200,7 +212,11 @@ impl ScannerApp {
     fn show_nightly_report(&mut self, read: Result<(PathBuf, Report), String>) -> bool {
         match read {
             Ok((path, report)) => {
-                self.status = format!("Showing the nightly report of {} ({}).", report.generated_at, scanner::display::line(&path.display().to_string()));
+                self.status = format!(
+                    "Showing the nightly report of {} ({}).",
+                    report.generated_at,
+                    scanner::display::line(&path.display().to_string())
+                );
                 self.report = Some(report);
                 self.selected = None;
                 self.tab = Tab::Findings;
@@ -251,7 +267,8 @@ impl ScannerApp {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).filter(|a| a != "--no-sudo" && a != "--show-nightly").collect();
+            let mut args: Vec<std::ffi::OsString> =
+                std::env::args_os().skip(1).filter(|a| a != "--no-sudo" && a != "--show-nightly").collect();
             args.extend(flag.map(Into::into));
             let _ = tx.send(crate::elevate::spawn_with_sudo(&args));
             ctx.request_repaint();
@@ -274,14 +291,16 @@ impl ScannerApp {
             tools: self.tools.iter().filter(|(_, p, on)| *on && p.is_some()).map(|(t, _, _)| *t).collect(),
             deep_pid_scan: self.deep_pid,
             watch_wallet_secs: None,
-            baseline_compare: (!self.baseline_compare.trim().is_empty()).then(|| PathBuf::from(self.baseline_compare.trim())),
+            baseline_compare: (!self.baseline_compare.trim().is_empty())
+                .then(|| PathBuf::from(self.baseline_compare.trim())),
             min_severity: Severity::Info,
         };
         if opts.modules.is_empty() && opts.tools.is_empty() {
             self.status = "Choose at least one module or tool.".into();
             return;
         }
-        self.scan_warning = opts.baseline_compare.as_deref().filter(|p| p.exists()).and_then(scanner::baseline::distrust);
+        self.scan_warning =
+            opts.baseline_compare.as_deref().filter(|p| p.exists()).and_then(scanner::baseline::distrust);
         if self.scan_warning.is_some() {
             self.auto_export = false;
             self.status = "The scan was not started: see the warning about the baseline at the top.".into();
@@ -295,7 +314,11 @@ impl ScannerApp {
         let (tx, rx) = channel();
         let progress = self.progress.clone();
         let ctx2 = ctx.clone();
-        self.set_progress(if ask_helper.is_some() { "Asking for the administrator password …" } else { "Starting …" });
+        self.set_progress(if ask_helper.is_some() {
+            "Asking for the administrator password …"
+        } else {
+            "Starting …"
+        });
         std::thread::spawn(move || {
             let mut note = None;
             if let Some(request) = ask_helper {
@@ -384,7 +407,8 @@ impl ScannerApp {
                     }
                 }
                 Msg::SelfTest(Ok(res)) => {
-                    self.status = format!("Self-test done: {} of {} rules fired as expected.", res.passed, res.checks.len());
+                    self.status =
+                        format!("Self-test done: {} of {} rules fired as expected.", res.passed, res.checks.len());
                     self.self_test = Some(*res);
                     self.tab = Tab::SelfTest;
                 }
@@ -489,7 +513,10 @@ impl ScannerApp {
         if let Some(job) = &self.helper_job {
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new());
-                ui.label(RichText::new(format!("Administrator helper: waiting for the password, then {} …", job.doing)).color(ACCENT));
+                ui.label(
+                    RichText::new(format!("Administrator helper: waiting for the password, then {} …", job.doing))
+                        .color(ACCENT),
+                );
             });
         }
         self.nightly_line(ui);
@@ -649,33 +676,48 @@ impl ScannerApp {
                 let active = only(&show, i);
                 let resp = egui::Frame::new()
                     .fill(if active { CARD_HI } else { CARD })
-                    .stroke(Stroke::new(if active { 2.0 } else { 1.0 }, if n > 0 || active { sev_color(*sev) } else { BORDER }))
+                    .stroke(Stroke::new(
+                        if active { 2.0 } else { 1.0 },
+                        if n > 0 || active { sev_color(*sev) } else { BORDER },
+                    ))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(12, 8))
                     .show(&mut cols[i], |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(n.to_string()).size(26.0).strong().color(if n > 0 { sev_color(*sev) } else { MUTED }));
+                            ui.label(RichText::new(n.to_string()).size(26.0).strong().color(if n > 0 {
+                                sev_color(*sev)
+                            } else {
+                                MUTED
+                            }));
                             ui.label(RichText::new(sev.label()).color(MUTED));
                         });
                     })
                     .response
                     .interact(egui::Sense::click())
-                    .on_hover_text(format!("Show only {} findings (click again to show all)", sev.label().to_lowercase()));
+                    .on_hover_text(format!(
+                        "Show only {} findings (click again to show all)",
+                        sev.label().to_lowercase()
+                    ));
                 if resp.clicked() {
                     clicked = Some(i);
                 }
             }
-            egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::symmetric(12, 8)).show(&mut cols[5], |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(total.to_string()).size(26.0).strong());
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(format!("in {secs:.0} s")).small().color(MUTED));
-                        ui.label(RichText::new(format!("{procs} PIDs")).small().color(MUTED));
+            egui::Frame::new()
+                .fill(CARD)
+                .stroke(Stroke::new(1.0, BORDER))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(&mut cols[5], |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(total.to_string()).size(26.0).strong());
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(format!("in {secs:.0} s")).small().color(MUTED));
+                            ui.label(RichText::new(format!("{procs} PIDs")).small().color(MUTED));
+                        });
                     });
                 });
-            });
         });
         if let Some(i) = clicked {
             if only(&self.show_sev, i) {
@@ -699,21 +741,30 @@ impl ScannerApp {
         ui.horizontal(|ui| {
             for (i, sev) in Severity::ALL_DESC.iter().enumerate() {
                 let on = self.show_sev[i];
-                let b = egui::Button::new(RichText::new(sev.label()).color(if on { Color32::BLACK } else { MUTED }).strong())
-                    .fill(if on { sev_color(*sev) } else { CARD })
-                    .corner_radius(CornerRadius::same(10));
+                let b = egui::Button::new(
+                    RichText::new(sev.label()).color(if on { Color32::BLACK } else { MUTED }).strong(),
+                )
+                .fill(if on { sev_color(*sev) } else { CARD })
+                .corner_radius(CornerRadius::same(10));
                 if ui.add(b).clicked() {
                     self.show_sev[i] = !on;
                 }
             }
             ui.add_space(10.0);
-            egui::ComboBox::from_id_salt("modfilter").selected_text(format!("Module: {}", self.module_filter)).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.module_filter, "all".to_string(), "all");
-                for m in &modules {
-                    ui.selectable_value(&mut self.module_filter, m.clone(), m);
-                }
-            });
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search title, evidence, rule …").desired_width(240.0));
+            egui::ComboBox::from_id_salt("modfilter").selected_text(format!("Module: {}", self.module_filter)).show_ui(
+                ui,
+                |ui| {
+                    ui.selectable_value(&mut self.module_filter, "all".to_string(), "all");
+                    for m in &modules {
+                        ui.selectable_value(&mut self.module_filter, m.clone(), m);
+                    }
+                },
+            );
+            ui.add(
+                egui::TextEdit::singleline(&mut self.search)
+                    .hint_text("Search title, evidence, rule …")
+                    .desired_width(240.0),
+            );
             if r.baseline_compared.is_some() {
                 ui.checkbox(&mut self.only_changes, "Only changes since the baseline");
             }
@@ -729,13 +780,23 @@ impl ScannerApp {
                 self.show_sev[idx]
                     && (self.module_filter == "all" || f.module == self.module_filter)
                     && (!self.only_changes || r.baseline_compared.is_none() || f.module == scanner::baseline::MODULE)
-                    && (q.is_empty() || f.title.to_lowercase().contains(&q) || f.evidence.to_lowercase().contains(&q) || f.rule.to_lowercase().contains(&q))
+                    && (q.is_empty()
+                        || f.title.to_lowercase().contains(&q)
+                        || f.evidence.to_lowercase().contains(&q)
+                        || f.rule.to_lowercase().contains(&q))
             })
             .map(|(i, _)| i)
             .collect();
         if visible.is_empty() {
             ui.add_space(20.0);
-            ui.label(RichText::new(if r.findings.is_empty() { "No findings. Compare against a baseline regularly to detect changes." } else { "No findings match the filter." }).color(MUTED));
+            ui.label(
+                RichText::new(if r.findings.is_empty() {
+                    "No findings. Compare against a baseline regularly to detect changes."
+                } else {
+                    "No findings match the filter."
+                })
+                .color(MUTED),
+            );
             return;
         }
         // findings that a linked one builds on are listed under it, folded away, as long as that
@@ -745,7 +806,9 @@ impl ScannerApp {
             .iter()
             .map(|f| {
                 let title = f.part_of.as_ref()?;
-                visible.iter().copied().find(|&i| r.findings[i].rule == scanner::modules::correlate::SAME_PROGRAM && &r.findings[i].title == title)
+                visible.iter().copied().find(|&i| {
+                    r.findings[i].rule == scanner::modules::correlate::SAME_PROGRAM && &r.findings[i].title == title
+                })
             })
             .collect();
         let top: Vec<usize> = visible.iter().copied().filter(|&i| parent_of[i].is_none()).collect();
@@ -773,7 +836,8 @@ impl ScannerApp {
                         }
                         let title = &r.findings[i].title;
                         let open = self.unfolded.contains(title);
-                        let label = format!("{}  {}", if open { "⏷" } else { "⏵" }, scanner::report::related(under.len()));
+                        let label =
+                            format!("{}  {}", if open { "⏷" } else { "⏵" }, scanner::report::related(under.len()));
                         ui.horizontal(|ui| {
                             ui.add_space(14.0);
                             if ui.add(egui::Button::new(RichText::new(label).color(MUTED)).frame(false)).clicked() {
@@ -796,12 +860,20 @@ impl ScannerApp {
             ui.add_space(6.0);
             let w = ui.available_width();
             ui.allocate_ui_with_layout(egui::vec2(w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                egui::Frame::new().fill(CARD).stroke(Stroke::new(1.0, BORDER)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(14)).show(ui, |ui| {
-                    ui.set_min_size(egui::vec2(ui.available_width(), height - 30.0));
-                    egui::ScrollArea::vertical().id_salt("finding-detail").auto_shrink([false, false]).show(ui, |ui| {
-                        action = finding_detail(ui, &ctx, &r.findings[selected]);
+                egui::Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_min_size(egui::vec2(ui.available_width(), height - 30.0));
+                        egui::ScrollArea::vertical().id_salt("finding-detail").auto_shrink([false, false]).show(
+                            ui,
+                            |ui| {
+                                action = finding_detail(ui, &ctx, &r.findings[selected]);
+                            },
+                        );
                     });
-                });
             });
         });
         self.selected = Some(new_sel.unwrap_or(selected));
@@ -895,14 +967,20 @@ impl ScannerApp {
         let Some(job) = self.helper_job.take() else { return };
         match job.after {
             AfterHelper::Nightly => {
-                let read = answer.and_then(|reply| reply.report.map(|r| (PathBuf::from(nightly::REPORT_DIR), *r)).ok_or_else(|| "the helper sent no report".to_string()));
+                let read = answer.and_then(|reply| {
+                    reply
+                        .report
+                        .map(|r| (PathBuf::from(nightly::REPORT_DIR), *r))
+                        .ok_or_else(|| "the helper sent no report".to_string())
+                });
                 self.show_nightly_report(read);
             }
             after @ AfterHelper::Whitelist { .. } => {
                 let path = PathBuf::from(scanner::config::SYSTEM_WHITELIST);
                 let saved = answer.and_then(|_| {
                     // read back what the helper wrote
-                    self.cfg = scanner::config::load_whitelist(&path).map_err(|e| format!("it was changed, but could not be read again: {e}"))?;
+                    self.cfg = scanner::config::load_whitelist(&path)
+                        .map_err(|e| format!("it was changed, but could not be read again: {e}"))?;
                     self.cfg_path = path.display().to_string();
                     Ok(path)
                 });
@@ -918,7 +996,11 @@ impl ScannerApp {
         let saved = match saved {
             Ok(path) => path,
             Err(e) => {
-                self.status = if action.is_some() { format!("Nothing was hidden: the whitelist could not be changed: {e}") } else { format!("{what} for now, but the whitelist could not be saved: {e}") };
+                self.status = if action.is_some() {
+                    format!("Nothing was hidden: the whitelist could not be changed: {e}")
+                } else {
+                    format!("{what} for now, but the whitelist could not be saved: {e}")
+                };
                 return;
             }
         };
@@ -931,7 +1013,12 @@ impl ScannerApp {
             // trust covers the installed program: while another one of the same name listens,
             // its finding has to stay
             let connections = &r.inventory.connections;
-            let installed_only = |name: &str| connections.iter().filter(|c| c.listening && c.process.as_deref() == Some(name)).all(|c| cfg.is_listen_process_allowed(name, c.exe.as_deref()));
+            let installed_only = |name: &str| {
+                connections
+                    .iter()
+                    .filter(|c| c.listening && c.process.as_deref() == Some(name))
+                    .all(|c| cfg.is_listen_process_allowed(name, c.exe.as_deref()))
+            };
             r.findings.retain_mut(|f| {
                 let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
                 // hidden, or marked at once with what the approvals now leave of it
@@ -961,7 +1048,10 @@ impl ScannerApp {
                 ui.label(RichText::new(format!("{kind}: {text}")).small()).on_hover_text(text);
             });
         };
-        let nothing = self.cfg.ignore_rules.is_empty() && self.cfg.approved_findings.is_empty() && self.cfg.ignore_findings.is_empty() && trusted.is_empty();
+        let nothing = self.cfg.ignore_rules.is_empty()
+            && self.cfg.approved_findings.is_empty()
+            && self.cfg.ignore_findings.is_empty()
+            && trusted.is_empty();
         if !nothing {
             egui::CollapsingHeader::new("Hidden by you").id_salt("hidden-by-you").show(ui, |ui| {
                 for rule in &self.cfg.ignore_rules {
@@ -987,11 +1077,16 @@ impl ScannerApp {
         let (what, change) = match undo {
             Undo::Rule(rule) => (format!("{rule} findings are shown again"), Request::ShowRule { rule }),
             Undo::Approval(i) => match self.cfg.approved_findings.get(i) {
-                Some(a) => (format!("The approval of \"{}\" is taken back", a.title), Request::UnapproveFinding { rule: a.rule.clone(), title: a.title.clone() }),
+                Some(a) => (
+                    format!("The approval of \"{}\" is taken back", a.title),
+                    Request::UnapproveFinding { rule: a.rule.clone(), title: a.title.clone() },
+                ),
                 None => return,
             },
             Undo::Finding(key) => ("The finding is shown again".to_string(), Request::ShowFinding { key }),
-            Undo::Process(name) => (format!("{name}'s listening ports are no longer trusted"), Request::UntrustListenProcess { name }),
+            Undo::Process(name) => {
+                (format!("{name}'s listening ports are no longer trusted"), Request::UntrustListenProcess { name })
+            }
             Undo::Everything => ("Nothing is hidden any more".to_string(), Request::ShowEverything {}),
         };
         self.change_whitelist(change, AfterHelper::Whitelist { action: None, what });
@@ -1000,9 +1095,16 @@ impl ScannerApp {
     fn apply_hide(&mut self, action: HideAction) {
         use scanner::helper::Request;
         let change = match &action {
-            HideAction::One(f) => Request::ApproveFinding { rule: f.rule.clone(), title: f.title.clone(), severity: f.severity, subjects: f.subjects.clone() },
+            HideAction::One(f) => Request::ApproveFinding {
+                rule: f.rule.clone(),
+                title: f.title.clone(),
+                severity: f.severity,
+                subjects: f.subjects.clone(),
+            },
             HideAction::AskRule { .. } => return,
-            HideAction::Rule { rule, confirmed } => Request::HideRule { rule: rule.clone(), confirm_rule_id: confirmed.clone() },
+            HideAction::Rule { rule, confirmed } => {
+                Request::HideRule { rule: rule.clone(), confirm_rule_id: confirmed.clone() }
+            }
             HideAction::Process(name) => Request::TrustListenProcess { name: name.clone() },
         };
         let what = match &action {
@@ -1025,7 +1127,13 @@ impl ScannerApp {
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
         let (nf, nn, ns, np, nnotes) = match &self.report {
-            Some(r) => (r.findings.len(), r.inventory.connections.len(), r.inventory.suid.len(), r.inventory.units.len(), r.notes.len()),
+            Some(r) => (
+                r.findings.len(),
+                r.inventory.connections.len(),
+                r.inventory.suid.len(),
+                r.inventory.units.len(),
+                r.notes.len(),
+            ),
             None => (0, 0, 0, 0, 0),
         };
         ui.horizontal(|ui| {
@@ -1039,7 +1147,9 @@ impl ScannerApp {
             ] {
                 let selected = self.tab == tab;
                 let text = RichText::new(label).strong().color(if selected { Color32::WHITE } else { MUTED });
-                let b = egui::Button::new(text).fill(if selected { CARD_HI } else { Color32::TRANSPARENT }).stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE });
+                let b = egui::Button::new(text)
+                    .fill(if selected { CARD_HI } else { Color32::TRANSPARENT })
+                    .stroke(if selected { Stroke::new(1.0, ACCENT) } else { Stroke::NONE });
                 if ui.add(b).clicked() {
                     self.tab = tab;
                 }
@@ -1057,19 +1167,31 @@ impl ScannerApp {
         conns.sort_by(|a, b| b.listening.cmp(&a.listening).then(a.local_port.cmp(&b.local_port)));
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("net").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-                for h in ["Proto", "Local address", "Remote address", "State", "PID", "UID", "Process", "Command line"] {
+                for h in ["Proto", "Local address", "Remote address", "State", "PID", "UID", "Process", "Command line"]
+                {
                     ui.label(RichText::new(h).strong().color(MUTED));
                 }
                 ui.end_row();
                 for c in conns.iter().take(2000) {
                     ui.label(&c.proto);
                     ui.monospace(format!("{}:{}", c.local_addr, c.local_port));
-                    ui.monospace(if c.listening { "—".to_string() } else { format!("{}:{}", c.remote_addr, c.remote_port) });
+                    ui.monospace(if c.listening {
+                        "—".to_string()
+                    } else {
+                        format!("{}:{}", c.remote_addr, c.remote_port)
+                    });
                     ui.label(RichText::new(&c.state).color(if c.listening { ACCENT } else { TEXT }));
                     ui.label(c.pid.map(|p| p.to_string()).unwrap_or_else(|| "?".into()));
                     ui.label(c.uid.to_string());
                     ui.label(scanner::display::line(c.process.as_deref().unwrap_or("unknown")));
-                    ui.label(RichText::new(scanner::modules::common::clip(&scanner::display::line(c.cmdline.as_deref().unwrap_or("")), 70)).small().color(MUTED));
+                    ui.label(
+                        RichText::new(scanner::modules::common::clip(
+                            &scanner::display::line(c.cmdline.as_deref().unwrap_or("")),
+                            70,
+                        ))
+                        .small()
+                        .color(MUTED),
+                    );
                     ui.end_row();
                 }
             });
@@ -1079,7 +1201,10 @@ impl ScannerApp {
     fn suid_view(&self, ui: &mut egui::Ui) {
         let Some(r) = &self.report else { return };
         if r.inventory.suid.is_empty() {
-            ui.label(RichText::new("No SUID/SGID list yet – tick \"File permissions and SUID/SGID\" and scan again.").color(MUTED));
+            ui.label(
+                RichText::new("No SUID/SGID list yet – tick \"File permissions and SUID/SGID\" and scan again.")
+                    .color(MUTED),
+            );
             return;
         }
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
@@ -1099,7 +1224,9 @@ impl ScannerApp {
                     ui.monospace(&e.mode);
                     ui.label(format!("{}:{}", e.uid, e.gid));
                     ui.label(RichText::new(if known { "yes" } else { "no" }).color(if known { OK } else { WARN }));
-                    ui.monospace(RichText::new(e.sha256.as_deref().map(|h| &h[..16.min(h.len())]).unwrap_or("?")).color(MUTED));
+                    ui.monospace(
+                        RichText::new(e.sha256.as_deref().map(|h| &h[..16.min(h.len())]).unwrap_or("?")).color(MUTED),
+                    );
                     ui.end_row();
                 }
             });
@@ -1108,7 +1235,13 @@ impl ScannerApp {
 
     fn persistence_view(&self, ui: &mut egui::Ui) {
         let Some(r) = &self.report else { return };
-        ui.label(RichText::new(format!("{} files that control automatic execution were hashed for the baseline.", r.inventory.persistence_files.len())).color(MUTED));
+        ui.label(
+            RichText::new(format!(
+                "{} files that control automatic execution were hashed for the baseline.",
+                r.inventory.persistence_files.len()
+            ))
+            .color(MUTED),
+        );
         ui.add_space(4.0);
         if r.inventory.units.is_empty() {
             ui.label(RichText::new("No locally created systemd units were found.").color(MUTED));
@@ -1129,7 +1262,11 @@ impl ScannerApp {
                         Some(false) => "no",
                         None => "?",
                     });
-                    ui.label(RichText::new(scanner::modules::common::clip(&scanner::display::line(&u.exec.join(" | ")), 90)).small().color(MUTED));
+                    ui.label(
+                        RichText::new(scanner::modules::common::clip(&scanner::display::line(&u.exec.join(" | ")), 90))
+                            .small()
+                            .color(MUTED),
+                    );
                     ui.end_row();
                 }
             });
@@ -1159,7 +1296,9 @@ impl ScannerApp {
     fn self_test_view(&mut self, ui: &mut egui::Ui) {
         let Some(st) = &self.self_test else {
             ui.add_space(8.0);
-            ui.label("The self-test builds a made-up Debian system in a temporary directory with harmless test artefacts:");
+            ui.label(
+                "The self-test builds a made-up Debian system in a temporary directory with harmless test artefacts:",
+            );
             for l in [
                 "• a bash process whose standard input/output is connected to a TCP connection (reverse shell)",
                 "• a deleted binary in /tmp listening on port 31337, a fileless memfd process and a fake [kworker]",
@@ -1179,19 +1318,34 @@ impl ScannerApp {
             return;
         };
         let all_ok = st.failed == 0;
-        ui.label(RichText::new(format!("{} of {} rules fired as expected", st.passed, st.checks.len())).size(18.0).strong().color(if all_ok { OK } else { WARN }));
+        ui.label(
+            RichText::new(format!("{} of {} rules fired as expected", st.passed, st.checks.len()))
+                .size(18.0)
+                .strong()
+                .color(if all_ok { OK } else { WARN }),
+        );
         ui.add_space(6.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("selftest").striped(true).num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {
                 for c in &st.checks {
-                    ui.label(RichText::new(if c.passed { "✔ OK" } else { "✘ FEL" }).strong().color(if c.passed { OK } else { sev_color(Severity::Critical) }));
+                    ui.label(RichText::new(if c.passed { "✔ OK" } else { "✘ FEL" }).strong().color(if c.passed {
+                        OK
+                    } else {
+                        sev_color(Severity::Critical)
+                    }));
                     ui.monospace(&c.rule);
                     ui.label(&c.what);
                     ui.end_row();
                 }
             });
             ui.add_space(8.0);
-            ui.label(RichText::new(format!("Sandbox report: {} findings ({} critical, {} high).", st.report.summary.total, st.report.summary.critical, st.report.summary.high)).color(MUTED));
+            ui.label(
+                RichText::new(format!(
+                    "Sandbox report: {} findings ({} critical, {} high).",
+                    st.report.summary.total, st.report.summary.critical, st.report.summary.high
+                ))
+                .color(MUTED),
+            );
         });
     }
 
@@ -1271,37 +1425,46 @@ impl eframe::App for ScannerApp {
 impl ScannerApp {
     /// The whole window content.
     fn draw(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("top").frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 4))).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("bottom").frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 2))).show(ui, |ui| self.bottom_bar(ui));
+        egui::Panel::top("top")
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 4)))
+            .show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("bottom")
+            .frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(14, 2)))
+            .show(ui, |ui| self.bottom_bar(ui));
         egui::Panel::left("left")
             .default_size(300.0)
             .resizable(true)
-            .frame(egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 6)).stroke(Stroke::new(1.0, BORDER)))
+            .frame(
+                egui::Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 6)).stroke(Stroke::new(1.0, BORDER)),
+            )
             .show(ui, |ui| self.side_panel(ui));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 10))).show(ui, |ui| {
-            if self.report.is_none() && self.busy() {
-                ui.add_space(60.0);
-                ui.vertical_centered(|ui| {
-                    ui.add(egui::Spinner::new().size(36.0));
-                    ui.label(RichText::new(self.progress.lock().map(|p| p.clone()).unwrap_or_default()).size(16.0));
-                });
-                return;
-            }
-            self.verdict_banner(ui);
-            ui.add_space(8.0);
-            self.summary_cards(ui);
-            ui.add_space(8.0);
-            self.tabs(ui);
-            ui.separator();
-            match self.tab {
-                Tab::Findings => self.findings_view(ui),
-                Tab::Network => self.network_view(ui),
-                Tab::Suid => self.suid_view(ui),
-                Tab::Persistence => self.persistence_view(ui),
-                Tab::Notes => self.notes_view(ui),
-                Tab::SelfTest => self.self_test_view(ui),
-            }
-        });
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG).inner_margin(Margin::symmetric(16, 10))).show(
+            ui,
+            |ui| {
+                if self.report.is_none() && self.busy() {
+                    ui.add_space(60.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add(egui::Spinner::new().size(36.0));
+                        ui.label(RichText::new(self.progress.lock().map(|p| p.clone()).unwrap_or_default()).size(16.0));
+                    });
+                    return;
+                }
+                self.verdict_banner(ui);
+                ui.add_space(8.0);
+                self.summary_cards(ui);
+                ui.add_space(8.0);
+                self.tabs(ui);
+                ui.separator();
+                match self.tab {
+                    Tab::Findings => self.findings_view(ui),
+                    Tab::Network => self.network_view(ui),
+                    Tab::Suid => self.suid_view(ui),
+                    Tab::Persistence => self.persistence_view(ui),
+                    Tab::Notes => self.notes_view(ui),
+                    Tab::SelfTest => self.self_test_view(ui),
+                }
+            },
+        );
         self.rule_dialog(ui.ctx());
     }
 
@@ -1316,7 +1479,13 @@ impl ScannerApp {
             ui.label(rule_warning(&ask.rule));
             ui.add_space(6.0);
             let allowed = if ask.strict {
-                ui.label(RichText::new(format!("This rule can find something High or Critical. To hide it anyway, type {} below.", ask.rule)).strong());
+                ui.label(
+                    RichText::new(format!(
+                        "This rule can find something High or Critical. To hide it anyway, type {} below.",
+                        ask.rule
+                    ))
+                    .strong(),
+                );
                 ui.add(egui::TextEdit::singleline(&mut ask.typed).hint_text(ask.rule.as_str()));
                 ask.typed.trim() == ask.rule
             } else {
@@ -1382,10 +1551,16 @@ fn saved_baseline_name(path: &Path) -> Option<String> {
 enum HideAction {
     One(Box<Finding>),
     /// "Hide every … finding" was pressed: ask first.
-    AskRule { rule: String, severity: Severity },
+    AskRule {
+        rule: String,
+        severity: Severity,
+    },
     /// Confirmed: hide the whole rule. `confirmed` is the rule id the person typed, for a rule that
     /// can be High or Critical (the helper refuses such a rule without it).
-    Rule { rule: String, confirmed: Option<String> },
+    Rule {
+        rule: String,
+        confirmed: Option<String>,
+    },
     Process(String),
 }
 
@@ -1477,9 +1652,12 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
     let mut action = None;
     let c = sev_color(f.severity);
     ui.horizontal_wrapped(|ui| {
-        egui::Frame::new().fill(c).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(8, 2)).show(ui, |ui| {
-            ui.label(RichText::new(f.severity.label().to_uppercase()).small().strong().color(Color32::BLACK));
-        });
+        egui::Frame::new().fill(c).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(8, 2)).show(
+            ui,
+            |ui| {
+                ui.label(RichText::new(f.severity.label().to_uppercase()).small().strong().color(Color32::BLACK));
+            },
+        );
         let level = if f.user_level { " · user level" } else { "" };
         ui.label(RichText::new(format!("{} · {}{level}", f.module, f.rule)).color(MUTED));
     });
@@ -1489,10 +1667,13 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
     if let Some(mark) = f.approval_mark() {
         ui.label(RichText::new(mark).strong().color(ACCENT));
         if !f.new_since_approval.is_empty() {
-            egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(f.new_since_approval.join("\n")).monospace().size(12.0));
-            });
+            egui::Frame::new().fill(BG).corner_radius(CornerRadius::same(4)).inner_margin(Margin::same(8)).show(
+                ui,
+                |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(f.new_since_approval.join("\n")).monospace().size(12.0));
+                },
+            );
         }
         ui.add_space(8.0);
     }
@@ -1582,7 +1763,9 @@ fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding) -> Option
         ui.collapsing("More options…", |ui| {
             if ui
                 .button(format!("Hide every {} finding", f.rule))
-                .on_hover_text("Hides the whole rule, also in the nightly scan. You are asked to type the rule's id to confirm.")
+                .on_hover_text(
+                    "Hides the whole rule, also in the nightly scan. You are asked to type the rule's id to confirm.",
+                )
                 .clicked()
             {
                 action = Some(HideAction::AskRule { rule: f.rule.clone(), severity: f.severity });
@@ -1604,7 +1787,9 @@ fn default_report_path() -> PathBuf {
     }
     let home = std::env::var("SUDO_USER")
         .ok()
-        .and_then(|u| scanner::procinfo::read_accounts(&SysRoot::live()).into_iter().find(|a| a.name == u).map(|a| a.home))
+        .and_then(|u| {
+            scanner::procinfo::read_accounts(&SysRoot::live()).into_iter().find(|a| a.name == u).map(|a| a.home)
+        })
         .or_else(|| std::env::var("HOME").ok())
         .unwrap_or_else(|| "/tmp".into());
     PathBuf::from(home).join("scanner-report.json")
@@ -1616,9 +1801,14 @@ fn section(ui: &mut egui::Ui, title: &str) {
 }
 
 fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
-    egui::Frame::new().fill(color.linear_multiply(0.18)).stroke(Stroke::new(1.0, color)).corner_radius(CornerRadius::same(12)).inner_margin(Margin::symmetric(10, 3)).show(ui, |ui| {
-        ui.label(RichText::new(text).color(color).strong());
-    });
+    egui::Frame::new()
+        .fill(color.linear_multiply(0.18))
+        .stroke(Stroke::new(1.0, color))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::symmetric(10, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).color(color).strong());
+        });
 }
 
 /// A simple shield drawn with shapes (no image file).
@@ -1636,7 +1826,10 @@ fn shield(ui: &mut egui::Ui) {
     ];
     p.add(egui::Shape::convex_polygon(pts, ACCENT.linear_multiply(0.35), Stroke::new(2.0, ACCENT)));
     p.circle_stroke(egui::pos2(c.x - 2.0, c.y - 2.0), 7.0, Stroke::new(2.5, Color32::WHITE));
-    p.line_segment([egui::pos2(c.x + 3.0, c.y + 3.0), egui::pos2(c.x + 9.0, c.y + 9.0)], Stroke::new(3.0, Color32::WHITE));
+    p.line_segment(
+        [egui::pos2(c.x + 3.0, c.y + 3.0), egui::pos2(c.x + 9.0, c.y + 9.0)],
+        Stroke::new(3.0, Color32::WHITE),
+    );
 }
 
 fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String> {
@@ -1648,7 +1841,13 @@ fn save_png(path: &std::path::Path, img: &egui::ColorImage) -> Result<(), String
     crate::offscreen::save_rgba(path, &bytes, w as u32, h as u32)
 }
 
-pub fn run(cfg: Config, cfg_path: Option<PathBuf>, screenshot: Option<PathBuf>, sudo_note: Option<String>, show_nightly: bool) -> anyhow::Result<()> {
+pub fn run(
+    cfg: Config,
+    cfg_path: Option<PathBuf>,
+    screenshot: Option<PathBuf>,
+    sudo_note: Option<String>,
+    show_nightly: bool,
+) -> anyhow::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Scanner – intrusion and backdoor scanner for Debian 13")
         .with_inner_size([1360.0, 860.0])
@@ -1689,13 +1888,21 @@ const WINDOW_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// If the window has not saved its picture in time (a locked screen takes no frames and painting
 /// then blocks), draw the same content without a screen, save that and end the program.
-fn picture_without_screen_after(wait: std::time::Duration, pictured: Arc<AtomicBool>, cfg: Config, cfg_path: Option<PathBuf>, path: PathBuf) {
+fn picture_without_screen_after(
+    wait: std::time::Duration,
+    pictured: Arc<AtomicBool>,
+    cfg: Config,
+    cfg_path: Option<PathBuf>,
+    path: PathBuf,
+) {
     std::thread::spawn(move || {
         std::thread::sleep(wait);
         if pictured.load(Ordering::SeqCst) {
             return;
         }
-        eprintln!("scanner: the window could not be painted (is the screen locked?) – drawing the picture without a screen");
+        eprintln!(
+            "scanner: the window could not be painted (is the screen locked?) – drawing the picture without a screen"
+        );
         let ctx = egui::Context::default();
         // arrows and icons come from the system's fonts, which the window adds the same way
         ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
@@ -1795,8 +2002,12 @@ impl eframe::App for AskPass {
 pub fn run_askpass(prompt: String) -> u8 {
     use std::io::Write;
     let answer: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    let shot = std::env::var_os("SCANNER_ASKPASS_SHOT")
-        .map(|p| Shot { path: PathBuf::from(p), frames: 0, requested: false, done: Arc::new(AtomicBool::new(false)) });
+    let shot = std::env::var_os("SCANNER_ASKPASS_SHOT").map(|p| Shot {
+        path: PathBuf::from(p),
+        frames: 0,
+        requested: false,
+        done: Arc::new(AtomicBool::new(false)),
+    });
     let viewport = egui::ViewportBuilder::default()
         .with_title("Scanner – sudo password")
         .with_inner_size([480.0, 240.0])

@@ -17,17 +17,32 @@ use std::time::{Duration, UNIX_EPOCH};
 
 /// Rules whose Low findings are everyday life on a desktop: listed, but out of the way.
 const ORDINARY: [&str; 18] = [
-    "AUTH-ADMIN-ACTIONS", "FS-DOWNLOAD-PROGRAM", "DESK-APPIMAGE", "DESK-FLATPAK-ACCESS", "DESK-SNAP", "PERS-AUTOSTART",
-    "PERS-SESSION-SCRIPT-ORDINARY", "PROC-APPIMAGE", "PROC-ENV-SECRETS", "KERN-THUNDERBOLT", "NET-LOCAL-SERVER",
-    "NET-BLUETOOTH", "EXT-LYNIS-SUGGEST", "PERS-GNOME-EXTENSION", "PERS-SYSTEMD-USER",
-    "PROC-HIGH-CPU", "AUTH-NEW-USER-ORDINARY", "NET-ORPHAN-LISTEN-ORDINARY",
+    "AUTH-ADMIN-ACTIONS",
+    "FS-DOWNLOAD-PROGRAM",
+    "DESK-APPIMAGE",
+    "DESK-FLATPAK-ACCESS",
+    "DESK-SNAP",
+    "PERS-AUTOSTART",
+    "PERS-SESSION-SCRIPT-ORDINARY",
+    "PROC-APPIMAGE",
+    "PROC-ENV-SECRETS",
+    "KERN-THUNDERBOLT",
+    "NET-LOCAL-SERVER",
+    "NET-BLUETOOTH",
+    "EXT-LYNIS-SUGGEST",
+    "PERS-GNOME-EXTENSION",
+    "PERS-SYSTEMD-USER",
+    "PROC-HIGH-CPU",
+    "AUTH-NEW-USER-ORDINARY",
+    "NET-ORPHAN-LISTEN-ORDINARY",
 ];
 
 /// Folders in a home where installed programs live: the Steam client and Rust's toolchains.
 const OWN_INSTALLATIONS: [&str; 3] = ["/.local/share/Steam/", "/.steam/", "/.rustup/toolchains/"];
 
 /// Rules whose Low findings are ordinary when the program comes from a package.
-const ORDINARY_WHEN_PACKAGED: [&str; 5] = ["NET-OUTBOUND-UNUSUAL", "NET-LISTEN-UNKNOWN", "PROC-DELETED", "PROC-ROOT-ODD-PATH", "PROC-IO-URING"];
+const ORDINARY_WHEN_PACKAGED: [&str; 5] =
+    ["NET-OUTBOUND-UNUSUAL", "NET-LISTEN-UNKNOWN", "PROC-DELETED", "PROC-ROOT-ODD-PATH", "PROC-IO-URING"];
 
 /// Modules whose findings about files under /home are the user's own to review.
 const USER_MODULES: [&str; 4] = ["persistence", "desktop_session", "fs_perms", "proc_audit"];
@@ -46,7 +61,13 @@ fn file_in(evidence: &str) -> Option<String> {
     let end = [" mode ", " sha256 ", " (", ": "].iter().filter_map(|s| first.find(s)).min().unwrap_or(first.len());
     let path = first[..end].trim();
     // "path:12" points at a line of the file
-    Some(path.rsplit_once(':').filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit())).map(|(p, _)| p).unwrap_or(path).to_string())
+    Some(
+        path.rsplit_once(':')
+            .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
+            .map(|(p, _)| p)
+            .unwrap_or(path)
+            .to_string(),
+    )
 }
 
 /// When a process started: the kernel's boot time plus the ticks in /proc/<pid>/stat.
@@ -54,7 +75,8 @@ fn started(sys: &SysRoot, pid: u32) -> Option<String> {
     let stat = sys.read_string(format!("/proc/{pid}/stat")).ok()?;
     // field 22; the name in parentheses may contain spaces
     let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
-    let boot: u64 = sys.read_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
+    let boot: u64 =
+        sys.read_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
     // Linux reports these ticks at 100 per second
     Some(clock::stamp(UNIX_EPOCH + Duration::from_secs(boot + ticks / 100)))
 }
@@ -68,7 +90,8 @@ fn program(p: &ProcInfo) -> Option<String> {
 /// command line, when that is nothing like the name of its file.
 fn other_name(sys: &SysRoot, p: &ProcInfo) -> Option<String> {
     let exe = program(p)?;
-    if !(in_writable_place(&exe) || exe.starts_with("/memfd:")) || p.claimed().is_some() || is_appimage_mount(sys, &exe) {
+    if !(in_writable_place(&exe) || exe.starts_with("/memfd:")) || p.claimed().is_some() || is_appimage_mount(sys, &exe)
+    {
         return None;
     }
     let said = p.cmdline.first()?.trim_start_matches('-');
@@ -118,7 +141,9 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
             lines.push(line);
             // not a rule of its own (programs may rename themselves), but telling beside others
             if !packaged {
-                lines.extend(other_name(sys, p).map(|name| format!("context: PID {} calls itself \"{name}\", which is not the name of its program file", p.pid)));
+                lines.extend(other_name(sys, p).map(|name| {
+                    format!("context: PID {} calls itself \"{name}\", which is not the name of its program file", p.pid)
+                }));
             }
             // what to look the program up by, also when it has been deleted
             if f.severity >= Severity::High {
@@ -130,7 +155,9 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
             if let Ok(meta) = sys.symlink_metadata(&path) {
                 // only where packages put files: "package: none" says nothing about a log or
                 // a file in a home folder
-                let packaged_place = ["/usr/", "/etc/", "/bin/", "/sbin/", "/lib/", "/boot/", "/opt/"].iter().any(|d| path.starts_with(d));
+                let packaged_place = ["/usr/", "/etc/", "/bin/", "/sbin/", "/lib/", "/boot/", "/opt/"]
+                    .iter()
+                    .any(|d| path.starts_with(d));
                 let owner = match package(&path) {
                     Some(p) => format!("package: {p}, "),
                     None if has_dpkg && meta.is_file() && packaged_place => "package: none, ".to_string(),
@@ -148,7 +175,9 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
             }
         }
         let own_installation = f.rule == "PROC-HOME-EXE" && OWN_INSTALLATIONS.iter().any(|d| f.title.contains(d));
-        let ordinary = own_installation || ORDINARY.contains(&rule_key(f).as_str()) || (packaged && ORDINARY_WHEN_PACKAGED.contains(&f.rule.as_str()));
+        let ordinary = own_installation
+            || ORDINARY.contains(&rule_key(f).as_str())
+            || (packaged && ORDINARY_WHEN_PACKAGED.contains(&f.rule.as_str()));
         if f.severity == Severity::Low && ordinary {
             f.severity = Severity::Info;
         }
@@ -180,5 +209,8 @@ fn rule_key(f: &Finding) -> String {
 /// "new user: name=tcpdump, UID=117, …, shell=/usr/sbin/nologin, …"
 fn system_account(line: &str) -> bool {
     let uid = line.split("UID=").nth(1).and_then(|r| r.split(',').next()).and_then(|v| v.trim().parse::<u32>().ok());
-    uid.is_some_and(|u| u > 0 && u < 1000) && ["shell=/usr/sbin/nologin", "shell=/sbin/nologin", "shell=/bin/false", "shell=/usr/bin/false"].iter().any(|s| line.contains(s))
+    uid.is_some_and(|u| u > 0 && u < 1000)
+        && ["shell=/usr/sbin/nologin", "shell=/sbin/nologin", "shell=/bin/false", "shell=/usr/bin/false"]
+            .iter()
+            .any(|s| line.contains(s))
 }

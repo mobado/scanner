@@ -2,14 +2,16 @@
 //! (binfmt_misc), git hooks, installer settings (dpkg, pip, npm) and the boot image
 //! (initramfs). Files are only read; `lsinitramfs` only lists what is in a boot image.
 
-use crate::verify::Verify;
 use super::{parse_unit, record, EXEC_KEYS, MODULE};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, CmdIssue, clip_id};
+use crate::modules::common::{
+    analyze_command, analyze_user_command, capped, clip, clip_id, max_severity, reasons, CmdIssue,
+};
 use crate::modules::secrets::{hide_secrets, is_proxy_variable, judge_proxy, judge_variable};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
+use crate::verify::Verify;
 use jiff::civil::DateTime;
 use jiff::Timestamp;
 use std::collections::{BTreeSet, HashSet};
@@ -21,12 +23,8 @@ fn files_below(ctx: &ScanCtx, dir: &str, depth: usize) -> Vec<String> {
     if !ctx.sys.may_read(dir) {
         return Vec::new();
     }
-    let walk = ctx
-        .sys
-        .walk(&ctx.sys.path(dir))
-        .max_depth(depth)
-        .filter_map(|e| e.ok())
-        .filter(|e| !e.file_type().is_dir());
+    let walk =
+        ctx.sys.walk(&ctx.sys.path(dir)).max_depth(depth).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
     let mut out: Vec<String> = capped(walk, 2000, dir).map(|e| ctx.sys.display(e.path())).collect();
     out.sort();
     out
@@ -37,7 +35,8 @@ pub(super) fn serious_lines(ctx: &ScanCtx, text: &str) -> (Vec<CmdIssue>, Vec<St
     let mut issues: Vec<CmdIssue> = Vec::new();
     let mut lines = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let found: Vec<CmdIssue> = analyze_command(line, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+        let found: Vec<CmdIssue> =
+            analyze_command(line, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
         if !found.is_empty() {
             lines.push(line.to_string());
         }
@@ -56,7 +55,15 @@ fn content(text: &str) -> String {
 }
 
 /// A finding about one file; `about` is each thing in it that the finding stands for.
-fn simple(severity: Severity, rule: &str, title: String, path: &str, about: &[String], evidence: String, description: String) -> Finding {
+fn simple(
+    severity: Severity,
+    rule: &str,
+    title: String,
+    path: &str,
+    about: &[String],
+    evidence: String,
+    description: String,
+) -> Finding {
     Finding::new(severity, MODULE, rule, title)
         .evidence(evidence)
         .about(std::iter::once(path.to_string()).chain(about.iter().map(|line| format!("{path}: {line}"))))
@@ -68,8 +75,13 @@ fn simple(severity: Severity, rule: &str, title: String, path: &str, about: &[St
 // ---------------------------------------------------------------- systemd generators and drop-ins
 
 const GENERATOR_DIRS: [&str; 8] = [
-    "/etc/systemd/system-generators", "/etc/systemd/user-generators", "/run/systemd/system-generators", "/run/systemd/user-generators",
-    "/usr/local/lib/systemd/system-generators", "/usr/local/lib/systemd/user-generators", "/usr/lib/systemd/system-generators",
+    "/etc/systemd/system-generators",
+    "/etc/systemd/user-generators",
+    "/run/systemd/system-generators",
+    "/run/systemd/user-generators",
+    "/usr/local/lib/systemd/system-generators",
+    "/usr/local/lib/systemd/user-generators",
+    "/usr/lib/systemd/system-generators",
     "/usr/lib/systemd/user-generators",
 ];
 
@@ -104,9 +116,18 @@ fn check_generators(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
 }
 
 const DROPIN_DIRS: [&str; 12] = [
-    "/etc/systemd/system.control", "/run/systemd/system.control", "/etc/systemd/system", "/etc/systemd/user",
-    "/etc/xdg/systemd/user", "/run/systemd/system", "/run/systemd/user", "/usr/local/lib/systemd/system",
-    "/usr/local/lib/systemd/user", "/usr/local/share/systemd/user", "/usr/lib/systemd/system", "/usr/lib/systemd/user",
+    "/etc/systemd/system.control",
+    "/run/systemd/system.control",
+    "/etc/systemd/system",
+    "/etc/systemd/user",
+    "/etc/xdg/systemd/user",
+    "/run/systemd/system",
+    "/run/systemd/user",
+    "/usr/local/lib/systemd/system",
+    "/usr/local/lib/systemd/user",
+    "/usr/local/share/systemd/user",
+    "/usr/lib/systemd/system",
+    "/usr/lib/systemd/user",
 ];
 
 fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bool) {
@@ -137,7 +158,9 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
         }
         let lines: Vec<(String, String)> = parse_unit(&text)
             .into_iter()
-            .filter(|(_, k, v)| !v.is_empty() && (EXEC_KEYS.contains(&k.as_str()) || k == "Environment" || k == "EnvironmentFile"))
+            .filter(|(_, k, v)| {
+                !v.is_empty() && (EXEC_KEYS.contains(&k.as_str()) || k == "Environment" || k == "EnvironmentFile")
+            })
             .map(|(_, k, v)| (k, v))
             .collect();
         let mut issues: Vec<CmdIssue> = Vec::new();
@@ -153,7 +176,9 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
         let unit = path.rsplit('/').nth(1).unwrap_or("?").trim_end_matches(".d").to_string();
         let body: Vec<String> = lines.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let evidence = format!("{path} changes {unit}\n{}", clip(&body.join("\n"), 600));
-        let adds_code = lines.iter().any(|(k, v)| EXEC_KEYS.contains(&k.as_str()) || v.contains("LD_PRELOAD") || v.contains("LD_LIBRARY_PATH"));
+        let adds_code = lines
+            .iter()
+            .any(|(k, v)| EXEC_KEYS.contains(&k.as_str()) || v.contains("LD_PRELOAD") || v.contains("LD_LIBRARY_PATH"));
         let worst = max_severity(&issues);
         // package files are only reported for clear backdoor patterns
         let severity = match worst {
@@ -180,7 +205,15 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
 pub fn trigger_lines(text: &str) -> Vec<String> {
     parse_unit(text)
         .into_iter()
-        .filter(|(section, key, _)| (section == "Path" || section == "Socket") && (key == "Unit" || key == "Service" || key == "Accept" || key.starts_with("Listen") || key.starts_with("Path") || key == "DirectoryNotEmpty"))
+        .filter(|(section, key, _)| {
+            (section == "Path" || section == "Socket")
+                && (key == "Unit"
+                    || key == "Service"
+                    || key == "Accept"
+                    || key.starts_with("Listen")
+                    || key.starts_with("Path")
+                    || key == "DirectoryNotEmpty")
+        })
         .map(|(_, key, value)| format!("{key}={value}"))
         .collect()
 }
@@ -188,10 +221,16 @@ pub fn trigger_lines(text: &str) -> Vec<String> {
 /// Does a socket unit wait for connections from the network? A bare port number, or an
 /// address other than this computer's own.
 pub fn listens_to_network(lines: &[String]) -> bool {
-    lines
-        .iter()
-        .filter_map(|l| l.strip_prefix("ListenStream=").or_else(|| l.strip_prefix("ListenDatagram=")))
-        .any(|v| !(v.starts_with('/') || v.starts_with('@') || v.starts_with('%') || v.starts_with("127.") || v.starts_with("[::1]") || v.starts_with("vsock:")))
+    lines.iter().filter_map(|l| l.strip_prefix("ListenStream=").or_else(|| l.strip_prefix("ListenDatagram="))).any(
+        |v| {
+            !(v.starts_with('/')
+                || v.starts_with('@')
+                || v.starts_with('%')
+                || v.starts_with("127.")
+                || v.starts_with("[::1]")
+                || v.starts_with("vsock:"))
+        },
+    )
 }
 
 fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
@@ -217,9 +256,14 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
             let mut lines = Vec::new();
             for (_, key, value) in parse_unit(&text).into_iter().filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str())) {
                 // systemd writes ExecStart="/bin/sh" "-c" "…"
-                let command = value.trim_start_matches(['-', '@', ':', '+', '!', '|']).replace("\" \"", " ").replace('"', "");
-                let found = if own { analyze_user_command(&command, ctx.cfg) } else { analyze_command(&command, ctx.cfg) };
-                let serious: Vec<CmdIssue> = found.into_iter().filter(|i| i.severity >= Severity::High || i.reason.starts_with("runs a program from")).collect();
+                let command =
+                    value.trim_start_matches(['-', '@', ':', '+', '!', '|']).replace("\" \"", " ").replace('"', "");
+                let found =
+                    if own { analyze_user_command(&command, ctx.cfg) } else { analyze_command(&command, ctx.cfg) };
+                let serious: Vec<CmdIssue> = found
+                    .into_iter()
+                    .filter(|i| i.severity >= Severity::High || i.reason.starts_with("runs a program from"))
+                    .collect();
                 if !serious.is_empty() {
                     lines.push(format!("{key}={value}"));
                     issues.extend(serious);
@@ -233,7 +277,10 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
                 &path,
                 &lines,
                 format!("{path}\n{}", clip(&lines.join("\n"), 600)),
-                format!("A service that was created while the system ran, without a unit file on disk. Suspicious: {}.", reasons(&issues)),
+                format!(
+                    "A service that was created while the system ran, without a unit file on disk. Suspicious: {}.",
+                    reasons(&issues)
+                ),
             ));
         }
     }
@@ -244,18 +291,24 @@ pub fn assignment(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
     let line = line.strip_prefix("export ").unwrap_or(line);
     let (name, value) = line.split_once('=')?;
-    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| (name, value.trim().trim_matches(['"', '\''])))
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| (name, value.trim().trim_matches(['"', '\''])))
 }
 
 /// Files that set the environment of every program: `environment.d`, `/etc/environment` and
 /// shell start files. Variables there that load code are persistence.
 fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
-    let mut files: Vec<String> = ["/etc/environment", "/etc/profile", "/etc/bash.bashrc", "/etc/zsh/zshenv"].map(String::from).to_vec();
+    let mut files: Vec<String> =
+        ["/etc/environment", "/etc/profile", "/etc/bash.bashrc", "/etc/zsh/zshenv"].map(String::from).to_vec();
     let mut folders = vec!["/etc/environment.d".to_string(), "/usr/local/lib/environment.d".to_string()];
     files.extend(files_below(ctx, "/etc/profile.d", 1));
     for (_, _, home) in homes {
         folders.push(format!("{home}/.config/environment.d"));
-        files.extend([".pam_environment", ".profile", ".bashrc", ".bash_profile", ".zshenv", ".zshrc"].iter().map(|f| format!("{home}/{f}")));
+        files.extend(
+            [".pam_environment", ".profile", ".bashrc", ".bash_profile", ".zshenv", ".zshrc"]
+                .iter()
+                .map(|f| format!("{home}/{f}")),
+        );
     }
     for folder in folders {
         for path in files_below(ctx, &folder, 1) {
@@ -326,10 +379,17 @@ fn record_native_hosts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 /// Scripts that run as root whenever a kernel is installed or a boot image is rebuilt, and
 /// unified kernel images on the EFI partition.
 fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
-    let files: Vec<String> = ["/etc/kernel/preinst.d", "/etc/kernel/postinst.d", "/etc/kernel/prerm.d", "/etc/kernel/postrm.d", "/etc/initramfs/post-update.d", "/etc/kernel/install.d"]
-        .iter()
-        .flat_map(|d| files_below(ctx, d, 1))
-        .collect();
+    let files: Vec<String> = [
+        "/etc/kernel/preinst.d",
+        "/etc/kernel/postinst.d",
+        "/etc/kernel/prerm.d",
+        "/etc/kernel/postrm.d",
+        "/etc/initramfs/post-update.d",
+        "/etc/kernel/install.d",
+    ]
+    .iter()
+    .flat_map(|d| files_below(ctx, d, 1))
+    .collect();
     let owned = owned_paths(ctx.sys, &files);
     for path in files {
         record(ctx, col, &path);
@@ -386,30 +446,50 @@ pub fn quadlet_risks(text: &str) -> Vec<String> {
         .into_iter()
         .filter(|(section, _, _)| section == "Container" || section == "Kube" || section == "Pod")
         .filter_map(|(_, key, value)| {
-            let privileged = key == "PodmanArgs" && value.contains("--privileged") || key == "SecurityLabelDisable" && value == "true";
-            let host_folder = key == "Volume" && ["/", "/etc", "/home", "/root", "%h", "/var/run/docker.sock", "/run/docker.sock"].iter().any(|h| value.split(':').next() == Some(*h));
+            let privileged = key == "PodmanArgs" && value.contains("--privileged")
+                || key == "SecurityLabelDisable" && value == "true";
+            let host_folder = key == "Volume"
+                && ["/", "/etc", "/home", "/root", "%h", "/var/run/docker.sock", "/run/docker.sock"]
+                    .iter()
+                    .any(|h| value.split(':').next() == Some(*h));
             let host_network = key == "Network" && value == "host";
-            let capability = key == "AddCapability" && ["ALL", "CAP_SYS_ADMIN", "SYS_ADMIN"].iter().any(|c| value.contains(c));
+            let capability =
+                key == "AddCapability" && ["ALL", "CAP_SYS_ADMIN", "SYS_ADMIN"].iter().any(|c| value.contains(c));
             (privileged || host_folder || host_network || capability).then(|| format!("{key}={value}"))
         })
         .collect()
 }
 
 fn check_quadlets(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
-    let mut files: Vec<String> = ["/etc/containers/systemd", "/usr/local/share/containers/systemd"].iter().flat_map(|d| files_below(ctx, d, 3)).collect();
+    let mut files: Vec<String> = ["/etc/containers/systemd", "/usr/local/share/containers/systemd"]
+        .iter()
+        .flat_map(|d| files_below(ctx, d, 3))
+        .collect();
     for (_, _, home) in homes {
         files.extend(files_below(ctx, &format!("{home}/.config/containers/systemd"), 3));
     }
-    for path in files.into_iter().filter(|p| [".container", ".kube", ".pod", ".volume", ".network", ".image"].iter().any(|e| p.ends_with(e))) {
+    for path in files
+        .into_iter()
+        .filter(|p| [".container", ".kube", ".pod", ".volume", ".network", ".image"].iter().any(|e| p.ends_with(e)))
+    {
         record(ctx, col, &path);
         if !path.ends_with(".container") && !path.ends_with(".kube") && !path.ends_with(".pod") {
             continue;
         }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let commands: Vec<String> = parse_unit(&text).into_iter().filter(|(_, k, _)| k == "Exec" || k.starts_with("ExecStart")).map(|(_, _, v)| v).collect();
-        let issues: Vec<CmdIssue> = commands.iter().flat_map(|c| analyze_command(c, ctx.cfg)).filter(|i| i.severity >= Severity::High).collect();
+        let commands: Vec<String> = parse_unit(&text)
+            .into_iter()
+            .filter(|(_, k, _)| k == "Exec" || k.starts_with("ExecStart"))
+            .map(|(_, _, v)| v)
+            .collect();
+        let issues: Vec<CmdIssue> = commands
+            .iter()
+            .flat_map(|c| analyze_command(c, ctx.cfg))
+            .filter(|i| i.severity >= Severity::High)
+            .collect();
         let risks = quadlet_risks(&text);
-        let severity = max_severity(&issues).unwrap_or(if risks.is_empty() { Severity::Info } else { Severity::Medium });
+        let severity =
+            max_severity(&issues).unwrap_or(if risks.is_empty() { Severity::Info } else { Severity::Medium });
         let mut lines = vec![path.clone()];
         lines.extend(risks);
         lines.extend(commands.iter().map(|c| format!("Exec={}", clip_id(c, 200))));
@@ -456,8 +536,11 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         .collect();
     let owned = owned_paths(ctx.sys, &formats.iter().map(|f| f.1.clone()).collect::<Vec<_>>());
     for (name, interpreter, flags) in formats {
-        let odd_place = ctx.cfg.is_temp_path(&interpreter) || ["/home/", "/root/", "/var/www/"].iter().any(|p| interpreter.starts_with(p));
-        let system = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/opt/"].iter().any(|p| interpreter.starts_with(p)) && !interpreter.starts_with("/usr/local/");
+        let odd_place = ctx.cfg.is_temp_path(&interpreter)
+            || ["/home/", "/root/", "/var/www/"].iter().any(|p| interpreter.starts_with(p));
+        let system =
+            ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/opt/"].iter().any(|p| interpreter.starts_with(p))
+                && !interpreter.starts_with("/usr/local/");
         // 'C' runs the interpreter with the rights of the started file (SUID included)
         let severity = if odd_place {
             Severity::Critical
@@ -583,7 +666,8 @@ fn hide_credentials(url: &str) -> String {
 pub fn package_settings(text: &str, npm: bool) -> Vec<(Severity, String)> {
     let usual = |url: &str| {
         let host = super::apt::host_of(url).unwrap_or_default();
-        ["pypi.org", "files.pythonhosted.org", "pypi.python.org", "registry.npmjs.org", "www.piwheels.org"].contains(&host.as_str())
+        ["pypi.org", "files.pythonhosted.org", "pypi.python.org", "registry.npmjs.org", "www.piwheels.org"]
+            .contains(&host.as_str())
     };
     let mut out = Vec::new();
     let mut key = String::new();
@@ -607,7 +691,9 @@ pub fn package_settings(text: &str, npm: bool) -> Vec<(Severity, String)> {
         }
         let urls = value.split_whitespace().filter(|v| v.contains("://"));
         if !npm && ["index-url", "extra-index-url", "find-links"].contains(&key.as_str()) {
-            out.extend(urls.filter(|u| !usual(u)).map(|u| (Severity::Medium, format!("{key} = {}", hide_credentials(u)))));
+            out.extend(
+                urls.filter(|u| !usual(u)).map(|u| (Severity::Medium, format!("{key} = {}", hide_credentials(u)))),
+            );
         } else if !npm && key == "trusted-host" {
             out.push((Severity::Medium, format!("trusted-host = {value} (no certificate check)")));
         } else if npm && key == "registry" && !usual(value) {
@@ -625,8 +711,11 @@ pub fn package_settings(text: &str, npm: bool) -> Vec<(Severity, String)> {
 
 fn check_package_tools(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bool) {
     let mut files: Vec<(String, bool, bool)> = vec![
-        ("/etc/pip.conf".into(), false, true), ("/etc/xdg/pip/pip.conf".into(), false, true),
-        ("/etc/npmrc".into(), true, true), ("/usr/etc/npmrc".into(), true, true), ("/usr/local/etc/npmrc".into(), true, true),
+        ("/etc/pip.conf".into(), false, true),
+        ("/etc/xdg/pip/pip.conf".into(), false, true),
+        ("/etc/npmrc".into(), true, true),
+        ("/usr/etc/npmrc".into(), true, true),
+        ("/usr/local/etc/npmrc".into(), true, true),
     ];
     for (_, _, home) in homes {
         files.push((format!("{home}/.pip/pip.conf"), false, false));
@@ -656,26 +745,48 @@ fn check_package_tools(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dp
     for path in dpkg {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);
-        let hooks: Vec<&str> = text.lines().map(str::trim).filter(|l| ["pre-invoke", "post-invoke", "status-logger"].iter().any(|k| l.starts_with(k))).collect();
+        let hooks: Vec<&str> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| ["pre-invoke", "post-invoke", "status-logger"].iter().any(|k| l.starts_with(k)))
+            .collect();
         if hooks.is_empty() {
             continue;
         }
-        let issues: Vec<CmdIssue> = hooks.iter().filter_map(|l| l.split_once([' ', '='])).flat_map(|(_, c)| analyze_command(c, ctx.cfg)).collect();
+        let issues: Vec<CmdIssue> = hooks
+            .iter()
+            .filter_map(|l| l.split_once([' ', '=']))
+            .flat_map(|(_, c)| analyze_command(c, ctx.cfg))
+            .collect();
         let severity = match max_severity(&issues) {
             Some(s) if s >= Severity::High => s,
             _ if has_dpkg && !owned.contains(&path) => Severity::Medium,
             _ => continue,
         };
         let about: Vec<String> = hooks.iter().map(|h| h.to_string()).collect();
-        col.push(simple(severity, "PERS-DPKG-HOOK", format!("dpkg runs a command at every installation: {path}"), &path, &about, format!("{path}\n{}", clip(&hooks.join("\n"), 600)), "dpkg runs this as root whenever a package is installed or removed.".into()));
+        col.push(simple(
+            severity,
+            "PERS-DPKG-HOOK",
+            format!("dpkg runs a command at every installation: {path}"),
+            &path,
+            &about,
+            format!("{path}\n{}", clip(&hooks.join("\n"), 600)),
+            "dpkg runs this as root whenever a package is installed or removed.".into(),
+        ));
     }
 }
 
 // ---------------------------------------------------------------- initramfs
 
 fn check_initramfs_sources(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
-    let local: Vec<String> = ["/etc/initramfs-tools/hooks", "/etc/initramfs-tools/scripts"].iter().flat_map(|d| files_below(ctx, d, 3)).collect();
-    let shipped: Vec<String> = ["/usr/share/initramfs-tools/hooks", "/usr/share/initramfs-tools/scripts"].iter().flat_map(|d| files_below(ctx, d, 3)).collect();
+    let local: Vec<String> = ["/etc/initramfs-tools/hooks", "/etc/initramfs-tools/scripts"]
+        .iter()
+        .flat_map(|d| files_below(ctx, d, 3))
+        .collect();
+    let shipped: Vec<String> = ["/usr/share/initramfs-tools/hooks", "/usr/share/initramfs-tools/scripts"]
+        .iter()
+        .flat_map(|d| files_below(ctx, d, 3))
+        .collect();
     let all: Vec<String> = local.iter().chain(shipped.iter()).cloned().collect();
     let owned = owned_paths(ctx.sys, &all);
     for path in all {
@@ -719,13 +830,18 @@ pub fn unknown_in_initramfs(entries: &[&str], exists: &dyn Fn(&str) -> bool, app
         let plain = entry.strip_prefix("usr/").unwrap_or(entry);
         let name = crate::procinfo::basename(entry);
         if let Some(script) = plain.strip_prefix("scripts/") {
-            let known = name == "ORDER" || ["/usr/share/initramfs-tools/scripts", "/etc/initramfs-tools/scripts"].iter().any(|d| exists(&format!("{d}/{script}")));
+            let known = name == "ORDER"
+                || ["/usr/share/initramfs-tools/scripts", "/etc/initramfs-tools/scripts"]
+                    .iter()
+                    .any(|d| exists(&format!("{d}/{script}")));
             if !known {
                 out.insert(entry.to_string());
             }
         } else if (plain.starts_with("bin/") || plain.starts_with("sbin/")) && !applets.is_empty() {
             let known = applets.contains(name)
-                || ["/usr/bin", "/usr/sbin", "/usr/lib/klibc/bin", "/usr/lib/initramfs-tools/bin"].iter().any(|d| exists(&format!("{d}/{name}")));
+                || ["/usr/bin", "/usr/sbin", "/usr/lib/klibc/bin", "/usr/lib/initramfs-tools/bin"]
+                    .iter()
+                    .any(|d| exists(&format!("{d}/{name}")));
             if !known {
                 out.insert(entry.to_string());
             }
@@ -758,7 +874,11 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
         })
         .collect();
     images.sort_by_key(|i| std::cmp::Reverse(i.0));
-    let log: String = ["/var/log/dpkg.log.1", "/var/log/dpkg.log"].iter().filter_map(|p| ctx.sys.read_string(p).ok()).collect::<Vec<_>>().join("\n");
+    let log: String = ["/var/log/dpkg.log.1", "/var/log/dpkg.log"]
+        .iter()
+        .filter_map(|p| ctx.sys.read_string(p).ok())
+        .collect::<Vec<_>>()
+        .join("\n");
     for (modified, path) in &images {
         // a time outside the calendar cannot be compared with the log
         let Ok(time) = Timestamp::try_from(*modified).map(clock::wall) else { continue };
@@ -787,7 +907,11 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
     };
     let applets: HashSet<String> = ["/usr/lib/initramfs-tools/bin/busybox", "/usr/bin/busybox"]
         .iter()
-        .find_map(|b| crate::external_tools::run_capture(std::path::Path::new(b), &["--list"], 20).ok().filter(|o| o.status == Some(0)))
+        .find_map(|b| {
+            crate::external_tools::run_capture(std::path::Path::new(b), &["--list"], 20)
+                .ok()
+                .filter(|o| o.status == Some(0))
+        })
         .map(|o| o.stdout.lines().map(|l| l.trim().to_string()).collect())
         .unwrap_or_default();
     for (_, path) in images.iter().take(2) {
@@ -825,7 +949,13 @@ pub fn check_hooks(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     check_quadlets(ctx, col, homes);
     check_boot_images(ctx, col);
     // saved firewall rules and boot loader settings belong in the baseline too
-    for path in ["/etc/nftables.conf", "/etc/iptables/rules.v4", "/etc/iptables/rules.v6", "/etc/default/grub", "/etc/kernel/cmdline"] {
+    for path in [
+        "/etc/nftables.conf",
+        "/etc/iptables/rules.v4",
+        "/etc/iptables/rules.v6",
+        "/etc/default/grub",
+        "/etc/kernel/cmdline",
+    ] {
         record(ctx, col, path);
     }
     for path in files_below(ctx, "/etc/default/grub.d", 1).into_iter().chain(files_below(ctx, "/etc/grub.d", 1)) {

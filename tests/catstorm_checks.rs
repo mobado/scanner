@@ -14,7 +14,8 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-const MODULES: [ModuleId; 5] = [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::FsPerms, ModuleId::Persistence, ModuleId::DesktopSession];
+const MODULES: [ModuleId; 5] =
+    [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::FsPerms, ModuleId::Persistence, ModuleId::DesktopSession];
 const PROGRAM: &str = "/usr/lib/systemd/systemd-update-helper2";
 const DROPPER: &str = "/home/anna/Downloads/free-cats";
 
@@ -45,7 +46,11 @@ fn program(fill: u8) -> Vec<u8> {
 fn process(root: &Path, pid: u32, uid: u32, exe: &str, started: u64, sockets: &[u64]) {
     let base = format!("/proc/{pid}");
     let name = exe.rsplit('/').next().expect("name");
-    write(root, &format!("{base}/stat"), format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 {started} 0 0\n"));
+    write(
+        root,
+        &format!("{base}/stat"),
+        format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 {started} 0 0\n"),
+    );
     write(root, &format!("{base}/status"), format!("Name:\t{name}\nPPid:\t1\nUid:\t{uid} {uid} {uid} {uid}\n"));
     write(root, &format!("{base}/cmdline"), format!("{exe}\0"));
     fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
@@ -69,12 +74,24 @@ fn machine(root: &Path) {
     executable(root, "/home/anna/backup.sh", "#!/bin/sh\ntrue\n");
     write(root, "/var/spool/cron/crontabs/anna", "0 3 * * * /home/anna/backup.sh\n");
     executable(root, "/home/anna/Apps/Notes.AppImage", program(6));
-    write(root, "/home/anna/.config/autostart/notes.desktop", "[Desktop Entry]\nType=Application\nExec=/home/anna/Apps/Notes.AppImage\n");
+    write(
+        root,
+        "/home/anna/.config/autostart/notes.desktop",
+        "[Desktop Entry]\nType=Application\nExec=/home/anna/Apps/Notes.AppImage\n",
+    );
     write(root, "/home/anna/.bashrc", "alias t=/home/anna/Apps/tool\n");
     executable(root, "/home/anna/Apps/tool", program(5));
     // a menu entry that opens one kind of link: it starts only when a person clicks one
-    write(root, "/home/anna/.local/share/applications/tool-link.desktop", "[Desktop Entry]\nType=Application\nExec=/home/anna/Apps/tool %u\nMimeType=x-scheme-handler/tool\n");
-    write(root, "/home/anna/.config/mimeapps.list", "[Default Applications]\nx-scheme-handler/tool=tool-link.desktop\n");
+    write(
+        root,
+        "/home/anna/.local/share/applications/tool-link.desktop",
+        "[Desktop Entry]\nType=Application\nExec=/home/anna/Apps/tool %u\nMimeType=x-scheme-handler/tool\n",
+    );
+    write(
+        root,
+        "/home/anna/.config/mimeapps.list",
+        "[Default Applications]\nx-scheme-handler/tool=tool-link.desktop\n",
+    );
     process(root, 1, 0, "/usr/lib/systemd/systemd", 1, &[]);
 }
 
@@ -85,11 +102,17 @@ fn infect(root: &Path) {
     write(root, "/etc/cron.d/system-boot", format!("@reboot root {PROGRAM}\n"));
     write(root, "/etc/profile.d/system-update.sh", format!("{PROGRAM} >/dev/null 2>&1 &\n"));
     write(root, "/etc/systemd/system/system-update.service", format!("[Unit]\nDescription=System Update\n[Service]\nExecStart={PROGRAM}\n[Install]\nWantedBy=multi-user.target\n"));
-    link(root, "/etc/systemd/system/multi-user.target.wants/system-update.service", "/etc/systemd/system/system-update.service");
+    link(
+        root,
+        "/etc/systemd/system/multi-user.target.wants/system-update.service",
+        "/etc/systemd/system/system-update.service",
+    );
     process(root, 700, 0, PROGRAM, 500_000, &[901]);
     process(root, 701, 0, PROGRAM, 500_000, &[902]);
     process(root, 650, 1000, DROPPER, 500_000, &[]);
-    let line = |n: u32, port: u16, inode: u32| format!("   {n}: 00000000:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 {inode} 1 0 100 0 0 10 0\n");
+    let line = |n: u32, port: u16, inode: u32| {
+        format!("   {n}: 00000000:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 {inode} 1 0 100 0 0 10 0\n")
+    };
     write(root, "/proc/net/tcp", format!("header\n{}{}", line(0, 8001, 901), line(1, 8002, 902)));
 }
 
@@ -107,7 +130,8 @@ fn of<'a>(report: &'a Report, rule: &str) -> Vec<&'a Finding> {
 }
 
 fn about<'a>(report: &'a Report, rule: &str, text: &str) -> &'a Finding {
-    let found: Vec<&Finding> = of(report, rule).into_iter().filter(|f| f.title.contains(text) || f.evidence.contains(text)).collect();
+    let found: Vec<&Finding> =
+        of(report, rule).into_iter().filter(|f| f.title.contains(text) || f.evidence.contains(text)).collect();
     assert_eq!(found.len(), 1, "{rule} about {text}: {:#?}", report.findings);
     found[0]
 }
@@ -118,9 +142,17 @@ fn ordinary_things_that_start_by_themselves_are_not_raised() {
     machine(dir.path());
     let report = scan_with(dir.path(), None);
     assert!(of(&report, "PERS-STARTS-UNOWNED").is_empty(), "{:#?}", of(&report, "PERS-STARTS-UNOWNED"));
-    assert!(report.findings.iter().all(|f| !f.evidence.contains("starts a program that no package installed")), "{:#?}", report.findings);
+    assert!(
+        report.findings.iter().all(|f| !f.evidence.contains("starts a program that no package installed")),
+        "{:#?}",
+        report.findings
+    );
     // the handler for links is judged by its own rule, not raised for what it would start
-    assert!(report.findings.iter().filter(|f| f.rule != "PERS-MIME-HANDLER").all(|f| f.severity < Severity::High), "{:#?}", report.findings);
+    assert!(
+        report.findings.iter().filter(|f| f.rule != "PERS-MIME-HANDLER").all(|f| f.severity < Severity::High),
+        "{:#?}",
+        report.findings
+    );
 }
 
 #[test]
@@ -142,7 +174,12 @@ fn the_first_scan_of_an_infected_machine_finds_it_and_lists_it_once() {
         let found: Vec<&Finding> = of(&report, rule).into_iter().filter(|f| f.evidence.contains(file)).collect();
         assert!(!found.is_empty(), "{rule} about {file}: {:#?}", report.findings);
         for f in found {
-            assert!(f.severity == Severity::High && f.evidence.contains(&hash) && f.evidence.contains("looks like part of the system"), "{f:#?}");
+            assert!(
+                f.severity == Severity::High
+                    && f.evidence.contains(&hash)
+                    && f.evidence.contains("looks like part of the system"),
+                "{f:#?}"
+            );
         }
     }
     // one finding for the program's ports, whichever process holds them
@@ -152,11 +189,26 @@ fn the_first_scan_of_an_infected_machine_finds_it_and_lists_it_once() {
 
     // linked without a baseline, and the rest listed under it
     let linked = about(&report, "CORR-SAME-PROGRAM", PROGRAM);
-    assert!(linked.evidence.contains(&format!("linked: PID 650 runs {DROPPER}; started 0 s apart")), "{}", linked.evidence);
+    assert!(
+        linked.evidence.contains(&format!("linked: PID 650 runs {DROPPER}; started 0 s apart")),
+        "{}",
+        linked.evidence
+    );
     assert_eq!(report.verdict().level, VerdictLevel::Alarm);
     let under = report.under(linked);
-    for rule in ["PERS-CRON-REBOOT", "PERS-SYSTEMD-LOCAL", "PERS-STARTS-UNOWNED", "PERS-UNOWNED-LIB", "NET-LISTEN-UNKNOWN", "PROC-HOME-EXE"] {
-        assert!(under.iter().any(|f| f.rule == rule), "{rule} not under it: {:#?}", under.iter().map(|f| &f.rule).collect::<Vec<_>>());
+    for rule in [
+        "PERS-CRON-REBOOT",
+        "PERS-SYSTEMD-LOCAL",
+        "PERS-STARTS-UNOWNED",
+        "PERS-UNOWNED-LIB",
+        "NET-LISTEN-UNKNOWN",
+        "PROC-HOME-EXE",
+    ] {
+        assert!(
+            under.iter().any(|f| f.rule == rule),
+            "{rule} not under it: {:#?}",
+            under.iter().map(|f| &f.rule).collect::<Vec<_>>()
+        );
     }
     // what is about something else stays by itself
     let own = about(&report, "PERS-CRON-USER", "backup.sh");
@@ -170,7 +222,12 @@ fn the_first_scan_of_an_infected_machine_finds_it_and_lists_it_once() {
     assert!(text.contains(&format!("{}, listed here only", scanner::report::related(under.len()))), "{text}");
     assert!(text.contains("of them are listed under the critical finding"));
     for f in &under {
-        assert_eq!(text.matches(&format!("{}  (", f.title)).count() + text.matches(&format!(". {}\n", f.title)).count(), of(&report, &f.rule).iter().filter(|o| o.title == f.title).count(), "{}", f.title);
+        assert_eq!(
+            text.matches(&format!("{}  (", f.title)).count() + text.matches(&format!(". {}\n", f.title)).count(),
+            of(&report, &f.rule).iter().filter(|o| o.title == f.title).count(),
+            "{}",
+            f.title
+        );
     }
     assert!(!text.contains("[HIGH] 0 finding"));
     let html = report.to_html();
@@ -209,7 +266,11 @@ fn a_new_version_of_the_scanner_says_how_to_check_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let install = |version: &str| {
-        write(root, "/var/lib/dpkg/status", format!("Package: scanner\nStatus: install ok installed\nVersion: {version}\n\n"));
+        write(
+            root,
+            "/var/lib/dpkg/status",
+            format!("Package: scanner\nStatus: install ok installed\nVersion: {version}\n\n"),
+        );
         write(root, "/var/lib/dpkg/info/scanner.md5sums", format!("{version}  usr/bin/scanner\n"));
     };
     install("0.21.5-1");
@@ -225,5 +286,11 @@ fn a_new_version_of_the_scanner_says_how_to_check_it() {
     let changed = about(&report, "BASE-PACKAGE-CHANGED", "scanner");
     assert_eq!(changed.severity, Severity::Medium);
     assert!(changed.description.starts_with("One of these is scanner itself"), "{}", changed.description);
-    assert!(changed.verify.iter().any(|c| c.contains("attestation verify") && c.contains("scanner_0.23.0-1_amd64.deb") && c.contains("--repo mobado/scanner")), "{:?}", changed.verify);
+    assert!(
+        changed.verify.iter().any(|c| c.contains("attestation verify")
+            && c.contains("scanner_0.23.0-1_amd64.deb")
+            && c.contains("--repo mobado/scanner")),
+        "{:?}",
+        changed.verify
+    );
 }

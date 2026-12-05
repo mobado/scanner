@@ -19,14 +19,21 @@ pub fn group_has_others(gid: u32, group: &str, passwd: &str, own_groups: &[u32])
     let field = |line: &str, n: usize| line.split(':').nth(n).map(str::to_string);
     let Some(line) = group.lines().find(|l| field(l, 2).and_then(|v| v.parse().ok()) == Some(gid)) else { return true };
     let listed = field(line, 3).unwrap_or_default().split(',').any(|m| !m.trim().is_empty() && m.trim() != "root");
-    let main = passwd.lines().any(|l| field(l, 3).and_then(|v| v.parse().ok()) == Some(gid) && field(l, 2).as_deref() != Some("0"));
+    let main = passwd
+        .lines()
+        .any(|l| field(l, 3).and_then(|v| v.parse().ok()) == Some(gid) && field(l, 2).as_deref() != Some("0"));
     listed || main || own_groups.contains(&gid)
 }
 
 /// The group ids of this process.
 fn own_groups() -> Vec<u32> {
     let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-    status.lines().filter_map(|l| l.strip_prefix("Groups:").or_else(|| l.strip_prefix("Gid:"))).flat_map(|v| v.split_whitespace()).filter_map(|v| v.parse().ok()).collect()
+    status
+        .lines()
+        .filter_map(|l| l.strip_prefix("Groups:").or_else(|| l.strip_prefix("Gid:")))
+        .flat_map(|v| v.split_whitespace())
+        .filter_map(|v| v.parse().ok())
+        .collect()
 }
 
 /// Why someone other than root can change one file or folder, from its owner, mode, access list
@@ -47,13 +54,19 @@ pub fn judge(place: &str, uid: u32, gid: u32, mode: u32, acl: &[AclEntry], other
     let mask = acl.iter().find(|e| e.0 == MASK).map(|e| e.1).unwrap_or(7);
     acl.iter()
         .filter(|(kind, rights, id)| (*kind == USER || *kind == GROUP) && *id != 0 && rights & mask & 2 != 0)
-        .map(|(kind, _, id)| format!("an access list lets {} id {id} write to {place}", if *kind == USER { "user" } else { "group" }))
+        .map(|(kind, _, id)| {
+            format!("an access list lets {} id {id} write to {place}", if *kind == USER { "user" } else { "group" })
+        })
         .next()
 }
 
 /// The names in a path, with `..` kept.
 fn parts(path: &Path) -> impl DoubleEndedIterator<Item = OsString> + '_ {
-    let kept: Vec<OsString> = path.components().filter(|c| matches!(c, Component::Normal(_) | Component::ParentDir)).map(|c| c.as_os_str().to_os_string()).collect();
+    let kept: Vec<OsString> = path
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_) | Component::ParentDir))
+        .map(|c| c.as_os_str().to_os_string())
+        .collect();
     kept.into_iter()
 }
 
@@ -95,7 +108,10 @@ pub fn follow(path: &Path) -> Result<bool, String> {
             // is followed
             Ok(meta) if meta.file_type().is_symlink() => {
                 links += 1;
-                let target = std::fs::read_link(&next).ok().filter(|_| links <= 40).ok_or_else(|| format!("{shown} cannot be checked"))?;
+                let target = std::fs::read_link(&next)
+                    .ok()
+                    .filter(|_| links <= 40)
+                    .ok_or_else(|| format!("{shown} cannot be checked"))?;
                 if target.is_absolute() {
                     here = PathBuf::from("/");
                 }
@@ -136,7 +152,9 @@ pub fn sudo_problem(sudo: &Path) -> Option<String> {
     }
     match std::fs::metadata(sudo) {
         Ok(meta) if !meta.is_file() => Some(format!("{} is not a program", sudo.display())),
-        Ok(meta) if meta.mode() & 0o4000 == 0 => Some(format!("{} does not have the set-uid bit that sudo needs", sudo.display())),
+        Ok(meta) if meta.mode() & 0o4000 == 0 => {
+            Some(format!("{} does not have the set-uid bit that sudo needs", sudo.display()))
+        }
         Ok(_) => None,
         Err(e) => Some(format!("{}: {e}", sudo.display())),
     }

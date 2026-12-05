@@ -2,7 +2,6 @@
 //! persistence files. A later scan is compared against it and new
 //! SUID/SGID files are flagged as `Critical`.
 
-use crate::verify::Verify;
 use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
 use crate::modules::desktop_session::is_desktop_path;
@@ -12,6 +11,7 @@ use crate::modules::persistence::extra::{is_login_shell, AccountEntry};
 use crate::modules::persistence::packages::{only_the_list_differs, sums_differ, RETIRED};
 use crate::modules::Inventory;
 use crate::report::Report;
+use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -120,22 +120,40 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
     if let (true, Some(old), Some(new)) = (both("fs_perms"), &base.addons, &inv.addons) {
         for addon in new.iter().filter(|a| !old.contains(a)) {
             out.push(
-                Finding::new(Severity::Medium, MODULE, "BASE-ADDON-NEW", format!("New browser add-on since the baseline: {}", crate::modules::common::clip(addon.rsplit(": ").next().unwrap_or(addon), 80)))
-                    .evidence(format!("{addon}\n(compared with {src})"))
-                    .about([addon])
-                    .description("Add-ons can read pages and passwords as you type them. Check that you installed this one.")
-                    .verify("Open the browser's add-on page and look for it"),
+                Finding::new(
+                    Severity::Medium,
+                    MODULE,
+                    "BASE-ADDON-NEW",
+                    format!(
+                        "New browser add-on since the baseline: {}",
+                        crate::modules::common::clip(addon.rsplit(": ").next().unwrap_or(addon), 80)
+                    ),
+                )
+                .evidence(format!("{addon}\n(compared with {src})"))
+                .about([addon])
+                .description(
+                    "Add-ons can read pages and passwords as you type them. Check that you installed this one.",
+                )
+                .verify("Open the browser's add-on page and look for it"),
             );
         }
     }
     if let (true, Some(old), Some(new)) = (both("persistence"), &base.editor_plugins, &inv.editor_plugins) {
         for plugin in new.iter().filter(|p| !old.contains(p)) {
             out.push(
-                Finding::new(Severity::Low, MODULE, "BASE-EDITOR-NEW", format!("New editor extension since the baseline: {}", crate::modules::common::clip(plugin.rsplit(": ").next().unwrap_or(plugin), 80)))
-                    .evidence(format!("{plugin}\n(compared with {src})"))
-                    .about([plugin])
-                    .description("An extension can read your files and run programs. Check that you installed this one.")
-                    .verify("Open the editor's extension view and look for it"),
+                Finding::new(
+                    Severity::Low,
+                    MODULE,
+                    "BASE-EDITOR-NEW",
+                    format!(
+                        "New editor extension since the baseline: {}",
+                        crate::modules::common::clip(plugin.rsplit(": ").next().unwrap_or(plugin), 80)
+                    ),
+                )
+                .evidence(format!("{plugin}\n(compared with {src})"))
+                .about([plugin])
+                .description("An extension can read your files and run programs. Check that you installed this one.")
+                .verify("Open the editor's extension view and look for it"),
             );
         }
     }
@@ -145,14 +163,19 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
         for entry in new.iter().filter(|p| !known.contains(&name(p))) {
             let package = name(entry);
             // installed in this very version when the baseline was made: only its source is gone
-            let installed_then = base.installed_packages.as_ref().zip(inv.installed_packages.as_ref()).is_some_and(|(then, now)| {
-                now.iter().filter(|p| p.split(' ').next() == Some(package.as_str())).any(|p| then.contains(p))
-            });
+            let installed_then =
+                base.installed_packages.as_ref().zip(inv.installed_packages.as_ref()).is_some_and(|(then, now)| {
+                    now.iter().filter(|p| p.split(' ').next() == Some(package.as_str())).any(|p| then.contains(p))
+                });
             if installed_then {
                 continue;
             }
             // apt cannot install what no source offers, so a new package that looks retired is news
-            let claims = if entry.ends_with(RETIRED) { " It looks like an old Debian package, but it was not installed like this when the baseline was made." } else { "" };
+            let claims = if entry.ends_with(RETIRED) {
+                " It looks like an old Debian package, but it was not installed like this when the baseline was made."
+            } else {
+                ""
+            };
             out.push(
                 Finding::new(Severity::Medium, MODULE, "BASE-LOCAL-PACKAGE", format!("New package from outside the software sources since the baseline: {package}"))
                     .evidence(format!("{package}\n(compared with {src})"))
@@ -167,7 +190,10 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
         compare_package_versions(base, inv, src, out);
     }
     // "off" is only recorded when it is certain (as root)
-    if both("net_proc") && base.boot.get("firewall").map(String::as_str) == Some("on") && inv.boot.get("firewall").map(String::as_str) == Some("off") {
+    if both("net_proc")
+        && base.boot.get("firewall").map(String::as_str) == Some("on")
+        && inv.boot.get("firewall").map(String::as_str) == Some("off")
+    {
         out.push(
             Finding::new(Severity::High, MODULE, "BASE-FIREWALL-OFF", "The firewall has been switched off since the baseline")
                 .evidence(format!("firewall: on → off\n(compared with {src})"))
@@ -259,7 +285,8 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
     let then: BTreeSet<&String> = then.iter().collect();
     // the packages that are installed in the same version as when the baseline was made
     let same: BTreeSet<&str> = now.iter().filter(|p| then.contains(p)).filter_map(|p| p.split(' ').next()).collect();
-    let local: BTreeSet<&str> = inv.local_packages.iter().flatten().map(|p| p.strip_suffix(RETIRED).unwrap_or(p)).collect();
+    let local: BTreeSet<&str> =
+        inv.local_packages.iter().flatten().map(|p| p.strip_suffix(RETIRED).unwrap_or(p)).collect();
     for (key, sum) in new {
         let package = key.split(':').next().unwrap_or(key);
         let Some(before) = old.get(key).filter(|b| sums_differ(b, sum) && same.contains(package)) else { continue };
@@ -299,7 +326,10 @@ fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
         .collect();
     news.sort_by_key(|(path, now, changed)| (!packed(now), *changed, *path));
     if news.len() > HOME_PROGRAMS_SHOWN {
-        notes.push(format!("{} more new or changed programs in home folders were not listed", news.len() - HOME_PROGRAMS_SHOWN));
+        notes.push(format!(
+            "{} more new or changed programs in home folders were not listed",
+            news.len() - HOME_PROGRAMS_SHOWN
+        ));
     }
     for (path, now, changed) in news.into_iter().take(HOME_PROGRAMS_SHOWN) {
         let (rule, title) = if changed {
@@ -349,11 +379,24 @@ fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
 }
 
 /// New and changed files in /usr/local/bin and /usr/local/sbin.
-fn compare_local_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
+fn compare_local_programs(
+    base: &Baseline,
+    inv: &Inventory,
+    src: &str,
+    out: &mut Vec<Finding>,
+    notes: &mut Vec<String>,
+) {
     let (Some(old), Some(new)) = (&base.local_programs, &inv.local_programs) else { return };
-    let news: Vec<(&String, &String, bool)> = new.iter().filter(|(path, now)| old.get(*path) != Some(*now)).map(|(path, now)| (path, now, old.contains_key(path))).collect();
+    let news: Vec<(&String, &String, bool)> = new
+        .iter()
+        .filter(|(path, now)| old.get(*path) != Some(*now))
+        .map(|(path, now)| (path, now, old.contains_key(path)))
+        .collect();
     if news.len() > HOME_PROGRAMS_SHOWN {
-        notes.push(format!("{} more new or changed files in /usr/local were not listed", news.len() - HOME_PROGRAMS_SHOWN));
+        notes.push(format!(
+            "{} more new or changed files in /usr/local were not listed",
+            news.len() - HOME_PROGRAMS_SHOWN
+        ));
     }
     for (path, now, changed) in news.into_iter().take(HOME_PROGRAMS_SHOWN) {
         let (rule, title) = if changed {
@@ -412,15 +455,23 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
         }
         let list = |v: &BTreeSet<String>| v.iter().cloned().collect::<Vec<_>>().join(", ");
         let was = before.map(list).unwrap_or_else(|| "not installed".into());
-        let arch = new_keys.filter(|_| before == Some(versions)).map(|k| format!(" (new files: {})", k.join(", "))).unwrap_or_default();
+        let arch = new_keys
+            .filter(|_| before == Some(versions))
+            .map(|k| format!(" (new files: {})", k.join(", ")))
+            .unwrap_or_default();
         let source = if local.contains(name) { "a source offers this package: no" } else { FROM_A_SOURCE };
         out.push(
-            Finding::new(Severity::Medium, MODULE, PACKAGE_CHANGED, format!("Package changed since the baseline: {name}"))
-                .about([format!("{name} {}", list(versions))])
-                .evidence(format!("{name}\nbefore: {was}  now: {}{arch}\n{source}\n(compared with {src})", list(versions)))
-                .description("The installed package is not the one the baseline recorded.")
-                .verify(Verify::cmd("apt-cache policy").arg(name))
-                .verify(Verify::cmd("grep -E").arg(format!(" (install|upgrade) {name}:")).fixed("/var/log/dpkg.log")),
+            Finding::new(
+                Severity::Medium,
+                MODULE,
+                PACKAGE_CHANGED,
+                format!("Package changed since the baseline: {name}"),
+            )
+            .about([format!("{name} {}", list(versions))])
+            .evidence(format!("{name}\nbefore: {was}  now: {}{arch}\n{source}\n(compared with {src})", list(versions)))
+            .description("The installed package is not the one the baseline recorded.")
+            .verify(Verify::cmd("apt-cache policy").arg(name))
+            .verify(Verify::cmd("grep -E").arg(format!(" (install|upgrade) {name}:")).fixed("/var/log/dpkg.log")),
         );
     }
 }
@@ -595,16 +646,21 @@ impl Baseline {
     /// wrote itself (see [`crate::watch`]).
     pub fn save(&self, path: &Path) -> Result<String, ScanError> {
         use sha2::{Digest, Sha256};
-        let json = crate::display::json(&serde_json::to_string_pretty(self).map_err(|e| ScanError::Baseline(e.to_string()))?);
+        let json =
+            crate::display::json(&serde_json::to_string_pretty(self).map_err(|e| ScanError::Baseline(e.to_string()))?);
         crate::saving::save(path, json.as_bytes()).map_err(|e| ScanError::io(path, e))?;
         Ok(format!("{:x}", Sha256::digest(json.as_bytes())))
     }
 
     pub fn load(path: &Path) -> Result<Baseline, ScanError> {
         let text = std::fs::read_to_string(path).map_err(|e| ScanError::io(path, e))?;
-        let b: Baseline = serde_json::from_str(&text).map_err(|e| ScanError::Baseline(format!("{}: {e}", path.display())))?;
+        let b: Baseline =
+            serde_json::from_str(&text).map_err(|e| ScanError::Baseline(format!("{}: {e}", path.display())))?;
         if b.format_version > FORMAT_VERSION {
-            return Err(ScanError::Baseline(format!("the baseline has a newer version ({}) than the scanner supports", b.format_version)));
+            return Err(ScanError::Baseline(format!(
+                "the baseline has a newer version ({}) than the scanner supports",
+                b.format_version
+            )));
         }
         Ok(b)
     }
@@ -653,7 +709,12 @@ pub fn compare(base: &Baseline, inv: &Inventory, modules_now: &[String]) -> (Vec
 
 /// [`compare`], leaving out new listening ports of the programs `trusted(name, program file)`
 /// accepts.
-pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], trusted: &dyn Fn(&str, &str) -> bool) -> (Vec<Finding>, Vec<String>) {
+pub fn compare_with(
+    base: &Baseline,
+    inv: &Inventory,
+    modules_now: &[String],
+    trusted: &dyn Fn(&str, &str) -> bool,
+) -> (Vec<Finding>, Vec<String>) {
     let mut out = Vec::new();
     let mut notes = Vec::new();
     let both = |m: &str| base.modules.iter().any(|x| x == m) && modules_now.iter().any(|x| x == m);
@@ -663,7 +724,13 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         let old: BTreeMap<&str, &SuidEntry> = base.suid.iter().map(|e| (e.path.as_str(), e)).collect();
         let new: BTreeMap<&str, &SuidEntry> = inv.suid.iter().map(|e| (e.path.as_str(), e)).collect();
         for (path, e) in &new {
-            let ev = format!("{path} mode {} owner {}:{} sha256 {}", e.mode, e.uid, e.gid, e.sha256.as_deref().unwrap_or("(content not checked)"));
+            let ev = format!(
+                "{path} mode {} owner {}:{} sha256 {}",
+                e.mode,
+                e.uid,
+                e.gid,
+                e.sha256.as_deref().unwrap_or("(content not checked)")
+            );
             let verify = vec![
                 Verify::cmd("stat").arg(path),
                 Verify::cmd("dpkg -S").arg(path),
@@ -697,10 +764,15 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         }
         for path in old.keys().filter(|p| !new.contains_key(*p)) {
             out.push(
-                Finding::new(Severity::Low, MODULE, "BASE-SUID-REMOVED", format!("SUID/SGID file gone since the baseline: {path}"))
-                    .evidence(format!("{path} was in {src}"))
-                    .description("The file was removed or lost SUID/SGID – usually an uninstall.")
-                    .verify(Verify::cmd("ls -l").arg(path)),
+                Finding::new(
+                    Severity::Low,
+                    MODULE,
+                    "BASE-SUID-REMOVED",
+                    format!("SUID/SGID file gone since the baseline: {path}"),
+                )
+                .evidence(format!("{path} was in {src}"))
+                .description("The file was removed or lost SUID/SGID – usually an uninstall.")
+                .verify(Verify::cmd("ls -l").arg(path)),
             );
         }
     } else {
@@ -717,17 +789,26 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         // port at every start. A random port of a program that already listened at baseline
         // time is not news; any other new port is, grouped per program. The program is known by
         // its full path: anyone can name a program after another one.
-        let known: BTreeSet<(&str, &str)> = base.listeners.iter().filter(|l| !l.exe.is_empty()).map(|l| (l.proto.as_str(), l.exe.as_str())).collect();
+        let known: BTreeSet<(&str, &str)> =
+            base.listeners.iter().filter(|l| !l.exe.is_empty()).map(|l| (l.proto.as_str(), l.exe.as_str())).collect();
         // sockets without a readable path, and every entry of an older baseline, only have a
         // name: that is believed for installed programs (and where there is no path now either)
-        let named: BTreeSet<(&str, &str)> = base.listeners.iter().filter(|l| l.exe.is_empty()).map(|l| (l.proto.as_str(), l.process.as_str())).collect();
+        let named: BTreeSet<(&str, &str)> = base
+            .listeners
+            .iter()
+            .filter(|l| l.exe.is_empty())
+            .map(|l| (l.proto.as_str(), l.process.as_str()))
+            .collect();
         let mut fresh: BTreeMap<(String, String), Vec<ListenerKey>> = BTreeMap::new();
         for l in listener_keys(inv) {
             if old.contains(&(l.proto.clone(), l.port)) {
                 continue;
             }
             let installed = l.exe.is_empty() || l.exe.starts_with("/usr/");
-            if l.port >= 32768 && (known.contains(&(l.proto.as_str(), l.exe.as_str())) || (installed && named.contains(&(l.proto.as_str(), l.process.as_str())))) {
+            if l.port >= 32768
+                && (known.contains(&(l.proto.as_str(), l.exe.as_str()))
+                    || (installed && named.contains(&(l.proto.as_str(), l.process.as_str()))))
+            {
                 continue;
             }
             fresh.entry((l.process.clone(), l.exe.clone())).or_default().push(l);
@@ -741,8 +822,13 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
             // a port only this computer reaches (a development server, a program's own helper) is
             // news to look at, not a way in (found with the offline lab's false-alarm test)
             let only_here = list.iter().all(|l| {
-                let mut seen = inv.connections.iter().filter(|c| c.listening && c.local_port == l.port && c.proto.starts_with(l.proto.as_str())).peekable();
-                seen.peek().is_some() && seen.all(|c| c.local_addr.parse().is_ok_and(|a| crate::modules::net_proc::ip_is_loopback(&a)))
+                let mut seen = inv
+                    .connections
+                    .iter()
+                    .filter(|c| c.listening && c.local_port == l.port && c.proto.starts_with(l.proto.as_str()))
+                    .peekable();
+                seen.peek().is_some()
+                    && seen.all(|c| c.local_addr.parse().is_ok_and(|a| crate::modules::net_proc::ip_is_loopback(&a)))
             });
             let ports: Vec<String> = list.iter().map(|l| format!("{}/{}", l.proto, l.port)).collect();
             out.push(
@@ -784,7 +870,9 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         notes.push("Listening ports were not compared with the baseline (net_proc did not run in both scans)".into());
     }
     if both("net_proc") && base.firewall_rules.is_some() && inv.firewall_rules.is_none() {
-        notes.push("The firewall rules were NOT compared with the baseline: they could not be read in this scan.".into());
+        notes.push(
+            "The firewall rules were NOT compared with the baseline: they could not be read in this scan.".into(),
+        );
     }
 
     // Desktop files are recorded by desktop_session (by persistence in older versions).
@@ -815,14 +903,21 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         }
         for path in base.persistence_files.keys().filter(|p| covered(p) && !inv.persistence_files.contains_key(*p)) {
             out.push(
-                Finding::new(Severity::Low, MODULE, "BASE-PERSIST-REMOVED", format!("Persistence file gone since the baseline: {path}"))
-                    .evidence(format!("{path} was in {src}"))
-                    .description("The file has been removed since the baseline.")
-                    .verify(Verify::cmd("ls -l").arg(path)),
+                Finding::new(
+                    Severity::Low,
+                    MODULE,
+                    "BASE-PERSIST-REMOVED",
+                    format!("Persistence file gone since the baseline: {path}"),
+                )
+                .evidence(format!("{path} was in {src}"))
+                .description("The file has been removed since the baseline.")
+                .verify(Verify::cmd("ls -l").arg(path)),
             );
         }
     } else {
-        notes.push("Persistence files were not compared with the baseline (persistence did not run in both scans)".into());
+        notes.push(
+            "Persistence files were not compared with the baseline (persistence did not run in both scans)".into(),
+        );
     }
     if both("persistence") {
         compare_enabled_units(base, inv, &src, &mut out);
@@ -839,12 +934,18 @@ pub fn compare_with(base: &Baseline, inv: &Inventory, modules_now: &[String], tr
         if is_desktop_path(path) && own {
             f.severity = Severity::Medium;
             f.description = "A file that starts things in a desktop session is new or changed. Adding an autostart entry or changing a desktop setting does this; check that it was you.".into();
-        } else if own && (path.ends_with("mimeapps.list") || path.ends_with("/.vimrc") || path.contains("/.vim/") || path.contains("/.config/nvim/")) {
+        } else if own
+            && (path.ends_with("mimeapps.list")
+                || path.ends_with("/.vimrc")
+                || path.contains("/.vim/")
+                || path.contains("/.config/nvim/"))
+        {
             f.severity = Severity::Medium;
             f.description = "Your editor's settings or the list of programs that open your files is new or changed. Using the editor or choosing a default program does this; check that it was you.".into();
         } else if path.ends_with("/tasks.json") && own {
             f.severity = Severity::Medium;
-            f.description = "A task that runs when a folder is opened is new or changed. Check the command it runs.".into();
+            f.description =
+                "A task that runs when a folder is opened is new or changed. Check the command it runs.".into();
         } else if path.ends_with(".pth") && own {
             f.severity = Severity::Medium;
             f.description = "A Python path file in your home folder is new or changed. Installing or removing a Python package does this; check the folders and lines it names.".into();
@@ -920,26 +1021,61 @@ fn compare_boot(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, 
     };
     let get = |m: &BTreeMap<String, String>, k: &str| m.get(k).cloned().unwrap_or_default();
     if get(old, "secure_boot") == "on" && get(new, "secure_boot") == "off" {
-        push(Severity::High, "BASE-SECUREBOOT-OFF", "Secure Boot has been switched off since the baseline".into(), "secure_boot: on → off".into());
+        push(
+            Severity::High,
+            "BASE-SECUREBOOT-OFF",
+            "Secure Boot has been switched off since the baseline".into(),
+            "secure_boot: on → off".into(),
+        );
     }
     if ["integrity", "confidentiality"].contains(&get(old, "lockdown").as_str()) && get(new, "lockdown") == "none" {
-        push(Severity::High, "BASE-LOCKDOWN-OFF", "The kernel lockdown is gone since the baseline".into(), format!("lockdown: {} → none", get(old, "lockdown")));
+        push(
+            Severity::High,
+            "BASE-LOCKDOWN-OFF",
+            "The kernel lockdown is gone since the baseline".into(),
+            format!("lockdown: {} → none", get(old, "lockdown")),
+        );
     }
     for (key, name) in [("apparmor", "AppArmor"), ("selinux", "SELinux")] {
-        if ["on", "enforcing"].contains(&get(old, key).as_str()) && ["off", "permissive"].contains(&get(new, key).as_str()) {
-            push(Severity::High, "BASE-APPARMOR-OFF", format!("{name} stopped protecting since the baseline"), format!("{key}: {} → {}", get(old, key), get(new, key)));
+        if ["on", "enforcing"].contains(&get(old, key).as_str())
+            && ["off", "permissive"].contains(&get(new, key).as_str())
+        {
+            push(
+                Severity::High,
+                "BASE-APPARMOR-OFF",
+                format!("{name} stopped protecting since the baseline"),
+                format!("{key}: {} → {}", get(old, key), get(new, key)),
+            );
         }
     }
     for (key, value) in new.iter().filter(|(k, _)| k.starts_with("boot_entry ")) {
         let name = key.trim_start_matches("boot_entry ");
         match old.get(key) {
-            None => push(Severity::Medium, "BASE-BOOT-ENTRY-NEW", format!("New firmware boot entry since the baseline: Boot{name}"), format!("Boot{name}: {value}")),
-            Some(before) if before != value => push(Severity::Medium, "BASE-BOOT-ENTRY-CHANGED", format!("Firmware boot entry changed since the baseline: Boot{name}"), format!("Boot{name}\nnow: {value}\nbefore: {before}")),
+            None => push(
+                Severity::Medium,
+                "BASE-BOOT-ENTRY-NEW",
+                format!("New firmware boot entry since the baseline: Boot{name}"),
+                format!("Boot{name}: {value}"),
+            ),
+            Some(before) if before != value => push(
+                Severity::Medium,
+                "BASE-BOOT-ENTRY-CHANGED",
+                format!("Firmware boot entry changed since the baseline: Boot{name}"),
+                format!("Boot{name}\nnow: {value}\nbefore: {before}"),
+            ),
             _ => {}
         }
     }
-    if !get(old, "boot_order").is_empty() && !get(new, "boot_order").is_empty() && get(old, "boot_order") != get(new, "boot_order") {
-        push(Severity::Low, "BASE-BOOT-ORDER", "The firmware boot order changed since the baseline".into(), format!("{} → {}", get(old, "boot_order"), get(new, "boot_order")));
+    if !get(old, "boot_order").is_empty()
+        && !get(new, "boot_order").is_empty()
+        && get(old, "boot_order") != get(new, "boot_order")
+    {
+        push(
+            Severity::Low,
+            "BASE-BOOT-ORDER",
+            "The firmware boot order changed since the baseline".into(),
+            format!("{} → {}", get(old, "boot_order"), get(new, "boot_order")),
+        );
     }
 }
 
@@ -970,30 +1106,85 @@ fn compare_accounts(old: &[AccountEntry], new: &[AccountEntry], src: &str, out: 
     };
     for a in new {
         let Some(o) = old.iter().find(|o| o.name == a.name) else {
-            let system = a.uid < 1000 && a.uid != 0 && !is_login_shell(&a.shell) && a.groups.is_empty() && a.password != Some(true);
-            let sev = if a.uid == 0 { Severity::Critical } else if system { Severity::Low } else { Severity::High };
-            out.push(finding(sev, "BASE-ACCOUNT-NEW", format!("New account since the baseline: {}", a.name), describe_account(a), if system { "A new system account without login – normally created by installing a package." } else { "An account that can log in or has special rights was added. Make sure you created it." }, &a.name));
+            let system = a.uid < 1000
+                && a.uid != 0
+                && !is_login_shell(&a.shell)
+                && a.groups.is_empty()
+                && a.password != Some(true);
+            let sev = if a.uid == 0 {
+                Severity::Critical
+            } else if system {
+                Severity::Low
+            } else {
+                Severity::High
+            };
+            out.push(finding(
+                sev,
+                "BASE-ACCOUNT-NEW",
+                format!("New account since the baseline: {}", a.name),
+                describe_account(a),
+                if system {
+                    "A new system account without login – normally created by installing a package."
+                } else {
+                    "An account that can log in or has special rights was added. Make sure you created it."
+                },
+                &a.name,
+            ));
             continue;
         };
         if o.uid != a.uid {
             let sev = if a.uid == 0 { Severity::Critical } else { Severity::High };
-            out.push(finding(sev, "BASE-ACCOUNT-UID", format!("User id changed: {}", a.name), format!("UID {} → {}", o.uid, a.uid), "Changing an account's user id (especially to 0, root) is how hidden root accounts are made.", &a.name));
+            out.push(finding(
+                sev,
+                "BASE-ACCOUNT-UID",
+                format!("User id changed: {}", a.name),
+                format!("UID {} → {}", o.uid, a.uid),
+                "Changing an account's user id (especially to 0, root) is how hidden root accounts are made.",
+                &a.name,
+            ));
         }
         if o.shell != a.shell {
             let opened = !is_login_shell(&o.shell) && is_login_shell(&a.shell);
-            let sev = if opened && a.uid < 1000 { Severity::Critical } else if opened { Severity::High } else { Severity::Low };
+            let sev = if opened && a.uid < 1000 {
+                Severity::Critical
+            } else if opened {
+                Severity::High
+            } else {
+                Severity::Low
+            };
             out.push(finding(sev, "BASE-ACCOUNT-SHELL", format!("Login shell changed: {}", a.name), format!("{} → {}", o.shell, a.shell), if opened { "An account that could not log in now has a shell – a common way to turn a service account into a backdoor." } else { "The shell of the account changed." }, &a.name));
         }
         let gained: Vec<&String> = a.groups.iter().filter(|g| !o.groups.contains(g)).collect();
         if !gained.is_empty() {
             let list: Vec<&str> = gained.iter().map(|s| s.as_str()).collect();
-            out.push(finding(Severity::High, "BASE-ACCOUNT-GROUP", format!("Account gained powerful group(s): {}", a.name), format!("{} joined {}", a.name, list.join(", ")), "Membership in these groups gives root or near-root power.", &a.name));
+            out.push(finding(
+                Severity::High,
+                "BASE-ACCOUNT-GROUP",
+                format!("Account gained powerful group(s): {}", a.name),
+                format!("{} joined {}", a.name, list.join(", ")),
+                "Membership in these groups gives root or near-root power.",
+                &a.name,
+            ));
         }
         if a.uid != 0 && a.uid < 1000 && o.password == Some(false) && a.password == Some(true) {
-            out.push(finding(Severity::High, "BASE-ACCOUNT-PASSWORD", format!("System account got a password: {}", a.name), describe_account(a), "A service account that was locked can now log in with a password.", &a.name));
+            out.push(finding(
+                Severity::High,
+                "BASE-ACCOUNT-PASSWORD",
+                format!("System account got a password: {}", a.name),
+                describe_account(a),
+                "A service account that was locked can now log in with a password.",
+                &a.name,
+            ));
         }
     }
     for o in old.iter().filter(|o| !new.iter().any(|a| a.name == o.name)) {
-        out.push(finding(Severity::Low, "BASE-ACCOUNT-REMOVED", format!("Account removed since the baseline: {}", o.name), describe_account(o), "The account no longer exists.", &o.name));
+        out.push(finding(
+            Severity::Low,
+            "BASE-ACCOUNT-REMOVED",
+            format!("Account removed since the baseline: {}", o.name),
+            describe_account(o),
+            "The account no longer exists.",
+            &o.name,
+        ));
     }
 }

@@ -21,13 +21,8 @@ use serde_json::Value;
 const FACILITIES: [&str; 2] = ["SYSLOG_FACILITY=4", "SYSLOG_FACILITY=10"];
 
 /// Programs that log what a person does while running with that person's id, by full path.
-const HELPERS: [&str; 5] = [
-    "/usr/bin/sudo",
-    "/usr/bin/su",
-    "/usr/bin/pkexec",
-    "/usr/bin/gpasswd",
-    "/usr/lib/polkit-1/polkit-agent-helper-1",
-];
+const HELPERS: [&str; 5] =
+    ["/usr/bin/sudo", "/usr/bin/su", "/usr/bin/pkexec", "/usr/bin/gpasswd", "/usr/lib/polkit-1/polkit-agent-helper-1"];
 
 /// Screen locks. `*` stands for the folder of the computer's architecture.
 const LOCKERS: [&str; 12] = [
@@ -93,7 +88,9 @@ pub fn parse_entry(line: &str) -> Option<Entry> {
 
 fn locker(exe: &str) -> bool {
     LOCKERS.iter().any(|pattern| match pattern.split_once('*') {
-        Some((start, end)) => exe.strip_prefix(start).and_then(|rest| rest.strip_suffix(end)).is_some_and(|folder| !folder.contains('/')),
+        Some((start, end)) => {
+            exe.strip_prefix(start).and_then(|rest| rest.strip_suffix(end)).is_some_and(|folder| !folder.contains('/'))
+        }
         None => exe == *pattern,
     })
 }
@@ -113,7 +110,9 @@ pub fn from_real_source(entry: &Entry) -> bool {
 
 /// The line as `journalctl -o short-iso` writes it, which the parser reads.
 pub fn to_line(entry: &Entry) -> String {
-    let time = Timestamp::from_microsecond(entry.time).map(|t| clock::local(t, "%Y-%m-%dT%H:%M:%S%:z")).unwrap_or_else(|_| "?".into());
+    let time = Timestamp::from_microsecond(entry.time)
+        .map(|t| clock::local(t, "%Y-%m-%dT%H:%M:%S%:z"))
+        .unwrap_or_else(|_| "?".into());
     // one message is one line, and the name stays one word
     let tag: String = entry.tag.chars().filter(|c| !c.is_whitespace() && *c != '[' && *c != ':').collect();
     let host = if entry.host.is_empty() { "?" } else { entry.host.as_str() };

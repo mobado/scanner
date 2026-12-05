@@ -59,7 +59,10 @@ pub fn comparable_rule(rule: &str) -> String {
             let address = core.split('/').next().unwrap_or(core);
             let plain = if core.starts_with("veth") {
                 "veth*"
-            } else if core.strip_prefix("br-").is_some_and(|id| id.len() >= 8 && id.chars().all(|c| c.is_ascii_hexdigit())) {
+            } else if core
+                .strip_prefix("br-")
+                .is_some_and(|id| id.len() >= 8 && id.chars().all(|c| c.is_ascii_hexdigit()))
+            {
                 "br-*"
             } else if address.parse::<IpAddr>().is_ok_and(|ip| !is_public(&ip) && !ip.is_unspecified()) {
                 return word.replace(address, "<address>");
@@ -130,17 +133,27 @@ fn reached(chains: &BTreeMap<String, Chain>, targets: impl Fn(&str) -> Vec<Strin
 /// A rule that only lets replies to this computer's own connections through.
 fn replies_only(rule: &str) -> bool {
     let rule = rule.to_ascii_lowercase();
-    ["ct state ", "--ctstate ", "--state "].iter().any(|key| rule.split_once(key).is_some_and(|(_, rest)| {
-        let states = if let Some(set) = rest.strip_prefix('{') { set.split('}').next().unwrap_or("") } else { rest.split_whitespace().next().unwrap_or("") };
-        !states.contains("new") && !states.contains('!')
-    }))
+    ["ct state ", "--ctstate ", "--state "].iter().any(|key| {
+        rule.split_once(key).is_some_and(|(_, rest)| {
+            let states = if let Some(set) = rest.strip_prefix('{') {
+                set.split('}').next().unwrap_or("")
+            } else {
+                rest.split_whitespace().next().unwrap_or("")
+            };
+            !states.contains("new") && !states.contains('!')
+        })
+    })
 }
 
 /// One table's chains, judged: which accept rules there are and who they let in.
 fn judge_table(table: &str, chains: &BTreeMap<String, Chain>, sets: &BTreeMap<String, String>, out: &mut Ruleset) {
     let jumps = |rule: &str| -> Vec<String> {
         let words: Vec<&str> = rule.split_whitespace().collect();
-        words.windows(2).filter(|w| w[0] == "jump" || w[0] == "goto").map(|w| w[1].trim_matches([',', '}']).to_string()).collect()
+        words
+            .windows(2)
+            .filter(|w| w[0] == "jump" || w[0] == "goto")
+            .map(|w| w[1].trim_matches([',', '}']).to_string())
+            .collect()
     };
     let incoming = reached(chains, jumps);
     for (name, chain) in chains {
@@ -156,7 +169,11 @@ fn judge_table(table: &str, chains: &BTreeMap<String, Chain>, sets: &BTreeMap<St
                 .filter_map(|n| sets.get(n.trim_matches([',', '}'])).map(|m| format!("[@{n} = {m}]")))
                 .collect();
             let shown = format!("{rule} {}", members.join(" "));
-            out.accepts.insert(format!("{} {table} {name}: {}", if into { "incoming" } else { "other" }, shown.trim_end()));
+            out.accepts.insert(format!(
+                "{} {table} {name}: {}",
+                if into { "incoming" } else { "other" },
+                shown.trim_end()
+            ));
             if into && !replies_only(rule) && sources(rule, sets).iter().any(is_public) {
                 out.public_allows.push(format!("chain {name}: {}", shown.trim_end()));
             }
@@ -182,7 +199,8 @@ pub fn read_ruleset(text: &str) -> Ruleset {
             if *depth <= 0 {
                 if let Some((_, rest)) = body.split_once("elements = {") {
                     let list = rest.split('}').next().unwrap_or("");
-                    let members: BTreeSet<String> = list.split(',').map(without_counter).filter(|m| !m.is_empty()).collect();
+                    let members: BTreeSet<String> =
+                        list.split(',').map(without_counter).filter(|m| !m.is_empty()).collect();
                     sets.insert(name.clone(), members.into_iter().collect::<Vec<_>>().join(", "));
                 }
                 set = None;
@@ -192,7 +210,9 @@ pub fn read_ruleset(text: &str) -> Ruleset {
             table = rest.split('{').next().unwrap_or("").trim().to_string();
             chains.clear();
             sets.clear();
-        } else if let Some(rest) = line.strip_prefix("set ").or_else(|| line.strip_prefix("map ")).filter(|r| r.ends_with('{')) {
+        } else if let Some(rest) =
+            line.strip_prefix("set ").or_else(|| line.strip_prefix("map ")).filter(|r| r.ends_with('{'))
+        {
             set = Some((rest.trim_end_matches('{').trim().to_string(), String::new(), 1));
         } else if let Some(rest) = line.strip_prefix("chain ") {
             chain = rest.split('{').next().unwrap_or("").trim().to_string();
@@ -208,7 +228,9 @@ pub fn read_ruleset(text: &str) -> Ruleset {
             let rule = without_counter(line);
             let entry = chains.entry(chain.clone()).or_default();
             // "policy drop;" may stand on its own line in a settings file
-            out.protects |= entry.incoming && (rule.starts_with("policy drop") || ["drop", "reject"].contains(&rule.split_whitespace().next().unwrap_or("")));
+            out.protects |= entry.incoming
+                && (rule.starts_with("policy drop")
+                    || ["drop", "reject"].contains(&rule.split_whitespace().next().unwrap_or("")));
             entry.rules.push(rule);
         }
     }
@@ -246,14 +268,20 @@ pub fn read_iptables(saved: &str, family: &str) -> Ruleset {
                     let words: Vec<&str> = rule.split_whitespace().collect();
                     let target = words.windows(2).find(|w| w[0] == "-j").map(|w| w[1]);
                     // a refusal without any condition
-                    let bare = matches!(words.as_slice(), ["-j", "DROP" | "REJECT"] | ["-j", "REJECT", "--reject-with", _]);
+                    let bare =
+                        matches!(words.as_slice(), ["-j", "DROP" | "REJECT"] | ["-j", "REJECT", "--reject-with", _]);
                     out.protects |= table == "filter" && chain.incoming && bare;
                     if target != Some("ACCEPT") {
                         continue;
                     }
-                    out.accepts.insert(format!("{} iptables-legacy {family} {table} {name}: {rule}", if into { "incoming" } else { "other" }));
+                    out.accepts.insert(format!(
+                        "{} iptables-legacy {family} {table} {name}: {rule}",
+                        if into { "incoming" } else { "other" }
+                    ));
                     let from_public = words.iter().enumerate().any(|(i, w)| {
-                        matches!(*w, "-s" | "--source") && (i == 0 || words[i - 1] != "!") && words.get(i + 1).is_some_and(|list| addresses(list).any(|a| is_public(&a)))
+                        matches!(*w, "-s" | "--source")
+                            && (i == 0 || words[i - 1] != "!")
+                            && words.get(i + 1).is_some_and(|list| addresses(list).any(|a| is_public(&a)))
                     });
                     if into && from_public && !replies_only(rule) {
                         out.public_allows.push(format!("chain {name}: {rule}  (iptables-legacy)"));
@@ -274,11 +302,17 @@ pub(crate) fn legacy_saved(ctx: &ScanCtx) -> (Vec<(&'static str, String)>, Vec<S
     if !ctx.sys.is_live() || !ctx.privileged {
         return (saved, failed);
     }
-    for (family, program, loaded) in [("ip", "iptables-legacy-save", "/proc/net/ip_tables_names"), ("ip6", "ip6tables-legacy-save", "/proc/net/ip6_tables_names")] {
+    for (family, program, loaded) in [
+        ("ip", "iptables-legacy-save", "/proc/net/ip_tables_names"),
+        ("ip6", "ip6tables-legacy-save", "/proc/net/ip6_tables_names"),
+    ] {
         if !ctx.sys.read_string(loaded).map(|t| !t.trim().is_empty()).unwrap_or(false) {
             continue;
         }
-        match crate::external_tools::find_binary(program).ok_or_else(|| "not installed".to_string()).and_then(|p| crate::external_tools::run_checked(&p, &[], 30)) {
+        match crate::external_tools::find_binary(program)
+            .ok_or_else(|| "not installed".to_string())
+            .and_then(|p| crate::external_tools::run_checked(&p, &[], 30))
+        {
             Ok(text) => saved.push((family, text)),
             Err(why) => failed.push(format!("{program}: {why}")),
         }
@@ -316,11 +350,27 @@ fn loaded_rules(ctx: &ScanCtx) -> Result<Option<Ruleset>, String> {
 /// What the settings switch on, without asking the kernel.
 fn from_settings(ctx: &ScanCtx) -> Vec<String> {
     let mut on = Vec::new();
-    let enabled = |unit: &str| ["sysinit.target.wants", "multi-user.target.wants", "basic.target.wants"].iter().any(|d| ctx.sys.read_link(format!("/etc/systemd/system/{d}/{unit}")).is_some() || ctx.sys.exists(format!("/etc/systemd/system/{d}/{unit}")));
-    if ctx.sys.read_string("/etc/ufw/ufw.conf").map(|t| t.lines().any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes"))).unwrap_or(false) {
+    let enabled = |unit: &str| {
+        ["sysinit.target.wants", "multi-user.target.wants", "basic.target.wants"].iter().any(|d| {
+            ctx.sys.read_link(format!("/etc/systemd/system/{d}/{unit}")).is_some()
+                || ctx.sys.exists(format!("/etc/systemd/system/{d}/{unit}"))
+        })
+    };
+    if ctx
+        .sys
+        .read_string("/etc/ufw/ufw.conf")
+        .map(|t| t.lines().any(|l| l.trim().eq_ignore_ascii_case("ENABLED=yes")))
+        .unwrap_or(false)
+    {
         on.push("ufw is switched on".to_string());
     }
-    if enabled("nftables.service") && ctx.sys.read_string("/etc/nftables.conf").map(|t| read_ruleset(&t).protects || t.contains("include ")).unwrap_or(false) {
+    if enabled("nftables.service")
+        && ctx
+            .sys
+            .read_string("/etc/nftables.conf")
+            .map(|t| read_ruleset(&t).protects || t.contains("include "))
+            .unwrap_or(false)
+    {
         on.push("nftables loads rules from /etc/nftables.conf".to_string());
     }
     // firewalld is a Python program, so its file says nothing; a process of root's by that name

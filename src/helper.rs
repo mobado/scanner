@@ -302,7 +302,9 @@ pub fn check(request: &Request) -> Result<(), String> {
         }
         Request::ShowRule { rule } => rule_shaped(rule),
         Request::TrustListenProcess { name } | Request::UntrustListenProcess { name } => {
-            if (1..=64).contains(&name.chars().count()) && name.chars().all(|c| c.is_alphanumeric() || "._+-:@".contains(c)) {
+            if (1..=64).contains(&name.chars().count())
+                && name.chars().all(|c| c.is_alphanumeric() || "._+-:@".contains(c))
+            {
                 Ok(())
             } else {
                 Err("a program is named with letters, digits and . _ + - : @ (at most 64)".into())
@@ -396,7 +398,8 @@ fn rules_of(text: &str) -> Vec<KnownRule> {
                 (None, _) => vec![part.to_string()],
             };
             for id in ids {
-                let shaped = id.split('-').count() >= 2 && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'*');
+                let shaped = id.split('-').count() >= 2
+                    && id.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'*');
                 if shaped {
                     if part.strip_prefix('-').is_none() {
                         last = Some(id.clone());
@@ -431,7 +434,12 @@ pub fn rule_needs_confirmation(rule: &str) -> bool {
 /// id pkexec gives (PKEXEC_UID), for the log only.
 pub fn handle(request: &Request, mode: Mode, caller: Option<u32>, places: &Places) -> Reply {
     let mut reply = if request.mode() != mode {
-        Reply::refused(format!("the {} helper does not take {}: it belongs to the {} helper", mode.word(), request.name(), request.mode().word()))
+        Reply::refused(format!(
+            "the {} helper does not take {}: it belongs to the {} helper",
+            mode.word(),
+            request.name(),
+            request.mode().word()
+        ))
     } else if let Err(why) = check(request) {
         Reply::refused(why)
     } else {
@@ -501,9 +509,19 @@ fn perform(request: &Request, places: &Places) -> Reply {
             match save_whitelist(places, &after) {
                 Ok(path) => {
                     let changes = crate::config::whitelist_changes(&before, &after);
-                    let list = |items: &[String]| if items.is_empty() { "nothing".to_string() } else { items.join(", ") };
-                    let logged = format!("hidden now: {}; shown again: {}", list(&changes.hidden_now), list(&changes.shown_again));
-                    Reply { ok: true, saved: Some(path.display().to_string()), logged: Some(logged), ..Reply::default() }
+                    let list =
+                        |items: &[String]| if items.is_empty() { "nothing".to_string() } else { items.join(", ") };
+                    let logged = format!(
+                        "hidden now: {}; shown again: {}",
+                        list(&changes.hidden_now),
+                        list(&changes.shown_again)
+                    );
+                    Reply {
+                        ok: true,
+                        saved: Some(path.display().to_string()),
+                        logged: Some(logged),
+                        ..Reply::default()
+                    }
                 }
                 Err(why) => Reply::refused(why),
             }
@@ -515,10 +533,13 @@ fn perform(request: &Request, places: &Places) -> Reply {
 pub fn apply(request: &Request, cfg: &mut Config) {
     match request {
         Request::ApproveFinding { rule, title, severity, subjects } => {
-            let finding = crate::finding::Finding::new(*severity, "window", rule.as_str(), title.as_str()).about(subjects);
+            let finding =
+                crate::finding::Finding::new(*severity, "window", rule.as_str(), title.as_str()).about(subjects);
             cfg.approve(&finding);
         }
-        Request::UnapproveFinding { rule, title } => cfg.approved_findings.retain(|a| !(a.rule == *rule && a.title == *title)),
+        Request::UnapproveFinding { rule, title } => {
+            cfg.approved_findings.retain(|a| !(a.rule == *rule && a.title == *title))
+        }
         Request::HideRule { rule, .. } => {
             if !cfg.ignore_rules.contains(rule) {
                 cfg.ignore_rules.push(rule.clone());
@@ -578,7 +599,8 @@ fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
     }
     let new = path.with_extension("toml.new");
     let _ = std::fs::remove_file(&new);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new).map_err(|e| e.to_string())?;
+    let mut file =
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new).map_err(|e| e.to_string())?;
     file.write_all(text.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
     std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
     if path.exists() {
@@ -610,7 +632,12 @@ pub fn serve_stdio(mode: Mode) -> u8 {
             Ok(_) => match parse_request(&bytes) {
                 Ok(request) => handle(&request, mode, caller(), &Places::system()),
                 Err(why) => {
-                    journal(&format!("request=unreadable mode={} caller_uid={} refused: {}", mode.word(), caller().map(|u| u.to_string()).unwrap_or_else(|| "unknown".into()), crate::display::line(&why)));
+                    journal(&format!(
+                        "request=unreadable mode={} caller_uid={} refused: {}",
+                        mode.word(),
+                        caller().map(|u| u.to_string()).unwrap_or_else(|| "unknown".into()),
+                        crate::display::line(&why)
+                    ));
                     Reply::refused(why)
                 }
             },
@@ -618,7 +645,8 @@ pub fn serve_stdio(mode: Mode) -> u8 {
         }
     };
     let ok = reply.ok;
-    let text = serde_json::to_string(&reply).unwrap_or_else(|_| r#"{"ok":false,"error":"the reply could not be written"}"#.into());
+    let text = serde_json::to_string(&reply)
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"the reply could not be written"}"#.into());
     let _ = writeln!(out, "{text}");
     let _ = out.flush();
     if ok {
@@ -630,7 +658,9 @@ pub fn serve_stdio(mode: Mode) -> u8 {
 
 /// Is the helper there: pkexec and both wrappers, all of them files only root can change?
 pub fn available() -> bool {
-    [PKEXEC, Mode::Read.wrapper(), Mode::Change.wrapper()].iter().all(|p| Path::new(p).is_file() && crate::trust::changeable_by_others(Path::new(p)).is_none())
+    [PKEXEC, Mode::Read.wrapper(), Mode::Change.wrapper()]
+        .iter()
+        .all(|p| Path::new(p).is_file() && crate::trust::changeable_by_others(Path::new(p)).is_none())
 }
 
 /// Ask the helper of the request's mode, through pkexec: the desktop's polkit agent asks for the
@@ -680,14 +710,21 @@ pub fn call(request: &Request) -> Result<Reply, String> {
     let said = errors.join().unwrap_or_default();
     match status.code() {
         // pkexec's own: not allowed, or the dialog was closed
-        Some(126) => return Err("not allowed: the administrator password was not given, or this account is not an administrator".into()),
-        Some(127) => return Err(format!("no administrator password could be asked for (no polkit agent?){}", last_line(&said))),
+        Some(126) => {
+            return Err(
+                "not allowed: the administrator password was not given, or this account is not an administrator".into(),
+            )
+        }
+        Some(127) => {
+            return Err(format!("no administrator password could be asked for (no polkit agent?){}", last_line(&said)))
+        }
         _ => {}
     }
     if bytes.len() > MOST_REPLY {
         return Err("the helper's reply is too large".into());
     }
-    let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| format!("the helper gave no reply{}", last_line(&said)))?;
+    let reply: Reply =
+        serde_json::from_slice(&bytes).map_err(|_| format!("the helper gave no reply{}", last_line(&said)))?;
     match (reply.ok, &reply.error) {
         (true, _) => Ok(reply),
         (false, Some(why)) => Err(why.clone()),
@@ -696,5 +733,9 @@ pub fn call(request: &Request) -> Result<Reply, String> {
 }
 
 fn last_line(text: &str) -> String {
-    text.lines().rev().find(|l| !l.trim().is_empty()).map(|l| format!(" ({})", crate::display::line(l.trim()))).unwrap_or_default()
+    text.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .map(|l| format!(" ({})", crate::display::line(l.trim())))
+        .unwrap_or_default()
 }

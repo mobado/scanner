@@ -22,7 +22,11 @@ fn uid() -> u32 {
 }
 
 fn machine(root: &Path) {
-    write(root, "/etc/passwd", format!("root:x:0:0:root:/root:/bin/bash\nanna:x:{}:{}::/home/anna:/bin/bash\n", uid(), uid()));
+    write(
+        root,
+        "/etc/passwd",
+        format!("root:x:0:0:root:/root:/bin/bash\nanna:x:{}:{}::/home/anna:/bin/bash\n", uid(), uid()),
+    );
     write(root, "/var/lib/dpkg/info/coreutils.list", "/usr/bin/ls\n");
 }
 
@@ -30,7 +34,11 @@ fn machine(root: &Path) {
 fn process(root: &Path, pid: u32, exe: &str) {
     let base = format!("/proc/{pid}");
     let uid = uid();
-    write(root, &format!("{base}/stat"), format!("{pid} (x) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(
+        root,
+        &format!("{base}/stat"),
+        format!("{pid} (x) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"),
+    );
     write(root, &format!("{base}/status"), format!("Name:\tx\nPPid:\t1\nUid:\t{uid} {uid} {uid} {uid}\n"));
     write(root, &format!("{base}/cmdline"), format!("{exe}\0"));
     fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
@@ -41,7 +49,14 @@ fn process(root: &Path, pid: u32, exe: &str) {
 /// /proc/net/tcp: a connection being made (SYN_SENT) from a local port to `remote`, as /proc
 /// writes it (address and port in hexadecimal, little-endian address).
 fn connecting(root: &Path, remote: &str) {
-    write(root, "/proc/net/tcp", format!("header\n   0: 0F02000A:A1B2 {remote} 02 00000000:00000000 00:00000000 00000000  {}        0 901 2 0 0\n", uid()));
+    write(
+        root,
+        "/proc/net/tcp",
+        format!(
+            "header\n   0: 0F02000A:A1B2 {remote} 02 00000000:00000000 00:00000000 00000000  {}        0 901 2 0 0\n",
+            uid()
+        ),
+    );
 }
 
 fn scan(root: &Path) -> Report {
@@ -64,7 +79,12 @@ fn a_program_in_the_download_folder_that_calls_out_is_high() {
     // 106.14.90.51 port 4444, as one of the samples tried
     connecting(&root, "335A0E6A:115C");
     let report = scan(&root);
-    assert_eq!(severity_of(&report), Some(Severity::High), "{:#?}", report.findings.iter().map(|f| (&f.rule, f.severity)).collect::<Vec<_>>());
+    assert_eq!(
+        severity_of(&report),
+        Some(Severity::High),
+        "{:#?}",
+        report.findings.iter().map(|f| (&f.rule, f.severity)).collect::<Vec<_>>()
+    );
     let f = report.findings.iter().find(|f| f.rule == RULE).expect("finding");
     assert!(f.evidence.contains("connects to 106.14.90.51 port 4444"), "{}", f.evidence);
 }
@@ -82,7 +102,11 @@ fn not_without_the_internet_nor_outside_the_download_folder_nor_for_an_appimage(
     assert_eq!(severity_of(&scan(&root)), None, "a connection to this computer only");
 
     // an application the person keeps in their home folder, or an AppImage left in Downloads
-    for program in ["/home/anna/Applications/editor", "/home/anna/.local/share/apps/editor/editor", "/home/anna/Downloads/Editor-1.2-x86_64.AppImage"] {
+    for program in [
+        "/home/anna/Applications/editor",
+        "/home/anna/.local/share/apps/editor/editor",
+        "/home/anna/Downloads/Editor-1.2-x86_64.AppImage",
+    ] {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().join("root");
         machine(&root);

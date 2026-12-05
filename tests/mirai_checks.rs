@@ -36,7 +36,11 @@ fn program(root: &Path, abs: &str, fill: u8) {
 fn process(root: &Path, pid: u32, uid: u32, exe: &str, cmdline: &str, sockets: &[u64]) {
     let base = format!("/proc/{pid}");
     let name = exe.trim_end_matches(" (deleted)").rsplit('/').next().expect("name");
-    write(root, &format!("{base}/stat"), format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"));
+    write(
+        root,
+        &format!("{base}/stat"),
+        format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"),
+    );
     write(root, &format!("{base}/status"), format!("Name:\t{name}\nPPid:\t1\nUid:\t{uid} {uid} {uid} {uid}\n"));
     write(root, &format!("{base}/cmdline"), format!("{cmdline}\0"));
     fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
@@ -91,7 +95,8 @@ fn one<'a>(report: &'a Report, rule: &str) -> &'a Finding {
 #[test]
 fn raw_sockets_are_read_with_their_protocol() {
     let text = "  sl  local_address rem_address   st\n   6: 00000000:0006 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 951 2 0 0\n 255: 00000000:00FF 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 952 2 0 0\nbroken\n";
-    let found: Vec<(u16, u32, u64)> = raw_sockets(text, false).into_iter().map(|(protocol, _, uid, inode)| (protocol, uid, inode)).collect();
+    let found: Vec<(u16, u32, u64)> =
+        raw_sockets(text, false).into_iter().map(|(protocol, _, uid, inode)| (protocol, uid, inode)).collect();
     assert_eq!(found, [(6, 0, 951), (255, 1000, 952)]);
 }
 
@@ -123,12 +128,19 @@ fn mirai_without_persistence_is_called_an_intrusion() {
     assert!(linked.description.contains("until the next restart"), "{}", linked.description);
     assert!(!linked.evidence.contains("starts by itself"));
     let verdict = report.verdict();
-    assert!(verdict.level == VerdictLevel::Alarm && verdict.headline.contains("probably compromised"), "{}", verdict.headline);
+    assert!(
+        verdict.level == VerdictLevel::Alarm && verdict.headline.contains("probably compromised"),
+        "{}",
+        verdict.headline
+    );
 
     let outbound = one(&report, "NET-OUTBOUND-UNUSUAL");
     assert!(outbound.severity == Severity::High && outbound.evidence.contains("1312"), "{outbound:?}");
     let sends = one(&report, "NET-RAW-SOCKET");
-    assert!(sends.severity == Severity::High && sends.evidence.contains("raw socket(s) for TCP: 1, held by PID 701, 702"), "{sends:?}");
+    assert!(
+        sends.severity == Severity::High && sends.evidence.contains("raw socket(s) for TCP: 1, held by PID 701, 702"),
+        "{sends:?}"
+    );
     assert!(sends.verify.iter().any(|c| c.contains("ss -w -a -p")));
     // one finding for the program, whatever the number of its processes
     let odd = one(&report, "PROC-ROOT-ODD-PATH");
@@ -151,7 +163,11 @@ fn a_raw_socket_alone_ties_a_program_in_a_temporary_folder_to_the_internet() {
     raw(root, &[(255, 950)]);
     let report = scan(root);
     let linked = one(&report, "CORR-SAME-PROGRAM");
-    assert!(linked.evidence.contains("through a raw socket (any protocol)") && linked.evidence.contains("removed the file"), "{}", linked.evidence);
+    assert!(
+        linked.evidence.contains("through a raw socket (any protocol)") && linked.evidence.contains("removed the file"),
+        "{}",
+        linked.evidence
+    );
     let deleted = one(&report, "PROC-DELETED");
     assert_eq!(deleted.severity, Severity::Critical);
 }

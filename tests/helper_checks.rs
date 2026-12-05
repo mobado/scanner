@@ -55,7 +55,12 @@ fn anything_but_a_known_request_with_plain_values_is_refused() {
     ] {
         assert!(parse_request(bad.as_bytes()).is_err(), "accepted: {bad}");
     }
-    let many = Request::ApproveFinding { rule: "INT-CLOCK".into(), title: "t".into(), severity: scanner::Severity::Medium, subjects: vec!["x".into(); 201] };
+    let many = Request::ApproveFinding {
+        rule: "INT-CLOCK".into(),
+        title: "t".into(),
+        severity: scanner::Severity::Medium,
+        subjects: vec!["x".into(); 201],
+    };
     assert!(parse_request(&serde_json::to_vec(&many).expect("json")).is_err(), "too many subjects");
     assert!(parse_request(&vec![b' '; 3 * 1024 * 1024]).is_err(), "a request over 2 MiB");
 }
@@ -99,11 +104,23 @@ fn only_rules_that_checks_md_lists_are_taken() {
     for rule in ["NO-SUCH-RULE", "PERS-CRON-NOPE", "CFG-WHITELIST-CHANGED", "CFG-BASELINE-CHANGED"] {
         let request = Request::HideRule { rule: rule.into(), confirm_rule_id: Some(rule.into()) };
         assert!(parse_request(&serde_json::to_vec(&request).expect("json")).is_err(), "{rule}");
-        let approve = Request::ApproveFinding { rule: rule.into(), title: "t".into(), severity: scanner::Severity::Low, subjects: vec![] };
+        let approve = Request::ApproveFinding {
+            rule: rule.into(),
+            title: "t".into(),
+            severity: scanner::Severity::Low,
+            subjects: vec![],
+        };
         assert!(parse_request(&serde_json::to_vec(&approve).expect("json")).is_err(), "{rule}");
     }
     // ids, suffixes (INT-JOURNAL-CORRUPT / -VOLATILE) and prefixes (PERS-SSHD-*) of the tables
-    for rule in ["INT-CLOCK", "INT-JOURNAL-VOLATILE", "PERS-SSH-ENV", "PERS-SSHD-ROOT-LOGIN", "BASE-BOOT-ENTRY-CHANGED", "KERN-EBPF-PINNED"] {
+    for rule in [
+        "INT-CLOCK",
+        "INT-JOURNAL-VOLATILE",
+        "PERS-SSH-ENV",
+        "PERS-SSHD-ROOT-LOGIN",
+        "BASE-BOOT-ENTRY-CHANGED",
+        "KERN-EBPF-PINNED",
+    ] {
         assert!(scanner::helper::rule_known(rule), "{rule}");
     }
     assert!(!scanner::helper::rule_needs_confirmation("INT-CLOCK"));
@@ -122,10 +139,23 @@ fn hiding_a_rule_that_can_be_high_needs_its_id_typed() {
         assert!(reply.error.as_deref().unwrap_or("").contains("confirm_rule_id"), "{:?}", reply.error);
     }
     assert!(!places.whitelist.exists(), "nothing written");
-    let reply = handle(&Request::HideRule { rule: "NET-REVSHELL".into(), confirm_rule_id: Some("NET-REVSHELL".into()) }, Mode::Change, Some(1000), &places);
+    let reply = handle(
+        &Request::HideRule { rule: "NET-REVSHELL".into(), confirm_rule_id: Some("NET-REVSHELL".into()) },
+        Mode::Change,
+        Some(1000),
+        &places,
+    );
     assert!(reply.ok, "{:?}", reply.error);
     // a rule that is at most Medium needs no confirmation
-    assert!(handle(&Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None }, Mode::Change, Some(1000), &places).ok);
+    assert!(
+        handle(
+            &Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None },
+            Mode::Change,
+            Some(1000),
+            &places
+        )
+        .ok
+    );
     assert_eq!(Config::load(&places.whitelist).expect("load").ignore_rules, ["NET-REVSHELL", "INT-CLOCK"]);
 }
 
@@ -142,7 +172,10 @@ fn a_request_in_the_wrong_mode_is_refused_and_nothing_is_done() {
     }
     assert!(!places.whitelist.exists() && !places.saved().exists());
     // and the changing helper does not look
-    for request in [Request::NightlyReport {}, Request::Scan { modules: vec!["persistence".into()], tools: vec![], deep_pid_scan: false, baseline: None }] {
+    for request in [
+        Request::NightlyReport {},
+        Request::Scan { modules: vec!["persistence".into()], tools: vec![], deep_pid_scan: false, baseline: None },
+    ] {
         let reply = handle(&request, Mode::Change, Some(1000), &places);
         assert!(!reply.ok && reply.report.is_none(), "{request:?}");
     }
@@ -160,15 +193,27 @@ fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup(
     let mine = Config { ignore_evidence_containing: vec!["my own note".into()], ..Config::default() };
     fs::write(&places.whitelist, mine.to_toml().expect("toml")).expect("write");
 
-    let hide = handle(&Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None }, Mode::Change, Some(1001), &places);
+    let hide = handle(
+        &Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None },
+        Mode::Change,
+        Some(1001),
+        &places,
+    );
     assert!(hide.ok, "{:?}", hide.error);
     let log = hide.logged.expect("logged");
     assert!(log.starts_with("request=hide-rule mode=change caller_uid=1001 done"), "{log}");
     assert!(log.contains("hidden now: ignore_rules: INT-CLOCK; shown again: nothing"), "{log}");
 
-    let finding = Request::ApproveFinding { rule: "NET-LISTEN-UNKNOWN".into(), title: "Unknown listening port tcp/8080 (node)".into(), severity: scanner::Severity::High, subjects: vec!["tcp/8080 node".into()] };
+    let finding = Request::ApproveFinding {
+        rule: "NET-LISTEN-UNKNOWN".into(),
+        title: "Unknown listening port tcp/8080 (node)".into(),
+        severity: scanner::Severity::High,
+        subjects: vec!["tcp/8080 node".into()],
+    };
     assert!(handle(&finding, Mode::Change, Some(1001), &places).ok);
-    assert!(handle(&Request::TrustListenProcess { name: "my-dev-server".into() }, Mode::Change, Some(1001), &places).ok);
+    assert!(
+        handle(&Request::TrustListenProcess { name: "my-dev-server".into() }, Mode::Change, Some(1001), &places).ok
+    );
     let cfg = Config::load(&places.whitelist).expect("load");
     assert_eq!(cfg.ignore_rules, ["INT-CLOCK"]);
     assert_eq!(cfg.ignore_evidence_containing, ["my own note"]);
@@ -178,7 +223,18 @@ fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup(
 
     // and each one comes back alone
     assert!(handle(&Request::ShowRule { rule: "INT-CLOCK".into() }, Mode::Change, None, &places).ok);
-    assert!(handle(&Request::UnapproveFinding { rule: "NET-LISTEN-UNKNOWN".into(), title: "Unknown listening port tcp/8080 (node)".into() }, Mode::Change, None, &places).ok);
+    assert!(
+        handle(
+            &Request::UnapproveFinding {
+                rule: "NET-LISTEN-UNKNOWN".into(),
+                title: "Unknown listening port tcp/8080 (node)".into()
+            },
+            Mode::Change,
+            None,
+            &places
+        )
+        .ok
+    );
     let cfg = Config::load(&places.whitelist).expect("load");
     assert!(cfg.ignore_rules.is_empty() && cfg.approved_findings.is_empty());
     assert!(cfg.trusted_by_you().contains(&"my-dev-server".to_string()));
@@ -198,11 +254,21 @@ fn a_scan_compares_with_a_saved_baseline_or_the_automatic_one_and_saves_neither(
     let dir = folder();
     let places = places(dir.path());
     fs::create_dir_all(places.root.root()).expect("root");
-    let scan = |baseline: Option<&str>| Request::Scan { modules: vec!["persistence".into()], tools: vec![], deep_pid_scan: false, baseline: baseline.map(Into::into) };
+    let scan = |baseline: Option<&str>| Request::Scan {
+        modules: vec!["persistence".into()],
+        tools: vec![],
+        deep_pid_scan: false,
+        baseline: baseline.map(Into::into),
+    };
     assert!(!handle(&scan(Some("nope")), Mode::Read, None, &places).ok, "a saved baseline that is not there");
     assert!(!handle(&scan(Some("baseline")), Mode::Read, None, &places).ok, "no automatic baseline yet");
     // a baseline saved as root in a terminal, in the folder of saved ones
-    let report = scanner::run_scan(&places.root, &Config::default(), &ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() }, &|_| {});
+    let report = scanner::run_scan(
+        &places.root,
+        &Config::default(),
+        &ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() },
+        &|_| {},
+    );
     fs::create_dir_all(places.saved()).expect("saved");
     scanner::baseline::Baseline::from_report(&report).save(&places.saved().join("mine.json")).expect("save");
     let compared = handle(&scan(Some("mine")), Mode::Read, None, &places);
@@ -220,7 +286,8 @@ fn the_nightly_report_comes_from_roots_folder() {
     assert!(!handle(&Request::NightlyReport {}, Mode::Read, None, &places).ok, "no report yet");
     fs::create_dir_all(&places.reports).expect("mkdir");
     let report = scanner::report::Report { hostname: "h".into(), ..Default::default() };
-    fs::write(places.reports.join("report-20261204-0312.json"), serde_json::to_string(&report).expect("json")).expect("write");
+    fs::write(places.reports.join("report-20261204-0312.json"), serde_json::to_string(&report).expect("json"))
+        .expect("write");
     let reply = handle(&Request::NightlyReport {}, Mode::Read, Some(1000), &places);
     assert!(reply.ok, "{:?}", reply.error);
     assert_eq!(reply.report.expect("report").hostname, "h");
@@ -230,7 +297,12 @@ fn the_nightly_report_comes_from_roots_folder() {
 #[test]
 fn the_helper_mode_takes_one_fixed_word_and_runs_only_as_root() {
     let exe = env!("CARGO_BIN_EXE_scanner");
-    for words in [&["--scan-helper"][..], &["--scan-helper=all"], &["--scan-helper=read", "--root", "/tmp"], &["--scan-helper", "read"]] {
+    for words in [
+        &["--scan-helper"][..],
+        &["--scan-helper=all"],
+        &["--scan-helper=read", "--root", "/tmp"],
+        &["--scan-helper", "read"],
+    ] {
         let out = std::process::Command::new(exe).args(words).output().expect("run");
         assert_eq!(out.status.code(), Some(3), "{words:?}");
     }
@@ -265,11 +337,18 @@ fn the_package_has_two_actions_each_asking_every_time() {
     let build = fs::read_to_string("scripts/build-deb.sh").expect("build");
     for mode in [Mode::Read, Mode::Change] {
         assert!(policy.contains(&format!(r#"<action id="{}">"#, mode.action())));
-        assert!(policy.contains(&format!(r#"<annotate key="org.freedesktop.policykit.exec.path">{}</annotate>"#, mode.wrapper())));
+        assert!(policy.contains(&format!(
+            r#"<annotate key="org.freedesktop.policykit.exec.path">{}</annotate>"#,
+            mode.wrapper()
+        )));
         let name = mode.wrapper().rsplit('/').next().expect("name");
         let wrapper = fs::read_to_string(format!("packaging/deb/{name}")).expect("wrapper");
         let run: Vec<&str> = wrapper.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).collect();
-        assert_eq!(run, [format!("exec /usr/bin/scanner --scan-helper={}", mode.word())], "the wrapper passes no argument of the caller on");
+        assert_eq!(
+            run,
+            [format!("exec /usr/bin/scanner --scan-helper={}", mode.word())],
+            "the wrapper passes no argument of the caller on"
+        );
         assert!(build.contains(&format!("\"$PKG{}\"", mode.wrapper())));
     }
 }
@@ -290,7 +369,8 @@ fn every_rule_in_the_source_is_listed_in_checks_md() {
     }
     let mut all = Vec::new();
     files(Path::new("src"), &mut all);
-    let prefixes = ["PERS", "NET", "PROC", "FS", "BASE", "KERN", "DESK", "AUTH", "INT", "UPD", "SVC", "EXT", "CFG", "CORR"];
+    let prefixes =
+        ["PERS", "NET", "PROC", "FS", "BASE", "KERN", "DESK", "AUTH", "INT", "UPD", "SVC", "EXT", "CFG", "CORR"];
     let mut missing = std::collections::BTreeSet::new();
     for path in all {
         let text = fs::read_to_string(&path).expect("read");

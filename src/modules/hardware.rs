@@ -50,7 +50,11 @@ pub fn log_keyboard_drives(lines: &[&str]) -> Vec<String> {
             }
         }
     }
-    keyboards.into_iter().filter(|(p, _)| drives.contains(p)).map(|(p, line)| format!("port {p}: {}", clip(line, 200))).collect()
+    keyboards
+        .into_iter()
+        .filter(|(p, _)| drives.contains(p))
+        .map(|(p, line)| format!("port {p}: {}", clip(line, 200)))
+        .collect()
 }
 
 fn check_usb(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<String>) {
@@ -59,7 +63,12 @@ fn check_usb(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<String>) 
         if !keyboard {
             continue;
         }
-        let id = format!("{}:{} {}", value(ctx, format!("{USB}/{device}/idVendor")), value(ctx, format!("{USB}/{device}/idProduct")), value(ctx, format!("{USB}/{device}/product")));
+        let id = format!(
+            "{}:{} {}",
+            value(ctx, format!("{USB}/{device}/idVendor")),
+            value(ctx, format!("{USB}/{device}/idProduct")),
+            value(ctx, format!("{USB}/{device}/product"))
+        );
         peripherals.push(format!("USB keyboard {}", id.trim()));
         if drive {
             combined.push(format!("{device}: {}", id.trim()));
@@ -126,7 +135,11 @@ fn check_thunderbolt(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<S
         if device_name.is_empty() {
             continue;
         }
-        let entry = format!("{} {device_name} ({})", value(ctx, format!("{base}/vendor_name")), value(ctx, format!("{base}/unique_id")));
+        let entry = format!(
+            "{} {device_name} ({})",
+            value(ctx, format!("{base}/vendor_name")),
+            value(ctx, format!("{base}/unique_id"))
+        );
         peripherals.push(format!("Thunderbolt {}", entry.trim()));
         if value(ctx, format!("{base}/authorized")) != "0" {
             devices.push(entry.trim().to_string());

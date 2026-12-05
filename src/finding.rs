@@ -18,13 +18,8 @@ pub enum Severity {
 
 impl Severity {
     /// From most to least severe.
-    pub const ALL_DESC: [Severity; 5] = [
-        Severity::Critical,
-        Severity::High,
-        Severity::Medium,
-        Severity::Low,
-        Severity::Info,
-    ];
+    pub const ALL_DESC: [Severity; 5] =
+        [Severity::Critical, Severity::High, Severity::Medium, Severity::Low, Severity::Info];
 
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -85,9 +80,7 @@ impl FromStr for Severity {
             "medium" | "med" | "m" => Ok(Severity::Medium),
             "high" | "h" => Ok(Severity::High),
             "critical" | "crit" | "c" => Ok(Severity::Critical),
-            other => Err(format!(
-                "unknown severity '{other}' (use info, low, medium, high or critical)"
-            )),
+            other => Err(format!("unknown severity '{other}' (use info, low, medium, high or critical)")),
         }
     }
 }
@@ -139,7 +132,8 @@ pub struct Finding {
 pub const UNKNOWN: &str = "(cannot be identified)";
 
 /// What a subject holds when it says too little to approve (see [`UNKNOWN`]).
-const UNIDENTIFIED: [&str; 4] = [UNKNOWN, "(content not checked)", "(file not found)", "(changed after the process started)"];
+const UNIDENTIFIED: [&str; 4] =
+    [UNKNOWN, "(content not checked)", "(file not found)", "(changed after the process started)"];
 
 /// Is this a subject that cannot be approved?
 pub fn is_unidentified(subject: &str) -> bool {
@@ -220,7 +214,11 @@ impl Finding {
                 // that it rests on the process's own word, or cannot be identified, must survive
                 // the cut
                 let claim = crate::procinfo::CLAIM;
-                let mut mark = if subject.contains(claim) && !start.contains(claim) { format!(" {claim}: cut]") } else { String::new() };
+                let mut mark = if subject.contains(claim) && !start.contains(claim) {
+                    format!(" {claim}: cut]")
+                } else {
+                    String::new()
+                };
                 if is_unidentified(subject) && !is_unidentified(&start) {
                     mark.push_str(&format!(" {UNKNOWN}"));
                 }
@@ -256,7 +254,8 @@ impl Finding {
             return Some(format!("approved; rests on what the process says about itself (otherwise {})", was.label()));
         }
         let raised = self.approved_as.map(|was| format!("now {}, approved as {}", self.severity.label(), was.label()));
-        let new = (!self.new_since_approval.is_empty()).then(|| format!("{} new since you approved it", self.new_since_approval.len()));
+        let new = (!self.new_since_approval.is_empty())
+            .then(|| format!("{} new since you approved it", self.new_since_approval.len()));
         let marks: Vec<String> = raised.into_iter().chain(new).collect();
         (!marks.is_empty()).then(|| marks.join(" · "))
     }
@@ -308,11 +307,30 @@ impl Finding {
 
 /// Commands that only work (or only show everything) as root.
 const ROOT_COMMANDS: [&str; 24] = [
-    "ss -w", "lynis", "sshd ", "visudo", "passwd ", "dmesg", "debsums", "unhide",
-    "cat /proc/", "ls -l /proc/", "sha256sum /proc/", "cp /proc/", "find /proc/", "ss -tulp", "ss -tunap",
-    "crontab -l -u", "cat /var/spool", "cat /root", "ssh-keygen -lf /root", "stat /root",
-    "grep suggestion /var/log/lynis-report.dat", "grep -c warning /var/log/lynis",
-    "cat /var/log/lynis", "ls -l /var/spool/cron",
+    "ss -w",
+    "lynis",
+    "sshd ",
+    "visudo",
+    "passwd ",
+    "dmesg",
+    "debsums",
+    "unhide",
+    "cat /proc/",
+    "ls -l /proc/",
+    "sha256sum /proc/",
+    "cp /proc/",
+    "find /proc/",
+    "ss -tulp",
+    "ss -tunap",
+    "crontab -l -u",
+    "cat /var/spool",
+    "cat /root",
+    "ssh-keygen -lf /root",
+    "stat /root",
+    "grep suggestion /var/log/lynis-report.dat",
+    "grep -c warning /var/log/lynis",
+    "cat /var/log/lynis",
+    "ls -l /var/spool/cron",
 ];
 
 fn sudo_segment(seg: &str) -> String {

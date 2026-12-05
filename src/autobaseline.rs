@@ -62,11 +62,8 @@ fn auto_save_new(report: &Report, path: &std::path::Path) -> (AutoBaseline, Opti
     if !report.running_as_root {
         return skipped("No baseline yet – the nightly scan saves one by itself.".into());
     }
-    let missing: Vec<&str> = ModuleId::CORE
-        .iter()
-        .map(|m| m.id())
-        .filter(|id| !report.modules.iter().any(|m| m == id))
-        .collect();
+    let missing: Vec<&str> =
+        ModuleId::CORE.iter().map(|m| m.id()).filter(|id| !report.modules.iter().any(|m| m == id)).collect();
     if !missing.is_empty() {
         return skipped(format!("No baseline yet – it is saved after a scan that includes {}.", missing.join(", ")));
     }
@@ -122,8 +119,10 @@ pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
             report.summary.critical, report.summary.high
         ));
     }
-    let then: BTreeMap<&String, &String> = base.persistence_files.iter().filter(|(p, _)| p.starts_with(APT_TRUST)).collect();
-    let now: BTreeMap<&String, &String> = report.inventory.persistence_files.iter().filter(|(p, _)| p.starts_with(APT_TRUST)).collect();
+    let then: BTreeMap<&String, &String> =
+        base.persistence_files.iter().filter(|(p, _)| p.starts_with(APT_TRUST)).collect();
+    let now: BTreeMap<&String, &String> =
+        report.inventory.persistence_files.iter().filter(|(p, _)| p.starts_with(APT_TRUST)).collect();
     let verified = |path: &str| report.upgraded_files.iter().any(|f| f == path);
     let mut changed: Vec<String> = Vec::new();
     for (path, hash) in &now {
@@ -139,7 +138,10 @@ pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
     // an apt module that ran no file check knows nothing of them: only when both sides have them
     if !changed.is_empty() && !now.is_empty() {
         changed.truncate(5);
-        return Err(format!("apt's software sources, keys or settings changed since the baseline ({})", changed.join("; ")));
+        return Err(format!(
+            "apt's software sources, keys or settings changed since the baseline ({})",
+            changed.join("; ")
+        ));
     }
     Ok(())
 }
@@ -169,7 +171,9 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
             base.persistence_files.insert(file.clone(), hash.clone());
             n += 1;
         }
-        if let Some((now, known)) = report.inventory.enabled_units.as_ref().and_then(|u| u.get(file)).zip(base.enabled_units.as_mut()) {
+        if let Some((now, known)) =
+            report.inventory.enabled_units.as_ref().and_then(|u| u.get(file)).zip(base.enabled_units.as_mut())
+        {
             known.insert(file.clone(), now.clone());
             n += 1;
         }
@@ -183,14 +187,18 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
             then.extend(now.iter().filter(|p| name_of(p) == *package).cloned());
             if let (Some(sums), Some(fresh)) = (&mut base.package_sums, &report.inventory.package_sums) {
                 sums.retain(|key, _| name_of(key) != *package);
-                sums.extend(fresh.iter().filter(|(key, _)| name_of(key) == *package).map(|(k, v)| (k.clone(), v.clone())));
+                sums.extend(
+                    fresh.iter().filter(|(key, _)| name_of(key) == *package).map(|(k, v)| (k.clone(), v.clone())),
+                );
             }
             n += 1;
         }
     }
     // a removed package is forgotten, so that putting something back under its name is seen
     let mut removed = false;
-    if let (Some(then), Some(now)) = (&mut base.installed_packages, report.inventory.installed_packages.as_ref().filter(|n| !n.is_empty())) {
+    if let (Some(then), Some(now)) =
+        (&mut base.installed_packages, report.inventory.installed_packages.as_ref().filter(|n| !n.is_empty()))
+    {
         let installed: std::collections::HashSet<String> = now.iter().map(|p| name_of(p)).collect();
         let before = then.len();
         then.retain(|p| installed.contains(&name_of(p)));
@@ -224,7 +232,9 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
                 // older versions recorded the same files under persistence; only add what is missing
                 let had_persistence = base.modules.iter().any(|x| x == "persistence");
                 for (path, hash) in &report.inventory.persistence_files {
-                    if crate::modules::desktop_session::is_desktop_path(path) && (!had_persistence || crate::baseline::newly_tracked(path)) {
+                    if crate::modules::desktop_session::is_desktop_path(path)
+                        && (!had_persistence || crate::baseline::newly_tracked(path))
+                    {
                         base.persistence_files.entry(path.clone()).or_insert_with(|| hash.clone());
                     }
                 }
@@ -261,10 +271,17 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         let now = crate::baseline::listener_keys(&report.inventory);
         let mut paths = Vec::new();
         for old in base.listeners.iter().filter(|l| l.exe.is_empty()) {
-            paths.extend(now.iter().filter(|n| n.proto == old.proto && n.process == old.process && n.exe.starts_with("/usr/")).map(|n| crate::baseline::ListenerKey { exe: n.exe.clone(), ..old.clone() }));
+            paths.extend(
+                now.iter()
+                    .filter(|n| n.proto == old.proto && n.process == old.process && n.exe.starts_with("/usr/"))
+                    .map(|n| crate::baseline::ListenerKey { exe: n.exe.clone(), ..old.clone() }),
+            );
         }
         if !paths.is_empty() {
-            base.listeners.retain(|l| !(l.exe.is_empty() && paths.iter().any(|p| p.proto == l.proto && p.port == l.port && p.process == l.process)));
+            base.listeners.retain(|l| {
+                !(l.exe.is_empty()
+                    && paths.iter().any(|p| p.proto == l.proto && p.port == l.port && p.process == l.process))
+            });
             base.listeners.extend(paths);
             base.listeners.sort();
             base.listeners.dedup();
@@ -272,7 +289,12 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         }
     }
     if base.scanner_version != env!("CARGO_PKG_VERSION") && ran("integrity") {
-        let fresh: Vec<_> = report.inventory.boot.iter().filter(|(k, _)| k.starts_with("efi_file ") && !base.boot.contains_key(*k)).collect();
+        let fresh: Vec<_> = report
+            .inventory
+            .boot
+            .iter()
+            .filter(|(k, _)| k.starts_with("efi_file ") && !base.boot.contains_key(*k))
+            .collect();
         if !fresh.is_empty() {
             base.boot.extend(fresh.into_iter().map(|(k, v)| (k.clone(), v.clone())));
             added.push("the boot files built on this computer".to_string());
@@ -282,10 +304,18 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         // packages the comparison still has to report are not taken as known back then
         let name = |p: &str| p.strip_suffix(crate::modules::persistence::packages::RETIRED).unwrap_or(p).to_string();
         let known: Vec<String> = base.local_packages.iter().flatten().map(|p| name(p)).collect();
-        let news: Vec<String> = report.inventory.local_packages.iter().flatten().map(|p| name(p)).filter(|p| base.local_packages.is_some() && !known.contains(p)).collect();
+        let news: Vec<String> = report
+            .inventory
+            .local_packages
+            .iter()
+            .flatten()
+            .map(|p| name(p))
+            .filter(|p| base.local_packages.is_some() && !known.contains(p))
+            .collect();
         let reported = |package: &str| news.iter().any(|x| x == package);
         if let (None, Some(now)) = (&base.installed_packages, &report.inventory.installed_packages) {
-            base.installed_packages = Some(now.iter().filter(|p| !p.split(' ').next().is_some_and(reported)).cloned().collect());
+            base.installed_packages =
+                Some(now.iter().filter(|p| !p.split(' ').next().is_some_and(reported)).cloned().collect());
             added.push("the installed packages".to_string());
         }
         // fingerprints from before the debconf script, triggers and file list were included get
@@ -305,9 +335,16 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         if let (None, Some(now)) = (&base.package_sums, &report.inventory.package_sums) {
             // only for packages still in the version the baseline knows
             let then: Vec<&String> = base.installed_packages.iter().flatten().collect();
-            let current: std::collections::BTreeSet<&String> = report.inventory.installed_packages.iter().flatten().collect();
-            let unchanged: std::collections::BTreeSet<&str> = then.into_iter().filter(|p| current.contains(p)).filter_map(|p| p.split(' ').next()).collect();
-            base.package_sums = Some(now.iter().filter(|(key, _)| unchanged.contains(key.split(':').next().unwrap_or(key))).map(|(k, v)| (k.clone(), v.clone())).collect());
+            let current: std::collections::BTreeSet<&String> =
+                report.inventory.installed_packages.iter().flatten().collect();
+            let unchanged: std::collections::BTreeSet<&str> =
+                then.into_iter().filter(|p| current.contains(p)).filter_map(|p| p.split(' ').next()).collect();
+            base.package_sums = Some(
+                now.iter()
+                    .filter(|(key, _)| unchanged.contains(key.split(':').next().unwrap_or(key)))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+            );
             added.push("the package fingerprints".to_string());
         }
     }
@@ -344,7 +381,8 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         }
         // plugins of editors that earlier versions did not look at
         if let (Some(known), Some(now)) = (&mut base.editor_plugins, &report.inventory.editor_plugins) {
-            let fresh: Vec<String> = now.iter().filter(|p| p.contains("/.local/share/JetBrains/") && !known.contains(p)).cloned().collect();
+            let fresh: Vec<String> =
+                now.iter().filter(|p| p.contains("/.local/share/JetBrains/") && !known.contains(p)).cloned().collect();
             if !fresh.is_empty() {
                 known.extend(fresh);
                 added.push("the JetBrains plugins".to_string());
@@ -354,7 +392,12 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             base.local_packages = report.inventory.local_packages.clone();
             added.push("the packages from outside the sources".to_string());
         }
-        if let Some(state) = report.inventory.boot.get("firewall").filter(|_| !base.boot.is_empty() && !base.boot.contains_key("firewall")) {
+        if let Some(state) = report
+            .inventory
+            .boot
+            .get("firewall")
+            .filter(|_| !base.boot.is_empty() && !base.boot.contains_key("firewall"))
+        {
             base.boot.insert("firewall".to_string(), state.clone());
             added.push("the firewall state".to_string());
         }

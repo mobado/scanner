@@ -1,11 +1,11 @@
 //! Says in the report what reading left out (see [`crate::sys::SysRoot::take_read_log`]): files
 //! cut short because of their size, and files not read for a person who may not read them.
 
-use crate::verify::Verify;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 use crate::modules::Collector;
 use crate::sys::ReadLog;
+use crate::verify::Verify;
 use std::collections::BTreeSet;
 
 /// The most notes of one kind from one module; people can make any number of files.
@@ -30,7 +30,11 @@ impl Reported {
             if !self.cut.insert(path.clone()) {
                 continue;
             }
-            notes.push(format!("read only the {} {} of {path}", if cut.end { "last" } else { "first" }, size(cut.limit)));
+            notes.push(format!(
+                "read only the {} {} of {path}",
+                if cut.end { "last" } else { "first" },
+                size(cut.limit)
+            ));
             // a log or history grows large by itself; a settings file or script does not
             if cut.by_person && !cut.end {
                 padded.push((path, cut.limit));
@@ -54,7 +58,11 @@ impl Reported {
         }
         add_notes(module, notes, col);
         if let Some((first, _)) = links.first().cloned() {
-            let lines: Vec<String> = links.iter().take(NOTES).map(|(path, user)| format!("{path} (chosen by what user {user} can change)")).collect();
+            let lines: Vec<String> = links
+                .iter()
+                .take(NOTES)
+                .map(|(path, user)| format!("{path} (chosen by what user {user} can change)"))
+                .collect();
             col.push(
                 Finding::new(Severity::Medium, module, "FS-LINK-UNREADABLE", format!("A link leads to a file its owner cannot read: {first}"))
                     .about(links.iter().map(|(path, _)| path))
@@ -64,7 +72,11 @@ impl Reported {
             );
         }
         if let Some((first, _)) = padded.first().cloned() {
-            let lines: Vec<String> = padded.iter().take(NOTES).map(|(path, limit)| format!("{path}: only the first {} were read", size(*limit))).collect();
+            let lines: Vec<String> = padded
+                .iter()
+                .take(NOTES)
+                .map(|(path, limit)| format!("{path}: only the first {} were read", size(*limit)))
+                .collect();
             col.push(
                 Finding::new(Severity::Medium, module, "FS-READ-CUT", format!("A file is too large to be read whole: {first}"))
                     .about(padded.iter().map(|(path, _)| path))

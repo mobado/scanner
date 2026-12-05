@@ -4,15 +4,15 @@
 //! Reads /proc/net/{tcp,tcp6,udp,udp6} directly, converts hex to IP/port and
 //! maps socket inodes to /proc/<pid>/fd/* for the exact PID, UID and command line.
 
-use crate::verify::Verify;
-use crate::sys::LARGE_READ;
 use super::common::{clip, is_steam_port};
-use super::sandboxes::is_steam_client;
 use super::correlate;
+use super::sandboxes::is_steam_client;
 use super::{Collector, ScanCtx};
 use crate::error::{Result, ScanError};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::{basename, ProcInfo};
+use crate::sys::LARGE_READ;
+use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -129,9 +129,8 @@ impl SocketEntry {
 /// The kernel prints the address as 32-bit words in the host's byte order, so each
 /// word is converted with `to_ne_bytes`. The port is already a normal number.
 pub fn parse_hex_addr(s: &str, v6: bool) -> Result<SocketAddr> {
-    let (ip_hex, port_hex) = s
-        .split_once(':')
-        .ok_or_else(|| ScanError::parse("/proc/net", format!("no ':' in address '{s}'")))?;
+    let (ip_hex, port_hex) =
+        s.split_once(':').ok_or_else(|| ScanError::parse("/proc/net", format!("no ':' in address '{s}'")))?;
     let port = u16::from_str_radix(port_hex, 16)
         .map_err(|e| ScanError::parse("/proc/net", format!("invalid port '{port_hex}': {e}")))?;
     let word = |chunk: &str| {
@@ -228,12 +227,20 @@ fn note_exposure(col: &mut Collector) {
     let mut ports: [BTreeSet<(String, u16)>; 3] = Default::default();
     for c in col.inventory.connections.iter().filter(|c| c.listening) {
         let Ok(ip) = c.local_addr.parse::<IpAddr>() else { continue };
-        let group = if ip.is_unspecified() { 0 } else if ip_is_loopback(&ip) { 2 } else { 1 };
+        let group = if ip.is_unspecified() {
+            0
+        } else if ip_is_loopback(&ip) {
+            2
+        } else {
+            1
+        };
         ports[group].insert((c.proto.chars().take(3).collect(), c.local_port));
     }
     let [all, some, local] = ports.map(|p| p.len());
     if all + some + local > 0 {
-        col.note(format!("Listening ports: {all} open to every network, {some} on a single address, {local} only for this computer"));
+        col.note(format!(
+            "Listening ports: {all} open to every network, {some} on a single address, {local} only for this computer"
+        ));
     }
 }
 
@@ -271,9 +278,7 @@ pub fn read_sockets(ctx: &ScanCtx, col: &mut Collector) -> Vec<SocketEntry> {
                 }
                 all.extend(entries);
             }
-            Err(e) if e.is_not_found() => {
-                col.note(format!("{} does not exist (IPv6 disabled?)", proto.proc_file()))
-            }
+            Err(e) if e.is_not_found() => col.note(format!("{} does not exist (IPv6 disabled?)", proto.proc_file())),
             Err(e) => col.note(e.to_string()),
         }
     }
@@ -303,7 +308,12 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut connections = Vec::new();
     let first_finding = col.findings.len();
     // which of the programs that hold sockets belong to no package
-    let programs: BTreeSet<String> = ctx.processes.iter().filter(|p| !p.socket_fds.is_empty()).filter_map(|p| p.exe_path().map(str::to_string)).collect();
+    let programs: BTreeSet<String> = ctx
+        .processes
+        .iter()
+        .filter(|p| !p.socket_fds.is_empty())
+        .filter_map(|p| p.exe_path().map(str::to_string))
+        .collect();
     let of_no_package = correlate::of_no_package(ctx, &programs.into_iter().collect::<Vec<_>>());
 
     for s in &sockets {
@@ -380,7 +390,11 @@ const SOCKETS_SHOWN: usize = 12;
 /// computer: that is the line that matters most.
 fn show_all_sockets(findings: &mut [Finding], sockets: &[SocketEntry], by_pid: &HashMap<u32, &ProcInfo>) {
     for f in findings.iter_mut().filter(|f| ["NET-DELETED-SOCKET", "NET-TMP-SOCKET"].contains(&f.rule.as_str())) {
-        let Some(p) = f.evidence.strip_prefix("PID ").and_then(|rest| by_pid.get(&rest.split(' ').next()?.parse().ok()?)) else { continue };
+        let Some(p) =
+            f.evidence.strip_prefix("PID ").and_then(|rest| by_pid.get(&rest.split(' ').next()?.parse().ok()?))
+        else {
+            continue;
+        };
         let inodes: HashSet<u64> = p.socket_fds.iter().map(|(_, inode)| *inode).collect();
         let mut its: Vec<&SocketEntry> = sockets.iter().filter(|s| inodes.contains(&s.inode)).collect();
         its.sort_by_key(|s| (s.is_listening(), ip_is_loopback(&s.remote.ip())));
@@ -425,7 +439,16 @@ fn check_socket_owner(
     // what this socket is: where it goes, or the port it waits on and who can reach it. (Made
     // only when a finding needs it: it may read a script.)
     let about = std::cell::LazyCell::new(|| {
-        let end = if s.is_listening() { format!("listens on {} port {}, reachable from {}", s.proto.family(), s.local.port(), exposure(&s.local.ip())) } else { format!("connects to {}", s.remote) };
+        let end = if s.is_listening() {
+            format!(
+                "listens on {} port {}, reachable from {}",
+                s.proto.family(),
+                s.local.port(),
+                exposure(&s.local.ip())
+            )
+        } else {
+            format!("connects to {}", s.remote)
+        };
         format!("{} {end}", p.subject(ctx))
     });
     // one finding for each process and rule; every further socket is one more of its subjects
@@ -434,7 +457,9 @@ fn check_socket_owner(
             col.push(f.about([about.as_str()]));
         } else {
             let process = format!("PID {} ", p.pid);
-            if let Some(earlier) = col.findings.iter_mut().rev().find(|f| f.rule == rule && f.evidence.starts_with(&process)) {
+            if let Some(earlier) =
+                col.findings.iter_mut().rev().find(|f| f.rule == rule && f.evidence.starts_with(&process))
+            {
                 earlier.add_subjects([about.as_str()]);
             }
         }
@@ -469,17 +494,28 @@ fn check_socket_owner(
         if cfg.suspicious_remote_ports.contains(&s.remote.port()) {
             once(
                 "NET-SUSP-PORT",
-                Finding::new(Severity::High, MODULE, "NET-SUSP-PORT", format!("Connection to a typical backdoor port {}", s.remote.port()))
-                    .evidence(proc_evidence(p, s))
-                    .description("The port is often used by reverse shells, IRC botnets or backdoors (4444, 1337, 31337 …).")
-                    .verify_all(proc_verify(p)),
+                Finding::new(
+                    Severity::High,
+                    MODULE,
+                    "NET-SUSP-PORT",
+                    format!("Connection to a typical backdoor port {}", s.remote.port()),
+                )
+                .evidence(proc_evidence(p, s))
+                .description(
+                    "The port is often used by reverse shells, IRC botnets or backdoors (4444, 1337, 31337 …).",
+                )
+                .verify_all(proc_verify(p)),
                 col,
             );
         }
     }
 
     // a database, debugger, AI or development server that the whole network can reach
-    let exposed = s.is_listening() && !ip_is_loopback(&s.local.ip()) && !ip_is_link_local(&s.local.ip()) && !cfg.is_listen_allowed(s.proto.family(), s.local.port()) && !is_shell;
+    let exposed = s.is_listening()
+        && !ip_is_loopback(&s.local.ip())
+        && !ip_is_link_local(&s.local.ip())
+        && !cfg.is_listen_allowed(s.proto.family(), s.local.port())
+        && !is_shell;
     let service = exposed.then(|| local_only_service(&names, &p.cmdline_str(), s.local.port())).flatten();
     if let Some((what, severity)) = service {
         // once per port, also when it listens on both IPv4 and IPv6
@@ -506,7 +542,13 @@ fn check_socket_owner(
                 );
             }
         } else if is_shell || is_interp {
-            let sev = if is_shell { Severity::Critical } else if p.uid == 0 { Severity::High } else { Severity::Medium };
+            let sev = if is_shell {
+                Severity::Critical
+            } else if p.uid == 0 {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
             once(
                 "NET-BINDSHELL",
                 Finding::new(sev, MODULE, "NET-BINDSHELL", format!("Possible bind shell: {} listens on port {}", p.display_name(), s.local.port()))
@@ -523,7 +565,11 @@ fn check_socket_owner(
             // only this machine (loopback) or only the directly attached link (fe80::)
             && (cfg.report_loopback_listeners || !(ip_is_loopback(&s.local.ip()) || ip_is_link_local(&s.local.ip())))
         {
-            let user_app = p.uid != 0 && !poses(p, of_no_package) && p.exe_path().map(|e| ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| e.starts_with(d))).unwrap_or(false);
+            let user_app = p.uid != 0
+                && !poses(p, of_no_package)
+                && p.exe_path()
+                    .map(|e| ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| e.starts_with(d)))
+                    .unwrap_or(false);
             // the Steam client waiting on Steam's own ports (Remote Play) is ordinary, but its
             // folder is the user's: it stays in sight as Low
             let steam = is_steam_port(s.local.port()) && is_steam_client(p, ctx.processes);
@@ -534,8 +580,17 @@ fn check_socket_owner(
             // root running a program that no package installed, open to the network (a
             // container's own files are not the host's; a service with a mount namespace of
             // its own still runs the host's)
-            let root_unpackaged = p.uid == 0 && reachable && p.claimed().is_none() && p.exe_path().is_some_and(|e| of_no_package.contains(e));
-            let severity = if steam || user_app { Severity::Low } else if root_unpackaged || from_home && reachable { Severity::High } else { Severity::Medium };
+            let root_unpackaged = p.uid == 0
+                && reachable
+                && p.claimed().is_none()
+                && p.exe_path().is_some_and(|e| of_no_package.contains(e));
+            let severity = if steam || user_app {
+                Severity::Low
+            } else if root_unpackaged || from_home && reachable {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
             col.push(
                 Finding::new(severity, MODULE, "NET-LISTEN-UNKNOWN", format!("Unknown listening port {}/{} ({})", s.proto.family(), s.local.port(), p.display_name()))
                     .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
@@ -576,7 +631,8 @@ fn check_socket_owner(
         // an application that updates itself puts the next version beside the one that runs and
         // takes the old one away (found with the offline lab's false-alarm test)
         let updated = !pkg_dir && correlate::updated_away(ctx, exe);
-        let sev = if (pkg_dir || updated) && !exe.starts_with("/memfd:") { Severity::Medium } else { Severity::Critical };
+        let sev =
+            if (pkg_dir || updated) && !exe.starts_with("/memfd:") { Severity::Medium } else { Severity::Critical };
         once(
             "NET-DELETED-SOCKET",
             Finding::new(sev, MODULE, "NET-DELETED-SOCKET", format!("Process with a deleted binary holds a network socket: {}", p.display_name()))
@@ -597,7 +653,8 @@ fn check_socket_owner(
 
 /// Does the program lie among the packages' programs without belonging to any package?
 fn poses(p: &ProcInfo, of_no_package: &BTreeSet<String>) -> bool {
-    p.claimed().is_none() && p.exe_path().is_some_and(|e| correlate::among_packaged_programs(e) && of_no_package.contains(e))
+    p.claimed().is_none()
+        && p.exe_path().is_some_and(|e| correlate::among_packaged_programs(e) && of_no_package.contains(e))
 }
 
 /// Services that belong on 127.0.0.1: (what it is, how serious it is to expose it).
@@ -609,23 +666,53 @@ pub fn local_only_service(names: &[String], cmdline: &str, port: u16) -> Option<
     let node = named(&["node", "nodejs"]);
     // a debugger runs whatever it is sent
     let debugger = says(&["--remote-debugging-port", "--inspect", "debugpy"]);
-    let open_debugger = says(&["--remote-debugging-address=0.0.0.0", "--inspect=0.0.0.0", "--inspect-brk=0.0.0.0", "debugpy"]);
+    let open_debugger =
+        says(&["--remote-debugging-address=0.0.0.0", "--inspect=0.0.0.0", "--inspect-brk=0.0.0.0", "debugpy"]);
     if debugger && (open_debugger || port == 9222 || port == 9229) || node && port == 9229 {
         return Some(("A debugger", Severity::High));
     }
-    if named(&["redis-server", "valkey-server", "mongod", "memcached", "mysqld", "mariadbd", "postgres", "influxd", "couchdb", "etcd"]) || says(&["org.elasticsearch"]) {
+    if named(&[
+        "redis-server",
+        "valkey-server",
+        "mongod",
+        "memcached",
+        "mysqld",
+        "mariadbd",
+        "postgres",
+        "influxd",
+        "couchdb",
+        "etcd",
+    ]) || says(&["org.elasticsearch"])
+    {
         return Some(("A database", Severity::Medium));
     }
-    if named(&["ollama", "llama-server", "lm-studio", "lmstudio", "koboldcpp", "localai"]) || says(&["comfyui", "text-generation-webui", "open-webui", "gradio", "vllm", "lmstudio"]) {
+    if named(&["ollama", "llama-server", "lm-studio", "lmstudio", "koboldcpp", "localai"])
+        || says(&["comfyui", "text-generation-webui", "open-webui", "gradio", "vllm", "lmstudio"])
+    {
         return Some(("An AI model service", Severity::Medium));
     }
     if word("mcp") || says(&["mcp-server", "modelcontextprotocol"]) {
         return Some(("An AI agent tool server", Severity::Medium));
     }
-    if says(&["jupyter", "/vite", "webpack-dev-server", "webpack serve", "next dev", "ng serve", "flask run", "manage.py runserver", "http.server", "php -s ", "live-server"]) {
+    if says(&[
+        "jupyter",
+        "/vite",
+        "webpack-dev-server",
+        "webpack serve",
+        "next dev",
+        "ng serve",
+        "flask run",
+        "manage.py runserver",
+        "http.server",
+        "php -s ",
+        "live-server",
+    ]) {
         return Some(("A development server", Severity::Medium));
     }
-    if named(&["syncthing"]) && port == 8384 || named(&["transmission-daemon", "transmission-qt", "transmission-gtk"]) && port == 9091 || named(&["qbittorrent", "qbittorrent-nox"]) && port == 8080 {
+    if named(&["syncthing"]) && port == 8384
+        || named(&["transmission-daemon", "transmission-qt", "transmission-gtk"]) && port == 9091
+        || named(&["qbittorrent", "qbittorrent-nox"]) && port == 8080
+    {
         return Some(("A program's control page", Severity::Medium));
     }
     None
@@ -645,11 +732,11 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
         .iter()
         .find(|p| p.is_kernel_thread() && (p.comm.starts_with("NFSv4 callback") || p.comm == "lockd"))
         .map(|p| p.comm.clone());
-    let nfs_mount = ctx
-        .sys
-        .read_string("/proc/mounts")
-        .ok()
-        .and_then(|m| m.lines().find(|l| l.split_whitespace().nth(2).map(|t| t.starts_with("nfs")).unwrap_or(false)).map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" ")));
+    let nfs_mount = ctx.sys.read_string("/proc/mounts").ok().and_then(|m| {
+        m.lines()
+            .find(|l| l.split_whitespace().nth(2).map(|t| t.starts_with("nfs")).unwrap_or(false))
+            .map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+    });
     let (sev, desc) = match (&nfs_thread, &nfs_mount, s.uid) {
         (Some(t), Some(_), 0) => (
             Severity::Low,
@@ -661,22 +748,36 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
         ),
     };
     col.push(
-        Finding::new(sev, MODULE, "NET-ORPHAN-LISTEN", format!("Listening socket without a visible owner process: {}/{}", s.proto.family(), s.local.port()))
-            .about([format!("uid {}: {} port {} without an owner process, reachable from {} {}", s.uid, s.proto.family(), s.local.port(), exposure(&s.local.ip()), crate::finding::UNKNOWN)])
-            .evidence(format!(
-                "{} uid {} inode {}{}",
-                sock_desc(s),
-                s.uid,
-                s.inode,
-                match (&nfs_thread, &nfs_mount) {
-                    (Some(t), Some(m)) => format!("\nkernel thread [{t}], mount: {m}"),
-                    _ => String::new(),
-                }
-            ))
-            .description(desc)
-            .verify("cat /sys/module/nfs/parameters/callback_tcpport; grep nfs /proc/mounts; rpcinfo -p")
-            .verify(Verify::cmd("ss -tulpne").pipe(Verify::cmd("grep").arg(format!(":{} ", s.local.port()))))
-            .verify(Verify::cmd("find /proc/[0-9]*/fd -lname").arg(format!("socket:\\[{}\\]", s.inode)).fixed("2>/dev/null")),
+        Finding::new(
+            sev,
+            MODULE,
+            "NET-ORPHAN-LISTEN",
+            format!("Listening socket without a visible owner process: {}/{}", s.proto.family(), s.local.port()),
+        )
+        .about([format!(
+            "uid {}: {} port {} without an owner process, reachable from {} {}",
+            s.uid,
+            s.proto.family(),
+            s.local.port(),
+            exposure(&s.local.ip()),
+            crate::finding::UNKNOWN
+        )])
+        .evidence(format!(
+            "{} uid {} inode {}{}",
+            sock_desc(s),
+            s.uid,
+            s.inode,
+            match (&nfs_thread, &nfs_mount) {
+                (Some(t), Some(m)) => format!("\nkernel thread [{t}], mount: {m}"),
+                _ => String::new(),
+            }
+        ))
+        .description(desc)
+        .verify("cat /sys/module/nfs/parameters/callback_tcpport; grep nfs /proc/mounts; rpcinfo -p")
+        .verify(Verify::cmd("ss -tulpne").pipe(Verify::cmd("grep").arg(format!(":{} ", s.local.port()))))
+        .verify(
+            Verify::cmd("find /proc/[0-9]*/fd -lname").arg(format!("socket:\\[{}\\]", s.inode)).fixed("2>/dev/null"),
+        ),
     );
 }
 
@@ -812,11 +913,7 @@ pub fn parse_sched_debug(content: &str) -> BTreeSet<u32> {
             in_tasks = true;
             continue;
         }
-        if !in_tasks
-            || line.trim().is_empty()
-            || line.trim_start().starts_with('-')
-            || line.contains("tree-key")
-        {
+        if !in_tasks || line.trim().is_empty() || line.trim_start().starts_with('-') || line.contains("tree-key") {
             continue;
         }
         let t: Vec<&str> = line.split_whitespace().collect();
@@ -920,7 +1017,11 @@ fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
 
 /// Processes that were in /proc both before and after `ps` ran, but that `ps` did not show,
 /// and processes `ps` showed that /proc does not list: (hidden from ps, hidden from /proc).
-pub fn ps_differences(before: &HashSet<u32>, ps: &HashSet<u32>, after: &HashSet<u32>) -> (BTreeSet<u32>, BTreeSet<u32>) {
+pub fn ps_differences(
+    before: &HashSet<u32>,
+    ps: &HashSet<u32>,
+    after: &HashSet<u32>,
+) -> (BTreeSet<u32>, BTreeSet<u32>) {
     let hidden_from_ps = before.iter().filter(|p| after.contains(p) && !ps.contains(p)).copied().collect();
     let hidden_from_proc = ps.iter().filter(|p| !before.contains(p) && !after.contains(p)).copied().collect();
     (hidden_from_ps, hidden_from_proc)
@@ -941,11 +1042,22 @@ fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
     let (from_ps, mut from_proc) = ps_differences(&before, &listed, &after);
     // short-lived processes (ps itself) are gone by now
     from_proc.retain(|p| ctx.sys.exists(format!("/proc/{p}/status")));
-    for (pids, what) in [(from_ps, "ps does not show it although /proc lists it"), (from_proc, "ps shows it although the /proc listing does not")] {
+    for (pids, what) in [
+        (from_ps, "ps does not show it although /proc lists it"),
+        (from_proc, "ps shows it although the /proc listing does not"),
+    ] {
         for pid in pids.into_iter().take(20) {
             let info = crate::procinfo::read_proc(ctx.sys, pid);
-            let about = format!("{}: {what}", info.as_ref().map_or_else(|| format!("a process that cannot be read {}", crate::finding::UNKNOWN), |p| p.subject(ctx)));
-            let command = info.map(|p| format!("exe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300))).unwrap_or_default();
+            let about = format!(
+                "{}: {what}",
+                info.as_ref().map_or_else(
+                    || format!("a process that cannot be read {}", crate::finding::UNKNOWN),
+                    |p| p.subject(ctx)
+                )
+            );
+            let command = info
+                .map(|p| format!("exe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+                .unwrap_or_default();
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-HIDDEN-PS", format!("Process lists disagree about PID {pid}"))
                     .evidence(format!("PID {pid}: {what}\n{command}"))
@@ -993,7 +1105,8 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         let kthread_like = |n: &str| cfg.kernel_thread_prefixes.iter().any(|k| n.starts_with(k.as_str()));
         if p.is_kernel_thread() {
             // NVIDIA's driver names this thread "vidmem lazy free"
-            let nvidia = p.comm.starts_with("vidmem lazy") && ctx.sys.read_string("/proc/modules").is_ok_and(|m| m.lines().any(|l| l.starts_with("nvidia ")));
+            let nvidia = p.comm.starts_with("vidmem lazy")
+                && ctx.sys.read_string("/proc/modules").is_ok_and(|m| m.lines().any(|l| l.starts_with("nvidia ")));
             if !kthread_like(&p.comm) && !nvidia {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "NET-KTHREAD-NAME", format!("Unusual kernel thread name: [{}]", p.comm))
@@ -1038,7 +1151,10 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         // names that systemd's own programs give the processes they start for a task
-        if ["(udev-worker)", "(sd-pam)"].contains(&argv0) && p.is_program(&["udevadm", "systemd-udevd", "systemd"]) && p.exe_path().is_some_and(|e| e.starts_with("/usr/")) {
+        if ["(udev-worker)", "(sd-pam)"].contains(&argv0)
+            && p.is_program(&["udevadm", "systemd-udevd", "systemd"])
+            && p.exe_path().is_some_and(|e| e.starts_with("/usr/"))
+        {
             continue;
         }
         let a0_clean = argv0.trim_start_matches('-');
@@ -1070,13 +1186,19 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         }
         // the list approves program files, installed ones (or Steam's own client): argv[0] and
         // comm are whatever the process says
-        let trusted_place = p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| e.starts_with(d))) || is_steam_client(p, ctx.processes);
+        let trusted_place =
+            p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| e.starts_with(d)))
+                || is_steam_client(p, ctx.processes);
         if (trusted_place && p.is_program(&cfg.allowed_argv0_mismatch)) || names_match(a0_name, exe_b) {
             continue;
         }
         // Versioned installs: ~/.local/share/<name>/versions/1.2.3 – but not when the name is an
         // installed program's, which this then only pretends to be
-        if p.exe_path().map(|e| e.contains(&format!("/{a0_name}/")) || e.contains(&format!("/{a0_name}-"))).unwrap_or(false) && resolve_argv0(ctx, a0_name).is_none() {
+        if p.exe_path()
+            .map(|e| e.contains(&format!("/{a0_name}/")) || e.contains(&format!("/{a0_name}-")))
+            .unwrap_or(false)
+            && resolve_argv0(ctx, a0_name).is_none()
+        {
             continue;
         }
         // Interpreters run scripts: argv[0] can be the script name
@@ -1103,7 +1225,10 @@ fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
 /// another name without a connection, and was only Medium.
 fn masquerade_level(ctx: &ScanCtx, p: &ProcInfo) -> Severity {
     let from_downloads = p.claimed().is_none()
-        && p.exe_path().is_some_and(|e| !e.to_ascii_lowercase().ends_with(".appimage") && super::common::risky_home_place(e, ctx.cfg) == Some("the download folder"));
+        && p.exe_path().is_some_and(|e| {
+            !e.to_ascii_lowercase().ends_with(".appimage")
+                && super::common::risky_home_place(e, ctx.cfg) == Some("the download folder")
+        });
     if p.uid == 0 || !p.socket_fds.is_empty() || from_downloads {
         Severity::High
     } else {
@@ -1116,15 +1241,32 @@ fn masquerade_level(ctx: &ScanCtx, p: &ProcInfo) -> Severity {
 /// Installed programs may call themselves something else.
 fn self_started_helper(p: &ProcInfo, exe_name: &str) -> bool {
     // the kernel keeps 15 bytes of a name
-    let own = exe_name.as_bytes().starts_with(p.comm.as_bytes()) && (p.comm.len() == exe_name.len() || p.comm.len() == 15);
+    let own =
+        exe_name.as_bytes().starts_with(p.comm.as_bytes()) && (p.comm.len() == exe_name.len() || p.comm.len() == 15);
     let installed = p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/app/"].iter().any(|d| e.starts_with(d)));
     p.comm == "exe" || own || installed
 }
 
 /// Names that only real kernel threads have – a normal process with these names is trying to hide.
 const KTHREAD_DISGUISES: [&str; 18] = [
-    "kworker/", "ksoftirqd/", "migration/", "kthreadd", "rcu_sched", "rcu_preempt", "rcu_gp", "kswapd",
-    "watchdog/", "cpuhp/", "khugepaged", "kdevtmpfs", "jbd2/", "irq/", "kauditd", "kcompactd", "kblockd", "kintegrityd",
+    "kworker/",
+    "ksoftirqd/",
+    "migration/",
+    "kthreadd",
+    "rcu_sched",
+    "rcu_preempt",
+    "rcu_gp",
+    "kswapd",
+    "watchdog/",
+    "cpuhp/",
+    "khugepaged",
+    "kdevtmpfs",
+    "jbd2/",
+    "irq/",
+    "kauditd",
+    "kcompactd",
+    "kblockd",
+    "kintegrityd",
 ];
 
 fn proc_verify_basic(pid: u32) -> Vec<Verify> {

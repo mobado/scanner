@@ -107,10 +107,7 @@ pub fn record_path(file: &Path) -> PathBuf {
 }
 
 pub fn read_record(file: &Path) -> BTreeSet<String> {
-    std::fs::read_to_string(record_path(file))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+    std::fs::read_to_string(record_path(file)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// Remember that every current default has been offered for this file.
@@ -132,7 +129,10 @@ pub enum Update {
     /// There was no file; one with the defaults was written.
     Created,
     /// Entries were added (listed as "list: value"); the old file was saved as the backup.
-    Added { entries: Vec<String>, backup: PathBuf },
+    Added {
+        entries: Vec<String>,
+        backup: PathBuf,
+    },
     UpToDate,
     /// The file says `add_new_defaults = false`.
     SwitchedOff,
@@ -144,7 +144,8 @@ fn show(v: &Value) -> String {
 
 /// Add new defaults to a TOML document without disturbing comments or layout.
 fn edit_toml(text: &str, additions: &[(&str, Vec<Value>)]) -> Result<String, ScanError> {
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| ScanError::Config(e.to_string()))?;
+    let mut doc: toml_edit::DocumentMut =
+        text.parse().map_err(|e: toml_edit::TomlError| ScanError::Config(e.to_string()))?;
     for (field, values) in additions {
         if !doc.contains_key(field) {
             doc.insert(field, toml_edit::value(toml_edit::Array::new()));
@@ -184,7 +185,8 @@ pub fn update_file(path: &Path) -> Result<Update, ScanError> {
         toml::from_str(&text).map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?
     };
     // A file that does not load must not be rewritten.
-    let cfg: Config = serde_json::from_value(present.clone()).map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?;
+    let cfg: Config =
+        serde_json::from_value(present.clone()).map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?;
     if !cfg.add_new_defaults {
         return Ok(Update::SwitchedOff);
     }

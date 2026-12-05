@@ -28,10 +28,16 @@ fn the_helper_is_only_asked_from_a_thread_of_its_own() {
     assert!(!found.is_empty());
     for function in &found {
         // start_helper and start_scan hand the call to std::thread::spawn
-        assert!(["start_helper", "start_scan"].contains(&function.as_str()), "helper::call in {function}: ask it through start_helper, not in the window's thread");
+        assert!(
+            ["start_helper", "start_scan"].contains(&function.as_str()),
+            "helper::call in {function}: ask it through start_helper, not in the window's thread"
+        );
     }
     let source = fs::read_to_string("src/gui.rs").expect("gui.rs");
     let start = source.find("fn start_helper(").expect("start_helper");
     let body = &source[start..start + source[start..].find("\n    }\n").expect("end")];
-    assert!(body.contains("std::thread::spawn(move || {\n            let _ = tx.send(scanner::helper::call(&request));"), "{body}");
+    assert!(
+        body.contains("std::thread::spawn(move || {\n            let _ = tx.send(scanner::helper::call(&request));"),
+        "{body}"
+    );
 }

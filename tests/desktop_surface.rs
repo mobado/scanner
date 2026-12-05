@@ -94,12 +94,22 @@ fn browser_helpers_search_and_dns() {
     });
     assert_eq!(chromium_settings(&chrome).len(), 1);
     assert!(chromium_settings(&serde_json::json!({"default_search_provider_data": {"template_url_data": {"url": "https://duckduckgo.com/?q=x"}}})).is_empty());
-    assert_eq!(firefox_settings("user_pref(\"network.trr.mode\", 3);\nuser_pref(\"network.trr.uri\", \"https://dns.evil.example/q\");\n").len(), 1);
+    assert_eq!(
+        firefox_settings(
+            "user_pref(\"network.trr.mode\", 3);\nuser_pref(\"network.trr.uri\", \"https://dns.evil.example/q\");\n"
+        )
+        .len(),
+        1
+    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
-    write(root, "/var/lib/dpkg/info/k.list", "/usr/bin/keepassxc-proxy\n/usr/lib/mozilla/native-messaging-hosts/k.json\n");
+    write(
+        root,
+        "/var/lib/dpkg/info/k.list",
+        "/usr/bin/keepassxc-proxy\n/usr/lib/mozilla/native-messaging-hosts/k.json\n",
+    );
     write(root, "/usr/lib/mozilla/native-messaging-hosts/k.json", "{\"path\": \"/usr/bin/keepassxc-proxy\"}");
     write(root, "/home/anna/.mozilla/native-messaging-hosts/bad.json", "{\"path\": \"/home/anna/.cache/h\"}");
     write(root, "/home/anna/.config/chromium/NativeMessagingHosts/own.json", "{\"path\": \"/home/anna/tools/host\"}");
@@ -119,7 +129,10 @@ fn local_services_dns_and_tools_started_by_apps() {
     assert!(is_bluetooth_keyboard("[General]\nAppearance=0x03c1\n"));
     assert!(!is_bluetooth_keyboard("[General]\nName=Headset\nClass=0x240404\n"));
     assert_eq!(risky_exports("/srv 10.0.0.2(rw,no_root_squash)\n/pub *(ro)\n/x *(rw)\n").len(), 2);
-    assert_eq!(open_shares("[global]\nguest ok = yes\n[open]\npublic = yes\nread only = no\n[look]\nguest ok = yes\n"), vec!["[open] guest ok, writable"]);
+    assert_eq!(
+        open_shares("[global]\nguest ok = yes\n[open]\npublic = yes\nread only = no\n[look]\nguest ok = yes\n"),
+        vec!["[open] guest ok, writable"]
+    );
     let trusted = Config::default().trusted_resolvers;
     assert_eq!(unknown_servers("1.1.1.1 203.0.114.9#x 192.168.1.1 8.8.4.4", &trusted), vec!["203.0.114.9"]);
     // default route through wg0, DNS on the Wi-Fi network 192.168.1.0/24
@@ -163,11 +176,25 @@ wlan0\t0001A8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\n";
 
 #[test]
 fn boot_chain_security_modules_and_disk_errors() {
-    let options: Vec<Severity> = weakening_options("BOOT_IMAGE=/vmlinuz root=/dev/sda ro quiet apparmor=0 init=/bin/bash mitigations=off").into_iter().map(|o| o.0).collect();
+    let options: Vec<Severity> =
+        weakening_options("BOOT_IMAGE=/vmlinuz root=/dev/sda ro quiet apparmor=0 init=/bin/bash mitigations=off")
+            .into_iter()
+            .map(|o| o.0)
+            .collect();
     assert_eq!(options, vec![Severity::High, Severity::High, Severity::Medium]);
     assert!(weakening_options("root=UUID=x ro quiet splash init=/lib/systemd/systemd security=apparmor").is_empty());
-    assert_eq!(disk_error_lines(["kernel: blk_update_request: I/O error, dev sda", "kernel: XFS (sda): Ending clean mount", "ok"].into_iter()).len(), 1);
-    assert_eq!(apparmor_profiles("/usr/bin/a (enforce)\nlibreoffice (complain)\nx (unconfined)\n"), (1, vec!["libreoffice".to_string()]));
+    assert_eq!(
+        disk_error_lines(
+            ["kernel: blk_update_request: I/O error, dev sda", "kernel: XFS (sda): Ending clean mount", "ok"]
+                .into_iter()
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        apparmor_profiles("/usr/bin/a (enforce)\nlibreoffice (complain)\nx (unconfined)\n"),
+        (1, vec!["libreoffice".to_string()])
+    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -179,7 +206,11 @@ fn boot_chain_security_modules_and_disk_errors() {
     // a note that update-grub never runs
     write(root, "/etc/grub.d/.script_sources.txt", "x\n");
     write(root, "/sys/fs/ext4/sda1/errors_count", "3\n");
-    write(root, "/var/log/auth.log", "2026-01-02T10:00:00+01:00 h sshd[1]: session opened\n2026-01-02T08:00:00+01:00 h sudo[2]: session opened\n");
+    write(
+        root,
+        "/var/log/auth.log",
+        "2026-01-02T10:00:00+01:00 h sshd[1]: session opened\n2026-01-02T08:00:00+01:00 h sudo[2]: session opened\n",
+    );
     let report = scan(root, &[ModuleId::Integrity]);
     assert_eq!(levels(&report, "INT-BOOT-OPTIONS"), vec![Severity::Medium]);
     assert_eq!(levels(&report, "INT-KERNEL-FILE"), vec![Severity::Critical]);
@@ -200,7 +231,10 @@ fn boot_chain_security_modules_and_disk_errors() {
 #[test]
 fn administrator_actions_and_update_sources() {
     let line = |text: &str| parse_line(&format!("2026-01-02T10:00:00+01:00 h {text}")).map(|e| (e.kind, e.user));
-    assert_eq!(line("pkexec[1]: anna: Executing command [USER=root] [TTY=unknown] [CWD=/home/anna] [COMMAND=/tmp/x --y]"), Some((Kind::PkexecRun { command: "/tmp/x --y".into() }, "anna".into())));
+    assert_eq!(
+        line("pkexec[1]: anna: Executing command [USER=root] [TTY=unknown] [CWD=/home/anna] [COMMAND=/tmp/x --y]"),
+        Some((Kind::PkexecRun { command: "/tmp/x --y".into() }, "anna".into()))
+    );
     assert_eq!(
         line("polkitd[2]: Operator of unix-session:2 FAILED to authenticate to gain authorization for action org.x.y for system-bus-name::1.5 [a] (owned by unix-user:anna)"),
         Some((Kind::PolkitFailed { action: "org.x.y".into() }, "anna".into()))
@@ -212,15 +246,27 @@ fn administrator_actions_and_update_sources() {
     assert_eq!(levels(&report, "AUTH-ADMIN-ACTIONS"), vec![Severity::Medium]);
 
     write(root, "/etc/os-release", "VERSION_CODENAME=trixie\n");
-    write(root, "/etc/apt/sources.list", "deb http://deb.debian.org/debian trixie main\ndeb http://deb.debian.org/debian bookworm main\n");
+    write(
+        root,
+        "/etc/apt/sources.list",
+        "deb http://deb.debian.org/debian trixie main\ndeb http://deb.debian.org/debian bookworm main\n",
+    );
     write(root, "/proc/cpuinfo", "vendor_id\t: GenuineIntel\nflags\t\t: fpu sse\n");
-    write(root, "/var/lib/dpkg/status", "Package: intel-microcode\nStatus: deinstall ok config-files\n\nPackage: other\nStatus: install ok installed\n");
+    write(
+        root,
+        "/var/lib/dpkg/status",
+        "Package: intel-microcode\nStatus: deinstall ok config-files\n\nPackage: other\nStatus: install ok installed\n",
+    );
     let report = scan(root, &[ModuleId::Updates]);
     assert_eq!(levels(&report, "UPD-NO-SECURITY-REPO"), vec![Severity::Medium]);
     assert_eq!(levels(&report, "UPD-OLD-REPO"), vec![Severity::Low]);
     assert_eq!(levels(&report, "UPD-MICROCODE"), vec![Severity::Medium]);
 
-    write(root, "/etc/apt/sources.list.d/s.sources", "Types: deb\nURIs: http://security.debian.org/debian-security\nSuites: trixie-security\n");
+    write(
+        root,
+        "/etc/apt/sources.list.d/s.sources",
+        "Types: deb\nURIs: http://security.debian.org/debian-security\nSuites: trixie-security\n",
+    );
     assert!(of(&scan(root, &[ModuleId::Updates]), "UPD-NO-SECURITY-REPO").is_empty());
 }
 

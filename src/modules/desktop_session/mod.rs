@@ -24,23 +24,53 @@ use super::{Collector, ScanCtx};
 pub const MODULE: &str = "desktop_session";
 
 const LOGIN_SCREENS: [(&str, &str); 6] = [
-    ("/usr/bin/sddm", "sddm"), ("/usr/sbin/gdm3", "gdm3"), ("/usr/sbin/lightdm", "lightdm"), ("/usr/sbin/lxdm", "lxdm"),
-    ("/usr/sbin/greetd", "greetd"), ("/usr/bin/greetd", "greetd"),
+    ("/usr/bin/sddm", "sddm"),
+    ("/usr/sbin/gdm3", "gdm3"),
+    ("/usr/sbin/lightdm", "lightdm"),
+    ("/usr/sbin/lxdm", "lxdm"),
+    ("/usr/sbin/greetd", "greetd"),
+    ("/usr/bin/greetd", "greetd"),
 ];
 
 /// Display servers, window managers and remote-screen servers.
 const GRAPHICAL_PROCESSES: [&str; 20] = [
-    "Xorg", "Xwayland", "gnome-shell", "kwin_wayland", "kwin_x11", "plasmashell", "xfce4-session", "sway", "Hyprland",
-    "labwc", "wayfire", "weston", "openbox", "i3", "lxqt-session", "cinnamon", "mate-session", "Xvnc", "x11vnc", "Xvfb",
+    "Xorg",
+    "Xwayland",
+    "gnome-shell",
+    "kwin_wayland",
+    "kwin_x11",
+    "plasmashell",
+    "xfce4-session",
+    "sway",
+    "Hyprland",
+    "labwc",
+    "wayfire",
+    "weston",
+    "openbox",
+    "i3",
+    "lxqt-session",
+    "cinnamon",
+    "mate-session",
+    "Xvnc",
+    "x11vnc",
+    "Xvfb",
 ];
 
 /// What shows that this machine has (or runs) a graphical desktop. Empty on a plain server.
 pub fn graphical_signs(ctx: &ScanCtx) -> Vec<String> {
     let mut signs = Vec::new();
     for dir in ["/usr/share/xsessions", "/usr/share/wayland-sessions"] {
-        signs.extend(ctx.sys.dir_names(dir).into_iter().filter(|n| n.ends_with(".desktop")).map(|n| format!("installed: session {n}")));
+        signs.extend(
+            ctx.sys
+                .dir_names(dir)
+                .into_iter()
+                .filter(|n| n.ends_with(".desktop"))
+                .map(|n| format!("installed: session {n}")),
+        );
     }
-    signs.extend(LOGIN_SCREENS.iter().filter(|(p, _)| ctx.sys.exists(p)).map(|(_, n)| format!("installed: login screen {n}")));
+    signs.extend(
+        LOGIN_SCREENS.iter().filter(|(p, _)| ctx.sys.exists(p)).map(|(_, n)| format!("installed: login screen {n}")),
+    );
     if ctx.sys.exists("/usr/lib/xorg/Xorg") {
         signs.push("installed: X server".into());
     }
@@ -59,14 +89,54 @@ pub fn graphical_signs(ctx: &ScanCtx) -> Vec<String> {
 pub fn is_desktop_path(path: &str) -> bool {
     const PARTS: [&str; 49] = [
         "/flatpak/overrides/",
-        "/autostart/", "/autostart-scripts/", "/plasma-workspace/", "/etc/X11/", "/etc/gdm3/", "/etc/sddm", "/etc/lightdm/",
-        "/dbus-1/", "/xdg-desktop-portal/", "/.config/sway/", "/.config/swayidle/", "/.config/i3/", "/.i3/", "openbox/",
-        "lxsession/", "/.config/hypr/", "/.config/labwc/", "/.config/wayfire.ini", "/.fluxbox/", "/.xscreensaver",
-        "/etc/sway/", "/kwin/", "/kglobalaccel/", "/.config/xfce4/", "/gnome-session/", "/etc/dconf/", "/.xprofile",
-        "/.xinitrc", "/.xsession", "/pipewire/", "/wireplumber/", "/.local/share/applications/", "/systemd/linger/", "mimeapps.list",
-        "/kio/servicemenus/", "/kservices5/ServiceMenus/", "/share/nautilus/", "/nautilus-python/", "/share/nemo/", "/nemo-python/",
-        "/.config/caja/", "/caja-python/", "/.config/Thunar/", "/file-manager/actions/", "/.config/mate/", "/lxqt/",
-        "/share/gnome-shell/extensions/", "/share/cinnamon/",
+        "/autostart/",
+        "/autostart-scripts/",
+        "/plasma-workspace/",
+        "/etc/X11/",
+        "/etc/gdm3/",
+        "/etc/sddm",
+        "/etc/lightdm/",
+        "/dbus-1/",
+        "/xdg-desktop-portal/",
+        "/.config/sway/",
+        "/.config/swayidle/",
+        "/.config/i3/",
+        "/.i3/",
+        "openbox/",
+        "lxsession/",
+        "/.config/hypr/",
+        "/.config/labwc/",
+        "/.config/wayfire.ini",
+        "/.fluxbox/",
+        "/.xscreensaver",
+        "/etc/sway/",
+        "/kwin/",
+        "/kglobalaccel/",
+        "/.config/xfce4/",
+        "/gnome-session/",
+        "/etc/dconf/",
+        "/.xprofile",
+        "/.xinitrc",
+        "/.xsession",
+        "/pipewire/",
+        "/wireplumber/",
+        "/.local/share/applications/",
+        "/systemd/linger/",
+        "mimeapps.list",
+        "/kio/servicemenus/",
+        "/kservices5/ServiceMenus/",
+        "/share/nautilus/",
+        "/nautilus-python/",
+        "/share/nemo/",
+        "/nemo-python/",
+        "/.config/caja/",
+        "/caja-python/",
+        "/.config/Thunar/",
+        "/file-manager/actions/",
+        "/.config/mate/",
+        "/lxqt/",
+        "/share/gnome-shell/extensions/",
+        "/share/cinnamon/",
     ];
     PARTS.iter().any(|p| path.contains(p))
 }
@@ -75,8 +145,15 @@ pub fn is_desktop_path(path: &str) -> bool {
 /// database holds the settings of several desktops.
 fn named_in(title: &str) -> Option<&'static str> {
     const NAMES: [(&str, &str); 10] = [
-        ("A Cinnamon ", "cinnamon"), ("A Nemo ", "cinnamon"), ("A MATE ", "mate"), ("A Caja ", "mate"), ("An LXQt ", "lxqt"),
-        ("A Dolphin ", "kde"), ("A Nautilus ", "gnome"), ("A Thunar ", "xfce"), ("The screen lock of light-locker ", "xfce"),
+        ("A Cinnamon ", "cinnamon"),
+        ("A Nemo ", "cinnamon"),
+        ("A MATE ", "mate"),
+        ("A Caja ", "mate"),
+        ("An LXQt ", "lxqt"),
+        ("A Dolphin ", "kde"),
+        ("A Nautilus ", "gnome"),
+        ("A Thunar ", "xfce"),
+        ("The screen lock of light-locker ", "xfce"),
         ("The screen lock of MATE ", "mate"),
     ];
     NAMES.iter().find(|(start, _)| title.starts_with(start)).map(|(_, label)| *label)
@@ -100,7 +177,8 @@ pub fn label_of(rule: &str, evidence: &str) -> &'static str {
         "DESK-AUTOLOGIN" | "DESK-LINGER" | "DESK-SESSION-REMOTE" | "DESK-SESSION-ROOT" => return "login",
         "DESK-XSERVER-OPEN" => return "x11",
         "DESK-XWAYLAND-KEYS" => return "kde",
-        "DESK-AUDIO-EXEC" | "DESK-AUDIO-NETWORK" | "DESK-AUDIO-VIRTUAL" | "DESK-AUDIO-SCRIPT" | "DESK-RECORDING" | "DESK-DEVICE-OPEN" => return "media",
+        "DESK-AUDIO-EXEC" | "DESK-AUDIO-NETWORK" | "DESK-AUDIO-VIRTUAL" | "DESK-AUDIO-SCRIPT" | "DESK-RECORDING"
+        | "DESK-DEVICE-OPEN" => return "media",
         "DESK-PORTAL-GRANT" => return "portal",
         _ => {}
     }
@@ -114,7 +192,19 @@ pub fn label_of(rule: &str, evidence: &str) -> &'static str {
         "mate"
     } else if keys("/apps/light-locker/") {
         "xfce"
-    } else if has(&["plasma", "autostart-scripts", "ksmserverrc", "notifyrc", "khotkeysrc", "kglobalaccel", "kioslaverc", "kwin", "kscreenlocker", "/kio/", "ServiceMenus"]) {
+    } else if has(&[
+        "plasma",
+        "autostart-scripts",
+        "ksmserverrc",
+        "notifyrc",
+        "khotkeysrc",
+        "kglobalaccel",
+        "kioslaverc",
+        "kwin",
+        "kscreenlocker",
+        "/kio/",
+        "ServiceMenus",
+    ]) {
         "kde"
     } else if has(&["/etc/gdm3", "/etc/sddm", "/etc/lightdm"]) {
         "login"
@@ -128,7 +218,18 @@ pub fn label_of(rule: &str, evidence: &str) -> &'static str {
         "gnome"
     } else if has(&["xfce", "Thunar"]) {
         "xfce"
-    } else if has(&["/sway", "/i3/", "/.i3/", "/hypr/", "openbox", "lxsession", "labwc", "wayfire", "fluxbox", "xscreensaver"]) {
+    } else if has(&[
+        "/sway",
+        "/i3/",
+        "/.i3/",
+        "/hypr/",
+        "openbox",
+        "lxsession",
+        "labwc",
+        "wayfire",
+        "fluxbox",
+        "xscreensaver",
+    ]) {
         "wm"
     } else {
         "xdg"

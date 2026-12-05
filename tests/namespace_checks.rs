@@ -176,7 +176,14 @@ fn libraries_in_a_namespace_must_be_the_files_their_paths_name() {
 
 /// A process as `read_proc` gives it when its program file is not the one at `claimed`.
 fn posing(pid: u32, claimed: &str, user_made: bool, own_flatpak: bool) -> ProcInfo {
-    let mounts = Mounts { namespace: format!("mnt:[{}]", 100 + pid), user_made, own_flatpak, claimed: Some(claimed.into()), installed_here: !claimed.starts_with("/app/"), ..Mounts::default() };
+    let mounts = Mounts {
+        namespace: format!("mnt:[{}]", 100 + pid),
+        user_made,
+        own_flatpak,
+        claimed: Some(claimed.into()),
+        installed_here: !claimed.starts_with("/app/"),
+        ..Mounts::default()
+    };
     // made without root, the path shown is the one that reaches the real file
     let shown = if user_made { format!("/proc/{pid}/root{claimed}") } else { claimed.to_string() };
     ProcInfo { pid, ppid: 1, uid: 1000, state: 'S', exe: Some(shown), mounts: Some(mounts), ..ProcInfo::default() }
@@ -192,12 +199,22 @@ fn a_posing_program_earns_nothing() {
     let root = dir.path();
     write(root, "/proc/40/maps", "7f0-7f1 r-xp 00000000 08:01 42 /usr/lib/x86_64-linux-gnu/libc.so.6\n");
     let (cfg, sys) = (Config::default(), SysRoot::new(root));
-    let ctx = ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes: &[], accounts: anna() };
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: anna(),
+    };
     for user_made in [true, false] {
         let firefox = posing(40, "/usr/lib/firefox-esr/firefox-esr", user_made, false);
         assert!(!firefox.is_clean_program(&ctx, &["firefox-esr"]), "{user_made}");
         assert!(browser_module_of(&posing(40, "/opt/google/chrome/chrome", user_made, false), &ctx.accounts).is_none());
-        let found = judge_holder(&ctx, 1000, "org.freedesktop.secrets", &posing(40, "/usr/bin/ksecretd", user_made, false)).expect("reported");
+        let found =
+            judge_holder(&ctx, 1000, "org.freedesktop.secrets", &posing(40, "/usr/bin/ksecretd", user_made, false))
+                .expect("reported");
         assert_eq!(found.severity, Severity::High);
         assert!(found.title.contains("not the installed one"), "{}", found.title);
     }
@@ -213,7 +230,15 @@ fn a_posing_program_earns_nothing() {
 /// Run the process checks over these processes.
 fn audit(root: &Path, processes: &[ProcInfo]) -> Vec<Finding> {
     let (cfg, sys) = (Config::default(), SysRoot::new(root));
-    let ctx = ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes, accounts: anna() };
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes,
+        accounts: anna(),
+    };
     let mut col = Collector::default();
     proc_audit::run(&ctx, &mut col);
     col.findings
@@ -225,7 +250,14 @@ fn posing_programs_are_reported_and_bubblewrap_does_not_explain_them() {
     let root = dir.path();
     host(root);
     let cookies = "/home/anna/.mozilla/firefox/x.default/cookies.sqlite";
-    let bwrap = ProcInfo { pid: 2000, ppid: 1, uid: 1000, state: 'S', exe: Some("/usr/bin/bwrap".into()), ..ProcInfo::default() };
+    let bwrap = ProcInfo {
+        pid: 2000,
+        ppid: 1,
+        uid: 1000,
+        state: 'S',
+        exe: Some("/usr/bin/bwrap".into()),
+        ..ProcInfo::default()
+    };
     let under_bwrap = |mut p: ProcInfo| {
         p.ppid = 2000;
         spaces(root, &p.pid.to_string(), 100 + p.pid, 9);
@@ -236,8 +268,20 @@ fn posing_programs_are_reported_and_bubblewrap_does_not_explain_them() {
         under_bwrap(posing(70, "/usr/lib/firefox-esr/firefox-esr", true, false)),
         under_bwrap(posing(71, "/usr/bin/ls", true, false)),
         // an honest installed program under bubblewrap, and one from a home folder
-        under_bwrap(ProcInfo { pid: 72, uid: 1000, state: 'S', exe: Some("/usr/bin/yes".into()), ..ProcInfo::default() }),
-        under_bwrap(ProcInfo { pid: 73, uid: 1000, state: 'S', exe: Some("/home/anna/x/miner".into()), ..ProcInfo::default() }),
+        under_bwrap(ProcInfo {
+            pid: 72,
+            uid: 1000,
+            state: 'S',
+            exe: Some("/usr/bin/yes".into()),
+            ..ProcInfo::default()
+        }),
+        under_bwrap(ProcInfo {
+            pid: 73,
+            uid: 1000,
+            state: 'S',
+            exe: Some("/home/anna/x/miner".into()),
+            ..ProcInfo::default()
+        }),
         // containers (the person's own and root's), Flatpaks of one person, a container made by
         // root without a user namespace
         posing(80, "/usr/bin/ls", true, false),
@@ -254,7 +298,9 @@ fn posing_programs_are_reported_and_bubblewrap_does_not_explain_them() {
     write(root, "/proc/85/cgroup", "0::/system.slice/docker-abc.scope\n");
     link(root, "/proc/70/fd/3", cookies);
     let found = audit(root, &processes);
-    let of = |rule: &str, pid: u32| found.iter().find(|f| f.rule == rule && f.evidence.contains(&format!("PID {pid} "))).map(|f| f.severity);
+    let of = |rule: &str, pid: u32| {
+        found.iter().find(|f| f.rule == rule && f.evidence.contains(&format!("PID {pid} "))).map(|f| f.severity)
+    };
     assert_eq!(of("PROC-FAKE-PROGRAM", 70), Some(Severity::High));
     assert_eq!(of("PROC-FAKE-PROGRAM", 71), Some(Severity::High));
     // only a group root made quiets it
@@ -300,13 +346,28 @@ fn what_lies_in_a_processs_root_cannot_lead_the_scanner_away_or_make_it_wait() {
     link(root, "/proc/90/root/opt", root.join("usr").to_str().expect("path"));
     pipe(root, "/proc/90/root/usr/lib/pipe.so");
     let sys = SysRoot::new(root);
-    let hash = |path: &str| find_in_process_root(&sys, 90, path).and_then(|found| read_found(&found).ok()).and_then(|file| sha256_reader(file, 1 << 20));
+    let hash = |path: &str| {
+        find_in_process_root(&sys, 90, path)
+            .and_then(|found| read_found(&found).ok())
+            .and_then(|file| sha256_reader(file, 1 << 20))
+    };
     assert_eq!(hash("/usr/lib/real.so"), Some(scanner::sys::sha256_bytes(b"the library the process has")));
-    for path in ["/usr/lib/out.so", "/usr/lib/in.so", "/opt/lib/real.so", "/usr/lib", "/usr/lib/../lib/real.so", "usr/lib/real.so", "/usr/lib/gone.so"] {
+    for path in [
+        "/usr/lib/out.so",
+        "/usr/lib/in.so",
+        "/opt/lib/real.so",
+        "/usr/lib",
+        "/usr/lib/../lib/real.so",
+        "usr/lib/real.so",
+        "/usr/lib/gone.so",
+    ] {
         assert_eq!(hash(path), None, "{path}");
     }
     let sys = SysRoot::new(root);
-    assert_eq!(finishes(move || find_in_process_root(&sys, 90, "/usr/lib/pipe.so").map(|found| read_found(&found).is_ok())), Some(false));
+    assert_eq!(
+        finishes(move || find_in_process_root(&sys, 90, "/usr/lib/pipe.so").map(|found| read_found(&found).is_ok())),
+        Some(false)
+    );
 }
 
 #[test]
@@ -315,13 +376,21 @@ fn a_pipe_in_place_of_a_file_does_not_stop_a_scan() {
     let root = dir.path().to_path_buf();
     write(&root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
     // pipes where anyone may put them, also behind a link
-    for path in ["/home/anna/.bashrc", "/home/anna/.ssh/authorized_keys", "/home/anna/.config/autostart/x.desktop", "/tmp/.hidden", "/home/anna/pipe"] {
+    for path in [
+        "/home/anna/.bashrc",
+        "/home/anna/.ssh/authorized_keys",
+        "/home/anna/.config/autostart/x.desktop",
+        "/tmp/.hidden",
+        "/home/anna/pipe",
+    ] {
         pipe(&root, path);
     }
     link(&root, "/home/anna/.profile", root.join("home/anna/pipe").to_str().expect("path"));
     link(&root, "/home/anna/.bash_history", "/dev/null");
     let sys = SysRoot::new(&root);
-    assert!(sys.read_string("/home/anna/pipe").is_err() && sys.sha256_real(&root.join("home/anna/pipe"), 100).is_none());
+    assert!(
+        sys.read_string("/home/anna/pipe").is_err() && sys.sha256_real(&root.join("home/anna/pipe"), 100).is_none()
+    );
     // the null device reads as empty, as people expect of a linked history
     assert_eq!(SysRoot::live().read_string("/dev/null").expect("null"), "");
     assert!(SysRoot::live().read_string("/dev/zero").is_err());

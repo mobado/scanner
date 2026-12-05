@@ -1,14 +1,15 @@
 //! Debian's own integrity (part of `fs_perms`): the merged /usr layout, and diversions that
 //! quietly put another file where a program was.
 
-use crate::verify::Verify;
 use super::common::clip;
 use super::fs_perms::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
+use crate::verify::Verify;
 
 /// On Debian 13 these are links into /usr.
-const MERGED: [(&str, &str); 4] = [("/bin", "usr/bin"), ("/sbin", "usr/sbin"), ("/lib", "usr/lib"), ("/lib64", "usr/lib64")];
+const MERGED: [(&str, &str); 4] =
+    [("/bin", "usr/bin"), ("/sbin", "usr/sbin"), ("/lib", "usr/lib"), ("/lib64", "usr/lib64")];
 
 fn check_usr_merge(ctx: &ScanCtx, col: &mut Collector) {
     // only systems that say they are merged
@@ -49,7 +50,12 @@ fn check_diversions(ctx: &ScanCtx, col: &mut Collector) {
     let Ok(text) = ctx.sys.read_string(path) else { return };
     let local: Vec<String> = diversions(&text)
         .into_iter()
-        .filter(|(from, _, package)| package == ":" && ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib/", "/lib/", "/usr/libexec/"].iter().any(|d| from.starts_with(d)))
+        .filter(|(from, _, package)| {
+            package == ":"
+                && ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib/", "/lib/", "/usr/libexec/"]
+                    .iter()
+                    .any(|d| from.starts_with(d))
+        })
         .map(|(from, to, _)| format!("{from} → {to}"))
         .collect();
     if !local.is_empty() {

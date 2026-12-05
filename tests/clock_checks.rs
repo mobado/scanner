@@ -53,7 +53,9 @@ fn times_are_read_and_written_in_the_local_time_zone() {
     assert_eq!(first_week.when(), "5 Dec 23:05");
     assert_eq!(Summary { time: "yesterday".into(), ..Summary::default() }.when(), "at an unknown time");
     // stale after three whole days, not before
-    let later = |hours: u64| parse_iso("2026-11-29T03:12:00+01:00").expect("time").0 + jiff::SignedDuration::from_hours(hours as i64);
+    let later = |hours: u64| {
+        parse_iso("2026-11-29T03:12:00+01:00").expect("time").0 + jiff::SignedDuration::from_hours(hours as i64)
+    };
     let summary = Summary { time: "2026-11-29T03:12:00+01:00".into(), ..Summary::default() };
     assert!(!summary.is_stale(later(71)) && summary.is_stale(later(72)));
     let iso = clock::local(later(0), clock::ISO);

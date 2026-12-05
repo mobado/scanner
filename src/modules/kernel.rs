@@ -1,10 +1,10 @@
 //! kernel: loaded and hidden modules, module taint, dangerous kernel settings and
 //! modprobe commands – places rootkits and container escapes use.
 
-use crate::verify::Verify;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, max_severity, reasons};
+use crate::verify::Verify;
 use std::collections::BTreeMap;
 
 pub const MODULE: &str = "kernel";
@@ -15,7 +15,12 @@ pub fn parse_modules(text: &str) -> BTreeMap<String, String> {
         .filter_map(|l| {
             let f: Vec<&str> = l.split_whitespace().collect();
             let name = f.first()?.to_string();
-            let taint = f.iter().skip(5).find(|t| t.starts_with('(')).map(|t| t.trim_matches(|c| c == '(' || c == ')' || c == '+' || c == '-').to_string()).unwrap_or_default();
+            let taint = f
+                .iter()
+                .skip(5)
+                .find(|t| t.starts_with('('))
+                .map(|t| t.trim_matches(|c| c == '(' || c == ')' || c == '+' || c == '-').to_string())
+                .unwrap_or_default();
             Some((name, taint))
         })
         .collect()
@@ -89,7 +94,9 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
             );
         }
         // O = built outside the kernel, E = not signed, F = forced
-        if taint.chars().any(|c| matches!(c, 'O' | 'E' | 'F')) && !ctx.cfg.allowed_out_of_tree_modules.iter().any(|p| lower.starts_with(&p.to_lowercase())) {
+        if taint.chars().any(|c| matches!(c, 'O' | 'E' | 'F'))
+            && !ctx.cfg.allowed_out_of_tree_modules.iter().any(|p| lower.starts_with(&p.to_lowercase()))
+        {
             untrusted.push(format!("{name} ({taint})"));
         }
     }
@@ -117,7 +124,11 @@ fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("{key} = {value}"))
                 .description(text)
                 .verify(Verify::cmd("sysctl").arg(key))
-                .verify(Verify::cmd("grep -rn").arg(key).fixed("/etc/sysctl.d /etc/sysctl.conf /usr/lib/sysctl.d 2>/dev/null")),
+                .verify(
+                    Verify::cmd("grep -rn")
+                        .arg(key)
+                        .fixed("/etc/sysctl.d /etc/sysctl.conf /usr/lib/sysctl.d 2>/dev/null"),
+                ),
         );
     };
     if let Some(v) = sysctl(ctx, "kernel.modprobe") {
@@ -127,26 +138,67 @@ fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
     }
     if let Some(v) = sysctl(ctx, "kernel.core_pattern") {
         if let Some(program) = v.strip_prefix('|') {
-            let known = ["/usr/lib/systemd/systemd-coredump", "/lib/systemd/systemd-coredump", "/usr/share/apport/apport", "/usr/libexec/abrt-hook-ccpp", "/usr/lib/systemd/systemd", "/usr/bin/false"];
+            let known = [
+                "/usr/lib/systemd/systemd-coredump",
+                "/lib/systemd/systemd-coredump",
+                "/usr/share/apport/apport",
+                "/usr/libexec/abrt-hook-ccpp",
+                "/usr/lib/systemd/systemd",
+                "/usr/bin/false",
+            ];
             let path = program.split_whitespace().next().unwrap_or("");
             if !known.contains(&path) {
-                let sev = if ctx.cfg.is_temp_path(path) || path.starts_with("/home/") || path.starts_with("/proc/") { Severity::Critical } else { Severity::High };
+                let sev = if ctx.cfg.is_temp_path(path) || path.starts_with("/home/") || path.starts_with("/proc/") {
+                    Severity::Critical
+                } else {
+                    Severity::High
+                };
                 report(sev, "kernel.core_pattern", &v, "When any program crashes, the kernel runs this command as root. Container escapes and backdoors set it to their own program.");
             }
         }
     }
     if let Some(v) = sysctl(ctx, "kernel.hotplug") {
         if !v.is_empty() && v != "/bin/false" {
-            report(Severity::High, "kernel.hotplug", &v, "A hotplug helper runs as root on device events; Debian leaves it empty.");
+            report(
+                Severity::High,
+                "kernel.hotplug",
+                &v,
+                "A hotplug helper runs as root on device events; Debian leaves it empty.",
+            );
         }
     }
     for (key, bad, sev, text) in [
-        ("kernel.randomize_va_space", "0", Severity::Medium, "Address space randomisation is off, which makes exploits much easier. Debian's default is 2."),
-        ("fs.protected_symlinks", "0", Severity::Medium, "Symlink protection is off, allowing attacks through /tmp. Debian's default is 1."),
+        (
+            "kernel.randomize_va_space",
+            "0",
+            Severity::Medium,
+            "Address space randomisation is off, which makes exploits much easier. Debian's default is 2.",
+        ),
+        (
+            "fs.protected_symlinks",
+            "0",
+            Severity::Medium,
+            "Symlink protection is off, allowing attacks through /tmp. Debian's default is 1.",
+        ),
         ("fs.protected_hardlinks", "0", Severity::Medium, "Hardlink protection is off. Debian's default is 1."),
-        ("kernel.dmesg_restrict", "0", Severity::Low, "Every user can read kernel messages, which helps attackers. Debian's default is 1."),
-        ("fs.suid_dumpable", "1", Severity::Low, "Memory dumps of privileged programs are readable, which can leak secrets."),
-        ("kernel.unprivileged_bpf_disabled", "0", Severity::Low, "Every user may load eBPF programs; eBPF is used by modern rootkits and exploits. Debian's default is 2."),
+        (
+            "kernel.dmesg_restrict",
+            "0",
+            Severity::Low,
+            "Every user can read kernel messages, which helps attackers. Debian's default is 1.",
+        ),
+        (
+            "fs.suid_dumpable",
+            "1",
+            Severity::Low,
+            "Memory dumps of privileged programs are readable, which can leak secrets.",
+        ),
+        (
+            "kernel.unprivileged_bpf_disabled",
+            "0",
+            Severity::Low,
+            "Every user may load eBPF programs; eBPF is used by modern rootkits and exploits. Debian's default is 2.",
+        ),
     ] {
         if sysctl(ctx, key).as_deref() == Some(bad) {
             report(sev, key, bad, text);
@@ -175,11 +227,19 @@ fn check_modprobe_config(ctx: &ScanCtx, col: &mut Collector) {
                 let issues = analyze_command(command, ctx.cfg);
                 if let Some(sev) = max_severity(&issues).filter(|s| *s >= Severity::High) {
                     col.push(
-                        Finding::new(sev, MODULE, "KERN-MODPROBE-CMD", format!("Suspicious modprobe command in {path}"))
-                            .evidence(format!("{path}:{}: {t}", i + 1))
-                            .about([format!("{path}: {t}")])
-                            .description(format!("modprobe runs this command as root when the module is loaded. Suspicious: {}.", reasons(&issues)))
-                            .verify(Verify::cmd("cat").arg(&path)),
+                        Finding::new(
+                            sev,
+                            MODULE,
+                            "KERN-MODPROBE-CMD",
+                            format!("Suspicious modprobe command in {path}"),
+                        )
+                        .evidence(format!("{path}:{}: {t}", i + 1))
+                        .about([format!("{path}: {t}")])
+                        .description(format!(
+                            "modprobe runs this command as root when the module is loaded. Suspicious: {}.",
+                            reasons(&issues)
+                        ))
+                        .verify(Verify::cmd("cat").arg(&path)),
                     );
                 }
             }

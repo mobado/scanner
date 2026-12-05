@@ -39,7 +39,13 @@ fn string_list(data: &[u8]) -> Option<Vec<String>> {
     if data.is_empty() {
         return Some(Vec::new());
     }
-    let width = if data.len() <= 0xff { 1 } else if data.len() <= 0xffff { 2 } else { 4 };
+    let width = if data.len() <= 0xff {
+        1
+    } else if data.len() <= 0xffff {
+        2
+    } else {
+        4
+    };
     let offset = |at: usize| -> Option<usize> {
         let bytes = data.get(at..at.checked_add(width)?)?;
         Some(bytes.iter().rev().fold(0usize, |n, b| (n << 8) | *b as usize))
@@ -64,7 +70,9 @@ fn decode(variant: &[u8]) -> Setting {
         b"s" => Setting::Text(text_of(data)),
         b"b" => Setting::Flag(data.first().map(|b| *b != 0).unwrap_or(false)),
         b"as" => string_list(data).map(Setting::List).unwrap_or(Setting::Other),
-        b"u" => data.try_into().map(|bytes| Setting::Number(u32::from_le_bytes(bytes).into())).unwrap_or(Setting::Other),
+        b"u" => {
+            data.try_into().map(|bytes| Setting::Number(u32::from_le_bytes(bytes).into())).unwrap_or(Setting::Other)
+        }
         _ => Setting::Other,
     }
 }
@@ -81,7 +89,8 @@ pub fn read_database(data: &[u8]) -> Option<BTreeMap<String, Setting>> {
     let bloom = (u32_at(table, 0)? & 0x07ff_ffff) as usize;
     let buckets = u32_at(table, 4)? as usize;
     let first = 8usize.checked_add(bloom.checked_mul(4)?)?.checked_add(buckets.checked_mul(4)?)?;
-    let items: Vec<&[u8]> = table.get(first..)?.as_chunks::<ITEM>().0.iter().take(LIMIT).map(|item| item.as_slice()).collect();
+    let items: Vec<&[u8]> =
+        table.get(first..)?.as_chunks::<ITEM>().0.iter().take(LIMIT).map(|item| item.as_slice()).collect();
     // an item holds only the last part of its key; its parents hold the rest
     let part = |item: &[u8]| -> Option<String> {
         let at = u32_at(item, 8)? as usize;
@@ -125,7 +134,9 @@ pub fn read_keyfile(text: &str) -> BTreeMap<String, Setting> {
                 "true" => Setting::Flag(true),
                 "false" => Setting::Flag(false),
                 _ => match value.strip_prefix('[') {
-                    Some(list) => Setting::List(list.trim_end_matches(']').split(',').map(unquote).filter(|v| !v.is_empty()).collect()),
+                    Some(list) => Setting::List(
+                        list.trim_end_matches(']').split(',').map(unquote).filter(|v| !v.is_empty()).collect(),
+                    ),
                     // "uint32 0", or a bare number
                     None => match value.strip_prefix("uint32 ").unwrap_or(value).parse() {
                         Ok(number) => Setting::Number(number),

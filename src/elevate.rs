@@ -43,7 +43,9 @@ fn sudo_path() -> Result<PathBuf, String> {
         return Err(NO_SUDO.into());
     }
     match scanner::trust::sudo_problem(sudo) {
-        Some(why) => Err(format!("The password was not asked for: {why}. Check your sudo installation – running without root.")),
+        Some(why) => {
+            Err(format!("The password was not asked for: {why}. Check your sudo installation – running without root."))
+        }
         None => Ok(sudo.to_path_buf()),
     }
 }
@@ -67,8 +69,14 @@ fn has_display() -> bool {
 fn display_env() -> Vec<String> {
     let mut out = Vec::new();
     for key in [
-        "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP",
-        "LANG", "LC_ALL", "LANGUAGE",
+        "DISPLAY",
+        "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR",
+        "XDG_SESSION_TYPE",
+        "XDG_CURRENT_DESKTOP",
+        "LANG",
+        "LC_ALL",
+        "LANGUAGE",
     ] {
         if let Ok(v) = std::env::var(key) {
             out.push(format!("{key}={v}"));
@@ -220,7 +228,9 @@ pub fn spawn_with_sudo(args: &[OsString]) -> Result<(), String> {
     // If the root version dies at once, this window stays open.
     std::thread::sleep(Duration::from_secs(3));
     match child.try_wait() {
-        Ok(Some(st)) if !st.success() => Err("The root version could not start – this window keeps running without root.".into()),
+        Ok(Some(st)) if !st.success() => {
+            Err("The root version could not start – this window keeps running without root.".into())
+        }
         _ => Ok(()),
     }
 }

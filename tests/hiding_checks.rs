@@ -54,31 +54,59 @@ fn only_apt_records_show_what_apt_installed() {
 fn a_planted_package_that_claims_to_be_debians_is_seen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let entry = |name: &str, maintainer: &str| format!("Package: {name}\nStatus: install ok installed\nMaintainer: {maintainer}\nVersion: 1\n\n");
+    let entry = |name: &str, maintainer: &str| {
+        format!("Package: {name}\nStatus: install ok installed\nMaintainer: {maintainer}\nVersion: 1\n\n")
+    };
     let old = format!("{}{}", entry("dpkg", "D <d@debian.org>"), entry("libold", "A <a@debian.org>"));
     write(root, "/var/lib/dpkg/status", &old);
-    write(root, "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages", "Package: dpkg\nVersion: 1\n\nPackage: libold\nVersion: 1\n");
+    write(
+        root,
+        "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages",
+        "Package: dpkg\nVersion: 1\n\nPackage: libold\nVersion: 1\n",
+    );
     write(root, "/var/lib/apt/extended_states", "Package: libold\nAuto-Installed: 1\n");
     let before = scan(root, &[ModuleId::Persistence]);
     let base = Baseline::from_report(&before);
 
     // dpkg -i of a package that says it is Debian's, and an upgrade that drops libold
-    write(root, "/var/lib/dpkg/status", &format!("{old}{}{}", entry("planted", "x <x@debian.org>"), entry("linux-planted", "Debian Kernel Team <k@lists.debian.org>")));
-    write(root, "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages", "Package: dpkg\nVersion: 1\n");
+    write(
+        root,
+        "/var/lib/dpkg/status",
+        &format!(
+            "{old}{}{}",
+            entry("planted", "x <x@debian.org>"),
+            entry("linux-planted", "Debian Kernel Team <k@lists.debian.org>")
+        ),
+    );
+    write(
+        root,
+        "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages",
+        "Package: dpkg\nVersion: 1\n",
+    );
     let after = scan(root, &[ModuleId::Persistence]);
     assert!(of(&after, "PERS-LOCAL-PACKAGE")[0].evidence.contains("planted "));
     assert!(of(&after, "PERS-LOCAL-PACKAGE")[0].evidence.contains("linux-planted"));
     assert_eq!(of(&after, "PERS-RETIRED-PACKAGE")[0].evidence.lines().next(), Some("libold"));
     let (changes, _) = baseline::compare(&base, &after.inventory, &after.modules);
-    let titles: Vec<&str> = changes.iter().filter(|f| f.rule == "BASE-LOCAL-PACKAGE").map(|f| f.title.rsplit(' ').next().unwrap_or("")).collect();
+    let titles: Vec<&str> = changes
+        .iter()
+        .filter(|f| f.rule == "BASE-LOCAL-PACKAGE")
+        .map(|f| f.title.rsplit(' ').next().unwrap_or(""))
+        .collect();
     assert_eq!(titles, vec!["planted", "linux-planted"], "libold was installed when the baseline was made");
 
     // apt's records faked: a new package that looks retired is still reported
-    write(root, "/var/lib/apt/extended_states", "Package: libold\nAuto-Installed: 1\n\nPackage: planted\nAuto-Installed: 1\n");
+    write(
+        root,
+        "/var/lib/apt/extended_states",
+        "Package: libold\nAuto-Installed: 1\n\nPackage: planted\nAuto-Installed: 1\n",
+    );
     let faked = scan(root, &[ModuleId::Persistence]);
     assert!(of(&faked, "PERS-RETIRED-PACKAGE")[0].evidence.contains("planted"));
     let (changes, _) = baseline::compare(&base, &faked.inventory, &faked.modules);
-    assert!(changes.iter().any(|f| f.rule == "BASE-LOCAL-PACKAGE" && f.title.ends_with(" planted") && f.severity == Severity::Medium));
+    assert!(changes
+        .iter()
+        .any(|f| f.rule == "BASE-LOCAL-PACKAGE" && f.title.ends_with(" planted") && f.severity == Severity::Medium));
 
     // a baseline from the last version has no list of installed packages: still reported, and the
     // list it gets afterwards leaves the new package out, so it stays reported
@@ -109,7 +137,11 @@ fn folders_added_by_python_path_files() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\nbo:x:1001:1001::/home/bo:/bin/bash\n");
+    write(
+        root,
+        "/etc/passwd",
+        "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\nbo:x:1001:1001::/home/bo:/bin/bash\n",
+    );
     let site = "/home/anna/.local/lib/python3.13/site-packages";
     // only folders: one that others can write to, one of another user, one of her own
     write(root, &format!("{site}/a.pth"), "/dev/shm/x\n");
@@ -127,9 +159,18 @@ fn folders_added_by_python_path_files() {
     assert!(paths.iter().any(|f| f.evidence.contains("/dev/shm/x") && f.evidence.contains("sitecustomize.py")));
     assert!(paths.iter().any(|f| f.evidence.contains("home folder of bo")));
     let startup = of(&report, "PERS-PYTHON-STARTUP");
-    assert!(startup.iter().any(|f| f.title.ends_with("/dev/shm/x/sitecustomize.py") && f.severity == Severity::High && f.evidence.contains("a.pth")));
-    assert!(startup.iter().any(|f| f.title.ends_with("/home/anna/src/usercustomize/__init__.py") && f.severity != Severity::High));
-    for file in [format!("{site}/a.pth"), format!("{site}/plain.pth"), "/usr/local/lib/python3.13/dist-packages/b.pth".to_string(), "/dev/shm/x/sitecustomize.py".to_string()] {
+    assert!(startup.iter().any(|f| f.title.ends_with("/dev/shm/x/sitecustomize.py")
+        && f.severity == Severity::High
+        && f.evidence.contains("a.pth")));
+    assert!(startup
+        .iter()
+        .any(|f| f.title.ends_with("/home/anna/src/usercustomize/__init__.py") && f.severity != Severity::High));
+    for file in [
+        format!("{site}/a.pth"),
+        format!("{site}/plain.pth"),
+        "/usr/local/lib/python3.13/dist-packages/b.pth".to_string(),
+        "/dev/shm/x/sitecustomize.py".to_string(),
+    ] {
         assert!(report.inventory.persistence_files.contains_key(&file), "{file}");
     }
 }
@@ -144,7 +185,11 @@ fn a_grub_update_explains_a_new_boot_file() {
     let base = root.join("baseline.json");
     Baseline::from_report(&before).save(&base).expect("save");
     let compare = || {
-        let opts = ScanOptions { modules: vec![ModuleId::Integrity], baseline_compare: Some(base.clone()), ..ScanOptions::default() };
+        let opts = ScanOptions {
+            modules: vec![ModuleId::Integrity],
+            baseline_compare: Some(base.clone()),
+            ..ScanOptions::default()
+        };
         run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {})
     };
     assert_eq!(of(&compare(), "BASE-EFI-FILE-CHANGED")[0].severity, Severity::Medium);
@@ -162,14 +207,23 @@ fn a_grub_update_explains_a_new_boot_file() {
 
 #[test]
 fn a_new_container_is_not_a_new_rule() {
-    let rule = |address: &str, veth: &str| format!("other ip filter DOCKER: ip daddr {address} iifname != \"br-0a1b2c3d4e5f\" oifname \"{veth}\" tcp dport 80 accept");
+    let rule = |address: &str, veth: &str| {
+        format!("other ip filter DOCKER: ip daddr {address} iifname != \"br-0a1b2c3d4e5f\" oifname \"{veth}\" tcp dport 80 accept")
+    };
     assert_eq!(comparable_rule(&rule("172.17.0.2", "veth1a2")), comparable_rule(&rule("172.17.0.3", "veth9f9")));
     // a public address, another port, the user's own chain and other chains stay as they are
     assert_ne!(comparable_rule(&rule("172.17.0.2", "veth1")), comparable_rule(&rule("203.0.113.9", "veth1")));
-    for kept in ["incoming ip filter DOCKER-USER: ip saddr 10.0.0.1 accept", "incoming ip filter INPUT: ip saddr 10.0.0.1 accept", "incoming ip filter DOCKER: ip saddr 0.0.0.0/0 accept"] {
+    for kept in [
+        "incoming ip filter DOCKER-USER: ip saddr 10.0.0.1 accept",
+        "incoming ip filter INPUT: ip saddr 10.0.0.1 accept",
+        "incoming ip filter DOCKER: ip saddr 0.0.0.0/0 accept",
+    ] {
         assert_eq!(comparable_rule(kept), kept);
     }
-    assert_eq!(comparable_rule("other inet libvirt_network guest_input: ip daddr 192.168.122.0/24 accept"), "other inet libvirt_network guest_input: ip daddr <address>/24 accept");
+    assert_eq!(
+        comparable_rule("other inet libvirt_network guest_input: ip daddr 192.168.122.0/24 accept"),
+        "other inet libvirt_network guest_input: ip daddr <address>/24 accept"
+    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let mut report = scan(dir.path(), &[ModuleId::NetProc]);
@@ -205,7 +259,9 @@ fn vscode_tasks_that_run_without_asking() {
 
     write(root, "/home/anna/.config/Code/User/settings.json", "{\"task.allowAutomaticTasks\": \"on\"}");
     let unasked = scan(root, &[ModuleId::Persistence]);
-    assert!(of(&unasked, "PERS-VSCODE-TASK").iter().all(|f| f.severity == Severity::High && f.evidence.contains("without asking")));
+    assert!(of(&unasked, "PERS-VSCODE-TASK")
+        .iter()
+        .all(|f| f.severity == Severity::High && f.evidence.contains("without asking")));
     assert_eq!(of(&unasked, "PERS-VSCODE-AUTOTASKS")[0].severity, Severity::Low);
 }
 
@@ -214,12 +270,22 @@ fn one_walk_serves_the_home_folder_checks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
-    for file in ["code/a/.env", "code/node_modules/b/.env", ".hidden/.env", "net/auto.pac", ".config/proxy.pac", ".cache/c.pac"] {
+    for file in
+        ["code/a/.env", "code/node_modules/b/.env", ".hidden/.env", "net/auto.pac", ".config/proxy.pac", ".cache/c.pac"]
+    {
         write(root, &format!("/home/anna/{file}"), "FindProxyForURL");
     }
     let sys = SysRoot::new(root);
     let cfg = Config::default();
-    let ctx = scanner::modules::ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes: &[], accounts: scanner::procinfo::read_accounts(&sys) };
+    let ctx = scanner::modules::ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: scanner::procinfo::read_accounts(&sys),
+    };
     let index = scanner::modules::homeindex::of(&ctx, "/home/anna");
     assert_eq!(index.env_files, vec!["/home/anna/code/a/.env"]);
     assert_eq!(index.pac_files, vec!["/home/anna/.config/proxy.pac", "/home/anna/net/auto.pac"]);

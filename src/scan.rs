@@ -6,7 +6,10 @@ use crate::clock;
 use crate::config::Config;
 use crate::external_tools::{self, Tool};
 use crate::finding::{Finding, Severity};
-use crate::modules::{auth_logs, correlate, desktop_session,integrity, kernel, services, fs_perms, net_proc, persistence, proc_audit, updates, Collector, ScanCtx};
+use crate::modules::{
+    auth_logs, correlate, desktop_session, fs_perms, integrity, kernel, net_proc, persistence, proc_audit, services,
+    updates, Collector, ScanCtx,
+};
 use crate::procinfo;
 use crate::report::Report;
 use crate::sys::{self, SysRoot};
@@ -43,7 +46,8 @@ impl ModuleId {
         ModuleId::Updates,
     ];
     /// The modules a baseline needs (the updates check says nothing about changes).
-    pub const CORE: [ModuleId; 5] = [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::FsPerms, ModuleId::Persistence, ModuleId::DesktopSession];
+    pub const CORE: [ModuleId; 5] =
+        [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::FsPerms, ModuleId::Persistence, ModuleId::DesktopSession];
 
     pub fn id(&self) -> &'static str {
         match self {
@@ -144,7 +148,13 @@ pub enum Upkeep {
 /// Like [`run_scan`], plus the automatic baseline as `upkeep` says (see [`Upkeep`] and
 /// [`crate::autobaseline`]). The result is noted in the report; what the scan wrote to the
 /// baseline is in `Report::baseline_written`.
-pub fn run_scan_auto(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, upkeep: Upkeep, progress: &dyn Fn(&str)) -> Report {
+pub fn run_scan_auto(
+    sys: &SysRoot,
+    cfg: &Config,
+    opts: &ScanOptions,
+    upkeep: Upkeep,
+    progress: &dyn Fn(&str),
+) -> Report {
     let mut opts = opts.clone();
     let live = sys.is_live();
     let auto = upkeep != Upkeep::Off;
@@ -161,11 +171,19 @@ pub fn run_scan_auto(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, upkeep: Up
     let mut report = run_scan(sys, cfg, &opts, progress);
     report.notes.extend(refused);
     // Bring verified upgrades into the automatic baseline, so it follows the system.
-    if keep && live && report.running_as_root && report.baseline_compared.is_some() && opts.baseline_compare == Some(crate::autobaseline::default_path()) {
+    if keep
+        && live
+        && report.running_as_root
+        && report.baseline_compared.is_some()
+        && opts.baseline_compare == Some(crate::autobaseline::default_path())
+    {
         match crate::autobaseline::refresh_upgraded_written(&report, &crate::autobaseline::default_path()) {
             Ok(refresh) => {
                 if refresh.updated > 0 {
-                    report.notes.push(format!("The automatic baseline was updated with {} verified upgrade(s) of files and packages.", refresh.updated));
+                    report.notes.push(format!(
+                        "The automatic baseline was updated with {} verified upgrade(s) of files and packages.",
+                        refresh.updated
+                    ));
                 }
                 if let Some(why) = refresh.held_back {
                     report.notes.push(format!(
@@ -184,7 +202,10 @@ pub fn run_scan_auto(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, upkeep: Up
         }
         match outcome {
             crate::autobaseline::AutoBaseline::Saved(p) => {
-                report.notes.push(format!("A baseline of this machine was saved automatically: {}. Later scans compare against it.", p.display()));
+                report.notes.push(format!(
+                    "A baseline of this machine was saved automatically: {}. Later scans compare against it.",
+                    p.display()
+                ));
                 report.baseline_auto_saved = Some(p.display().to_string());
             }
             crate::autobaseline::AutoBaseline::Completed(p, parts) => {
@@ -210,15 +231,27 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         col.note("The scanner is not running as root: other users' processes, /var/spool/cron, /root and some /proc files cannot be read. Run with sudo for a complete scan.");
     }
 
-    let need_procs = [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Services, ModuleId::Kernel, ModuleId::DesktopSession].iter().any(|m| opts.modules.contains(m));
+    let need_procs =
+        [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Services, ModuleId::Kernel, ModuleId::DesktopSession]
+            .iter()
+            .any(|m| opts.modules.contains(m));
     let processes = if need_procs {
         progress("Reading processes in /proc …");
         procinfo::snapshot(sys)
     } else {
         Vec::new()
     };
-    let wallet_watch_secs = opts.watch_wallet_secs.unwrap_or(if opts.deep_pid_scan { cfg.wallet_watch_secs } else { 0 }).min(600);
-    let ctx = ScanCtx { sys, cfg, deep_pid_scan: opts.deep_pid_scan, wallet_watch_secs, privileged, processes: &processes, accounts: procinfo::read_accounts(sys) };
+    let wallet_watch_secs =
+        opts.watch_wallet_secs.unwrap_or(if opts.deep_pid_scan { cfg.wallet_watch_secs } else { 0 }).min(600);
+    let ctx = ScanCtx {
+        sys,
+        cfg,
+        deep_pid_scan: opts.deep_pid_scan,
+        wallet_watch_secs,
+        privileged,
+        processes: &processes,
+        accounts: procinfo::read_accounts(sys),
+    };
 
     // left over from an earlier scan in this thread
     sys.take_false_listings();
@@ -231,7 +264,12 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             continue;
         }
         // Say so when a step is known to take a while, so the window does not look stuck.
-        let slow = if m == ModuleId::Integrity && opts.deep_pid_scan && privileged && sys.is_live() && cfg.journal_verify_secs > 0 {
+        let slow = if m == ModuleId::Integrity
+            && opts.deep_pid_scan
+            && privileged
+            && sys.is_live()
+            && cfg.journal_verify_secs > 0
+        {
             format!(" (verifying the system journal, at most {} s)", cfg.journal_verify_secs)
         } else if m == ModuleId::ProcAudit && wallet_watch_secs > 0 && sys.is_live() {
             format!(" (listening {wallet_watch_secs} s for programs asking the password wallet)")
@@ -322,11 +360,17 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
                 }
                 updated_packages = apt.packages;
                 // both kinds go into the automatic baseline
-                upgraded_files = apt.upgraded.into_iter().chain(apt.matching).map(|(p, _)| p).chain(apt.rewritten).collect();
+                upgraded_files =
+                    apt.upgraded.into_iter().chain(apt.matching).map(|(p, _)| p).chain(apt.rewritten).collect();
                 col.findings.extend(f);
                 col.notes.extend(notes);
                 baseline_made = clock::parse_stamp(&b.created_at).and_then(clock::system_time);
-                baseline_compared = Some(crate::display::line(&format!("{} (created {} on {})", path.display(), b.created_at, b.hostname)));
+                baseline_compared = Some(crate::display::line(&format!(
+                    "{} (created {} on {})",
+                    path.display(),
+                    b.created_at,
+                    b.hostname
+                )));
             }
             Err(e) => col.note(format!("The baseline could not be read: {e}")),
         }
@@ -431,7 +475,11 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         updated_packages,
         summary: Default::default(),
         baseline_written: None,
-        hidden: crate::report::Hidden { rules: cfg.ignore_rules.len(), findings: cfg.ignore_findings.len() + cfg.approved_findings.len(), left_out },
+        hidden: crate::report::Hidden {
+            rules: cfg.ignore_rules.len(),
+            findings: cfg.ignore_findings.len() + cfg.approved_findings.len(),
+            left_out,
+        },
         findings,
         notes: col.notes,
         inventory: col.inventory,
@@ -443,7 +491,12 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     for finding in &report.findings {
         for line in &finding.verify {
             if let Some(meant) = line.intended_words() {
-                assert_eq!(crate::verify::words(line).as_deref(), Some(meant), "{}: the command {line:?} does not read as built", finding.rule);
+                assert_eq!(
+                    crate::verify::words(line).as_deref(),
+                    Some(meant),
+                    "{}: the command {line:?} does not read as built",
+                    finding.rule
+                );
             }
         }
     }

@@ -2,12 +2,12 @@
 //! browsers and VPNs load (p11-kit, NSS, SSH and OpenVPN settings), and libraries from odd
 //! places inside running key programs.
 
-use crate::verify::Verify;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, clip, max_severity, reasons, risky_home_place};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
+use crate::verify::Verify;
 use std::collections::BTreeSet;
 
 type Homes = [(String, u32, String)];
@@ -26,7 +26,16 @@ fn named(file: &str, line: &str, target: &str) -> Named {
 
 /// GnuPG options that name a program.
 pub fn gpg_programs(text: &str) -> Vec<(String, String)> {
-    const OPTIONS: [&str; 8] = ["pinentry-program", "scdaemon-program", "tpm2daemon-program", "dirmngr-program", "agent-program", "pcsc-driver", "exec-path", "photo-viewer"];
+    const OPTIONS: [&str; 8] = [
+        "pinentry-program",
+        "scdaemon-program",
+        "tpm2daemon-program",
+        "dirmngr-program",
+        "agent-program",
+        "pcsc-driver",
+        "exec-path",
+        "photo-viewer",
+    ];
     text.lines()
         .map(str::trim)
         .filter(|l| !l.starts_with('#'))
@@ -39,7 +48,13 @@ pub fn gpg_programs(text: &str) -> Vec<(String, String)> {
 
 /// The `module:` and `remote:` lines of a p11-kit module file.
 pub fn p11_module(text: &str) -> (Option<String>, Option<String>) {
-    let value = |key: &str| text.lines().map(str::trim).filter_map(|l| l.strip_prefix(key)).map(|v| v.trim().to_string()).find(|v| !v.is_empty());
+    let value = |key: &str| {
+        text.lines()
+            .map(str::trim)
+            .filter_map(|l| l.strip_prefix(key))
+            .map(|v| v.trim().to_string())
+            .find(|v| !v.is_empty())
+    };
     (value("module:"), value("remote:"))
 }
 
@@ -57,14 +72,17 @@ pub fn loaded_libraries(text: &str) -> Vec<String> {
             let (key, value) = l.split_once([' ', '\t', '='])?;
             let key = key.to_ascii_lowercase();
             let value = value.trim_start_matches([' ', '=']).trim().trim_matches('"');
-            (["pkcs11provider", "securitykeyprovider", "pkcs11-providers"].contains(&key.as_str()) && !["", "none", "internal"].contains(&value)).then(|| value.split_whitespace().next().unwrap_or(value).to_string())
+            (["pkcs11provider", "securitykeyprovider", "pkcs11-providers"].contains(&key.as_str())
+                && !["", "none", "internal"].contains(&value))
+            .then(|| value.split_whitespace().next().unwrap_or(value).to_string())
         })
         .collect()
 }
 
 /// Where a library or program named without a folder is looked for.
 fn full_path(ctx: &ScanCtx, target: &str, home: &str) -> String {
-    let expanded = ["~/", "$HOME/", "%d/", "${HOME}/"].iter().find_map(|p| target.strip_prefix(p)).map(|r| format!("{home}/{r}"));
+    let expanded =
+        ["~/", "$HOME/", "%d/", "${HOME}/"].iter().find_map(|p| target.strip_prefix(p)).map(|r| format!("{home}/{r}"));
     let target = expanded.unwrap_or_else(|| target.to_string());
     if target.starts_with('/') {
         return target;
@@ -124,7 +142,11 @@ fn check_gnupg(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let mut found = Vec::new();
-    let mut dirs: Vec<(String, String)> = ["/etc/pkcs11/modules", "/usr/share/p11-kit/modules", "/usr/local/share/p11-kit/modules"].iter().map(|d| (d.to_string(), String::new())).collect();
+    let mut dirs: Vec<(String, String)> =
+        ["/etc/pkcs11/modules", "/usr/share/p11-kit/modules", "/usr/local/share/p11-kit/modules"]
+            .iter()
+            .map(|d| (d.to_string(), String::new()))
+            .collect();
     dirs.extend(homes.iter().map(|(_, _, h)| (format!("{h}/.config/pkcs11/modules"), h.clone())));
     for (dir, home) in dirs {
         for name in ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(".module")) {
@@ -139,7 +161,11 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             // "remote:" starts a command that provides the keys
             if let Some(command) = remote {
                 let issues = analyze_command(&command, ctx.cfg);
-                let severity = max_severity(&issues).unwrap_or(Severity::Medium).max(if home.is_empty() { Severity::Medium } else { Severity::High });
+                let severity = max_severity(&issues).unwrap_or(Severity::Medium).max(if home.is_empty() {
+                    Severity::Medium
+                } else {
+                    Severity::High
+                });
                 col.push(
                     Finding::new(severity, MODULE, "PERS-KEY-MODULE", format!("A key module runs a command: {name}"))
                         .evidence(format!("{path}\nremote: {}\n{}", clip(&command, 300), reasons(&issues)))
@@ -153,7 +179,12 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     for (_, _, home) in homes {
         let mut databases = vec![format!("{home}/.pki/nssdb/pkcs11.txt")];
         for root in [".mozilla/firefox", ".config/mozilla/firefox", ".thunderbird"] {
-            databases.extend(ctx.sys.dir_names(format!("{home}/{root}")).into_iter().map(|p| format!("{home}/{root}/{p}/pkcs11.txt")));
+            databases.extend(
+                ctx.sys
+                    .dir_names(format!("{home}/{root}"))
+                    .into_iter()
+                    .map(|p| format!("{home}/{root}/{p}/pkcs11.txt")),
+            );
         }
         for path in databases {
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
@@ -166,7 +197,13 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
     let mut settings: Vec<(String, String)> = vec![("/etc/ssh/ssh_config".into(), String::new())];
     for dir in ["/etc/ssh/ssh_config.d", "/etc/openvpn", "/etc/openvpn/client", "/etc/openvpn/server"] {
-        settings.extend(ctx.sys.dir_names(dir).into_iter().filter(|n| n.ends_with(".conf") || n.ends_with(".ovpn")).map(|n| (format!("{dir}/{n}"), String::new())));
+        settings.extend(
+            ctx.sys
+                .dir_names(dir)
+                .into_iter()
+                .filter(|n| n.ends_with(".conf") || n.ends_with(".ovpn"))
+                .map(|n| (format!("{dir}/{n}"), String::new())),
+        );
     }
     settings.extend(homes.iter().map(|(_, _, h)| (format!("{h}/.ssh/config"), h.clone())));
     for (path, home) in settings {
@@ -180,7 +217,22 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 }
 
 /// Programs that hold keys or ask for passwords.
-pub(crate) const KEY_PROGRAMS: [&str; 14] = ["ssh", "ssh-agent", "ssh-add", "sshd", "gpg", "gpg2", "gpg-agent", "scdaemon", "openvpn", "sudo", "su", "gnome-keyring-daemon", "gnome-keyring-d", "ksecretd"];
+pub(crate) const KEY_PROGRAMS: [&str; 14] = [
+    "ssh",
+    "ssh-agent",
+    "ssh-add",
+    "sshd",
+    "gpg",
+    "gpg2",
+    "gpg-agent",
+    "scdaemon",
+    "openvpn",
+    "sudo",
+    "su",
+    "gnome-keyring-daemon",
+    "gnome-keyring-d",
+    "ksecretd",
+];
 
 /// Places the user's own programs can write to, and memory files that never were on a disk.
 const WRITABLE_PLACES: [&str; 7] = ["/tmp/", "/var/tmp/", "/dev/shm/", "/run/user/", "/home/", "/root/", "/memfd:"];
@@ -203,22 +255,31 @@ fn executable_files(maps: &str) -> impl Iterator<Item = &str> {
 /// whatever the file is called. No exceptions: those depend on the program
 /// ([`crate::procinfo::ProcInfo::foreign_code`]).
 pub fn odd_libraries(maps: &str) -> Vec<String> {
-    let out: BTreeSet<String> = executable_files(maps).filter(|path| WRITABLE_PLACES.iter().any(|place| path.starts_with(place))).map(str::to_string).collect();
+    let out: BTreeSet<String> = executable_files(maps)
+        .filter(|path| WRITABLE_PLACES.iter().any(|place| path.starts_with(place)))
+        .map(str::to_string)
+        .collect();
     out.into_iter().collect()
 }
 
 /// Is an installed OpenGL/EGL library among the code a process runs (libglvnd's dispatcher, or a
 /// driver's own GL or EGL library)?
 pub fn loads_gl_driver(maps: &str) -> bool {
-    const GL: [&str; 5] = ["libGLdispatch.so", "libnvidia-glcore.so", "libnvidia-eglcore.so", "libGLX_nvidia.so", "libEGL_nvidia.so"];
+    const GL: [&str; 5] =
+        ["libGLdispatch.so", "libnvidia-glcore.so", "libnvidia-eglcore.so", "libGLX_nvidia.so", "libEGL_nvidia.so"];
     executable_files(maps).any(|path| {
-        path.starts_with("/usr/") && !path.starts_with("/usr/local/") && path.rsplit('/').next().is_some_and(|name| GL.iter().any(|gl| name.starts_with(gl)))
+        path.starts_with("/usr/")
+            && !path.starts_with("/usr/local/")
+            && path.rsplit('/').next().is_some_and(|name| GL.iter().any(|gl| name.starts_with(gl)))
     })
 }
 
 /// Is the installed Qt QML library among the code a process runs?
 pub fn loads_qml(maps: &str) -> bool {
-    executable_files(maps).any(|path| path.starts_with("/usr/") && path.rsplit('/').next().is_some_and(|name| name.starts_with("libQt") && name.contains("Qml.so")))
+    executable_files(maps).any(|path| {
+        path.starts_with("/usr/")
+            && path.rsplit('/').next().is_some_and(|name| name.starts_with("libQt") && name.contains("Qml.so"))
+    })
 }
 
 pub(crate) fn check_loaded(ctx: &ScanCtx, col: &mut Collector) {

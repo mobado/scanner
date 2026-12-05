@@ -78,7 +78,11 @@ fn nothing_is_taken_in_after_apt_sources_or_keys_changed() {
         }
         let refresh = refresh_upgraded_written(&report("new", &sources, &[PROGRAM]), &path).expect("refresh");
         assert_eq!(refresh.updated, 0, "{what}");
-        assert!(refresh.held_back.as_deref().unwrap_or("").contains("apt's software sources"), "{what}: {:?}", refresh.held_back);
+        assert!(
+            refresh.held_back.as_deref().unwrap_or("").contains("apt's software sources"),
+            "{what}: {:?}",
+            refresh.held_back
+        );
         assert_eq!(program_in(&path), "old", "{what}");
     }
 }

@@ -18,7 +18,11 @@ thread_local! {
 
 /// Remember that a search stopped at its limit, so an incomplete scan does not look clean.
 pub fn cut_short(what: &str, limit: usize) {
-    CUT_SHORT.with(|s| s.borrow_mut().insert(format!("Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at")));
+    CUT_SHORT.with(|s| {
+        s.borrow_mut().insert(format!(
+            "Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at"
+        ))
+    });
 }
 
 /// A note for the report from where there is no collector to give it to.
@@ -64,7 +68,10 @@ impl<I: Iterator> Iterator for Capped<I> {
 /// Is this a program of the Steam client in someone's home folder? Valve installs it there
 /// (also for Debian's `steam-installer` package and the Flatpak), so no package owns it.
 pub fn is_steam_path(exe: &str) -> bool {
-    exe.starts_with("/home/") && ["/.local/share/Steam/", "/.steam/debian-installation/", "/.steam/steam/", "/.steam/root/"].iter().any(|d| exe.contains(d))
+    exe.starts_with("/home/")
+        && ["/.local/share/Steam/", "/.steam/debian-installation/", "/.steam/steam/", "/.steam/root/"]
+            .iter()
+            .any(|d| exe.contains(d))
 }
 
 /// Ports the Steam client uses: games and Remote Play (27000–27100) and the local discovery of
@@ -89,11 +96,7 @@ pub fn max_severity(issues: &[CmdIssue]) -> Option<Severity> {
 }
 
 pub fn reasons(issues: &[CmdIssue]) -> String {
-    issues
-        .iter()
-        .map(|i| i.reason.as_str())
-        .collect::<Vec<_>>()
-        .join("; ")
+    issues.iter().map(|i| i.reason.as_str()).collect::<Vec<_>>().join("; ")
 }
 
 fn is_b64_char(c: char) -> bool {
@@ -106,7 +109,8 @@ const HOME_REASON: &str = "points to a home directory (/home)";
 /// and what a shell, interpreter or wrapper is given.
 pub fn program_words(cmd: &str) -> Vec<String> {
     const WRAPPERS: [&str; 15] = [
-        "sh", "bash", "dash", "zsh", "env", "nohup", "setsid", "exec", "nice", "ionice", "python", "python3", "perl", "source", ".",
+        "sh", "bash", "dash", "zsh", "env", "nohup", "setsid", "exec", "nice", "ionice", "python", "python3", "perl",
+        "source", ".",
     ];
     let mut out = Vec::new();
     let mut expect = true;
@@ -179,7 +183,11 @@ pub fn is_appimage_mount(sys: &crate::sys::SysRoot, exe: &str) -> bool {
         && sys.read_string("/proc/mounts").unwrap_or_default().lines().any(|line| {
             let mut f = line.split_whitespace().skip(1);
             match (f.next(), f.next()) {
-                (Some(point), Some(kind)) => kind.starts_with("fuse") && point.starts_with("/tmp/.mount_") && exe.starts_with(&format!("{point}/")),
+                (Some(point), Some(kind)) => {
+                    kind.starts_with("fuse")
+                        && point.starts_with("/tmp/.mount_")
+                        && exe.starts_with(&format!("{point}/"))
+                }
                 _ => false,
             }
         })
@@ -191,10 +199,7 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     let lower = cmd.to_lowercase();
     let mut add = |sev: Severity, reason: &str| {
         if !out.iter().any(|i: &CmdIssue| i.reason == reason) {
-            out.push(CmdIssue {
-                severity: sev,
-                reason: reason.to_string(),
-            });
+            out.push(CmdIssue { severity: sev, reason: reason.to_string() });
         }
     };
 
@@ -209,10 +214,7 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
             let after = &cmd[pos + needle.len()..];
             let hidden = after.starts_with('.');
             if d.contains("shm") || hidden {
-                add(
-                    Severity::Critical,
-                    &format!("runs from {d}{}", if hidden { " (hidden file)" } else { "" }),
-                );
+                add(Severity::Critical, &format!("runs from {d}{}", if hidden { " (hidden file)" } else { "" }));
             } else {
                 add(Severity::High, &format!("points to temporary directory {d}"));
             }
@@ -231,9 +233,9 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     {
         add(Severity::Critical, "decodes base64 at run time");
     }
-    let long_blob = cmd
-        .split(|c: char| !is_b64_char(c))
-        .any(|tok| tok.len() >= 60 && tok.chars().any(|c| c.is_ascii_digit()) && tok.chars().any(|c| c.is_ascii_uppercase()));
+    let long_blob = cmd.split(|c: char| !is_b64_char(c)).any(|tok| {
+        tok.len() >= 60 && tok.chars().any(|c| c.is_ascii_digit()) && tok.chars().any(|c| c.is_ascii_uppercase())
+    });
     if long_blob {
         add(Severity::High, "contains a long base64-like string");
     }
@@ -250,20 +252,20 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     }
     // quotes around words must not hide them: sh -c 'curl ... | sh'
     let tokens: Vec<&str> = cmd.split_whitespace().map(|t| t.trim_matches(|c| c == '\'' || c == '"')).collect();
-    let has_tool = |names: &[&str]| {
-        tokens
-            .iter()
-            .any(|t| names.contains(&crate::procinfo::basename(t)))
-    };
+    let has_tool = |names: &[&str]| tokens.iter().any(|t| names.contains(&crate::procinfo::basename(t)));
     // the options have to be netcat's own: "sh -c 'echo x | nc -U socket | sh'" gives -c to the
     // shell (cloud-init's units are written like that)
     let netcat_runs_a_program = tokens.iter().enumerate().any(|(i, t)| {
         ["nc", "ncat", "netcat", "nc.traditional", "nc.openbsd"].contains(&crate::procinfo::basename(t)) && {
-            let own: Vec<&&str> = tokens[i + 1..].iter().take_while(|a| !["|", "||", "&&", ";", "&"].contains(a)).collect();
+            let own: Vec<&&str> =
+                tokens[i + 1..].iter().take_while(|a| !["|", "||", "&&", ";", "&"].contains(a)).collect();
             own.iter().enumerate().any(|(n, a)| {
                 // "-e", "-c", "--exec", "--sh-exec", and bundled as in "-lvpe /bin/sh"
                 ["-e", "-c", "--exec", "--sh-exec", "--lua-exec"].contains(*a)
-                    || a.starts_with('-') && !a.starts_with("--") && a.ends_with('e') && own.get(n + 1).is_some_and(|next| next.starts_with("/bin") || next.starts_with("/usr/bin"))
+                    || a.starts_with('-')
+                        && !a.starts_with("--")
+                        && a.ends_with('e')
+                        && own.get(n + 1).is_some_and(|next| next.starts_with("/bin") || next.starts_with("/usr/bin"))
             })
         }
     });
@@ -277,9 +279,10 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         add(Severity::High, "creates a named pipe (common in reverse shells)");
     }
     let downloads = has_tool(&["curl", "wget", "fetch", "tftp", "lwp-download"]);
-    let pipes_to_shell = ["| sh", "|sh", "| bash", "|bash", "| python", "|python", "| perl", "|perl", "| /bin/sh", "| /bin/bash"]
-        .iter()
-        .any(|p| lower.contains(p));
+    let pipes_to_shell =
+        ["| sh", "|sh", "| bash", "|bash", "| python", "|python", "| perl", "|perl", "| /bin/sh", "| /bin/bash"]
+            .iter()
+            .any(|p| lower.contains(p));
     if downloads && pipes_to_shell {
         add(Severity::Critical, "downloads and runs code directly (curl/wget | sh)");
     } else if pipes_to_shell {
@@ -287,27 +290,30 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     } else if downloads {
         add(Severity::Medium, "downloads files (curl/wget)");
     }
-    let inline_interp = [
-        ("python", "-c"),
-        ("python3", "-c"),
-        ("perl", "-e"),
-        ("ruby", "-e"),
-        ("php", "-r"),
-    ];
+    let inline_interp = [("python", "-c"), ("python3", "-c"), ("perl", "-e"), ("ruby", "-e"), ("php", "-r")];
     for (interp, flag) in inline_interp {
         if tokens.iter().any(|t| {
             let b = crate::procinfo::basename(t);
             b == interp || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
         }) && tokens.contains(&flag)
         {
-            if lower.contains("socket") || lower.contains("pty") || lower.contains("subprocess") || lower.contains("connect") {
+            if lower.contains("socket")
+                || lower.contains("pty")
+                || lower.contains("subprocess")
+                || lower.contains("connect")
+            {
                 add(Severity::Critical, &format!("{interp} {flag} with socket/pty (reverse shell pattern)"));
             } else {
                 add(Severity::Medium, &format!("runs inline {interp} code ({flag})"));
             }
         }
     }
-    if lower.contains("chmod +s") || lower.contains("chmod u+s") || lower.contains("chmod 4755") || lower.contains("chmod 4777") || lower.contains("chmod 6755") {
+    if lower.contains("chmod +s")
+        || lower.contains("chmod u+s")
+        || lower.contains("chmod 4755")
+        || lower.contains("chmod 4777")
+        || lower.contains("chmod 6755")
+    {
         add(Severity::High, "sets the SUID bit");
     }
     if cmd.contains("LD_PRELOAD") {
@@ -426,7 +432,8 @@ pub fn recent_lines(lines: Vec<&str>, days: u32, live: bool) -> Vec<&str> {
     let now = clock::wall(clock::now());
     let reference = if live { now } else { lines.iter().filter_map(|l| log_line_time(l, now)).max().unwrap_or(now) };
     // more days than the calendar holds: keep everything
-    let oldest = reference.checked_sub(SignedDuration::from_hours(24 * i64::from(days.max(1)))).unwrap_or(DateTime::MIN);
+    let oldest =
+        reference.checked_sub(SignedDuration::from_hours(24 * i64::from(days.max(1)))).unwrap_or(DateTime::MIN);
     lines.into_iter().filter(|l| log_line_time(l, reference).map(|t| t >= oldest).unwrap_or(true)).collect()
 }
 
@@ -462,11 +469,14 @@ pub fn shq(s: &str) -> String {
         return s.to_string();
     }
     if !s.chars().any(crate::display::is_hidden) {
-        let inside: String = s.chars().map(|c| match c {
-            '\'' => "'\\''".to_string(),
-            '\\' => "'\\\\'".to_string(),
-            c => c.to_string(),
-        }).collect();
+        let inside: String = s
+            .chars()
+            .map(|c| match c {
+                '\'' => "'\\''".to_string(),
+                '\\' => "'\\\\'".to_string(),
+                c => c.to_string(),
+            })
+            .collect();
         return format!("'{inside}'");
     }
     let mut out = String::from("$'");

@@ -1,11 +1,11 @@
 //! Shell command histories: commands an intruder typically types. Only the lines that match
 //! are shown; nothing else from a history is stored or reported.
 
-use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, clip_id, MINER_REASON};
 use crate::modules::{Collector, ScanCtx};
+use crate::verify::Verify;
 
 const FILES: [&str; 4] = [".bash_history", ".zsh_history", ".sh_history", ".local/share/fish/fish_history"];
 /// Only the end of a very large history is read.
@@ -50,13 +50,22 @@ pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)>
     if ["useradd", "usermod"].iter().any(|c| words.contains(c)) && words.windows(2).any(|w| w == ["-u", "0"]) {
         return high("creates or changes an account to UID 0 (a second root)");
     }
-    if (words.contains(&"rm") || words.contains(&"shred") || words.contains(&"truncate")) && ["/var/log/auth", "/var/log/wtmp", "/var/log/btmp", "/var/log/lastlog", "/var/log/journal"].iter().any(|p| lower.contains(p)) {
+    if (words.contains(&"rm") || words.contains(&"shred") || words.contains(&"truncate"))
+        && ["/var/log/auth", "/var/log/wtmp", "/var/log/btmp", "/var/log/lastlog", "/var/log/journal"]
+            .iter()
+            .any(|p| lower.contains(p))
+    {
         return high("deletes login records or logs");
     }
     // Reuse the command rules, but only the ones that are rare in honest use
     for issue in analyze_command(command, ctx.cfg) {
         let r = issue.reason.as_str();
-        if r.starts_with("netcat with") || r.starts_with("socat with") || r.starts_with("uses /dev/tcp") || r.ends_with("(reverse shell pattern)") || r == MINER_REASON {
+        if r.starts_with("netcat with")
+            || r.starts_with("socat with")
+            || r.starts_with("uses /dev/tcp")
+            || r.ends_with("(reverse shell pattern)")
+            || r == MINER_REASON
+        {
             return high(r);
         }
         if r.starts_with("downloads and runs code") {
@@ -66,13 +75,21 @@ pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)>
                 let host = w.split_once("://").map(|(_, r)| r).unwrap_or(w).split(['/', ':']).next().unwrap_or("");
                 host.parse::<std::net::Ipv4Addr>().is_ok()
             });
-            return if bare_ip { high("downloads code from an IP address and runs it") } else { Some((Severity::Low, r.to_string())) };
+            return if bare_ip {
+                high("downloads code from an IP address and runs it")
+            } else {
+                Some((Severity::Low, r.to_string()))
+            };
         }
         if r == "adds SSH keys" {
             return medium(r);
         }
     }
-    if lower.contains("chmod +s") || lower.contains("chmod u+s") || lower.contains("chmod 4755") || lower.contains("chmod 4777") {
+    if lower.contains("chmod +s")
+        || lower.contains("chmod u+s")
+        || lower.contains("chmod 4755")
+        || lower.contains("chmod 4777")
+    {
         return medium("sets the SUID bit");
     }
     if lower.contains("history -c") {
@@ -81,7 +98,11 @@ pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)>
     if words.contains(&"chattr") && words.contains(&"+i") {
         return medium("locks a file so it cannot be changed or deleted");
     }
-    if let Some(name) = ctx.cfg.known_malware_names.iter().find(|n| words.iter().any(|w| crate::procinfo::basename(w) == n.as_str() && (w.starts_with('/') || w.starts_with("./") || *w == first))) {
+    if let Some(name) = ctx.cfg.known_malware_names.iter().find(|n| {
+        words.iter().any(|w| {
+            crate::procinfo::basename(w) == n.as_str() && (w.starts_with('/') || w.starts_with("./") || *w == first)
+        })
+    }) {
         return high(&format!("starts known malware '{name}'"));
     }
     None

@@ -5,12 +5,12 @@
 //! lines from the programs that write them (see [`super::journal`]); a mounted disk or test root
 //! is read from the files.
 
-use crate::verify::Verify;
-use crate::sys::LARGE_READ;
 use super::{journal, Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, recent_lines};
+use crate::sys::LARGE_READ;
+use crate::verify::Verify;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const MODULE: &str = "auth_logs";
@@ -22,21 +22,39 @@ const SUCCESS_AFTER_FAILS: usize = 5;
 pub enum Kind {
     SshFailed,
     SshInvalidUser,
-    SshAccepted { method: String },
-    SudoWrongPassword { attempts: usize },
+    SshAccepted {
+        method: String,
+    },
+    SudoWrongPassword {
+        attempts: usize,
+    },
     SudoDenied,
     PkexecDenied,
-    PkexecRun { command: String },
+    PkexecRun {
+        command: String,
+    },
     /// Administrator rights given or refused through a desktop password dialog.
-    PolkitApproved { action: String },
-    PolkitFailed { action: String },
-    SuFailed { target: String },
+    PolkitApproved {
+        action: String,
+    },
+    PolkitFailed {
+        action: String,
+    },
+    SuFailed {
+        target: String,
+    },
     /// Login on the machine itself: console, desktop login or screen unlock, polkit ...
-    LocalFailed { service: String },
+    LocalFailed {
+        service: String,
+    },
     /// A user or group was created (`user` holds the name).
-    Created { what: &'static str },
+    Created {
+        what: &'static str,
+    },
     /// A user was added to a group.
-    GroupAdded { group: String },
+    GroupAdded {
+        group: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -95,7 +113,9 @@ fn pam_value(message: &str, key: &str) -> String {
 
 pub fn parse_line(line: &str) -> Option<Event> {
     let (time, program, message) = split_line(line)?;
-    let event = |kind: Kind, user: String, source: String| Some(Event { time: time.clone(), kind, user, source, line: line.to_string() });
+    let event = |kind: Kind, user: String, source: String| {
+        Some(Event { time: time.clone(), kind, user, source, line: line.to_string() })
+    };
 
     if program.starts_with("sshd") {
         for method in ["password", "publickey", "keyboard-interactive/pam"] {
@@ -170,7 +190,11 @@ pub fn parse_line(line: &str) -> Option<Event> {
             return event(Kind::PkexecDenied, user.trim().to_string(), String::new());
         }
         if let Some((_, command)) = detail.split_once("[COMMAND=").filter(|_| detail.starts_with("Executing command")) {
-            return event(Kind::PkexecRun { command: command.trim_end_matches(']').to_string() }, user.trim().to_string(), String::new());
+            return event(
+                Kind::PkexecRun { command: command.trim_end_matches(']').to_string() },
+                user.trim().to_string(),
+                String::new(),
+            );
         }
         return None;
     }
@@ -178,7 +202,10 @@ pub fn parse_line(line: &str) -> Option<Event> {
     // authorization for action a.b.c for … (owned by unix-user:bob)"
     if program == "polkitd" && message.starts_with("Operator of ") {
         let action = message.split_once("for action ")?.1.split_whitespace().next()?.to_string();
-        let user = message.rsplit_once("owned by unix-user:").map(|(_, u)| u.trim_end_matches(')').to_string()).unwrap_or_default();
+        let user = message
+            .rsplit_once("owned by unix-user:")
+            .map(|(_, u)| u.trim_end_matches(')').to_string())
+            .unwrap_or_default();
         if message.contains("successfully authenticated") {
             return event(Kind::PolkitApproved { action }, user, String::new());
         }
@@ -221,7 +248,16 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
     let since = format!("--since=-{days}days");
     let mut ask = |matches: &[String], most: usize| {
         let most = most.to_string();
-        let mut args = vec!["--no-pager", "-q", "-o", "json", "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_PID,_UID,_EXE,_SYSTEMD_UNIT,_HOSTNAME", "-n", most.as_str(), since.as_str()];
+        let mut args = vec![
+            "--no-pager",
+            "-q",
+            "-o",
+            "json",
+            "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_PID,_UID,_EXE,_SYSTEMD_UNIT,_HOSTNAME",
+            "-n",
+            most.as_str(),
+            since.as_str(),
+        ];
         args.extend(matches.iter().map(|m| m.as_str()));
         match crate::external_tools::run_capture(&journalctl, &args, 120) {
             Ok(o) => {
@@ -256,8 +292,15 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
     let mut seen = HashSet::new();
     entries.retain(|e| seen.insert(e.cursor.clone()));
     entries.sort_by_key(|e| e.time);
-    let unconfirmed = others.iter().filter(|e| !journal::from_real_source(e)).map(|e| (journal::to_line(e), e.exe.clone())).filter(|(line, _)| parse_line(line).is_some()).collect();
-    col.note(format!("auth_logs: read the journal for the last {days} days (only lines from the programs that write them)"));
+    let unconfirmed = others
+        .iter()
+        .filter(|e| !journal::from_real_source(e))
+        .map(|e| (journal::to_line(e), e.exe.clone()))
+        .filter(|(line, _)| parse_line(line).is_some())
+        .collect();
+    col.note(format!(
+        "auth_logs: read the journal for the last {days} days (only lines from the programs that write them)"
+    ));
     Some(Logs { lines: entries.iter().map(journal::to_line).collect(), unconfirmed, from_files: false })
 }
 
@@ -289,7 +332,11 @@ fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
         col.note(format!("auth_logs: read {} (last {days} days)", used.join(" and ")));
     }
     let recent = recent_lines(lines.iter().map(|l| l.as_str()).collect(), days, ctx.sys.is_live());
-    Logs { lines: recent.into_iter().map(|l| l.to_string()).collect(), unconfirmed: Vec::new(), from_files: !used.is_empty() }
+    Logs {
+        lines: recent.into_iter().map(|l| l.to_string()).collect(),
+        unconfirmed: Vec::new(),
+        from_files: !used.is_empty(),
+    }
 }
 
 /// Login-like lines that some other program wrote: shown, never counted.
@@ -297,7 +344,19 @@ pub fn unconfirmed_lines(lines: &[(String, String)], col: &mut Collector) {
     if lines.is_empty() {
         return;
     }
-    let shown: Vec<String> = lines.iter().rev().take(10).rev().map(|(line, exe)| format!("{}\n   sent by: {}", clip(line, 220), if exe.is_empty() { "a program that had already exited" } else { exe })).collect();
+    let shown: Vec<String> = lines
+        .iter()
+        .rev()
+        .take(10)
+        .rev()
+        .map(|(line, exe)| {
+            format!(
+                "{}\n   sent by: {}",
+                clip(line, 220),
+                if exe.is_empty() { "a program that had already exited" } else { exe }
+            )
+        })
+        .collect();
     col.push(
         Finding::new(Severity::Low, MODULE, "AUTH-LOG-UNCONFIRMED", format!("{} login message(s) in the journal are not from the program that writes them", lines.len()))
             .about(lines.iter().map(|(_, exe)| if exe.is_empty() { format!("a program that had already exited {}", crate::finding::UNKNOWN) } else { exe.clone() }))
@@ -314,7 +373,8 @@ pub fn unconfirmed_lines(lines: &[(String, String)], col: &mut Collector) {
 pub fn closed_password_boxes(lines: &[String]) -> HashSet<usize> {
     // (the process from "kscreenlocker_greet[91820]:", the time in seconds)
     let stamp = |line: &str| {
-        let process = line.split_whitespace().find(|w| w.starts_with("kscreenlocker") && w.ends_with("]:"))?.to_string();
+        let process =
+            line.split_whitespace().find(|w| w.starts_with("kscreenlocker") && w.ends_with("]:"))?.to_string();
         let (time, _) = clock::parse_iso(line.split_whitespace().next()?)?;
         Some((process, time.as_second()))
     };
@@ -329,7 +389,11 @@ pub fn closed_password_boxes(lines: &[String]) -> HashSet<usize> {
         .iter()
         .enumerate()
         .filter(|(_, line)| line.contains("pam_unix(kde:auth): authentication failure"))
-        .filter(|(_, line)| stamp(line).map(|(p, t)| unlocked.get(&p).map(|times| times.iter().any(|u| (t - u).abs() <= 3)).unwrap_or(false)).unwrap_or(false))
+        .filter(|(_, line)| {
+            stamp(line)
+                .map(|(p, t)| unlocked.get(&p).map(|times| times.iter().any(|u| (t - u).abs() <= 3)).unwrap_or(false))
+                .unwrap_or(false)
+        })
         .map(|(i, _)| i)
         .collect()
 }
@@ -343,13 +407,16 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     if !closed.is_empty() {
         col.note(format!("auth_logs: {} lock screen \"failure(s)\" are not counted: they are the password box closing after a fingerprint or smart card unlock", closed.len()));
     }
-    let events: Vec<Event> = logs.lines.iter().enumerate().filter(|(i, _)| !closed.contains(i)).filter_map(|(_, l)| parse_line(l)).collect();
+    let events: Vec<Event> =
+        logs.lines.iter().enumerate().filter(|(i, _)| !closed.contains(i)).filter_map(|(_, l)| parse_line(l)).collect();
     let before = col.findings.len();
     evaluate(&events, ctx.cfg.login_fail_threshold.max(1), col);
     if logs.from_files {
         col.note("auth_logs: auth.log does not record which program wrote a line; any local user can add lines (logger), so these findings can be forged");
         for finding in col.findings.iter_mut().skip(before) {
-            finding.description.push_str(" Read from auth.log, where any local user can write such lines: they may be forged.");
+            finding
+                .description
+                .push_str(" Read from auth.log, where any local user can write such lines: they may be forged.");
         }
     }
     unconfirmed_lines(&logs.unconfirmed, col);
@@ -367,7 +434,10 @@ fn describe_events(events: &[&Event], attempts: usize) -> String {
     let latest: Vec<String> = events.iter().rev().take(3).rev().map(|e| clip(&e.line, 220)).collect();
     // Enter pressed at an empty login prompt leaves no name
     let names = if shown.is_empty() { "(none given)".to_string() } else { clip(&shown.join(", "), 300) };
-    format!("{attempts} attempt(s) between {first} and {last}\nuser names: {names}{more}\nlatest:\n{}", latest.join("\n"))
+    format!(
+        "{attempts} attempt(s) between {first} and {last}\nuser names: {names}{more}\nlatest:\n{}",
+        latest.join("\n")
+    )
 }
 
 fn level(count: usize, threshold: usize) -> Severity {
@@ -404,7 +474,13 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
                 let program = command.split_whitespace().next().unwrap_or("");
                 let strange = ["/tmp/", "/var/tmp/", "/dev/shm/", "/home/"].iter().any(|p| program.starts_with(p));
                 odd |= strange;
-                done.push(format!("{} {} ran {}{}", e.time, e.user, clip(command, 160), if strange { "  ← from an unusual place" } else { "" }));
+                done.push(format!(
+                    "{} {} ran {}{}",
+                    e.time,
+                    e.user,
+                    clip(command, 160),
+                    if strange { "  ← from an unusual place" } else { "" }
+                ));
             }
             Kind::PolkitApproved { action } => done.push(format!("{} {} approved {action}", e.time, e.user)),
             _ => {}
@@ -415,7 +491,8 @@ fn administrator_actions(events: &[Event], col: &mut Collector) {
     }
     let total = done.len();
     // what was done, without when and how often
-    let about: Vec<String> = done.iter().map(|line| line.split_once(' ').map_or(line.as_str(), |(_, what)| what).to_string()).collect();
+    let about: Vec<String> =
+        done.iter().map(|line| line.split_once(' ').map_or(line.as_str(), |(_, what)| what).to_string()).collect();
     // the odd ones first, then the newest
     done.reverse();
     done.sort_by_key(|l| !l.ends_with("unusual place"));
@@ -460,11 +537,16 @@ fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &d
 /// Turn the events into findings.
 pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
     // sshd logs as root; _UID=0 leaves out lines that other programs wrote under its name
-    let journal = |filter: &str| Verify::cmd("sudo journalctl --since=-28days _UID=0 SYSLOG_FACILITY=4 SYSLOG_FACILITY=10").pipe(Verify::cmd("grep -F --").arg(filter));
+    let journal = |filter: &str| {
+        Verify::cmd("sudo journalctl --since=-28days _UID=0 SYSLOG_FACILITY=4 SYSLOG_FACILITY=10")
+            .pipe(Verify::cmd("grep -F --").arg(filter))
+    };
 
     // SSH, per source address, in order of time.
     let mut by_source: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
-    for e in events.iter().filter(|e| matches!(e.kind, Kind::SshFailed | Kind::SshInvalidUser | Kind::SshAccepted { .. })) {
+    for e in
+        events.iter().filter(|e| matches!(e.kind, Kind::SshFailed | Kind::SshInvalidUser | Kind::SshAccepted { .. }))
+    {
         by_source.entry(e.source.as_str()).or_default().push(e);
     }
     let mut few: Vec<(usize, &str, Vec<&Event>)> = Vec::new();
@@ -507,7 +589,8 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
             );
         }
         public_logins(source, list, col, &journal);
-        let failures: Vec<&Event> = list.iter().copied().filter(|e| !matches!(e.kind, Kind::SshAccepted { .. })).collect();
+        let failures: Vec<&Event> =
+            list.iter().copied().filter(|e| !matches!(e.kind, Kind::SshAccepted { .. })).collect();
         let attempts = failed.max(invalid);
         if attempts >= threshold {
             many.push((attempts, source, failures));
@@ -530,13 +613,27 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
         col.note(format!("auth_logs: {hidden} more addresses with many failed SSH logins are not listed"));
     }
     if !few.is_empty() {
-        let lines: Vec<String> = few.iter().take(30).map(|(n, source, list)| format!("{source}: {n} attempt(s), last {} ({})", list.last().map(|e| e.time.as_str()).unwrap_or("?"), list.last().map(|e| e.user.as_str()).unwrap_or("?"))).collect();
+        let lines: Vec<String> = few
+            .iter()
+            .take(30)
+            .map(|(n, source, list)| {
+                format!(
+                    "{source}: {n} attempt(s), last {} ({})",
+                    list.last().map(|e| e.time.as_str()).unwrap_or("?"),
+                    list.last().map(|e| e.user.as_str()).unwrap_or("?")
+                )
+            })
+            .collect();
         col.push(
             Finding::new(Severity::Low, MODULE, "AUTH-SSH-FAILED", "Failed SSH logins")
                 .evidence(lines.join("\n"))
                 .about(few.iter().map(|(_, source, _)| source.to_string()))
-                .description("A few wrong passwords or user names over SSH – often a typing mistake or a passing scanner.")
-                .verify("sudo journalctl _UID=0 -t sshd -t sshd-session --since=-28days | grep -E 'Failed|Invalid user'"),
+                .description(
+                    "A few wrong passwords or user names over SSH – often a typing mistake or a passing scanner.",
+                )
+                .verify(
+                    "sudo journalctl _UID=0 -t sshd -t sshd-session --since=-28days | grep -E 'Failed|Invalid user'",
+                ),
         );
     }
     let mut unknown: BTreeMap<&str, usize> = BTreeMap::new();
@@ -547,7 +644,8 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
         let total: usize = unknown.values().sum();
         let mut names: Vec<(&&str, &usize)> = unknown.iter().collect();
         names.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-        let lines: Vec<String> = names.iter().take(30).map(|(u, n)| format!("{}: {n}", if u.is_empty() { "(empty)" } else { u })).collect();
+        let lines: Vec<String> =
+            names.iter().take(30).map(|(u, n)| format!("{}: {n}", if u.is_empty() { "(empty)" } else { u })).collect();
         col.push(
             Finding::new(level(total, threshold), MODULE, "AUTH-SSH-INVALID-USER", "SSH logins with user names that do not exist")
                 .evidence(format!("{total} attempt(s), {} different name(s):\n{}", unknown.len(), clip(&lines.join("\n"), 900)))
@@ -589,7 +687,11 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
             Kind::PkexecDenied => ("AUTH-PKEXEC-DENIED", e.user.clone(), 1),
             Kind::PolkitFailed { .. } => ("AUTH-POLKIT-FAILED", e.user.clone(), 1),
             Kind::SuFailed { target } => ("AUTH-SU-FAILED", format!("{} → {target}", e.user), 1),
-            Kind::LocalFailed { service } => ("AUTH-LOCAL-FAILED", format!("{} ({service})", if e.user.is_empty() { "unknown user" } else { &e.user }), 1),
+            Kind::LocalFailed { service } => (
+                "AUTH-LOCAL-FAILED",
+                format!("{} ({service})", if e.user.is_empty() { "unknown user" } else { &e.user }),
+                1,
+            ),
             _ => continue,
         };
         let g = groups.entry((rule, who)).or_default();

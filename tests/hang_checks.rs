@@ -77,7 +77,8 @@ fn nothing_a_tool_started_outlives_its_time_limit() {
 
 #[test]
 fn output_has_a_limit() {
-    let out = run_limited(Path::new("/bin/sh"), &["-c", "head -c 3000000 /dev/zero; echo done >&2"], 30, 1000).expect("run");
+    let out =
+        run_limited(Path::new("/bin/sh"), &["-c", "head -c 3000000 /dev/zero; echo done >&2"], 30, 1000).expect("run");
     assert!(out.cut && out.status.is_none() && !out.timed_out, "{}", out.reason());
     assert_eq!((out.stdout.len(), out.stderr.as_str()), (1000, "done\n"));
     let whole = run_limited(Path::new("/bin/sh"), &["-c", "echo all"], 30, 1000).expect("run");
@@ -86,7 +87,13 @@ fn output_has_a_limit() {
 
 #[test]
 fn ordinary_tools_end_cleanly() {
-    for (tool, args) in [("ps", &["-e", "-o", "pid="][..]), ("ss", &["-H", "-l", "-n", "-t", "-u"]), ("journalctl", &["--no-pager", "-q", "-n", "5"]), ("busctl", &["--user", "list", "--no-pager"]), ("systemctl", &["list-units", "--no-pager", "--plain"])] {
+    for (tool, args) in [
+        ("ps", &["-e", "-o", "pid="][..]),
+        ("ss", &["-H", "-l", "-n", "-t", "-u"]),
+        ("journalctl", &["--no-pager", "-q", "-n", "5"]),
+        ("busctl", &["--user", "list", "--no-pager"]),
+        ("systemctl", &["list-units", "--no-pager", "--plain"]),
+    ] {
         let Some(program) = scanner::external_tools::find_binary(tool) else { continue };
         let start = Instant::now();
         let out = run_capture(&program, args, 60).expect(tool);
@@ -118,7 +125,11 @@ fn the_report_says_that_the_previous_nightly_scan_did_not_finish() {
     assert!(!first.is_empty() && !first.contains("did not finish"));
     assert!(!mark.exists(), "removed once the report is written");
     // a run that fails before its report leaves its mark
-    let failed = Command::new(env!("CARGO_BIN_EXE_scanner")).args(["--cli", "--no-sudo", "--config", "/nonexistent/whitelist.toml", "--nightly-mark"]).arg(&mark).output().expect("run");
+    let failed = Command::new(env!("CARGO_BIN_EXE_scanner"))
+        .args(["--cli", "--no-sudo", "--config", "/nonexistent/whitelist.toml", "--nightly-mark"])
+        .arg(&mark)
+        .output()
+        .expect("run");
     assert_eq!(failed.status.code(), Some(3));
     assert!(mark.exists());
     let (second, run) = scan();
@@ -145,7 +156,14 @@ fn only_fuse_mounts_of_users_are_left_alone() {
         92 36 0:74 / /mnt/disk rw - fuseblk /dev/sdb1 rw,user_id=0,group_id=0\n\
         93 36 0:75 / /srv/share rw - fuse.sshfs root@host: rw,user_id=0,group_id=0\n\
         94 36 0:76 / /sys/fs/fuse/connections rw - fusectl fusectl rw\n";
-    assert_eq!(user_fuse_mounts(table), [("/home/anna/my files".to_string(), 1000), ("/media/bo/disk".to_string(), 1001), ("/home/bo/x".to_string(), 1001)]);
+    assert_eq!(
+        user_fuse_mounts(table),
+        [
+            ("/home/anna/my files".to_string(), 1000),
+            ("/media/bo/disk".to_string(), 1001),
+            ("/home/bo/x".to_string(), 1001)
+        ]
+    );
 }
 
 #[test]
@@ -175,15 +193,26 @@ fn nothing_in_a_users_fuse_mount_is_looked_at() {
     assert!(sys.dir_names("/home/anna/mnt").is_empty());
     assert!(sys.canonicalize_real(&root.join("home/anna/way")).is_err());
     assert_eq!(sys.read_string("/home/anna/beside").expect("beside"), "beside\n");
-    let walked: Vec<String> = sys.walk(&root.join("home")).filter_map(|e| e.ok()).map(|e| sys.display(e.path())).collect();
-    assert!(walked.iter().any(|p| p == "/home/anna/beside") && walked.iter().all(|p| !p.starts_with("/home/anna/mnt")), "{walked:?}");
+    let walked: Vec<String> =
+        sys.walk(&root.join("home")).filter_map(|e| e.ok()).map(|e| sys.display(e.path())).collect();
+    assert!(
+        walked.iter().any(|p| p == "/home/anna/beside") && walked.iter().all(|p| !p.starts_with("/home/anna/mnt")),
+        "{walked:?}"
+    );
     assert_eq!(sys.walk(&root.join("home/anna/way")).count(), 0, "a walk that starts inside goes nowhere");
     assert_eq!(sys.take_read_log().fuse.keys().collect::<Vec<_>>(), ["/home/anna/mnt"]);
 
-    let options = ScanOptions { modules: vec![ModuleId::Persistence, ModuleId::FsPerms, ModuleId::Kernel], ..ScanOptions::default() };
+    let options = ScanOptions {
+        modules: vec![ModuleId::Persistence, ModuleId::FsPerms, ModuleId::Kernel],
+        ..ScanOptions::default()
+    };
     let report = run_scan(&sys, &Config::default(), &options, &|_| {});
     assert!(report.findings.iter().all(|f| !f.evidence.contains("INSIDE")));
-    assert!(report.notes.iter().any(|n| n.contains("/home/anna/mnt is a FUSE file system that user anna mounted")), "{:?}", report.notes);
+    assert!(
+        report.notes.iter().any(|n| n.contains("/home/anna/mnt is a FUSE file system that user anna mounted")),
+        "{:?}",
+        report.notes
+    );
     assert!(!report.has_rule("KERN-FUSE-ALLOW-OTHER"));
     write(root, "/etc/fuse.conf", "mount_max = 100\n  user_allow_other  # for sshfs\n");
     let report = run_scan(&SysRoot::new(root), &Config::default(), &options, &|_| {});
@@ -206,7 +235,8 @@ fn a_walk_asks_before_it_opens_and_goes_as_deep_as_told() {
     fs::set_permissions(root.join("t/closed"), fs::Permissions::from_mode(0o000)).expect("mode");
     let sys = SysRoot::new(root);
     let shown = |walk: scanner::walk::Walk| {
-        let mut found: Vec<String> = walk.map(|e| e.map(|e| sys.display(e.path())).unwrap_or_else(|_| "error".into())).collect();
+        let mut found: Vec<String> =
+            walk.map(|e| e.map(|e| sys.display(e.path())).unwrap_or_else(|_| "error".into())).collect();
         found.sort();
         found
     };

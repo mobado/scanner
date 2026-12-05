@@ -2,13 +2,13 @@
 //! configured kernel, GRUB scripts, the kernel file against its package, and disk errors that
 //! look like damaged files.
 
-use crate::verify::Verify;
-use crate::sys::LARGE_READ;
 use super::common::{analyze_command, clip, max_severity, reasons};
 use super::integrity::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::pkgverify::{owned_paths, verify_paths, Verdict};
+use crate::sys::LARGE_READ;
+use crate::verify::Verify;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
@@ -22,7 +22,12 @@ pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
             let (key, value) = word.split_once('=').unwrap_or((word, ""));
             let judged = match (key, value) {
                 // the kernel starts this instead of systemd
-                ("init", v) if !["/sbin/init", "/usr/sbin/init", "/lib/systemd/systemd", "/usr/lib/systemd/systemd"].contains(&v) => (Severity::High, "starts another program instead of systemd"),
+                ("init", v)
+                    if !["/sbin/init", "/usr/sbin/init", "/lib/systemd/systemd", "/usr/lib/systemd/systemd"]
+                        .contains(&v) =>
+                {
+                    (Severity::High, "starts another program instead of systemd")
+                }
                 ("rdinit", _) => (Severity::High, "starts another program from the boot image"),
                 ("apparmor", "0") | ("security", "none") => (Severity::High, "switches off AppArmor"),
                 ("selinux", "0") => (Severity::Medium, "switches off SELinux"),
@@ -32,9 +37,16 @@ pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
                 ("mitigations", "off") => (Severity::Medium, "switches off protection against processor flaws"),
                 ("audit", "0") => (Severity::Low, "switches off the kernel's audit log"),
                 // the Linux security modules that start: AppArmor left out means switched off
-                ("lsm", list) if !list.split(',').any(|m| m == "apparmor") => (Severity::High, "starts without AppArmor"),
-                ("systemd.debug_shell" | "systemd.debug-shell", v) if !["0", "no", "false", "off"].contains(&v) => (Severity::High, "opens a root shell without a password on tty9"),
-                ("intel_iommu" | "amd_iommu" | "iommu", "off") => (Severity::Medium, "switches off the IOMMU, so devices on Thunderbolt and other ports can read memory"),
+                ("lsm", list) if !list.split(',').any(|m| m == "apparmor") => {
+                    (Severity::High, "starts without AppArmor")
+                }
+                ("systemd.debug_shell" | "systemd.debug-shell", v) if !["0", "no", "false", "off"].contains(&v) => {
+                    (Severity::High, "opens a root shell without a password on tty9")
+                }
+                ("intel_iommu" | "amd_iommu" | "iommu", "off") => (
+                    Severity::Medium,
+                    "switches off the IOMMU, so devices on Thunderbolt and other ports can read memory",
+                ),
                 ("kgdboc", v) if !v.is_empty() => (Severity::High, "opens the kernel debugger"),
                 ("kgdbwait", _) => (Severity::High, "waits for a kernel debugger at start"),
                 ("rd.break" | "break", _) => (Severity::High, "stops during the start with a root shell"),
@@ -62,7 +74,13 @@ fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
     }
     // the settings that the next update of the boot menu or kernel uses
     let mut settings = vec!["/etc/default/grub".to_string()];
-    settings.extend(ctx.sys.dir_names("/etc/default/grub.d").into_iter().filter(|n| n.ends_with(".cfg")).map(|n| format!("/etc/default/grub.d/{n}")));
+    settings.extend(
+        ctx.sys
+            .dir_names("/etc/default/grub.d")
+            .into_iter()
+            .filter(|n| n.ends_with(".cfg"))
+            .map(|n| format!("/etc/default/grub.d/{n}")),
+    );
     for path in settings {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         for line in text.lines().map(str::trim).filter(|l| l.starts_with("GRUB_CMDLINE_LINUX")) {
@@ -84,8 +102,12 @@ fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
         Err(_) => {}
     }
     let Some(severity) = found.values().map(|f| f.0).max() else { return };
-    let about: Vec<String> = found.iter().flat_map(|(what, (_, places))| places.iter().map(move |place| format!("{what} in {place}"))).collect();
-    let lines: Vec<String> = found.into_iter().map(|(what, (_, places))| format!("{what}\n  in {}", places.join(", "))).collect();
+    let about: Vec<String> = found
+        .iter()
+        .flat_map(|(what, (_, places))| places.iter().map(move |place| format!("{what} in {place}")))
+        .collect();
+    let lines: Vec<String> =
+        found.into_iter().map(|(what, (_, places))| format!("{what}\n  in {}", places.join(", "))).collect();
     col.push(
         Finding::new(severity, MODULE, "INT-BOOT-OPTIONS", "Kernel start options weaken the system")
             .evidence(clip(&lines.join("\n"), 900))
@@ -113,7 +135,13 @@ fn check_grub_scripts(ctx: &ScanCtx, col: &mut Collector) {
         if owned.contains(&path) {
             continue;
         }
-        let issues: Vec<_> = text.lines().map(str::trim).filter(|l| !l.starts_with('#')).flat_map(|l| analyze_command(l, ctx.cfg)).filter(|i| i.severity >= Severity::High).collect();
+        let issues: Vec<_> = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.starts_with('#'))
+            .flat_map(|l| analyze_command(l, ctx.cfg))
+            .filter(|i| i.severity >= Severity::High)
+            .collect();
         let severity = match max_severity(&issues) {
             Some(s) => s,
             None if has_dpkg && path.starts_with("/etc/grub.d/") => Severity::Medium,
@@ -121,11 +149,18 @@ fn check_grub_scripts(ctx: &ScanCtx, col: &mut Collector) {
         };
         let why = if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) };
         col.push(
-            Finding::new(severity, MODULE, "INT-GRUB-SCRIPT", format!("Boot menu script that no package installed: {path}"))
-                .evidence(path.clone())
-                .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
-                .description(format!("GRUB runs these scripts as root when the boot menu is rebuilt and puts their output in the menu.{why}"))
-                .verify(Verify::cmd("cat").arg(&path)),
+            Finding::new(
+                severity,
+                MODULE,
+                "INT-GRUB-SCRIPT",
+                format!("Boot menu script that no package installed: {path}"),
+            )
+            .evidence(path.clone())
+            .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
+            .description(format!(
+                "GRUB runs these scripts as root when the boot menu is rebuilt and puts their output in the menu.{why}"
+            ))
+            .verify(Verify::cmd("cat").arg(&path)),
         );
     }
 }
@@ -135,13 +170,29 @@ fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return;
     }
-    let kernels: Vec<String> = ctx.sys.dir_names("/boot").into_iter().filter(|n| n.starts_with("vmlinuz-") || n.starts_with("System.map-")).map(|n| format!("/boot/{n}")).filter(|p| ctx.sys.open(p).is_ok()).collect();
-    let mut verdicts: Vec<(String, Verdict)> = verify_paths(ctx.sys, &kernels, SystemTime::UNIX_EPOCH).into_iter().collect();
+    let kernels: Vec<String> = ctx
+        .sys
+        .dir_names("/boot")
+        .into_iter()
+        .filter(|n| n.starts_with("vmlinuz-") || n.starts_with("System.map-"))
+        .map(|n| format!("/boot/{n}"))
+        .filter(|p| ctx.sys.open(p).is_ok())
+        .collect();
+    let mut verdicts: Vec<(String, Verdict)> =
+        verify_paths(ctx.sys, &kernels, SystemTime::UNIX_EPOCH).into_iter().collect();
     verdicts.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, verdict) in verdicts {
         let (severity, title, text) = match &verdict {
-            Verdict::Differs { package } => (Severity::Critical, format!("Kernel file differs from its package: {path}"), format!("package {package}: the content does not match")),
-            Verdict::NotPackaged if path.contains("/vmlinuz-") => (Severity::Low, format!("Kernel that no package installed: {path}"), "no package owns this kernel".to_string()),
+            Verdict::Differs { package } => (
+                Severity::Critical,
+                format!("Kernel file differs from its package: {path}"),
+                format!("package {package}: the content does not match"),
+            ),
+            Verdict::NotPackaged if path.contains("/vmlinuz-") => (
+                Severity::Low,
+                format!("Kernel that no package installed: {path}"),
+                "no package owns this kernel".to_string(),
+            ),
             _ => continue,
         };
         col.push(
@@ -157,7 +208,15 @@ fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
 
 /// Kernel messages that mean the disk or file system is failing.
 pub fn disk_error_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-    const SIGNS: [&str; 7] = ["I/O error", "EXT4-fs error", "BTRFS error", "XFS (", "Medium Error", "critical medium error", "Buffer I/O error"];
+    const SIGNS: [&str; 7] = [
+        "I/O error",
+        "EXT4-fs error",
+        "BTRFS error",
+        "XFS (",
+        "Medium Error",
+        "critical medium error",
+        "Buffer I/O error",
+    ];
     lines
         .filter(|l| SIGNS.iter().any(|s| l.contains(s)))
         // XFS also reports normal mounts
@@ -168,7 +227,12 @@ pub fn disk_error_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<&'a str
 fn check_disk_errors(ctx: &ScanCtx, col: &mut Collector) {
     let mut evidence = Vec::new();
     for device in ctx.sys.dir_names("/sys/fs/ext4") {
-        let count: u64 = ctx.sys.read_string(format!("/sys/fs/ext4/{device}/errors_count")).ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0);
+        let count: u64 = ctx
+            .sys
+            .read_string(format!("/sys/fs/ext4/{device}/errors_count"))
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
         if count > 0 {
             evidence.push(format!("ext4 on {device}: {count} recorded error(s)"));
         }
@@ -205,7 +269,10 @@ fn check_disk_errors(ctx: &ScanCtx, col: &mut Collector) {
 fn efi_originals(name: &str) -> Vec<String> {
     // "shimx64.efi" → shim, x64
     let Some(stem) = name.strip_suffix(".efi") else { return Vec::new() };
-    let Some((program, arch)) = ["x64", "aa64", "ia32"].iter().find_map(|a| stem.strip_suffix(a).map(|p| (p, *a))) else { return Vec::new() };
+    let Some((program, arch)) = ["x64", "aa64", "ia32"].iter().find_map(|a| stem.strip_suffix(a).map(|p| (p, *a)))
+    else {
+        return Vec::new();
+    };
     let platform = match arch {
         "aa64" => "arm64-efi",
         "ia32" => "i386-efi",
@@ -218,7 +285,9 @@ fn efi_originals(name: &str) -> Vec<String> {
     match program {
         "shim" | "mm" | "fb" => shim(program),
         "grub" => [grub("grub"), grub("gcd"), grub("grubnet")].concat(),
-        "fwupd" => vec![format!("/usr/lib/fwupd/efi/fwupd{arch}.efi.signed"), format!("/usr/lib/fwupd/efi/fwupd{arch}.efi")],
+        "fwupd" => {
+            vec![format!("/usr/lib/fwupd/efi/fwupd{arch}.efi.signed"), format!("/usr/lib/fwupd/efi/fwupd{arch}.efi")]
+        }
         // the name the firmware starts when no entry says otherwise
         "boot" => [shim("shim"), grub("grub"), shim("fb")].concat(),
         _ => Vec::new(),
@@ -227,17 +296,27 @@ fn efi_originals(name: &str) -> Vec<String> {
 
 /// Compare Debian's boot files on the EFI partition with the copies the packages installed.
 fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
-    let Some(esp) = ["/boot/efi/EFI", "/efi/EFI", "/boot/EFI"].into_iter().find(|d| !ctx.sys.dir_names(d).is_empty()) else {
+    let Some(esp) = ["/boot/efi/EFI", "/efi/EFI", "/boot/EFI"].into_iter().find(|d| !ctx.sys.dir_names(d).is_empty())
+    else {
         if ctx.sys.exists("/sys/firmware/efi") && !ctx.privileged {
             col.note("integrity: the EFI partition can only be read as root");
         }
         return;
     };
     let mut files = Vec::new();
-    for vendor in ctx.sys.dir_names(esp).into_iter().filter(|v| v.eq_ignore_ascii_case("debian") || v.eq_ignore_ascii_case("boot")) {
+    for vendor in ctx
+        .sys
+        .dir_names(esp)
+        .into_iter()
+        .filter(|v| v.eq_ignore_ascii_case("debian") || v.eq_ignore_ascii_case("boot"))
+    {
         for name in ctx.sys.dir_names(format!("{esp}/{vendor}")) {
             if name.to_ascii_lowercase().ends_with(".efi") {
-                files.push((vendor.eq_ignore_ascii_case("boot"), name.to_ascii_lowercase(), format!("{esp}/{vendor}/{name}")));
+                files.push((
+                    vendor.eq_ignore_ascii_case("boot"),
+                    name.to_ascii_lowercase(),
+                    format!("{esp}/{vendor}/{name}"),
+                ));
             }
         }
     }
@@ -249,7 +328,10 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
         if originals.is_empty() {
             if !removable {
                 // remembered in the baseline, so a later change is seen
-                col.inventory.boot.insert(format!("efi_file {path}"), Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect());
+                col.inventory.boot.insert(
+                    format!("efi_file {path}"),
+                    Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect(),
+                );
                 unknown.push(if name.starts_with("grub") {
                     format!("{path}: built on this computer by grub-install (no signed GRUB package), so there is no copy to compare with")
                 } else {
@@ -274,7 +356,12 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     // the originals themselves must be what their packages ship
-    let originals: Vec<String> = ["shimx64", "mmx64", "fbx64"].iter().map(|n| format!("/usr/lib/shim/{n}.efi.signed")).chain(["/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed".to_string()]).filter(|p| ctx.sys.exists(p)).collect();
+    let originals: Vec<String> = ["shimx64", "mmx64", "fbx64"]
+        .iter()
+        .map(|n| format!("/usr/lib/shim/{n}.efi.signed"))
+        .chain(["/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed".to_string()])
+        .filter(|p| ctx.sys.exists(p))
+        .collect();
     for (path, verdict) in verify_paths(ctx.sys, &originals, SystemTime::UNIX_EPOCH) {
         if let Verdict::Differs { package } = verdict {
             changed.push(format!("{path} differs from what package {package} ships"));
@@ -313,5 +400,8 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
 
 /// A file's path with the fingerprint of its content.
 fn with_content(ctx: &ScanCtx, path: &str) -> String {
-    format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))
+    format!(
+        "{path} sha256 {}",
+        ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into())
+    )
 }

@@ -2,7 +2,6 @@
 //! over the network or add virtual devices; programs recording right now; programs holding the
 //! camera or microphone device; and the standing permissions of the desktop portals.
 
-use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_user_command, capped, clip, max_severity, reasons, risky_home_place};
@@ -10,6 +9,7 @@ use crate::modules::persistence::record;
 use crate::modules::{wallet, Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use crate::procinfo::read_proc;
+use crate::verify::Verify;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
@@ -17,9 +17,23 @@ type Homes = [(String, u32, String)];
 
 /// Make a finding. It is about each line of its evidence; where a line holds something that
 /// changes between scans, such as a process number, the caller says what it is about instead.
-fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: impl Into<crate::verify::Line>) -> &'a mut Finding {
+fn finding<'a>(
+    col: &'a mut Collector,
+    severity: Severity,
+    rule: &str,
+    title: String,
+    evidence: String,
+    description: &str,
+    verify: impl Into<crate::verify::Line>,
+) -> &'a mut Finding {
     let at = col.findings.len();
-    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 1200)).description(description.to_string()).verify(verify));
+    col.push(
+        Finding::new(severity, MODULE, rule, title)
+            .about(evidence.lines())
+            .evidence(clip(&evidence, 1200))
+            .description(description.to_string())
+            .verify(verify),
+    );
     &mut col.findings[at]
 }
 
@@ -53,10 +67,18 @@ fn spa_value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 
 pub fn audio_settings(text: &str) -> AudioSettings {
     const NETWORK: [&str; 9] = [
-        "module-native-protocol-tcp", "module-rtp-send", "module-rtp-recv", "module-pulse-tunnel", "module-tunnel-sink",
-        "module-tunnel-source", "libpipewire-module-rtp-", "libpipewire-module-roc", "\"tcp:",
+        "module-native-protocol-tcp",
+        "module-rtp-send",
+        "module-rtp-recv",
+        "module-pulse-tunnel",
+        "module-tunnel-sink",
+        "module-tunnel-source",
+        "libpipewire-module-rtp-",
+        "libpipewire-module-roc",
+        "\"tcp:",
     ];
-    const VIRTUAL: [&str; 4] = ["libpipewire-module-loopback", "module-null-sink", "module-loopback", "support.null-audio-sink"];
+    const VIRTUAL: [&str; 4] =
+        ["libpipewire-module-loopback", "module-null-sink", "module-loopback", "support.null-audio-sink"];
     let mut out = AudioSettings::default();
     // inside "context.exec = [ … ]" or "pulse.cmd = [ … ]"
     let mut exec_depth: Option<i32> = None;
@@ -90,13 +112,21 @@ pub fn audio_settings(text: &str) -> AudioSettings {
 }
 
 fn settings_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
-    let mut dirs: Vec<String> = ["/etc/pipewire", "/etc/wireplumber", "/usr/local/share/pipewire", "/usr/local/share/wireplumber"].map(String::from).to_vec();
+    let mut dirs: Vec<String> =
+        ["/etc/pipewire", "/etc/wireplumber", "/usr/local/share/pipewire", "/usr/local/share/wireplumber"]
+            .map(String::from)
+            .to_vec();
     for (_, _, home) in homes {
-        dirs.extend([".config/pipewire", ".config/wireplumber", ".local/share/wireplumber"].iter().map(|d| format!("{home}/{d}")));
+        dirs.extend(
+            [".config/pipewire", ".config/wireplumber", ".local/share/wireplumber"]
+                .iter()
+                .map(|d| format!("{home}/{d}")),
+        );
     }
     let mut files = Vec::new();
     for dir in dirs.into_iter().filter(|d| ctx.sys.may_read(d)) {
-        let walk = ctx.sys.walk(&ctx.sys.path(&dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
+        let walk =
+            ctx.sys.walk(&ctx.sys.path(&dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
         files.extend(capped(walk, 300, dir.as_str()).map(|e| ctx.sys.display(e.path())));
     }
     files.sort();
@@ -114,15 +144,30 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         let verify = Verify::cmd("cat").arg(&path);
         if path.ends_with(".lua") {
-            finding(col, Severity::Low, "DESK-AUDIO-SCRIPT", format!("Own sound server script: {path}"), path.clone(),
-                "WirePlumber runs this script whenever the desktop's sound starts. Check that you added it.", verify.clone())
-                .add_subjects([format!("{path} content {}", crate::finding::fingerprint(&text))]);
+            finding(
+                col,
+                Severity::Low,
+                "DESK-AUDIO-SCRIPT",
+                format!("Own sound server script: {path}"),
+                path.clone(),
+                "WirePlumber runs this script whenever the desktop's sound starts. Check that you added it.",
+                verify.clone(),
+            )
+            .add_subjects([format!("{path} content {}", crate::finding::fingerprint(&text))]);
         }
         let found = audio_settings(&text);
         if !found.commands.is_empty() {
             let issues: Vec<_> = found.commands.iter().flat_map(|c| analyze_user_command(c, ctx.cfg)).collect();
-            let odd = found.commands.iter().filter_map(|c| c.split_whitespace().next()).any(|p| ctx.cfg.is_temp_path(p) || risky_home_place(p, ctx.cfg).is_some());
-            let severity = if odd { Severity::High } else { max_severity(&issues).filter(|s| *s >= Severity::High).unwrap_or(Severity::Medium) };
+            let odd = found
+                .commands
+                .iter()
+                .filter_map(|c| c.split_whitespace().next())
+                .any(|p| ctx.cfg.is_temp_path(p) || risky_home_place(p, ctx.cfg).is_some());
+            let severity = if odd {
+                Severity::High
+            } else {
+                max_severity(&issues).filter(|s| *s >= Severity::High).unwrap_or(Severity::Medium)
+            };
             let why = if issues.is_empty() { String::new() } else { format!("\n{}", reasons(&issues)) };
             finding(col, severity, "DESK-AUDIO-EXEC", format!("The sound server starts a program: {path}"), format!("{path}\n{}{why}", found.commands.join("\n")),
                 "PipeWire runs these commands every time it starts, which is at every login. A file no package installed that does this is a quiet way to stay.", verify.clone());
@@ -164,23 +209,36 @@ pub fn recordings(json: &str) -> Vec<Recording> {
             _ => continue,
         };
         // the stream may leave the process to the client that made it
-        let client = get("client.id").and_then(|id| objects.iter().find(|o| o.get("id").and_then(text) == Some(id.clone())));
-        let from_client = |key: &str| client.and_then(|c| c.pointer("/info/props")).and_then(|p| p.get(key)).and_then(text);
-        let pid = get("application.process.id").or_else(|| from_client("application.process.id")).or_else(|| from_client("pipewire.sec.pid")).and_then(|p| p.parse().ok());
-        let app = get("application.name").or_else(|| from_client("application.name")).or_else(|| get("node.name")).unwrap_or_else(|| "?".into());
+        let client =
+            get("client.id").and_then(|id| objects.iter().find(|o| o.get("id").and_then(text) == Some(id.clone())));
+        let from_client =
+            |key: &str| client.and_then(|c| c.pointer("/info/props")).and_then(|p| p.get(key)).and_then(text);
+        let pid = get("application.process.id")
+            .or_else(|| from_client("application.process.id"))
+            .or_else(|| from_client("pipewire.sec.pid"))
+            .and_then(|p| p.parse().ok());
+        let app = get("application.name")
+            .or_else(|| from_client("application.name"))
+            .or_else(|| get("node.name"))
+            .unwrap_or_else(|| "?".into());
         out.push(Recording { kind, app, pid, of_speakers: get("stream.capture.sink").as_deref() == Some("true") });
     }
     out
 }
 
 /// Tools whose whole purpose is to record.
-const RECORDERS: [&str; 10] = ["pw-record", "pw-cat", "parecord", "parec", "arecord", "ffmpeg", "gst-launch-1.0", "sox", "rec", "wf-recorder"];
+const RECORDERS: [&str; 10] =
+    ["pw-record", "pw-cat", "parecord", "parec", "arecord", "ffmpeg", "gst-launch-1.0", "sox", "rec", "wf-recorder"];
 
 fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
     if !ctx.sys.is_live() {
         return;
     }
-    let (Some(dump), Some(env)) = (crate::external_tools::find_binary("pw-dump"), crate::external_tools::find_binary("env")) else { return };
+    let (Some(dump), Some(env)) =
+        (crate::external_tools::find_binary("pw-dump"), crate::external_tools::find_binary("env"))
+    else {
+        return;
+    };
     let mut normal = BTreeSet::new();
     for (uid, gid, _) in wallet::sessions(ctx) {
         let args = vec![format!("XDG_RUNTIME_DIR=/run/user/{uid}"), dump.display().to_string()];
@@ -199,22 +257,43 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
             let name = process.as_ref().map(|p| p.display_name()).unwrap_or_else(|| r.app.clone());
             let odd = !exe.is_empty() && (ctx.cfg.is_temp_path(&exe) || risky_home_place(&exe, ctx.cfg).is_some());
             // a name only adds suspicion here, so every one the process goes by counts
-            let tool = RECORDERS.contains(&name.as_str()) || process.as_ref().is_some_and(|p| p.candidate_names().iter().any(|n| RECORDERS.contains(&n.as_str())));
+            let tool = RECORDERS.contains(&name.as_str())
+                || process
+                    .as_ref()
+                    .is_some_and(|p| p.candidate_names().iter().any(|n| RECORDERS.contains(&n.as_str())));
             if !odd && !tool {
-                normal.insert(format!("{} ({}{})", r.app, r.kind, if r.of_speakers { ", of the speakers" } else { "" }));
+                normal.insert(format!(
+                    "{} ({}{})",
+                    r.app,
+                    r.kind,
+                    if r.of_speakers { ", of the speakers" } else { "" }
+                ));
                 continue;
             }
-            let program = process.as_ref().map(|p| p.subject(ctx)).unwrap_or_else(|| format!("application {} {}", r.app, crate::finding::UNKNOWN));
+            let program = process
+                .as_ref()
+                .map(|p| p.subject(ctx))
+                .unwrap_or_else(|| format!("application {} {}", r.app, crate::finding::UNKNOWN));
             let about = format!("{program} records {}", r.kind);
-            let who = process.as_ref().map(|p| format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300))).unwrap_or_else(|| format!("application {}", r.app));
+            let who = process
+                .as_ref()
+                .map(|p| format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300)))
+                .unwrap_or_else(|| format!("application {}", r.app));
             finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-RECORDING", format!("{name} is recording {} right now", r.kind),
                 who, "A program is taking sound or pictures at this moment. If you did not start it, someone may be listening or watching.", "pw-top -b -n 1; pw-dump | grep -B5 -A20 'Stream/Input'")
                 .subjects = vec![about];
         }
     }
     if !normal.is_empty() {
-        finding(col, Severity::Info, "DESK-RECORDING", "Programs recording right now".into(), normal.into_iter().collect::<Vec<_>>().join("\n"),
-            "Calls, voice chat and screen sharing look like this.", "pw-top -b -n 1");
+        finding(
+            col,
+            Severity::Info,
+            "DESK-RECORDING",
+            "Programs recording right now".into(),
+            normal.into_iter().collect::<Vec<_>>().join("\n"),
+            "Calls, voice chat and screen sharing look like this.",
+            "pw-top -b -n 1",
+        );
     }
 }
 
@@ -225,7 +304,16 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         let name = p.display_name();
         // the sound server and the desktop itself, when it is their installed program file
         let desktop = p.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"))
-            && p.is_program(&["pipewire", "wireplumber", "pulseaudio", "pipewire-pulse", "systemd", "systemd-logind", "kwin_wayland", "gnome-shell"]);
+            && p.is_program(&[
+                "pipewire",
+                "wireplumber",
+                "pulseaudio",
+                "pipewire-pulse",
+                "systemd",
+                "systemd-logind",
+                "kwin_wayland",
+                "gnome-shell",
+            ]);
         if desktop {
             continue;
         }
@@ -242,21 +330,41 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         }
         let exe = p.exe_path().unwrap_or("");
         let odd = ctx.cfg.is_temp_path(exe) || risky_home_place(exe, ctx.cfg).is_some();
-        let system = ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let system =
+            ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
         let about: Vec<String> = devices.iter().map(|device| format!("{} holds {device}", p.subject(ctx))).collect();
         let list = devices.into_iter().collect::<Vec<_>>().join(", ");
         if system && !odd {
             normal.insert(format!("{name}: {list}"));
             continue;
         }
-        finding(col, if odd { Severity::High } else { Severity::Medium }, "DESK-DEVICE-OPEN", format!("{name} holds the camera or microphone"),
-            format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{list}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)),
-            "A program from outside the system folders has the camera or microphone open.", Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep -E 'video|snd'")))
-            .subjects = about;
+        finding(
+            col,
+            if odd { Severity::High } else { Severity::Medium },
+            "DESK-DEVICE-OPEN",
+            format!("{name} holds the camera or microphone"),
+            format!(
+                "PID {} UID {} exe={}\ncmdline=\"{}\"\n{list}",
+                p.pid,
+                p.uid,
+                p.exe.as_deref().unwrap_or("?"),
+                clip(&p.cmdline_str(), 300)
+            ),
+            "A program from outside the system folders has the camera or microphone open.",
+            Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep -E 'video|snd'")),
+        )
+        .subjects = about;
     }
     if !normal.is_empty() {
-        finding(col, Severity::Info, "DESK-DEVICE-OPEN", "Programs holding the camera or microphone".into(), normal.into_iter().collect::<Vec<_>>().join("\n"),
-            "Installed programs that use the devices directly, such as video calls.", "fuser -v /dev/video* /dev/snd/*");
+        finding(
+            col,
+            Severity::Info,
+            "DESK-DEVICE-OPEN",
+            "Programs holding the camera or microphone".into(),
+            normal.into_iter().collect::<Vec<_>>().join("\n"),
+            "Installed programs that use the devices directly, such as video calls.",
+            "fuser -v /dev/video* /dev/snd/*",
+        );
     }
 }
 
@@ -271,7 +379,9 @@ pub fn permitted_apps(json: &str) -> Vec<(String, String)> {
         .filter_map(|(app, perms)| {
             let perms: Vec<&str> = perms.as_array()?.iter().filter_map(Value::as_str).collect();
             let refused = perms.first().map(|p| *p == "no").unwrap_or(false);
-            (!refused).then(|| (if app.is_empty() { "(programs outside a sandbox)".to_string() } else { app.clone() }, perms.join(",")))
+            (!refused).then(|| {
+                (if app.is_empty() { "(programs outside a sandbox)".to_string() } else { app.clone() }, perms.join(","))
+            })
         })
         .collect()
 }
@@ -294,13 +404,22 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
     let Some(busctl) = crate::external_tools::find_binary("busctl") else { return };
     for (uid, gid, address) in wallet::sessions(ctx) {
         if let Err(why) = wallet::reach_bus(ctx, uid, gid, &address) {
-            col.note(format!("Portal permissions: NOT CHECKED – the session bus of user {uid} could not be asked ({why})"));
+            col.note(format!(
+                "Portal permissions: NOT CHECKED – the session bus of user {uid} could not be asked ({why})"
+            ));
             continue;
         }
         let call = |method: &str, signature: &str, args: &[&str]| -> Option<String> {
             let mut all: Vec<String> = [
-                &format!("--address={address}"), "--auto-start=no", "--json=short", "call", "org.freedesktop.impl.portal.PermissionStore",
-                "/org/freedesktop/impl/portal/PermissionStore", "org.freedesktop.impl.portal.PermissionStore", method, signature,
+                &format!("--address={address}"),
+                "--auto-start=no",
+                "--json=short",
+                "call",
+                "org.freedesktop.impl.portal.PermissionStore",
+                "/org/freedesktop/impl/portal/PermissionStore",
+                "org.freedesktop.impl.portal.PermissionStore",
+                method,
+                signature,
             ]
             .iter()
             .map(|s| s.to_string())
@@ -308,15 +427,27 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
             all.extend(args.iter().map(|s| s.to_string()));
             let (program, all) = wallet::as_user(ctx, uid, gid, busctl.clone(), all)?;
             let all: Vec<&str> = all.iter().map(String::as_str).collect();
-            crate::external_tools::run_capture(&program, &all, 10).ok().filter(|o| o.status == Some(0)).map(|o| o.stdout)
+            crate::external_tools::run_capture(&program, &all, 10)
+                .ok()
+                .filter(|o| o.status == Some(0))
+                .map(|o| o.stdout)
         };
         for (table, severity, what) in TABLES {
             let Some(list) = call("List", "s", &[table]) else { continue };
             let Ok(list) = serde_json::from_str::<Value>(&list) else { continue };
             let mut lines = Vec::new();
-            for id in list.pointer("/data/0").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).take(40) {
+            for id in list
+                .pointer("/data/0")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .take(40)
+            {
                 if let Some(answer) = call("Lookup", "ss", &[table, id]) {
-                    lines.extend(permitted_apps(&answer).into_iter().map(|(app, perms)| format!("{app}: {id} ({perms})")));
+                    lines.extend(
+                        permitted_apps(&answer).into_iter().map(|(app, perms)| format!("{app}: {id} ({perms})")),
+                    );
                 }
             }
             if !lines.is_empty() {

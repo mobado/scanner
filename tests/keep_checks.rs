@@ -29,7 +29,9 @@ fn tidy_rights(dir: &Path) {
     for entry in fs::read_dir(dir).expect("read").flatten() {
         match entry.file_type() {
             Ok(t) if t.is_dir() => tidy_rights(&entry.path()),
-            Ok(t) if t.is_file() => fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o644)).expect("chmod"),
+            Ok(t) if t.is_file() => {
+                fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o644)).expect("chmod")
+            }
             _ => {}
         }
     }
@@ -43,7 +45,8 @@ const LISTS: &str = "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-
 
 /// Install these (name, version) pairs the way dpkg records them.
 fn install(root: &Path, packages: &[(&str, &str)]) {
-    let status: String = packages.iter().map(|(n, v)| format!("Package: {n}\nStatus: install ok installed\nVersion: {v}\n\n")).collect();
+    let status: String =
+        packages.iter().map(|(n, v)| format!("Package: {n}\nStatus: install ok installed\nVersion: {v}\n\n")).collect();
     write(root, "/var/lib/dpkg/status", &status);
 }
 
@@ -52,7 +55,11 @@ fn files_of(root: &Path, name: &str, version: &str) {
 }
 
 fn history(root: &Path, when: &str, command: &str, line: &str) {
-    write(root, "/var/log/apt/history.log", &format!("Start-Date: {when}  10:00:00\nCommandline: {command}\n{line}\nEnd-Date: {when}  10:00:09\n"));
+    write(
+        root,
+        "/var/log/apt/history.log",
+        &format!("Start-Date: {when}  10:00:00\nCommandline: {command}\n{line}\nEnd-Date: {when}  10:00:09\n"),
+    );
 }
 
 #[test]
@@ -118,7 +125,11 @@ fn what_apt_does_not_explain_stays_reported() {
         let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
         let found = of(&report, "BASE-PACKAGE-CHANGED");
         assert_eq!(found.len(), 1, "{why}");
-        assert!(found[0].severity == Severity::Medium && found[0].evidence.contains("sudo: before: 1  now: 2"), "{}", found[0].evidence);
+        assert!(
+            found[0].severity == Severity::Medium && found[0].evidence.contains("sudo: before: 1  now: 2"),
+            "{}",
+            found[0].evidence
+        );
         assert!(report.updated_packages.is_empty(), "{why}");
     };
     reported("dpkg -i: no history at all");
@@ -159,7 +170,12 @@ fn what_came_along_with_a_handed_file_is_explained() {
     for name in ["browser", "libx", "asked"] {
         files_of(root, name, "1");
     }
-    history(root, "2099-01-01", "apt-get install /root/browser.deb", "Install: libx:amd64 (1, automatic), browser:amd64 (1), asked:amd64 (1)");
+    history(
+        root,
+        "2099-01-01",
+        "apt-get install /root/browser.deb",
+        "Install: libx:amd64 (1, automatic), browser:amd64 (1), asked:amd64 (1)",
+    );
     let opts = ScanOptions { baseline_compare: Some(path), ..opts };
     let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
     assert_eq!(report.updated_packages, vec!["libx"]);
@@ -191,7 +207,13 @@ fn the_debconf_script_and_triggers_are_fingerprinted() {
     let scan = || run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
     let before = scan();
     let base = Baseline::from_report(&before);
-    let replaced = |base: &Baseline, now: &Report| baseline::compare(base, &now.inventory, &now.modules).0.iter().filter(|f| f.rule == "BASE-PACKAGE-REPLACED").count();
+    let replaced = |base: &Baseline, now: &Report| {
+        baseline::compare(base, &now.inventory, &now.modules)
+            .0
+            .iter()
+            .filter(|f| f.rule == "BASE-PACKAGE-REPLACED")
+            .count()
+    };
     write(root, "/var/lib/dpkg/info/tool.config", "#!/bin/sh\n");
     let with_config = scan();
     assert_eq!(replaced(&base, &with_config), 1);
@@ -220,7 +242,9 @@ fn python_folders_and_files_others_can_write_to() {
     let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
     let scan = || run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
     assert!(of(&scan(), "PERS-PYTHON-WRITABLE").is_empty(), "{:?}", of(&scan(), "PERS-PYTHON-WRITABLE"));
-    let mode = |abs: &str, mode: u32| fs::set_permissions(root.join(abs.trim_start_matches('/')), fs::Permissions::from_mode(mode)).expect("chmod");
+    let mode = |abs: &str, mode: u32| {
+        fs::set_permissions(root.join(abs.trim_start_matches('/')), fs::Permissions::from_mode(mode)).expect("chmod")
+    };
     let evidence = || {
         let report = scan();
         let found = of(&report, "PERS-PYTHON-WRITABLE");
@@ -242,7 +266,9 @@ fn python_folders_and_files_others_can_write_to() {
 /// An access list as the kernel stores it: owner, one named user, group, mask and others.
 fn acl(user: u32, mask: u16) -> Vec<u8> {
     let mut data = 2u32.to_le_bytes().to_vec();
-    for (tag, rights, id) in [(0x01u16, 7u16, u32::MAX), (0x02, 7, user), (0x04, 5, u32::MAX), (0x10, mask, u32::MAX), (0x20, 5, u32::MAX)] {
+    for (tag, rights, id) in
+        [(0x01u16, 7u16, u32::MAX), (0x02, 7, user), (0x04, 5, u32::MAX), (0x10, mask, u32::MAX), (0x20, 5, u32::MAX)]
+    {
         data.extend(tag.to_le_bytes());
         data.extend(rights.to_le_bytes());
         data.extend(id.to_le_bytes());
@@ -263,7 +289,9 @@ fn access_lists_are_read() {
     write(root, "/etc/passwd", &format!("bo:x:{}:{}::/nonexistent:/bin/sh\n", me + 1, me + 1));
     tidy_rights(root);
     let folder = root.join(site.trim_start_matches('/'));
-    let set = |mask: u16| rustix::fs::setxattr(&folder, "system.posix_acl_access", &acl(me + 1, mask), rustix::fs::XattrFlags::empty());
+    let set = |mask: u16| {
+        rustix::fs::setxattr(&folder, "system.posix_acl_access", &acl(me + 1, mask), rustix::fs::XattrFlags::empty())
+    };
     if set(7).is_err() {
         eprintln!("this file system has no access lists; the live part is skipped");
         return;
@@ -272,7 +300,10 @@ fn access_lists_are_read() {
     let scan = || run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
     let report = scan();
     let found = of(&report, "PERS-PYTHON-WRITABLE");
-    assert!(found.len() == 1 && found[0].evidence.contains(&format!("an access list lets bo write to {site}")), "{found:?}");
+    assert!(
+        found.len() == 1 && found[0].evidence.contains(&format!("an access list lets bo write to {site}")),
+        "{found:?}"
+    );
     // the mask takes the right away again, although the entry still names it
     set(5).expect("acl");
     assert!(of(&scan(), "PERS-PYTHON-WRITABLE").is_empty());
@@ -286,12 +317,27 @@ fn only_caches_in_their_usual_place_are_skipped() {
     for project in ["containers", "code/Steam-tools/Steam", "web/.yarn", "x/.cache", "y/Trash", "z/flatpak"] {
         write(root, &format!("{home}/{project}/.venv/lib/python3.13/site-packages/a.pth"), "");
     }
-    for cache in [".cache", ".local/share/containers", ".local/share/Steam", ".local/share/Trash", ".yarn", ".local/share/flatpak"] {
+    for cache in [
+        ".cache",
+        ".local/share/containers",
+        ".local/share/Steam",
+        ".local/share/Trash",
+        ".yarn",
+        ".local/share/flatpak",
+    ] {
         write(root, &format!("{home}/{cache}/x/site-packages/a.pth"), "");
     }
     let sys = SysRoot::new(root);
     let cfg = Config::default();
-    let ctx = ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes: &[], accounts: scanner::procinfo::read_accounts(&sys) };
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: scanner::procinfo::read_accounts(&sys),
+    };
     let index = homeindex::build(&ctx, home, 10_000);
     assert_eq!(index.site_packages.len(), 6, "{:?}", index.site_packages);
     assert!(index.site_packages.iter().all(|p| p.contains("/.venv/")));

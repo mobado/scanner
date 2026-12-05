@@ -13,20 +13,40 @@ use std::collections::BTreeMap;
 const LOCK_OFF: &str = "Anyone at the keyboard gets your session. Switch the lock on again if you did not choose this.";
 
 fn lock_finding(col: &mut Collector, path: &str, who: &str, lines: Vec<String>) {
-    setting_finding(col, Severity::Low, "PERS-SCREEN-LOCK", format!("The screen lock of {who} is switched off: {path}"), path, lines, LOCK_OFF);
+    setting_finding(
+        col,
+        Severity::Low,
+        "PERS-SCREEN-LOCK",
+        format!("The screen lock of {who} is switched off: {path}"),
+        path,
+        lines,
+        LOCK_OFF,
+    );
 }
 
 /// Cinnamon, MATE and light-locker settings, from a user database or a system key file.
 pub(super) fn judge_settings(ctx: &ScanCtx, col: &mut Collector, path: &str, settings: &BTreeMap<String, Setting>) {
-    let commands = |wanted: &dyn Fn(&str) -> bool| -> Vec<String> { settings.iter().filter(|(k, _)| wanted(k)).filter_map(|(_, v)| v.text().filter(|t| !t.is_empty()).map(str::to_string)).collect() };
-    let cinnamon = commands(&|k| k.starts_with("/org/cinnamon/desktop/keybindings/custom-keybindings/") && k.ends_with("/command"));
+    let commands = |wanted: &dyn Fn(&str) -> bool| -> Vec<String> {
+        settings
+            .iter()
+            .filter(|(k, _)| wanted(k))
+            .filter_map(|(_, v)| v.text().filter(|t| !t.is_empty()).map(str::to_string))
+            .collect()
+    };
+    let cinnamon = commands(&|k| {
+        k.starts_with("/org/cinnamon/desktop/keybindings/custom-keybindings/") && k.ends_with("/command")
+    });
     report_commands(ctx, col, path, "A Cinnamon keyboard shortcut", &cinnamon);
     let mate = commands(&|k| k.starts_with("/org/mate/desktop/keybindings/") && k.ends_with("/action"));
     report_commands(ctx, col, path, "A MATE keyboard shortcut", &mate);
-    let panel = commands(&|k| k.starts_with("/org/mate/panel/objects/") && (k.ends_with("/command") || k.ends_with("/launcher-location")));
+    let panel = commands(&|k| {
+        k.starts_with("/org/mate/panel/objects/") && (k.ends_with("/command") || k.ends_with("/launcher-location"))
+    });
     report_commands(ctx, col, path, "A MATE panel button", &panel);
     let off = |key: &str| settings.get(key) == Some(&Setting::Flag(false));
-    for (key, who) in [("/org/cinnamon/desktop/screensaver/lock-enabled", "Cinnamon"), ("/org/mate/screensaver/lock-enabled", "MATE")] {
+    for (key, who) in
+        [("/org/cinnamon/desktop/screensaver/lock-enabled", "Cinnamon"), ("/org/mate/screensaver/lock-enabled", "MATE")]
+    {
         if off(key) {
             lock_finding(col, path, who, vec![format!("{key} = false")]);
         }
@@ -45,7 +65,9 @@ pub(super) fn judge_settings(ctx: &ScanCtx, col: &mut Collector, path: &str, set
 
 /// The properties of an Xfce settings file, as ("/lock/enabled", "false").
 pub fn xfconf_properties(text: &str) -> Vec<(String, String)> {
-    let attribute = |line: &str, name: &str| line.split_once(&format!(" {name}=\"")).and_then(|(_, rest)| rest.split('"').next()).map(str::to_string);
+    let attribute = |line: &str, name: &str| {
+        line.split_once(&format!(" {name}=\"")).and_then(|(_, rest)| rest.split('"').next()).map(str::to_string)
+    };
     let mut folder: Vec<String> = Vec::new();
     let mut out = Vec::new();
     for line in text.lines().map(str::trim) {
@@ -76,7 +98,11 @@ const LOCKERS: [(&str, &str); 4] = [
 fn check_locks(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let path = format!("{home}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml");
     if let Ok(text) = ctx.sys.read_string(&path) {
-        let off: Vec<String> = xfconf_properties(&text).into_iter().filter(|(key, value)| ["/lock/enabled", "/saver/enabled"].contains(&key.as_str()) && value == "false").map(|(key, value)| format!("{key} = {value}")).collect();
+        let off: Vec<String> = xfconf_properties(&text)
+            .into_iter()
+            .filter(|(key, value)| ["/lock/enabled", "/saver/enabled"].contains(&key.as_str()) && value == "false")
+            .map(|(key, value)| format!("{key} = {value}"))
+            .collect();
         if !off.is_empty() {
             lock_finding(col, &path, "Xfce", off);
         }
@@ -86,7 +112,10 @@ fn check_locks(ctx: &ScanCtx, col: &mut Collector, home: &str) {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         let off: Vec<String> = parse_unit(&text)
             .into_iter()
-            .filter(|(_, key, value)| key == "Hidden" && value.eq_ignore_ascii_case("true") || key == "Exec" && value.contains("--lock-after-screensaver=0"))
+            .filter(|(_, key, value)| {
+                key == "Hidden" && value.eq_ignore_ascii_case("true")
+                    || key == "Exec" && value.contains("--lock-after-screensaver=0")
+            })
             .map(|(_, key, value)| format!("{key}={value}"))
             .collect();
         if !off.is_empty() {
@@ -100,26 +129,39 @@ fn check_mate_launchers(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     if !ctx.sys.may_read(&dir) {
         return;
     }
-    let walk = ctx.sys.walk(&ctx.sys.path(&dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
-    let files: Vec<String> = capped(walk, 500, dir.as_str()).map(|e| ctx.sys.display(e.path())).filter(|p| p.ends_with(".desktop")).collect();
+    let walk =
+        ctx.sys.walk(&ctx.sys.path(&dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
+    let files: Vec<String> = capped(walk, 500, dir.as_str())
+        .map(|e| ctx.sys.display(e.path()))
+        .filter(|p| p.ends_with(".desktop"))
+        .collect();
     for path in files {
         record(ctx, col, &path);
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let commands: Vec<String> = parse_unit(&text).into_iter().filter(|(_, key, _)| key == "Exec").map(|(_, _, value)| value).collect();
+        let commands: Vec<String> =
+            parse_unit(&text).into_iter().filter(|(_, key, _)| key == "Exec").map(|(_, _, value)| value).collect();
         report_commands(ctx, col, &path, "A MATE panel button", &commands);
     }
 }
 
 /// The program LXQt's session file names as its window manager.
 pub fn lxqt_window_manager(text: &str) -> Option<String> {
-    parse_unit(text).into_iter().find(|(group, key, _)| key == "window_manager" && (group.is_empty() || group == "General")).map(|(_, _, value)| value.trim_matches('"').to_string()).filter(|v| !v.is_empty())
+    parse_unit(text)
+        .into_iter()
+        .find(|(group, key, _)| key == "window_manager" && (group.is_empty() || group == "General"))
+        .map(|(_, _, value)| value.trim_matches('"').to_string())
+        .filter(|v| !v.is_empty())
 }
 
 /// Is the program an installed one that a package owns?
 fn packaged_program(ctx: &ScanCtx, command: &str) -> bool {
     let Some(word) = program_words(command).into_iter().next() else { return true };
     let places = ["/usr/local/bin", "/usr/bin", "/usr/sbin", "/bin"];
-    let path = if word.starts_with('/') { Some(word) } else { places.iter().map(|d| format!("{d}/{word}")).find(|p| ctx.sys.exists(p)) };
+    let path = if word.starts_with('/') {
+        Some(word)
+    } else {
+        places.iter().map(|d| format!("{d}/{word}")).find(|p| ctx.sys.exists(p))
+    };
     let Some(path) = path else { return false };
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
         return ["/usr/", "/bin/"].iter().any(|d| path.starts_with(d)) && !path.starts_with("/usr/local/");
@@ -137,7 +179,13 @@ fn check_lxqt(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let shortcuts = format!("{home}/.config/lxqt/globalkeyshortcuts.conf");
     if let Ok(text) = ctx.sys.read_string(&shortcuts) {
         // a list: "program, argument, argument"
-        let exec = |text: &str| -> Vec<String> { parse_unit(text).into_iter().filter(|(_, key, _)| key == "Exec").map(|(_, _, value)| value.replace(", ", " ")).collect() };
+        let exec = |text: &str| -> Vec<String> {
+            parse_unit(text)
+                .into_iter()
+                .filter(|(_, key, _)| key == "Exec")
+                .map(|(_, _, value)| value.replace(", ", " "))
+                .collect()
+        };
         let commands = exec(&text);
         // LXQt writes the file itself at the first login, with the system's own shortcuts
         let usual = ctx.sys.read_string("/etc/xdg/lxqt/globalkeyshortcuts.conf").map(|t| exec(&t)).unwrap_or_default();

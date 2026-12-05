@@ -129,7 +129,8 @@ pub fn executable_mappings(maps: &str) -> impl Iterator<Item = Mapping<'_>> {
     maps.lines().filter_map(|line| {
         // address perms offset dev inode path
         let mut fields = line.split_whitespace();
-        let (range, rights, _, device, inode) = (fields.next()?, fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+        let (range, rights, _, device, inode) =
+            (fields.next()?, fields.next()?, fields.next()?, fields.next()?, fields.next()?);
         let (major, minor) = device.split_once(':')?;
         let device = (u32::from_str_radix(major, 16).ok()?, u32::from_str_radix(minor, 16).ok()?);
         let inode: u64 = inode.parse().ok().filter(|i| *i != 0)?;
@@ -174,7 +175,10 @@ pub fn judge_program(sys: &SysRoot, pid: u32, exe: &str, mounts: &mut Mounts) {
     }
     // still running the file an upgrade replaced: a file of root's, which only a root-made
     // namespace or the disk the installed one lies on vouches for
-    let upgraded = deleted && real.is_some_and(|r| r.uid == 0 && (!mounts.user_made || r.only_roots() && here.is_some_and(|h| h.dev == r.dev)));
+    let upgraded = deleted
+        && real.is_some_and(|r| {
+            r.uid == 0 && (!mounts.user_made || r.only_roots() && here.is_some_and(|h| h.dev == r.dev))
+        });
     if upgraded {
         return;
     }
@@ -192,7 +196,11 @@ pub fn judge_program(sys: &SysRoot, pid: u32, exe: &str, mounts: &mut Mounts) {
 /// about itself? Only an answer that is the very file that runs is given.
 fn flatpak_file(sys: &SysRoot, pid: u32, path: &str, real: FileId) -> Option<String> {
     let mut info = String::new();
-    read_found(&find_in_process_root(sys, pid, "/.flatpak-info")?).ok()?.take(64 * 1024).read_to_string(&mut info).ok()?;
+    read_found(&find_in_process_root(sys, pid, "/.flatpak-info")?)
+        .ok()?
+        .take(64 * 1024)
+        .read_to_string(&mut info)
+        .ok()?;
     let (key, rest) = match path.strip_prefix("/app/") {
         Some(rest) => ("app-path=", rest),
         None => ("runtime-path=", path.strip_prefix("/usr/")?),
@@ -201,7 +209,9 @@ fn flatpak_file(sys: &SysRoot, pid: u32, path: &str, real: FileId) -> Option<Str
     let mut places = vec![format!("{}/{rest}", base.trim_end_matches('/'))];
     // an update moves the version that is running out of the way
     if base.starts_with(SYSTEM_FLATPAK) {
-        places.extend(sys.dir_names(REMOVED_FLATPAKS).into_iter().map(|old| format!("{REMOVED_FLATPAKS}/{old}/files/{rest}")));
+        places.extend(
+            sys.dir_names(REMOVED_FLATPAKS).into_iter().map(|old| format!("{REMOVED_FLATPAKS}/{old}/files/{rest}")),
+        );
     }
     places.into_iter().find_map(|place| {
         // the real place, so that links or ".." cannot make a folder of one's own look like the
@@ -243,7 +253,9 @@ impl Mounts {
             return true;
         }
         // the file the process sees at that path, if that is the mapped one
-        let Some(seen) = find_in_process_root(sys, pid, path).filter(|f| is_the_mapped_file(f, m)) else { return false };
+        let Some(seen) = find_in_process_root(sys, pid, path).filter(|f| is_the_mapped_file(f, m)) else {
+            return false;
+        };
         seen.metadata().is_ok_and(|f| self.rightly_at(sys, path, FileId::from(f), false))
     }
 

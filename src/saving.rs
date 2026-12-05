@@ -46,7 +46,9 @@ pub fn writer(path: &Path) -> io::Result<Option<User>> {
     }
     let full = std::path::absolute(path)?;
     // a device such as /dev/null, lying directly in /dev, which only root can change
-    if full.parent() == Some(Path::new("/dev")) && std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_char_device()) {
+    if full.parent() == Some(Path::new("/dev"))
+        && std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_char_device())
+    {
         return Ok(None);
     }
     let Err(why) = crate::trust::follow(&full) else { return Ok(None) };
@@ -109,7 +111,10 @@ fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option
     let out = child.wait_with_output()?;
     if !out.status.success() {
         let said = String::from_utf8_lossy(&out.stderr);
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("written as user id {}, not as root: {}", user.uid, said.trim())));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("written as user id {}, not as root: {}", user.uid, said.trim()),
+        ));
     }
     sent
 }

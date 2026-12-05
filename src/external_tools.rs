@@ -4,13 +4,13 @@
 //! a note is logged and the scan continues. The tools run with a timeout
 //! and their output is turned into [`Finding`] entries.
 
-use crate::verify::Verify;
 use crate::config::Config;
 use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 use crate::modules::Collector;
 use crate::offspring;
+use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -85,11 +85,10 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return None;
     }
-    SYSTEM_DIRS.iter().map(|d| Path::new(d).join(name)).find(|p| {
-        std::fs::metadata(p)
-            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
-    })
+    SYSTEM_DIRS
+        .iter()
+        .map(|d| Path::new(d).join(name))
+        .find(|p| std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
 }
 
 pub fn availability() -> Vec<(Tool, Option<PathBuf>)> {
@@ -201,7 +200,12 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
 }
 
 /// [`run_capture`] with more in the program's environment.
-pub fn run_with_env(program: &Path, args: &[&str], env: &[(&str, &str)], timeout_secs: u64) -> Result<CmdOutput, ScanError> {
+pub fn run_with_env(
+    program: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<CmdOutput, ScanError> {
     run(program, args, env, timeout_secs, OUTPUT_LIMIT)
 }
 
@@ -210,7 +214,13 @@ pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usiz
     run(program, args, &[], timeout_secs, limit)
 }
 
-fn run(program: &Path, args: &[&str], env: &[(&str, &str)], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
+fn run(
+    program: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout_secs: u64,
+    limit: usize,
+) -> Result<CmdOutput, ScanError> {
     let tool = program.display().to_string();
     let mut command = Command::new(program);
     command
@@ -225,7 +235,8 @@ fn run(program: &Path, args: &[&str], env: &[(&str, &str)], timeout_secs: u64, l
         .stderr(Stdio::piped())
         // a group of its own, so that what it starts can be stopped with it
         .process_group(0);
-    let (mut child, run) = offspring::start(&mut command).map_err(|e| ScanError::Tool { tool: tool.clone(), msg: e.to_string() })?;
+    let (mut child, run) =
+        offspring::start(&mut command).map_err(|e| ScanError::Tool { tool: tool.clone(), msg: e.to_string() })?;
 
     let out = gather(child.stdout.take(), limit);
     let err = gather(child.stderr.take(), limit);
@@ -268,24 +279,33 @@ fn run(program: &Path, args: &[&str], env: &[(&str, &str)], timeout_secs: u64, l
     let cut = cut_out || cut_err;
     let name = crate::procinfo::basename(&tool);
     if cut {
-        crate::modules::common::note_later(format!("Incomplete: {name} wrote more than {} MB; the rest was left out", limit >> 20));
+        crate::modules::common::note_later(format!(
+            "Incomplete: {name} wrote more than {} MB; the rest was left out",
+            limit >> 20
+        ));
     }
     if left_behind {
         let how = if finished { "it was stopped" } else { "it could not be stopped, and was left behind" };
-        crate::modules::common::note_later(format!("Incomplete: {name}, or something it started, did not finish; {how}"));
+        crate::modules::common::note_later(format!(
+            "Incomplete: {name}, or something it started, did not finish; {how}"
+        ));
     }
     // collects what ended meanwhile
-    drop(run);    Ok(CmdOutput { status: status.filter(|_| !cut && !left_behind), stdout, stderr, timed_out, cut, unfinished: left_behind })
+    drop(run);
+    Ok(CmdOutput {
+        status: status.filter(|_| !cut && !left_behind),
+        stdout,
+        stderr,
+        timed_out,
+        cut,
+        unfinished: left_behind,
+    })
 }
 
 /// Run a tool if it exists and put the findings in `col`.
 pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
     let Some(bin) = find_binary(tool.binary()) else {
-        col.note(format!(
-            "{} is missing – skipped (install with: apt install {})",
-            tool.binary(),
-            tool.binary()
-        ));
+        col.note(format!("{} is missing – skipped (install with: apt install {})", tool.binary(), tool.binary()));
         return;
     };
     let out = match run_capture(&bin, tool.args(), cfg.external_tool_timeout_secs) {
@@ -305,7 +325,9 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
             let live = crate::sys::SysRoot::live();
             for f in &mut found {
                 if let Some(path) = f.title.strip_prefix("Changed package file: ").map(str::to_string) {
-                    let hash = live.sha256_real(std::path::Path::new(&path), 256 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into());
+                    let hash = live
+                        .sha256_real(std::path::Path::new(&path), 256 * 1024 * 1024)
+                        .unwrap_or_else(|| "(content not checked)".into());
                     f.add_subjects([format!("{path} sha256 {hash}")]);
                 }
             }
@@ -316,18 +338,18 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
             parse_lynis(&out.stdout, &report)
         }
     };
-    col.note(format!(
-        "{} ran ({}) and gave {} finding(s)",
-        tool.binary(),
-        bin.display(),
-        findings.len()
-    ));
+    col.note(format!("{} ran ({}) and gave {} finding(s)", tool.binary(), bin.display(), findings.len()));
     col.findings.extend(findings);
 }
 
 fn debsums_severity(path: &str) -> Severity {
-    let bin_dirs = ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/libexec/", "/lib/modules/", "/usr/lib/modules/", "/boot/"];
-    if bin_dirs.iter().any(|d| path.starts_with(d)) || path.ends_with(".so") || path.contains(".so.") || path.contains("/security/") {
+    let bin_dirs =
+        ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/libexec/", "/lib/modules/", "/usr/lib/modules/", "/boot/"];
+    if bin_dirs.iter().any(|d| path.starts_with(d))
+        || path.ends_with(".so")
+        || path.contains(".so.")
+        || path.contains("/security/")
+    {
         Severity::Critical
     } else if path.starts_with("/usr/share/") {
         Severity::Low
@@ -366,10 +388,7 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
     }
     for line in stderr.lines().map(|l| l.trim()) {
         let rest = line.strip_prefix("debsums: ").unwrap_or(line);
-        let pkg = rest
-            .split("(from ")
-            .nth(1)
-            .and_then(|r| r.split_whitespace().next());
+        let pkg = rest.split("(from ").nth(1).and_then(|r| r.split_whitespace().next());
         if let Some(r) = rest.strip_prefix("changed file ") {
             let path = r.split(" (from").next().unwrap_or(r).trim();
             changed(path, pkg, &mut out);
@@ -384,9 +403,11 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
         }
     }
     // Several changed documentation/theme files (Low, under /usr/share) become one finding.
-    let (low, mut rest): (Vec<Finding>, Vec<Finding>) = out.into_iter().partition(|f| f.rule == "EXT-DEBSUMS-CHANGED" && f.severity == Severity::Low);
+    let (low, mut rest): (Vec<Finding>, Vec<Finding>) =
+        out.into_iter().partition(|f| f.rule == "EXT-DEBSUMS-CHANGED" && f.severity == Severity::Low);
     if low.len() >= 3 {
-        let files: Vec<String> = low.iter().map(|f| f.title.trim_start_matches("Changed package file: ").to_string()).collect();
+        let files: Vec<String> =
+            low.iter().map(|f| f.title.trim_start_matches("Changed package file: ").to_string()).collect();
         rest.push(
             Finding::new(Severity::Low, &module, "EXT-DEBSUMS-CHANGED", format!("{} documentation/data files differ from their packages", files.len()))
                 .about(&files)

@@ -1,21 +1,43 @@
 //! More process checks (part of `proc_audit`): processes that are being traced (code
 //! injection, password theft) and mounts that hide processes or replace system files.
 
-use crate::verify::Verify;
-use super::common::{clip_id, clip};
+use super::common::{clip, clip_id};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::{basename, is_program_path, status_field, ProcInfo};
+use crate::verify::Verify;
 
 /// Programs that hold passwords or keys, or decide who may log in.
 const SENSITIVE: [&str; 24] = [
-    "sshd", "sshd-session", "sshd-auth", "sudo", "su", "login", "passwd", "ssh", "ssh-agent", "gpg-agent",
-    "gnome-keyring-daemon", "kwalletd5", "kwalletd6", "keepassxc", "firefox", "firefox-esr", "chromium", "chrome",
-    "brave", "thunderbird", "sddm-helper", "gdm-session-worker", "polkitd", "kscreenlocker_greet",
+    "sshd",
+    "sshd-session",
+    "sshd-auth",
+    "sudo",
+    "su",
+    "login",
+    "passwd",
+    "ssh",
+    "ssh-agent",
+    "gpg-agent",
+    "gnome-keyring-daemon",
+    "kwalletd5",
+    "kwalletd6",
+    "keepassxc",
+    "firefox",
+    "firefox-esr",
+    "chromium",
+    "chrome",
+    "brave",
+    "thunderbird",
+    "sddm-helper",
+    "gdm-session-worker",
+    "polkitd",
+    "kscreenlocker_greet",
 ];
 
-const DEBUGGERS: [&str; 10] = ["gdb", "lldb", "lldb-server", "strace", "ltrace", "rr", "perf", "valgrind", "dlv", "delve"];
+const DEBUGGERS: [&str; 10] =
+    ["gdb", "lldb", "lldb-server", "strace", "ltrace", "rr", "perf", "valgrind", "dlv", "delve"];
 
 /// How worrying it is that the program in `tracer_exe` traces `tracee`. `None` for the normal
 /// cases, which the tracer earns by its program file only.
@@ -24,8 +46,15 @@ pub fn judge_trace(tracee: &str, tracee_exe: &str, tracer_exe: &str) -> Option<S
     // browsers watch their own parts, Wine its programs (also Steam's own Wine in the home
     // folder, but only on Wine programs, and never on one that holds keys or logins)
     let sensitive = SENSITIVE.contains(&tracee);
-    let wine = !sensitive && is_program_path(tracer_exe, &["wineserver"]) && (tracer_exe.starts_with("/usr/") || tracer_exe.starts_with("/opt/") || basename(tracee_exe).starts_with("wine"));
-    let own_family = (!tracee_exe.is_empty() && tracee_exe.starts_with("/usr/") && folder(tracee_exe) == folder(tracer_exe) && !["/usr/bin", "/usr/sbin"].contains(&folder(tracee_exe).as_str()))
+    let wine = !sensitive
+        && is_program_path(tracer_exe, &["wineserver"])
+        && (tracer_exe.starts_with("/usr/")
+            || tracer_exe.starts_with("/opt/")
+            || basename(tracee_exe).starts_with("wine"));
+    let own_family = (!tracee_exe.is_empty()
+        && tracee_exe.starts_with("/usr/")
+        && folder(tracee_exe) == folder(tracer_exe)
+        && !["/usr/bin", "/usr/sbin"].contains(&folder(tracee_exe).as_str()))
         || wine;
     if own_family {
         return None;
@@ -69,8 +98,10 @@ pub(crate) fn check_tracing(ctx: &ScanCtx, col: &mut Collector) {
 
 // ---------------------------------------------------------------- tools started by apps
 
-const BROWSERS: [&str; 9] = ["firefox", "firefox-esr", "chromium", "chrome", "brave", "thunderbird", "msedge", "vivaldi-bin", "opera"];
-const VIEWERS: [&str; 9] = ["soffice.bin", "evince", "okular", "atril", "xreader", "zathura", "mupdf", "eog", "gwenview"];
+const BROWSERS: [&str; 9] =
+    ["firefox", "firefox-esr", "chromium", "chrome", "brave", "thunderbird", "msedge", "vivaldi-bin", "opera"];
+const VIEWERS: [&str; 9] =
+    ["soffice.bin", "evince", "okular", "atril", "xreader", "zathura", "mupdf", "eog", "gwenview"];
 const FETCHERS: [&str; 8] = ["curl", "wget", "nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat"];
 const SCRIPTING: [&str; 7] = ["sh", "bash", "dash", "zsh", "python3", "perl", "ruby"];
 
@@ -78,7 +109,10 @@ const SCRIPTING: [&str; 7] = ["sh", "bash", "dash", "zsh", "python3", "perl", "r
 pub fn judge_spawn(app: &str, tool: &str, command: &str) -> Option<Severity> {
     // browsers start their helpers with the helper's description file or the add-on's address,
     // and open files through xdg-open
-    if ["native-messaging-hosts", "NativeMessagingHosts", "chrome-extension://", "xdg-open", "xdg-mime", "xdg-settings"].iter().any(|n| command.contains(n)) {
+    if ["native-messaging-hosts", "NativeMessagingHosts", "chrome-extension://", "xdg-open", "xdg-mime", "xdg-settings"]
+        .iter()
+        .any(|n| command.contains(n))
+    {
         return None;
     }
     let stem = tool.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
@@ -124,7 +158,12 @@ pub fn parse_mount(line: &str) -> Option<(String, String, String, String)> {
     let mut left = left.split_whitespace().skip(3);
     let (root, point) = (left.next()?, left.next()?);
     let mut right = right.split_whitespace();
-    Some((point.replace("\\040", " "), root.to_string(), right.next()?.to_string(), right.next().unwrap_or("").to_string()))
+    Some((
+        point.replace("\\040", " "),
+        root.to_string(),
+        right.next()?.to_string(),
+        right.next().unwrap_or("").to_string(),
+    ))
 }
 
 /// Folders where nothing is normally mounted over single files or parts.
@@ -152,7 +191,11 @@ pub fn judge_mount(point: &str, root: &str, kind: &str) -> Option<(Severity, &'s
 
 pub(crate) fn check_mounts(ctx: &ScanCtx, col: &mut Collector) {
     // the first process shows the machine's own view, also from inside a sandboxed service
-    let Some((source, text)) = ["/proc/1/mountinfo", "/proc/self/mountinfo"].iter().find_map(|p| Some((*p, ctx.sys.read_string(p).ok()?))) else { return };
+    let Some((source, text)) =
+        ["/proc/1/mountinfo", "/proc/self/mountinfo"].iter().find_map(|p| Some((*p, ctx.sys.read_string(p).ok()?)))
+    else {
+        return;
+    };
     for line in text.lines() {
         let Some((point, root, kind, from)) = parse_mount(line) else { continue };
         let Some((severity, why)) = judge_mount(&point, &root, &kind) else { continue };

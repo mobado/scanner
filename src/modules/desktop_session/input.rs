@@ -1,19 +1,49 @@
 //! Who reads the keyboard, and what kind of session (Wayland or X11) is running.
 
-use crate::verify::Verify;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 use crate::modules::secrets::foreign_note;
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
+use crate::verify::Verify;
 use std::collections::BTreeSet;
 
 /// Programs that read the keyboard and mouse devices as part of their job.
 pub(crate) const INPUT_READERS: [&str; 34] = [
-    "systemd", "systemd-logind", "Xorg", "Xwayland", "kwin_wayland", "gnome-shell", "mutter", "sway", "Hyprland",
-    "wayfire", "labwc", "weston", "cosmic-comp", "upowerd", "thermald", "acpid", "thd", "keyd", "input-remapper-service",
-    "interception", "ydotoold", "org_kde_powerdevil", "gsd-media-keys", "steam", "sddm", "lightdm", "gdm3", "bluetoothd",
-    "solaar", "brltty", "touchegg", "logid", "iio-sensor-proxy", "systemd-udevd",
+    "systemd",
+    "systemd-logind",
+    "Xorg",
+    "Xwayland",
+    "kwin_wayland",
+    "gnome-shell",
+    "mutter",
+    "sway",
+    "Hyprland",
+    "wayfire",
+    "labwc",
+    "weston",
+    "cosmic-comp",
+    "upowerd",
+    "thermald",
+    "acpid",
+    "thd",
+    "keyd",
+    "input-remapper-service",
+    "interception",
+    "ydotoold",
+    "org_kde_powerdevil",
+    "gsd-media-keys",
+    "steam",
+    "sddm",
+    "lightdm",
+    "gdm3",
+    "bluetoothd",
+    "solaar",
+    "brltty",
+    "touchegg",
+    "logid",
+    "iio-sensor-proxy",
+    "systemd-udevd",
 ];
 
 /// Names of programs written to record what is typed.
@@ -26,13 +56,19 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
         let exe = p.exe_path().unwrap_or("");
         let system = ["/usr/", "/opt/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
         // "xinput test <keyboard>" prints every key pressed in an X11 session
-        let spying = KEYLOGGERS.contains(&name.as_str()) || (name == "xinput" && p.cmdline.iter().any(|a| a == "test" || a.starts_with("test-xi") || a == "--test-xi2"));
+        let spying = KEYLOGGERS.contains(&name.as_str())
+            || (name == "xinput"
+                && p.cmdline.iter().any(|a| a == "test" || a.starts_with("test-xi") || a == "--test-xi2"));
         let devices: Vec<String> = ctx
             .sys
             .dir_names(format!("/proc/{}/fd", p.pid))
             .into_iter()
             .filter_map(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)))
-            .filter(|t| t.starts_with("/dev/input/event") || t.starts_with("/dev/input/mice") || t.starts_with("/dev/input/mouse"))
+            .filter(|t| {
+                t.starts_with("/dev/input/event")
+                    || t.starts_with("/dev/input/mice")
+                    || t.starts_with("/dev/input/mouse")
+            })
             .collect();
         let expected = system && p.is_clean_program(ctx, &INPUT_READERS);
         if !spying && (devices.is_empty() || expected) {
@@ -73,9 +109,15 @@ pub(super) fn sessions(ctx: &ScanCtx) -> Vec<Session> {
     let mut found = BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.uid >= 1000) {
         let Ok(env) = ctx.sys.read_bytes(format!("/proc/{}/environ", p.pid)) else { continue };
-        let value = |key: &str| env.split(|b| *b == 0).find_map(|v| String::from_utf8_lossy(v).strip_prefix(key).map(String::from));
+        let value = |key: &str| {
+            env.split(|b| *b == 0).find_map(|v| String::from_utf8_lossy(v).strip_prefix(key).map(String::from))
+        };
         if let Some(kind) = value("XDG_SESSION_TYPE=").filter(|k| k == "x11" || k == "wayland") {
-            found.insert((p.uid, kind == "x11", value("XDG_CURRENT_DESKTOP=").unwrap_or_else(|| "unknown desktop".into())));
+            found.insert((
+                p.uid,
+                kind == "x11",
+                value("XDG_CURRENT_DESKTOP=").unwrap_or_else(|| "unknown desktop".into()),
+            ));
         }
     }
     // programs of one session may name the desktop differently ("X-Cinnamon", "Cinnamon"):
@@ -100,9 +142,14 @@ pub(super) fn report_sessions(ctx: &ScanCtx, col: &mut Collector, sessions: &[Se
             continue;
         }
         col.note(format!("Desktop session of user {uid}: X11 ({desktop}). In X11 every program in the session can read what is typed and take pictures of the screen, so an unknown program matters more"));
-        let user = ctx.accounts.iter().find(|a| a.uid == *uid).map_or_else(|| format!("user {uid}"), |a| a.name.clone());
+        let user =
+            ctx.accounts.iter().find(|a| a.uid == *uid).map_or_else(|| format!("user {uid}"), |a| a.name.clone());
         let wayland = ["GNOME", "KDE"].iter().any(|name| desktop.to_ascii_uppercase().contains(name));
-        let advice = if wayland { "Choose the Wayland session at the login screen to close this." } else { "Cinnamon, MATE, Xfce and LXQt with Openbox use X11 on Debian 13; GNOME and KDE offer a Wayland session at the login screen, which closes this." };
+        let advice = if wayland {
+            "Choose the Wayland session at the login screen to close this."
+        } else {
+            "Cinnamon, MATE, Xfce and LXQt with Openbox use X11 on Debian 13; GNOME and KDE offer a Wayland session at the login screen, which closes this."
+        };
         col.push(
             Finding::new(Severity::Info, super::MODULE, "DESK-X11-SESSION", format!("{user}'s session is X11: programs can read each other's typing and screen"))
                 .evidence(format!("user {uid}: X11 ({desktop})"))
@@ -119,8 +166,11 @@ pub(super) fn report_sessions(ctx: &ScanCtx, col: &mut Collector, sessions: &[Se
 pub(super) fn weigh_for_x11(ctx: &ScanCtx, findings: &mut [Finding]) {
     const RULES: [&str; 3] = ["PROC-INPUT-READER", "DESK-INPUT-INJECT", "PERS-X11-OPEN"];
     for f in findings.iter_mut().filter(|f| RULES.contains(&f.rule.as_str())) {
-        let process = f.evidence.strip_prefix("PID ").and_then(|rest| rest.split_whitespace().next()?.parse::<u32>().ok());
-        let exe = process.and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid)).and_then(|p| p.exe_path().map(str::to_string));
+        let process =
+            f.evidence.strip_prefix("PID ").and_then(|rest| rest.split_whitespace().next()?.parse::<u32>().ok());
+        let exe = process
+            .and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid))
+            .and_then(|p| p.exe_path().map(str::to_string));
         let packaged = exe.is_some_and(|exe| owned_paths(ctx.sys, std::slice::from_ref(&exe)).contains(&exe));
         let raised = match f.severity {
             Severity::Low => Severity::Medium,

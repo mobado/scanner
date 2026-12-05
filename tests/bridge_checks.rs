@@ -8,8 +8,10 @@ use scanner::modules::hardware::log_keyboard_drives;
 use scanner::modules::netwatch::packet_sockets;
 use scanner::modules::persistence::hooks::assignment;
 use scanner::modules::sandboxes::managed_cgroup;
+use scanner::modules::secrets::{
+    hide_secrets, judge_reader, judge_variable, names_a_secret, secret_store, usual_agent_socket,
+};
 use scanner::modules::wallet::{asks_for_secrets, judge_caller, parse_call};
-use scanner::modules::secrets::{hide_secrets, judge_reader, judge_variable, names_a_secret, secret_store, usual_agent_socket};
 use scanner::report::Report;
 use scanner::{run_scan, ModuleId, ScanOptions, Severity, SysRoot};
 use std::fs;
@@ -103,13 +105,20 @@ fn variables_that_load_code_and_secrets_are_never_printed() {
     assert!(!names_a_secret("XDG_ACTIVATION_TOKEN") && !names_a_secret("PATH"));
     let shown = hide_secrets("-javaagent:/tmp/a.jar -Dhttp.proxyPassword=hunter2 https://anna:hunter3@example.org/x");
     assert!(shown.contains("/tmp/a.jar") && !shown.contains("hunter2") && !shown.contains("hunter3"), "{shown}");
-    assert_eq!(assignment("export NODE_OPTIONS=\"--require /tmp/a.js\""), Some(("NODE_OPTIONS", "--require /tmp/a.js")));
+    assert_eq!(
+        assignment("export NODE_OPTIONS=\"--require /tmp/a.js\""),
+        Some(("NODE_OPTIONS", "--require /tmp/a.js"))
+    );
     assert_eq!(assignment("if [ x = y ]; then"), None);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     fake_process(root, 60, 1, "/usr/bin/node", "node");
-    write(root, "/proc/60/environ", "NODE_OPTIONS=--require /tmp/x.js\0SSH_AUTH_SOCK=/tmp/.x/agent.sock\0OPENAI_API_KEY=sk-very-secret-value\0");
+    write(
+        root,
+        "/proc/60/environ",
+        "NODE_OPTIONS=--require /tmp/x.js\0SSH_AUTH_SOCK=/tmp/.x/agent.sock\0OPENAI_API_KEY=sk-very-secret-value\0",
+    );
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
     write(root, "/home/anna/.config/environment.d/x.conf", "PYTHONSTARTUP=/dev/shm/s.py\n");
     let report = scan(root, &[ModuleId::ProcAudit, ModuleId::Persistence]);
@@ -129,7 +138,14 @@ fn keys_and_logins_that_others_can_read() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\nbo:x:1001:1001::/home/bo:/bin/bash\n");
-    for file in ["/home/anna/.ssh/id_ed25519", "/home/anna/.ssh/id_ed25519.pub", "/home/anna/.aws/credentials", "/home/anna/code/site/.env", "/home/anna/.netrc", "/home/anna/.npmrc"] {
+    for file in [
+        "/home/anna/.ssh/id_ed25519",
+        "/home/anna/.ssh/id_ed25519.pub",
+        "/home/anna/.aws/credentials",
+        "/home/anna/code/site/.env",
+        "/home/anna/.netrc",
+        "/home/anna/.npmrc",
+    ] {
         write(root, file, "TOP-SECRET-CONTENT\n");
         mode(root, file, 0o644);
     }
@@ -143,7 +159,13 @@ fn keys_and_logins_that_others_can_read() {
     mode(root, "/home/bo", 0o700);
     let report = scan(root, &[ModuleId::FsPerms]);
     assert_eq!(levels(&report, "FS-SECRET-PERMS"), vec![Severity::Low, Severity::Medium, Severity::High]);
-    let text = |s: Severity| of(&report, "FS-SECRET-PERMS").into_iter().find(|f| f.severity == s).map(|f| f.evidence.clone()).unwrap_or_default();
+    let text = |s: Severity| {
+        of(&report, "FS-SECRET-PERMS")
+            .into_iter()
+            .find(|f| f.severity == s)
+            .map(|f| f.evidence.clone())
+            .unwrap_or_default()
+    };
     assert!(text(Severity::High).contains("id_ed25519") && !text(Severity::High).contains(".pub"));
     assert!(text(Severity::Medium).contains(".aws/credentials") && text(Severity::Medium).contains(".env"));
     assert!(!text(Severity::Medium).contains(".netrc") && !text(Severity::Medium).contains(".npmrc"));
@@ -168,9 +190,19 @@ fn a_browser_helper_script_that_opens_a_back_door_is_critical() {
 fn io_uring_and_unexplained_namespaces() {
     assert!(managed_cgroup("0::/system.slice/x.service"));
     assert!(!managed_cgroup("0::/user.slice/user-1000.slice/session-2.scope"));
-    assert!(managed_cgroup("0::/system.slice/docker-abc.scope") && managed_cgroup("0::/machine.slice/libpod-abc.scope"));
+    assert!(
+        managed_cgroup("0::/system.slice/docker-abc.scope") && managed_cgroup("0::/machine.slice/libpod-abc.scope")
+    );
     // names a person can choose under their own user@ service, and what they schedule
-    for theirs in ["app.slice/docker-x.scope", "app.slice/app-flatpak-x.scope", "app.slice/snap.x.y.scope", "app.slice/libpod-1.scope", "machine.slice/x.scope", "init.scope", "app.slice/lxc.scope"] {
+    for theirs in [
+        "app.slice/docker-x.scope",
+        "app.slice/app-flatpak-x.scope",
+        "app.slice/snap.x.y.scope",
+        "app.slice/libpod-1.scope",
+        "machine.slice/x.scope",
+        "init.scope",
+        "app.slice/lxc.scope",
+    ] {
         assert!(!managed_cgroup(&format!("0::/user.slice/user-1000.slice/user@1000.service/{theirs}")), "{theirs}");
     }
     assert!(!managed_cgroup("0::/system.slice/cron.service") && !managed_cgroup("0::/system.slice/atd.service"));
@@ -225,7 +257,10 @@ fn io_uring_and_unexplained_namespaces() {
     fake_process(root, 23, 22, "/usr/bin/unshare", "unshare\0-Urn");
     spaces(23, 600, 601, 3);
     let report = scan(root, &[ModuleId::ProcAudit]);
-    let manual = of(&report, "PROC-NAMESPACE").into_iter().find(|f| f.evidence.contains("unshare")).expect("unshare is reported");
+    let manual = of(&report, "PROC-NAMESPACE")
+        .into_iter()
+        .find(|f| f.evidence.contains("unshare"))
+        .expect("unshare is reported");
     assert_eq!(manual.severity, Severity::Medium);
 }
 

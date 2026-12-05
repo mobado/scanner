@@ -1,9 +1,9 @@
 //! Merges the one-finding-per-port noise from net_proc: all unknown ports of one program
 //! become a single finding, and all NFS-explained ownerless sockets become a single finding.
 
-use crate::verify::Verify;
 use super::Collector;
 use crate::finding::{Finding, Severity};
+use crate::verify::Verify;
 
 /// Short, practical notes for well-known services that show up as "unknown" ports.
 fn service_note(name: &str) -> Option<&'static str> {

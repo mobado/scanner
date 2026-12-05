@@ -2,7 +2,6 @@
 //! that others can read, settings in the environment that load code into programs, and tokens
 //! carried by running programs. Secret values are never read into a report.
 
-use crate::verify::Verify;
 use super::common::{analyze_command, clip, risky_home_place};
 use super::{Collector, ScanCtx};
 use crate::config::Config;
@@ -10,21 +9,55 @@ use crate::finding::{Finding, Severity};
 use crate::mounts::{executable_mappings, find_in_process_root, is_the_mapped_file, Mapping};
 use crate::procinfo::{browser_module_of, is_program_path, ProcInfo};
 use crate::sys::{read_found, sha256_reader};
+use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 
 // ---------------------------------------------------------------- open password stores
 
-const PROFILE_MARKS: [&str; 8] = ["/.mozilla/", "/.config/mozilla/", "/google-chrome", "/chromium/", "/BraveSoftware/", "/microsoft-edge", "/vivaldi", "/.thunderbird/"];
-const BROWSER_SECRETS: [&str; 7] = ["Cookies", "Login Data", "Web Data", "logins.json", "key4.db", "cookies.sqlite", "signons.sqlite"];
+const PROFILE_MARKS: [&str; 8] = [
+    "/.mozilla/",
+    "/.config/mozilla/",
+    "/google-chrome",
+    "/chromium/",
+    "/BraveSoftware/",
+    "/microsoft-edge",
+    "/vivaldi",
+    "/.thunderbird/",
+];
+const BROWSER_SECRETS: [&str; 7] =
+    ["Cookies", "Login Data", "Web Data", "logins.json", "key4.db", "cookies.sqlite", "signons.sqlite"];
 
 pub(crate) const BROWSERS: [&str; 12] = [
-    "firefox", "firefox-esr", "chrome", "chromium", "brave", "msedge", "vivaldi-bin", "opera", "thunderbird", "firefox-bin",
-    "thunderbird-bin", "chrome_crashpad_handler",
+    "firefox",
+    "firefox-esr",
+    "chrome",
+    "chromium",
+    "brave",
+    "msedge",
+    "vivaldi-bin",
+    "opera",
+    "thunderbird",
+    "firefox-bin",
+    "thunderbird-bin",
+    "chrome_crashpad_handler",
 ];
-pub(crate) const KEYRINGS: [&str; 5] = ["gnome-keyring-daemon", "kwalletd5", "kwalletd6", "ksecretd", "kwalletmanager5"];
+pub(crate) const KEYRINGS: [&str; 5] =
+    ["gnome-keyring-daemon", "kwalletd5", "kwalletd6", "ksecretd", "kwalletmanager5"];
 /// Backup, search and antivirus programs read every file.
-const READS_EVERYTHING: [&str; 11] = ["baloo_file", "baloo_file_extractor", "tracker-extract-3", "localsearch-3", "rsync", "borg", "restic", "tar", "clamscan", "clamd", "duplicity"];
+const READS_EVERYTHING: [&str; 11] = [
+    "baloo_file",
+    "baloo_file_extractor",
+    "tracker-extract-3",
+    "localsearch-3",
+    "rsync",
+    "borg",
+    "restic",
+    "tar",
+    "clamscan",
+    "clamd",
+    "duplicity",
+];
 
 /// What kind of password store a path is, if it is one.
 pub fn secret_store(path: &str) -> Option<&'static str> {
@@ -34,7 +67,8 @@ pub fn secret_store(path: &str) -> Option<&'static str> {
     }
     // SQLite keeps changes in a "-journal" or "-wal" file beside the database
     let name = name.trim_end_matches("-journal").trim_end_matches("-wal");
-    (BROWSER_SECRETS.contains(&name) && PROFILE_MARKS.iter().any(|m| path.contains(m))).then_some("browser passwords or cookies")
+    (BROWSER_SECRETS.contains(&name) && PROFILE_MARKS.iter().any(|m| path.contains(m)))
+        .then_some("browser passwords or cookies")
 }
 
 /// The programs whose job it is to read a store.
@@ -50,8 +84,14 @@ fn rightful(store: &str) -> &'static [&'static str] {
 /// runs (`Some`), or that its code could not be seen (`None`).
 pub(crate) fn foreign_note(code: &Option<Vec<String>>) -> String {
     match code {
-        Some(files) => format!("\nruns code from a place your programs can write to, so its name earns it nothing:\n{}", clip(&files.join("\n"), 600)),
-        None => "\nits memory maps could not be read (it may have ended), so it cannot be shown to run only its own code".into(),
+        Some(files) => format!(
+            "\nruns code from a place your programs can write to, so its name earns it nothing:\n{}",
+            clip(&files.join("\n"), 600)
+        ),
+        None => {
+            "\nits memory maps could not be read (it may have ended), so it cannot be shown to run only its own code"
+                .into()
+        }
     }
 }
 
@@ -76,7 +116,9 @@ fn loaded_hash(ctx: &ScanCtx, p: &ProcInfo, m: &Mapping) -> Option<String> {
     }
     // root may ask for the mapped file itself
     let mapped = ctx.sys.find(format!("/proc/{pid}/map_files/{}", m.range)).ok();
-    let found = mapped.filter(|f| f.metadata().is_ok_and(|f| f.ino() == m.inode)).or_else(|| find_in_process_root(ctx.sys, pid, m.path).filter(|f| is_the_mapped_file(f, m)))?;
+    let found = mapped
+        .filter(|f| f.metadata().is_ok_and(|f| f.ino() == m.inode))
+        .or_else(|| find_in_process_root(ctx.sys, pid, m.path).filter(|f| is_the_mapped_file(f, m)))?;
     sha256_reader(read_found(&found).ok()?, 128 * 1024 * 1024)
 }
 
@@ -94,10 +136,16 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
                 continue;
             }
             // many processes map the same file: read it once
-            let hash = hashes
-                .entry((m.path.to_string(), m.inode, m.device))
-                .or_insert_with(|| loaded_hash(ctx, p, &m).map(|h| format!("sha256 {h}")).unwrap_or_else(|| "the loaded file can no longer be read (content not checked)".into()));
-            found.entry((m.path.to_string(), hash.clone())).or_default().insert(format!("{} (PID {})", p.display_name(), p.pid));
+            let hash = hashes.entry((m.path.to_string(), m.inode, m.device)).or_insert_with(|| {
+                loaded_hash(ctx, p, &m)
+                    .map(|h| format!("sha256 {h}"))
+                    .unwrap_or_else(|| "the loaded file can no longer be read (content not checked)".into())
+            });
+            found.entry((m.path.to_string(), hash.clone())).or_default().insert(format!(
+                "{} (PID {})",
+                p.display_name(),
+                p.pid
+            ));
         }
     }
     for ((path, hash), processes) in found {
@@ -117,14 +165,19 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
 /// are known by their program file only: any process can call itself "firefox". The caller also
 /// checks that they run no foreign code ([`ProcInfo::is_clean_program`]).
 pub fn judge_reader(cfg: &Config, store: &str, exe: &str) -> Option<Severity> {
-    let system = ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let system =
+        ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
     if system && is_program_path(exe, rightful(store)) {
         return None;
     }
     if system && is_program_path(exe, &READS_EVERYTHING) {
         return Some(Severity::Low);
     }
-    Some(if cfg.is_temp_path(exe) || risky_home_place(exe, cfg).is_some() { Severity::Critical } else { Severity::High })
+    Some(if cfg.is_temp_path(exe) || risky_home_place(exe, cfg).is_some() {
+        Severity::Critical
+    } else {
+        Severity::High
+    })
 }
 
 /// A browser a person installed by hand in their home folder: Firefox or Thunderbird as
@@ -144,7 +197,9 @@ fn own_browser_install(ctx: &ScanCtx, p: &ProcInfo, exe: &str) -> bool {
         _ => return false,
     };
     std::iter::once(name).chain(beside.iter().copied()).all(|file| {
-        ctx.sys.symlink_metadata(format!("{folder}/{file}")).is_ok_and(|m| m.is_file() && m.uid() == p.uid && m.mode() & 0o002 == 0)
+        ctx.sys
+            .symlink_metadata(format!("{folder}/{file}"))
+            .is_ok_and(|m| m.is_file() && m.uid() == p.uid && m.mode() & 0o002 == 0)
     })
 }
 
@@ -171,12 +226,22 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
             };
             let severity = match (judged, p.claimed()) {
                 // posing as a program that may read the store
-                (_, Some(claimed)) if p.forged() && !p.mounts.as_ref().is_some_and(|m| m.own_flatpak) && is_program_path(claimed, rightful(store)) => Severity::Critical,
+                (_, Some(claimed))
+                    if p.forged()
+                        && !p.mounts.as_ref().is_some_and(|m| m.own_flatpak)
+                        && is_program_path(claimed, rightful(store)) =>
+                {
+                    Severity::Critical
+                }
                 (judged, Some(_)) => judged.unwrap_or(Severity::High).max(Severity::High),
                 _ if !clean => without_exception(&p.foreign_code(ctx), Severity::Critical, Severity::High),
                 // the browser a person installed by hand, the way Mozilla hands it out (found with the
                 // offline lab's false-alarm test): to look at, not an alarm
-                (Some(Severity::High), None) if store == "browser passwords or cookies" && own_browser_install(ctx, p, exe) => Severity::Medium,
+                (Some(Severity::High), None)
+                    if store == "browser passwords or cookies" && own_browser_install(ctx, p, exe) =>
+                {
+                    Severity::Medium
+                }
                 (Some(severity), None) => severity,
                 (None, None) => continue,
             };
@@ -185,7 +250,8 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
             } else {
                 ""
             };
-            let foreign = format!("{by_hand}{}", if clean { p.mount_note() } else { foreign_note(&p.foreign_code(ctx)) });
+            let foreign =
+                format!("{by_hand}{}", if clean { p.mount_note() } else { foreign_note(&p.foreign_code(ctx)) });
             col.push(
                 Finding::new(severity, super::proc_audit::MODULE, "PROC-SECRET-ACCESS", format!("{} has the {store} open", p.display_name()))
                     .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&files.into_iter().collect::<Vec<_>>().join("\n"), 600)))
@@ -203,7 +269,10 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
 /// Is a file named in an environment variable in a place where code to load does not belong?
 fn odd_file(cfg: &Config, path: &str) -> bool {
     let temp = cfg.is_temp_path(path) && !path.starts_with("/tmp/.mount_");
-    let home = ["~/", "$HOME/", "${HOME}/", "%h/"].iter().find_map(|p| path.strip_prefix(p)).map(|r| format!("/home/user/{r}"));
+    let home = ["~/", "$HOME/", "${HOME}/", "%h/"]
+        .iter()
+        .find_map(|p| path.strip_prefix(p))
+        .map(|r| format!("/home/user/{r}"));
     temp || path.starts_with("./") || risky_home_place(home.as_deref().unwrap_or(path), cfg).is_some()
 }
 
@@ -226,15 +295,26 @@ pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity
     let paths = || value.split(':').filter(|p| !p.is_empty());
     let judged = |file: &str, normal: Severity, what: &str| {
         let odd = odd_file(cfg, file);
-        Some((if odd { Severity::High } else { normal }, format!("{what} {file}{}", if odd { " (from an unusual place)" } else { "" })))
+        Some((
+            if odd { Severity::High } else { normal },
+            format!("{what} {file}{}", if odd { " (from an unusual place)" } else { "" }),
+        ))
     };
     match name {
-        "NODE_OPTIONS" => judged(argument(&["--require", "--import", "--loader", "--experimental-loader", "-r"])?, Severity::Low, "every Node.js program loads"),
+        "NODE_OPTIONS" => judged(
+            argument(&["--require", "--import", "--loader", "--experimental-loader", "-r"])?,
+            Severity::Low,
+            "every Node.js program loads",
+        ),
         "PYTHONSTARTUP" => judged(value, Severity::Low, "every interactive Python runs"),
         "BASH_ENV" => judged(value, Severity::Medium, "every shell script runs"),
         "PERL5OPT" => judged(argument(&["-M", "-m", "-d"])?, Severity::Low, "every Perl program loads"),
         "RUBYOPT" => judged(argument(&["-r"])?, Severity::Low, "every Ruby program loads"),
-        "JAVA_TOOL_OPTIONS" | "_JAVA_OPTIONS" => judged(words.iter().find_map(|w| w.strip_prefix("-javaagent:"))?, Severity::Medium, "every Java program loads"),
+        "JAVA_TOOL_OPTIONS" | "_JAVA_OPTIONS" => judged(
+            words.iter().find_map(|w| w.strip_prefix("-javaagent:"))?,
+            Severity::Medium,
+            "every Java program loads",
+        ),
         "LD_AUDIT" => {
             let known = cfg.allowed_ld_preload.iter().any(|a| value.contains(a.as_str()));
             (!known).then(|| (Severity::High, format!("every program loads the audit library {value}")))
@@ -245,7 +325,10 @@ pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity
             Some((Severity::High, format!("libraries are loaded from the temporary folder {odd}")))
         }
         "PROMPT_COMMAND" | "GIT_SSH_COMMAND" => {
-            let worst = analyze_command(value, cfg).into_iter().filter(|i| i.severity >= Severity::High && !i.reason.starts_with("points to a home")).max_by_key(|i| i.severity)?;
+            let worst = analyze_command(value, cfg)
+                .into_iter()
+                .filter(|i| i.severity >= Severity::High && !i.reason.starts_with("points to a home"))
+                .max_by_key(|i| i.severity)?;
             Some((worst.severity, worst.reason))
         }
         _ => None,
@@ -323,11 +406,15 @@ pub fn names_a_secret(name: &str) -> bool {
     if ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].contains(&upper.as_str()) {
         return false;
     }
-    ["_API_KEY", "_APIKEY", "_TOKEN", "_SECRET", "_SECRET_KEY", "_ACCESS_KEY", "_PASSWORD", "_PRIVATE_KEY"].iter().any(|e| upper.ends_with(e)) || ["PGPASSWORD", "MYSQL_PWD"].contains(&upper.as_str())
+    ["_API_KEY", "_APIKEY", "_TOKEN", "_SECRET", "_SECRET_KEY", "_ACCESS_KEY", "_PASSWORD", "_PRIVATE_KEY"]
+        .iter()
+        .any(|e| upper.ends_with(e))
+        || ["PGPASSWORD", "MYSQL_PWD"].contains(&upper.as_str())
 }
 
 /// The programs that have no business holding keys.
-const SHOULD_NOT_HOLD: [&str; 10] = ["firefox", "firefox-esr", "chrome", "chromium", "brave", "thunderbird", "evince", "okular", "soffice.bin", "vlc"];
+const SHOULD_NOT_HOLD: [&str; 10] =
+    ["firefox", "firefox-esr", "chrome", "chromium", "brave", "thunderbird", "evince", "okular", "soffice.bin", "vlc"];
 
 fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
     // (variable, value) → (severity, why, processes)
@@ -342,7 +429,8 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
     let mut misplaced = false;
     // the scanner only inherited these from whoever started it
     let own = crate::procinfo::own_exe(ctx.sys);
-    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && (own.is_none() || p.exe_path() != own.as_deref())) {
+    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && (own.is_none() || p.exe_path() != own.as_deref()))
+    {
         let Ok(env) = ctx.sys.read_bytes(format!("/proc/{}/environ", p.pid)) else { continue };
         let who = |p: &ProcInfo| format!("{} (PID {})", p.display_name(), p.pid);
         for entry in env.split(|b| *b == 0) {
@@ -354,18 +442,31 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
                 proxies.entry(shown).or_insert((judge_proxy(value), BTreeSet::new())).1.insert(p.display_name());
             } else if let Some((severity, why)) = judge_variable(ctx.cfg, name, value) {
                 holders.entry(format!("{name}={}", clip(&hide_secrets(value), 200))).or_default().insert(p.uid);
-                injected.entry((name.to_string(), clip(&hide_secrets(value), 200))).or_insert((severity, hide_secrets(&why), Vec::new())).2.push(who(p));
+                injected
+                    .entry((name.to_string(), clip(&hide_secrets(value), 200)))
+                    .or_insert((severity, hide_secrets(&why), Vec::new()))
+                    .2
+                    .push(who(p));
             } else if name == "SSH_AUTH_SOCK" && !value.is_empty() && !usual_agent_socket(value) {
                 holders.entry(format!("SSH_AUTH_SOCK={value}")).or_default().insert(p.uid);
                 sockets.entry(value.to_string()).or_default().push(who(p));
             } else if value.len() >= 8 && names_a_secret(name) {
-                misplaced |= p.candidate_names().iter().any(|n| SHOULD_NOT_HOLD.contains(&n.as_str())) || p.exe_path().map(|e| ctx.cfg.is_temp_path(e) && !e.starts_with("/tmp/.mount_")).unwrap_or(false);
+                misplaced |= p.candidate_names().iter().any(|n| SHOULD_NOT_HOLD.contains(&n.as_str()))
+                    || p.exe_path().map(|e| ctx.cfg.is_temp_path(e) && !e.starts_with("/tmp/.mount_")).unwrap_or(false);
                 secrets.entry(name.to_string()).or_default().insert(format!("{} of uid {}", p.display_name(), p.uid));
             }
         }
     }
-    let held = |setting: &str| holders.get(setting).into_iter().flatten().map(|uid| format!("uid {uid}: {setting}")).collect::<Vec<_>>();
-    let list = |users: &[String]| format!("{} process(es): {}", users.len(), clip(&users.iter().take(8).cloned().collect::<Vec<_>>().join(", "), 300));
+    let held = |setting: &str| {
+        holders.get(setting).into_iter().flatten().map(|uid| format!("uid {uid}: {setting}")).collect::<Vec<_>>()
+    };
+    let list = |users: &[String]| {
+        format!(
+            "{} process(es): {}",
+            users.len(),
+            clip(&users.iter().take(8).cloned().collect::<Vec<_>>().join(", "), 300)
+        )
+    };
     for ((name, value), (severity, why, users)) in injected {
         col.push(
             Finding::new(severity, super::proc_audit::MODULE, "PROC-ENV-INJECT", format!("{name} makes programs load extra code"))
@@ -385,7 +486,12 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
     if let Some(severity) = proxies.values().map(|p| p.0).max() {
-        let lines: Vec<String> = proxies.iter().map(|(setting, (_, who))| format!("{setting}: {}", clip(&who.iter().cloned().collect::<Vec<_>>().join(", "), 200))).collect();
+        let lines: Vec<String> = proxies
+            .iter()
+            .map(|(setting, (_, who))| {
+                format!("{setting}: {}", clip(&who.iter().cloned().collect::<Vec<_>>().join(", "), 200))
+            })
+            .collect();
         col.push(
             Finding::new(severity, super::proc_audit::MODULE, "PROC-ENV-PROXY", "Running programs send traffic through a proxy")
                 .evidence(clip(&lines.join("\n"), 900))
@@ -395,7 +501,10 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
     if !secrets.is_empty() {
-        let lines: Vec<String> = secrets.iter().map(|(name, who)| format!("{name}: {}", clip(&who.iter().cloned().collect::<Vec<_>>().join(", "), 200))).collect();
+        let lines: Vec<String> = secrets
+            .iter()
+            .map(|(name, who)| format!("{name}: {}", clip(&who.iter().cloned().collect::<Vec<_>>().join(", "), 200)))
+            .collect();
         let about = secrets.iter().flat_map(|(name, who)| who.iter().map(move |program| format!("{name}: {program}")));
         col.push(
             Finding::new(if misplaced { Severity::Medium } else { Severity::Low }, super::proc_audit::MODULE, "PROC-ENV-SECRETS", "Programs carry keys or tokens in their environment")
@@ -416,8 +525,17 @@ pub(crate) fn check_processes(ctx: &ScanCtx, col: &mut Collector) {
 // ---------------------------------------------------------------- readable secret files
 
 const CREDENTIALS: [&str; 11] = [
-    ".aws/credentials", ".kube/config", ".config/gh/hosts.yml", ".docker/config.json", ".netrc", ".git-credentials",
-    ".pypirc", ".npmrc", ".config/gcloud/credentials.db", ".azure/accessTokens.json", ".config/rclone/rclone.conf",
+    ".aws/credentials",
+    ".kube/config",
+    ".config/gh/hosts.yml",
+    ".docker/config.json",
+    ".netrc",
+    ".git-credentials",
+    ".pypirc",
+    ".npmrc",
+    ".config/gcloud/credentials.db",
+    ".azure/accessTokens.json",
+    ".config/rclone/rclone.conf",
 ];
 
 /// Can users other than the owner open the file? Every folder from the home folder down has to
@@ -447,7 +565,10 @@ fn private_keys(ctx: &ScanCtx, home: &str) -> Vec<String> {
         .sys
         .dir_names(&ssh)
         .into_iter()
-        .filter(|n| !n.ends_with(".pub") && (n.starts_with("id_") || n.ends_with(".pem") || n.ends_with("_key") || n.ends_with(".key")))
+        .filter(|n| {
+            !n.ends_with(".pub")
+                && (n.starts_with("id_") || n.ends_with(".pem") || n.ends_with("_key") || n.ends_with(".key"))
+        })
         .map(|n| format!("{ssh}/{n}"))
         .collect();
     let gpg = format!("{home}/.gnupg/private-keys-v1.d");
@@ -466,7 +587,11 @@ pub(crate) fn check_files(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
             let Ok(meta) = ctx.sys.symlink_metadata(&path) else { continue };
             // an .npmrc without a token only holds settings
             let open = meta.mode() & 0o004 != 0 || (meta.gid() != meta.uid() && meta.mode() & 0o040 != 0);
-            if !meta.is_file() || !open || (path.ends_with("/.npmrc") && !ctx.sys.read_string(&path).map(|t| t.contains("_auth")).unwrap_or(false)) {
+            if !meta.is_file()
+                || !open
+                || (path.ends_with("/.npmrc")
+                    && !ctx.sys.read_string(&path).map(|t| t.contains("_auth")).unwrap_or(false))
+            {
                 continue;
             }
             let line = format!("{path} (mode {:04o}, owner {})", meta.mode() & 0o7777, meta.uid());

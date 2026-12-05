@@ -56,7 +56,10 @@ fn md5(content: &[u8]) -> String {
 fn package(root: &Path, name: &str, files: &[(&str, &str)]) {
     let list: String = files.iter().map(|(path, _)| format!("{path}\n")).collect();
     write(root, &format!("/var/lib/dpkg/info/{name}.list"), list);
-    let sums: String = files.iter().map(|(path, content)| format!("{}  {}\n", md5(content.as_bytes()), path.trim_start_matches('/'))).collect();
+    let sums: String = files
+        .iter()
+        .map(|(path, content)| format!("{}  {}\n", md5(content.as_bytes()), path.trim_start_matches('/')))
+        .collect();
     write(root, &format!("/var/lib/dpkg/info/{name}.md5sums"), sums);
     for (path, content) in files {
         executable(root, path, content);
@@ -73,10 +76,20 @@ fn claim(root: &Path, paths: &[&str]) {
 
 fn machine(root: &Path) {
     write(root, "/etc/passwd", "root:x:0:0:root:/root:/bin/bash\n");
-    let status: String = ["coreutils", "cron"].iter().map(|n| format!("Package: {n}\nStatus: install ok installed\nVersion: 1\n\n")).collect();
+    let status: String = ["coreutils", "cron"]
+        .iter()
+        .map(|n| format!("Package: {n}\nStatus: install ok installed\nVersion: 1\n\n"))
+        .collect();
     write(root, "/var/lib/dpkg/status", status);
     package(root, "coreutils", &[("/usr/bin/ls", "the ls program")]);
-    package(root, "cron", &[("/usr/sbin/cron", "cron"), ("/usr/lib/systemd/system/cron.service", "[Service]\nExecStart=/usr/sbin/cron -f\n")]);
+    package(
+        root,
+        "cron",
+        &[
+            ("/usr/sbin/cron", "cron"),
+            ("/usr/lib/systemd/system/cron.service", "[Service]\nExecStart=/usr/sbin/cron -f\n"),
+        ],
+    );
     link(root, &format!("{WANTS}/cron.service"), "/usr/lib/systemd/system/cron.service");
 }
 
@@ -86,7 +99,11 @@ fn plant(root: &Path) {
     write(root, UNIT, "[Service]\nExecStart=/usr/sbin/uplugplay\n");
     link(root, &format!("{WANTS}/uplugplay.service"), UNIT);
     let base = "/proc/700";
-    write(root, &format!("{base}/stat"), "700 (uplugplay) S 1 700 700 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1000000 0 0\n");
+    write(
+        root,
+        &format!("{base}/stat"),
+        "700 (uplugplay) S 1 700 700 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 1000000 0 0\n",
+    );
     write(root, &format!("{base}/status"), "Name:\tuplugplay\nPPid:\t1\nUid:\t0 0 0 0\n");
     write(root, &format!("{base}/cmdline"), "/usr/sbin/uplugplay\0-Dcomsvc\0");
     link(root, &format!("{base}/exe"), PROGRAM);
@@ -105,7 +122,8 @@ fn of<'a>(report: &'a Report, rule: &str) -> Vec<&'a Finding> {
 }
 
 fn one<'a>(report: &'a Report, rule: &str, about: &str) -> &'a Finding {
-    let found: Vec<&Finding> = of(report, rule).into_iter().filter(|f| f.title.contains(about) || f.evidence.contains(about)).collect();
+    let found: Vec<&Finding> =
+        of(report, rule).into_iter().filter(|f| f.title.contains(about) || f.evidence.contains(about)).collect();
     assert_eq!(found.len(), 1, "{rule} about {about}: {:#?}", report.findings);
     found[0]
 }
@@ -152,7 +170,16 @@ fn what_a_package_ships_without_a_checksum_for_it_stays_its_own() {
     // folder, an alias and a link to a packaged program
     write(root, "/etc/coreutils.conf", "set by the user\n");
     write(root, "/var/lib/aspell/en.rws", "words");
-    claim(root, &["/etc/coreutils.conf", "/var/lib/aspell/en.rws", "/usr/bin", "/usr/bin/dir", "/usr/lib/systemd/system/crond.service"]);
+    claim(
+        root,
+        &[
+            "/etc/coreutils.conf",
+            "/var/lib/aspell/en.rws",
+            "/usr/bin",
+            "/usr/bin/dir",
+            "/usr/lib/systemd/system/crond.service",
+        ],
+    );
     link(root, "/usr/bin/dir", "ls");
     link(root, "/usr/lib/systemd/system/crond.service", "cron.service");
     let cron = "Package: cron\nStatus: install ok installed\nVersion: 1\n\n";
@@ -161,10 +188,17 @@ fn what_a_package_ships_without_a_checksum_for_it_stays_its_own() {
     write(root, "/var/lib/dpkg/info/oddity.list", "/usr/bin/oddity\n");
     executable(root, "/usr/bin/oddity", "#!/bin/sh\n");
     let sys = SysRoot::new(root);
-    let paths: Vec<String> = ["/etc/coreutils.conf", "/var/lib/aspell/en.rws", "/usr/bin/dir", "/usr/bin/oddity", "/usr/bin/ls"].map(String::from).to_vec();
+    let paths: Vec<String> =
+        ["/etc/coreutils.conf", "/var/lib/aspell/en.rws", "/usr/bin/dir", "/usr/bin/oddity", "/usr/bin/ls"]
+            .map(String::from)
+            .to_vec();
     assert_eq!(packages_of(&sys, &paths).len(), paths.len(), "{:?}", packages_of(&sys, &paths));
     let report = scan_with(root, None);
-    assert!(of(&report, "PERS-FALSE-LISTING").is_empty() && of(&report, "PERS-UNOWNED-BIN").is_empty(), "{:#?}", report.findings);
+    assert!(
+        of(&report, "PERS-FALSE-LISTING").is_empty() && of(&report, "PERS-UNOWNED-BIN").is_empty(),
+        "{:#?}",
+        report.findings
+    );
 }
 
 #[test]
@@ -185,17 +219,21 @@ fn changed_content_and_links_to_planted_programs_do_not_count_either() {
     write(root, "/var/lib/dpkg/info/ghost.list", "/usr/sbin/ghostd\n");
     write(root, "/var/lib/dpkg/info/ghost.md5sums", format!("{}  usr/sbin/ghostd\n", md5(&ghost)));
     let sys = SysRoot::new(root);
-    let paths: Vec<String> = ["/usr/bin/ls", "/usr/bin/hidden", "/usr/sbin/helper", "/usr/sbin/ghostd"].map(String::from).to_vec();
+    let paths: Vec<String> =
+        ["/usr/bin/ls", "/usr/bin/hidden", "/usr/sbin/helper", "/usr/sbin/ghostd"].map(String::from).to_vec();
     assert!(packages_of(&sys, &paths).is_empty(), "{:?}", packages_of(&sys, &paths));
     let mut findings = Vec::new();
     report_false_listings(&sys, &mut findings);
     let titles: Vec<&str> = findings.iter().map(|f| f.title.as_str()).collect();
     // the changed program is for the checks of packaged files to report
-    assert_eq!(titles, [
-        "Listed as part of coreutils, but coreutils has no checksum for it: /usr/bin/hidden",
-        "Listed as part of ghost, but no package ghost is installed: /usr/sbin/ghostd",
-        "Listed as part of coreutils, but links to a program of no package: /usr/sbin/helper",
-    ]);
+    assert_eq!(
+        titles,
+        [
+            "Listed as part of coreutils, but coreutils has no checksum for it: /usr/bin/hidden",
+            "Listed as part of ghost, but no package ghost is installed: /usr/sbin/ghostd",
+            "Listed as part of coreutils, but links to a program of no package: /usr/sbin/helper",
+        ]
+    );
 }
 
 #[test]
@@ -213,11 +251,26 @@ fn the_baseline_sees_a_list_that_apt_did_not_write() {
     claim(&root, &["/var/lib/anything"]);
     let report = scan_with(&root, Some(path.clone()));
     let changed = one(&report, "BASE-PACKAGE-REPLACED", "coreutils");
-    assert!(changed.severity == Severity::High && changed.evidence.contains("only the list of its files changed"), "{changed:?}");
+    assert!(
+        changed.severity == Severity::High && changed.evidence.contains("only the list of its files changed"),
+        "{changed:?}"
+    );
 
     // another package took a file over, in a run of apt: that rewrites the list too
-    let at = |from_now: i64| scanner::clock::local(scanner::clock::system_time(scanner::clock::now()).map(|t| if from_now < 0 { t - Duration::from_secs(60) } else { t + Duration::from_secs(60) }).and_then(|t| t.try_into().ok()).expect("time"), "%Y-%m-%d  %H:%M:%S");
-    write(&root, "/var/log/apt/history.log", format!("Start-Date: {}\nCommandline: apt upgrade\nUpgrade: cron:amd64 (1, 2)\nEnd-Date: {}\n", at(-1), at(1)));
+    let at = |from_now: i64| {
+        scanner::clock::local(
+            scanner::clock::system_time(scanner::clock::now())
+                .map(|t| if from_now < 0 { t - Duration::from_secs(60) } else { t + Duration::from_secs(60) })
+                .and_then(|t| t.try_into().ok())
+                .expect("time"),
+            "%Y-%m-%d  %H:%M:%S",
+        )
+    };
+    write(
+        &root,
+        "/var/log/apt/history.log",
+        format!("Start-Date: {}\nCommandline: apt upgrade\nUpgrade: cron:amd64 (1, 2)\nEnd-Date: {}\n", at(-1), at(1)),
+    );
     let report = scan_with(&root, Some(path));
     assert!(of(&report, "BASE-PACKAGE-REPLACED").is_empty(), "{:#?}", of(&report, "BASE-PACKAGE-REPLACED"));
     assert!(report.updated_packages.iter().any(|p| p == "coreutils"), "{:?}", report.updated_packages);
@@ -250,12 +303,41 @@ fn an_older_baseline_gets_the_file_lists_from_a_clean_scan() {
 /// A process of root's that shows `claimed` as its program while another file runs, in a
 /// namespace made without root, as `read_proc` gives it.
 fn pretending(pid: u32, claimed: &str) -> ProcInfo {
-    let mounts = Mounts { namespace: format!("mnt:[{pid}]"), user_made: true, claimed: Some(claimed.into()), installed_here: true, ..Mounts::default() };
-    ProcInfo { pid, ppid: 1, uid: 1000, state: 'S', exe: Some(format!("/proc/{pid}/root{claimed}")), mounts: Some(mounts), socket_fds: vec![(3, u64::from(pid))], ..ProcInfo::default() }
+    let mounts = Mounts {
+        namespace: format!("mnt:[{pid}]"),
+        user_made: true,
+        claimed: Some(claimed.into()),
+        installed_here: true,
+        ..Mounts::default()
+    };
+    ProcInfo {
+        pid,
+        ppid: 1,
+        uid: 1000,
+        state: 'S',
+        exe: Some(format!("/proc/{pid}/root{claimed}")),
+        mounts: Some(mounts),
+        socket_fds: vec![(3, u64::from(pid))],
+        ..ProcInfo::default()
+    }
 }
 
 fn socket(inode: u32, local: &str, listening: bool) -> Connection {
-    Connection { proto: "tcp".into(), local_addr: local.into(), local_port: 2222, remote_addr: "0.0.0.0".into(), remote_port: 0, state: "LISTEN".into(), listening, uid: 1000, inode: u64::from(inode), pid: Some(inode), process: None, cmdline: None, exe: None }
+    Connection {
+        proto: "tcp".into(),
+        local_addr: local.into(),
+        local_port: 2222,
+        remote_addr: "0.0.0.0".into(),
+        remote_port: 0,
+        state: "LISTEN".into(),
+        listening,
+        uid: 1000,
+        inode: u64::from(inode),
+        pid: Some(inode),
+        process: None,
+        cmdline: None,
+        exe: None,
+    }
 }
 
 #[test]
@@ -268,8 +350,22 @@ fn a_program_that_pretends_to_be_another_and_listens_is_critical() {
     executable(root, "/proc/701/root/usr/sbin/sshd", program(6));
     let processes = [pretending(700, "/usr/sbin/sshd"), pretending(701, "/usr/sbin/sshd")];
     let (cfg, sys) = (Config::default(), SysRoot::new(root));
-    let accounts = vec![Account { name: "anna".into(), uid: 1000, gid: 1000, home: "/home/anna".into(), shell: "/bin/bash".into() }];
-    let ctx = ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes: &processes, accounts };
+    let accounts = vec![Account {
+        name: "anna".into(),
+        uid: 1000,
+        gid: 1000,
+        home: "/home/anna".into(),
+        shell: "/bin/bash".into(),
+    }];
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &processes,
+        accounts,
+    };
     let run = |connections: Vec<Connection>| {
         let mut col = Collector::default();
         proc_audit::run(&ctx, &mut col);
@@ -285,21 +381,36 @@ fn a_program_that_pretends_to_be_another_and_listens_is_critical() {
     let linked: Vec<&Finding> = found.iter().filter(|f| f.rule == "CORR-SAME-PROGRAM").collect();
     assert_eq!(linked.len(), 1, "{found:#?}");
     assert_eq!(linked[0].severity, Severity::Critical);
-    assert_eq!(linked[0].title, "Several signs point to the same program: a program that pretends to be /usr/sbin/sshd");
-    for part in ["PID 700 runs /proc/700/root/usr/sbin/sshd", "linked: PID 700's program file pretends to be /usr/sbin/sshd", "on the network: listens on tcp port 2222", &scanner::sys::sha256_bytes(&program(5))] {
+    assert_eq!(
+        linked[0].title,
+        "Several signs point to the same program: a program that pretends to be /usr/sbin/sshd"
+    );
+    for part in [
+        "PID 700 runs /proc/700/root/usr/sbin/sshd",
+        "linked: PID 700's program file pretends to be /usr/sbin/sshd",
+        "on the network: listens on tcp port 2222",
+        &scanner::sys::sha256_bytes(&program(5)),
+    ] {
         assert!(linked[0].evidence.contains(part), "{part}\n{}", linked[0].evidence);
     }
     // the name stays the same although the numbers of processes don't
     assert!(linked[0].subjects.iter().all(|s| !s.contains("/proc/")), "{:?}", linked[0].subjects);
     let posing: Vec<&Finding> = found.iter().filter(|f| f.rule == "PROC-FAKE-PROGRAM").collect();
-    assert!(!posing.is_empty() && posing.iter().any(|f| f.part_of.as_deref() == Some(linked[0].title.as_str())), "{posing:#?}");
+    assert!(
+        !posing.is_empty() && posing.iter().any(|f| f.part_of.as_deref() == Some(linked[0].title.as_str())),
+        "{posing:#?}"
+    );
 }
 
 /// A process of the person's that holds the virtual keyboard.
 fn agent(root: &Path, pid: u32, exe: &str) {
     let name = exe.rsplit('/').next().expect("name");
     let base = format!("/proc/{pid}");
-    write(root, &format!("{base}/stat"), format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(
+        root,
+        &format!("{base}/stat"),
+        format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"),
+    );
     write(root, &format!("{base}/status"), format!("Name:\t{name}\nPPid:\t1\nUid:\t0 0 0 0\n"));
     write(root, &format!("{base}/cmdline"), format!("{exe}\0"));
     write(root, &format!("{base}/maps"), "7f0-7f1 r-xp 00000000 08:01 42 /usr/lib/x86_64-linux-gnu/libc.so.6\n");
@@ -326,10 +437,17 @@ fn an_unchanged_guest_agent_of_a_virtual_machine_is_information() {
     agent(root, 14, "/opt/VBoxGuestAdditions/sbin/VBoxService");
     let opts = ScanOptions { modules: vec![ModuleId::DesktopSession], ..ScanOptions::default() };
     let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
-    let found: Vec<(&str, Severity)> = of(&report, "DESK-INPUT-INJECT").iter().map(|f| (f.evidence.split(' ').nth(1).expect("pid"), f.severity)).collect();
+    let found: Vec<(&str, Severity)> = of(&report, "DESK-INPUT-INJECT")
+        .iter()
+        .map(|f| (f.evidence.split(' ').nth(1).expect("pid"), f.severity))
+        .collect();
     let level = |pid: &str| found.iter().find(|f| f.0 == pid).map(|f| f.1);
     assert_eq!([level("10"), level("11")], [Some(Severity::Info); 2], "{found:?}");
     assert_eq!([level("12"), level("13"), level("14")], [Some(Severity::Medium); 3], "{found:?}");
     let spice = one(&report, "DESK-INPUT-INJECT", "spice-vdagentd");
-    assert!(spice.title.contains("A virtual machine's guest agent") && spice.evidence.contains("exactly what package spice-vdagent ships"), "{spice:?}");
+    assert!(
+        spice.title.contains("A virtual machine's guest agent")
+            && spice.evidence.contains("exactly what package spice-vdagent ships"),
+        "{spice:?}"
+    );
 }

@@ -3,12 +3,12 @@
 //! Virtual file systems are skipped both by path (/proc, /sys, /dev, /run …)
 //! and by `st_dev`: only devices of local file systems in /proc/mounts are walked.
 
-use crate::verify::Verify;
 use super::common::mode_string;
 use super::{browsers, filemarks, homefiles};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::sys::SysRoot;
+use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
@@ -20,8 +20,8 @@ pub const S_ISGID: u32 = 0o2000;
 pub const S_ISVTX: u32 = 0o1000;
 
 const LOCAL_FS: [&str; 17] = [
-    "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "zfs", "vfat", "exfat",
-    "ntfs", "ntfs3", "bcachefs", "nilfs2", "hfsplus", "ufs",
+    "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "zfs", "vfat", "exfat", "ntfs", "ntfs3",
+    "bcachefs", "nilfs2", "hfsplus", "ufs",
 ];
 
 const SYSTEM_DIRS: [&str; 9] = ["/etc", "/usr", "/boot", "/bin", "/sbin", "/lib", "/lib64", "/root", "/var/spool/cron"];
@@ -98,23 +98,20 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if !seen_roots.insert(real_root.clone()) {
             continue;
         }
-        let walker = ctx
-            .sys
-            .walk(&real_root)
-            .filter_entry(|e| {
-                let shown = ctx.sys.display(e.path());
-                if cfg.is_fs_excluded(&shown) {
-                    return false;
-                }
-                if let (Some(devs), true) = (&devs, e.file_type().is_dir()) {
-                    if let Ok(m) = e.metadata() {
-                        if !devs.contains(&m.dev()) {
-                            return false;
-                        }
+        let walker = ctx.sys.walk(&real_root).filter_entry(|e| {
+            let shown = ctx.sys.display(e.path());
+            if cfg.is_fs_excluded(&shown) {
+                return false;
+            }
+            if let (Some(devs), true) = (&devs, e.file_type().is_dir()) {
+                if let Ok(m) = e.metadata() {
+                    if !devs.contains(&m.dev()) {
+                        return false;
                     }
                 }
-                true
-            });
+            }
+            true
+        });
 
         for entry in walker {
             let entry = match entry {
@@ -175,7 +172,10 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         col.note(format!("{ww_extra} more world-writable files in system locations were not reported (limit 50)"));
     }
     if errors > 0 {
-        col.note(format!("{errors} files/directories could not be read during the file system walk{}", if ctx.privileged { "" } else { " (run as root)" }));
+        col.note(format!(
+            "{errors} files/directories could not be read during the file system walk{}",
+            if ctx.privileged { "" } else { " (run as root)" }
+        ));
     }
 
     // Temporary folders are often memory file systems that the walk above skips.
@@ -188,7 +188,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     }
     let compared = filemarks::check_system_programs(ctx, col);
     filemarks::check_file_times(ctx, col, &compared);
-    let homes: Vec<String> = super::persistence::home_dirs(ctx, &ctx.accounts).into_iter().map(|(_, _, home)| home).collect();
+    let homes: Vec<String> =
+        super::persistence::home_dirs(ctx, &ctx.accounts).into_iter().map(|(_, _, home)| home).collect();
     homefiles::check_home_files(ctx, col, &homes);
     browsers::check_browsers(ctx, col, &homes);
     super::secrets::check_files(ctx, col, &homes);
@@ -230,7 +231,14 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         e.sha256.as_deref().unwrap_or("?")
     );
     // the file as it is now: other content, owner or mode is something else than what was approved
-    let about = format!("{} sha256 {} mode {} owner {}:{}", e.path, e.sha256.as_deref().unwrap_or("(content not checked)"), e.mode, e.uid, e.gid);
+    let about = format!(
+        "{} sha256 {} mode {} owner {}:{}",
+        e.path,
+        e.sha256.as_deref().unwrap_or("(content not checked)"),
+        e.mode,
+        e.uid,
+        e.gid
+    );
     let verify = vec![
         Verify::cmd("stat").arg(&e.path),
         Verify::cmd("dpkg -S").arg(&e.path),
@@ -240,11 +248,16 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
 
     if mode & 0o002 != 0 {
         col.push(
-            Finding::new(Severity::Critical, MODULE, "FS-SUID-WRITABLE", format!("World-writable {kind} file: {}", e.path))
-                .evidence(ev)
-                .about([&about])
-                .description("Anyone can overwrite a file that runs with elevated privileges – a direct path to root.")
-                .verify_all(verify),
+            Finding::new(
+                Severity::Critical,
+                MODULE,
+                "FS-SUID-WRITABLE",
+                format!("World-writable {kind} file: {}", e.path),
+            )
+            .evidence(ev)
+            .about([&about])
+            .description("Anyone can overwrite a file that runs with elevated privileges – a direct path to root.")
+            .verify_all(verify),
         );
         return;
     }
@@ -274,11 +287,18 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
     }
     if e.suid && e.uid != 0 {
         col.push(
-            Finding::new(Severity::High, MODULE, "FS-SUID-NONROOT", format!("SUID file owned by someone other than root: {}", e.path))
-                .evidence(ev)
-                .about([&about])
-                .description("The program runs with another user's privileges. Check that it belongs to a package and is intended.")
-                .verify_all(verify),
+            Finding::new(
+                Severity::High,
+                MODULE,
+                "FS-SUID-NONROOT",
+                format!("SUID file owned by someone other than root: {}", e.path),
+            )
+            .evidence(ev)
+            .about([&about])
+            .description(
+                "The program runs with another user's privileges. Check that it belongs to a package and is intended.",
+            )
+            .verify_all(verify),
         );
         return;
     }

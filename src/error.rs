@@ -28,17 +28,11 @@ pub enum ScanError {
 
 impl ScanError {
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
-        ScanError::Io {
-            path: path.into(),
-            source,
-        }
+        ScanError::Io { path: path.into(), source }
     }
 
     pub fn parse(path: impl Into<String>, msg: impl Into<String>) -> Self {
-        ScanError::Parse {
-            path: path.into(),
-            msg: msg.into(),
-        }
+        ScanError::Parse { path: path.into(), msg: msg.into() }
     }
 
     /// True when the error only means the file does not exist (common and harmless).

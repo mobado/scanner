@@ -46,7 +46,11 @@ fn desktop_findings_share_one_module_and_carry_labels() {
         assert!(f.title.starts_with('['), "{}", f.title);
     }
     let labels = |label: &str| report.findings.iter().any(|f| f.title.starts_with(&format!("[{label}] ")));
-    assert!(labels("xdg") && labels("kde") && labels("wm"), "{:?}", report.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(
+        labels("xdg") && labels("kde") && labels("wm"),
+        "{:?}",
+        report.findings.iter().map(|f| &f.title).collect::<Vec<_>>()
+    );
     // everything the module records is recognised as a desktop file by the baseline
     assert!(!report.inventory.persistence_files.is_empty());
     for path in report.inventory.persistence_files.keys() {
@@ -126,7 +130,11 @@ fn a_server_still_reports_a_dropped_autostart_entry() {
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
     let base = Baseline::from_report(&scan(root, &BOTH));
     // what a program made for desktops leaves behind, also where there is none
-    write(root, "/home/anna/.config/autostart/updater.desktop", "[Desktop Entry]\nExec=/home/anna/.cache/.sys/kworkerd\n");
+    write(
+        root,
+        "/home/anna/.config/autostart/updater.desktop",
+        "[Desktop Entry]\nExec=/home/anna/.cache/.sys/kworkerd\n",
+    );
     write(root, "/etc/xdg/autostart/odd.desktop", "[Desktop Entry]\nExec=/tmp/odd\n");
     let after = scan(root, &BOTH);
     let found: Vec<_> = after.findings.iter().filter(|f| f.module == "desktop_session").collect();
@@ -135,6 +143,9 @@ fn a_server_still_reports_a_dropped_autostart_entry() {
     assert!(found[0].title.starts_with("[xdg] Suspicious autostart entry"), "{}", found[0].title);
     assert!(found[0].description.contains("no graphical desktop"), "{}", found[0].description);
     let (changes, _) = baseline::compare(&base, &after.inventory, &after.modules);
-    let new = changes.iter().find(|f| f.rule == "BASE-PERSIST-NEW" && f.title.ends_with("updater.desktop")).expect("new since the baseline");
+    let new = changes
+        .iter()
+        .find(|f| f.rule == "BASE-PERSIST-NEW" && f.title.ends_with("updater.desktop"))
+        .expect("new since the baseline");
     assert_eq!(new.severity, Severity::Medium);
 }

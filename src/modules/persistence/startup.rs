@@ -2,7 +2,6 @@
 //! scripts, proxy settings of command line tools, proxy auto-config files, and programs and
 //! units in system folders that no package installed.
 
-use crate::verify::Verify;
 use super::hooks::serious_lines;
 use super::{is_any_unit, parse_unit, record, EXEC_KEYS, MODULE};
 use crate::finding::{Finding, Severity};
@@ -11,6 +10,7 @@ use crate::modules::secrets::{hide_secrets, judge_proxy};
 use crate::modules::{debianfs, homeindex, Collector, ScanCtx};
 use crate::pkgverify::{owners, tidy, verify_paths, Check, Verdict};
 use crate::programs;
+use crate::verify::Verify;
 use md5::{Digest, Md5};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
@@ -35,7 +35,8 @@ fn origin(package: &Option<String>) -> String {
 // ---------------------------------------------------------------- login message scripts
 
 fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
-    let files: Vec<String> = ctx.sys.dir_names("/etc/update-motd.d").into_iter().map(|n| format!("/etc/update-motd.d/{n}")).collect();
+    let files: Vec<String> =
+        ctx.sys.dir_names("/etc/update-motd.d").into_iter().map(|n| format!("/etc/update-motd.d/{n}")).collect();
     let verdicts = verify_paths(ctx.sys, &files, SystemTime::UNIX_EPOCH);
     for path in files {
         record(ctx, col, &path);
@@ -153,7 +154,10 @@ fn check_proxy_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         if !path.contains("git") {
             record(ctx, col, &path);
         }
-        let found: Vec<(Severity, String)> = proxy_settings(&path, &text).into_iter().map(|(line, value)| (judge_proxy(&value), hide_secrets(&line))).collect();
+        let found: Vec<(Severity, String)> = proxy_settings(&path, &text)
+            .into_iter()
+            .map(|(line, value)| (judge_proxy(&value), hide_secrets(&line)))
+            .collect();
         let Some(severity) = found.iter().map(|f| f.0).max() else { continue };
         let lines: Vec<String> = found.into_iter().map(|f| f.1).collect();
         col.push(
@@ -168,9 +172,13 @@ fn check_proxy_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 /// Proxy auto-config files, which decide for browsers which server their traffic takes.
 fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
-    let walk = ctx.sys.walk(&ctx.sys.path("/etc"))
+    let walk = ctx
+        .sys
+        .walk(&ctx.sys.path("/etc"))
         .max_depth(3)
-        .filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_entry(|e| {
+            e.depth() == 0 || !e.file_type().is_dir() || !e.file_name().to_string_lossy().starts_with('.')
+        })
         .filter_map(|e| e.ok());
     let mut candidates: Vec<String> = capped(walk, 30_000, "/etc for proxy auto-config files (files and folders)")
         .filter(|e| {
@@ -228,7 +236,11 @@ fn listed_paths(ctx: &ScanCtx) -> HashSet<String> {
     for file in ctx.sys.dir_names("/var/lib/dpkg/info").into_iter().filter(|n| n.ends_with(".list")) {
         let Ok(text) = ctx.sys.read_string(format!("/var/lib/dpkg/info/{file}")) else { continue };
         const SWEPT: [&str; 7] = ["/usr/lib/", "/lib/", "/etc/systemd/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/"];
-        owned.extend(text.lines().filter(|l| SWEPT.iter().any(|d| l.starts_with(d)) || l.starts_with("/usr/libexec/")).map(merged));
+        owned.extend(
+            text.lines()
+                .filter(|l| SWEPT.iter().any(|d| l.starts_with(d)) || l.starts_with("/usr/libexec/"))
+                .map(merged),
+        );
     }
     // a diverted file lives under its new name
     if let Ok(text) = ctx.sys.read_string("/var/lib/dpkg/diversions") {
@@ -250,12 +262,18 @@ fn without_copies(ctx: &ScanCtx, candidates: Vec<String>) -> Vec<String> {
         return candidates;
     }
     // several candidates may hold the same content (two links to one file)
-    let sums: HashMap<String, String> = candidates.iter().filter_map(|p| Some((p.clone(), checksum(ctx, p)?))).collect();
+    let sums: HashMap<String, String> =
+        candidates.iter().filter_map(|p| Some((p.clone(), checksum(ctx, p)?))).collect();
     let wanted: HashSet<&str> = sums.values().map(String::as_str).collect();
     let mut shipped = HashSet::new();
     for file in ctx.sys.dir_names("/var/lib/dpkg/info").into_iter().filter(|n| n.ends_with(".md5sums")) {
         let Ok(text) = ctx.sys.read_string(format!("/var/lib/dpkg/info/{file}")) else { continue };
-        shipped.extend(text.lines().filter_map(|l| l.split_once("  ")).filter(|(sum, _)| wanted.contains(sum)).map(|(sum, _)| sum.to_string()));
+        shipped.extend(
+            text.lines()
+                .filter_map(|l| l.split_once("  "))
+                .filter(|(sum, _)| wanted.contains(sum))
+                .map(|(sum, _)| sum.to_string()),
+        );
     }
     candidates.into_iter().filter(|p| !sums.get(p).is_some_and(|sum| shipped.contains(sum))).collect()
 }
@@ -263,7 +281,10 @@ fn without_copies(ctx: &ScanCtx, candidates: Vec<String>) -> Vec<String> {
 fn is_program(ctx: &ScanCtx, path: &str, mode: u32) -> bool {
     let name = crate::procinfo::basename(path);
     let mut head = [0u8; 4];
-    mode & 0o111 != 0 || name.ends_with(".so") || name.contains(".so.") || ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x7fELF"
+    mode & 0o111 != 0
+        || name.ends_with(".so")
+        || name.contains(".so.")
+        || ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x7fELF"
 }
 
 /// Notes the files here that a package lists but records no checksum for: the list is all that
@@ -331,8 +352,22 @@ impl EachProgram {
     fn report(&self, ctx: &ScanCtx, col: &mut Collector, mut files: Vec<String>) {
         let others = files.split_off(files.len().min(ONE_BY_ONE));
         let finding = |title: String, told: &[(String, Option<programs::Facts>)]| {
-            let about = told.iter().map(|(path, facts)| format!("{path} {}", facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into())));
-            let mut lines: Vec<String> = told.iter().take(30).map(|(path, facts)| format!("{path} ({})", facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "content not checked".into()))).collect();
+            let about = told.iter().map(|(path, facts)| {
+                format!(
+                    "{path} {}",
+                    facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into())
+                )
+            });
+            let mut lines: Vec<String> = told
+                .iter()
+                .take(30)
+                .map(|(path, facts)| {
+                    format!(
+                        "{path} ({})",
+                        facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "content not checked".into())
+                    )
+                })
+                .collect();
             if told.len() > 30 {
                 lines.push(format!("… and {} more", told.len() - 30));
             }
@@ -361,7 +396,12 @@ impl EachProgram {
 /// Units of no package where only packages put units. A unit there looks like part of the
 /// system.
 fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<String>) {
-    let units: Vec<String> = PACKAGE_UNITS.iter().flat_map(|dir| ctx.sys.dir_names(dir).into_iter().filter(|n| is_any_unit(n)).map(move |n| format!("{dir}/{n}"))).collect();
+    let units: Vec<String> = PACKAGE_UNITS
+        .iter()
+        .flat_map(|dir| {
+            ctx.sys.dir_names(dir).into_iter().filter(|n| is_any_unit(n)).map(move |n| format!("{dir}/{n}"))
+        })
+        .collect();
     let listed: Vec<String> = units.iter().filter(|u| owned.contains(*u)).cloned().collect();
     let packaged = owners(ctx.sys, &listed, Check::Content);
     // a unit that only a list calls a package's is watched like one that nothing does
@@ -376,9 +416,15 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
             }
             let Ok(meta) = ctx.sys.symlink_metadata(&path) else { continue };
             let read_from = if meta.file_type().is_symlink() {
-                let Some(target) = ctx.sys.read_link(&path).map(|t| tidy(&ctx.sys.resolve_link_target(&path, &t))) else { continue };
+                let Some(target) = ctx.sys.read_link(&path).map(|t| tidy(&ctx.sys.resolve_link_target(&path, &t)))
+                else {
+                    continue;
+                };
                 // a masked unit, or another name for a package's unit
-                if target == "/dev/null" || owned.contains(&merged(&target)) && !owners(ctx.sys, std::slice::from_ref(&target), Check::Content).is_empty() {
+                if target == "/dev/null"
+                    || owned.contains(&merged(&target))
+                        && !owners(ctx.sys, std::slice::from_ref(&target), Check::Content).is_empty()
+                {
                     continue;
                 }
                 target
@@ -388,15 +434,31 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
                 continue;
             };
             let text = ctx.sys.read_string(&read_from).unwrap_or_default();
-            let runs: Vec<String> = parse_unit(&text).into_iter().filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str())).map(|(_, key, value)| format!("{key}={value}")).collect();
+            let runs: Vec<String> = parse_unit(&text)
+                .into_iter()
+                .filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str()))
+                .map(|(_, key, value)| format!("{key}={value}"))
+                .collect();
             record(ctx, col, &path);
-            let switched_on: Vec<&String> = col.inventory.enabled_units.iter().flatten().filter(|(link, _)| link.ends_with(&format!("/{name}"))).map(|(link, _)| link).collect();
+            let switched_on: Vec<&String> = col
+                .inventory
+                .enabled_units
+                .iter()
+                .flatten()
+                .filter(|(link, _)| link.ends_with(&format!("/{name}")))
+                .map(|(link, _)| link)
+                .collect();
             let state = match switched_on.first() {
                 Some(link) => format!("switched on by {link}"),
                 None => "not switched on".into(),
             };
             let link = if read_from != path { format!(" -> {read_from}") } else { String::new() };
-            let content = format!("sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(&read_from), 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()));
+            let content = format!(
+                "sha256 {}",
+                ctx.sys
+                    .sha256_real(&ctx.sys.path(&read_from), 1024 * 1024)
+                    .unwrap_or_else(|| "(content not checked)".into())
+            );
             let finding = Finding::new(Severity::High, MODULE, "PERS-UNOWNED-UNIT", format!("Unit file of no package among the packages' units: {path}"))
                 .evidence(format!("{path}\n{content}{link}\n{state}\n{}", clip(&runs.join("\n"), 600)))
                 .about([format!("{path}{link} {content}")])
@@ -425,7 +487,9 @@ fn record_local_programs(ctx: &ScanCtx, col: &mut Collector) {
                     found.insert(path, format!("link to {target}"));
                 }
             } else if entry.file_type().is_file() {
-                let what = programs::at(ctx.sys, &path).map(|f| f.line()).unwrap_or_else(|| "file, (content not checked)".into());
+                let what = programs::at(ctx.sys, &path)
+                    .map(|f| f.line())
+                    .unwrap_or_else(|| "file, (content not checked)".into());
                 found.insert(path, what);
             }
         }
@@ -442,8 +506,14 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     check_unowned_programs(ctx, col, &owned);
     // Python packages and kernel modules have their own checks
     const SKIPPED: [&str; 5] = ["__pycache__", "dist-packages", "site-packages", "node_modules", "modules"];
-    let walk = ctx.sys.walk(&ctx.sys.path("/usr/lib"))
-        .filter_entry(|e| !(e.file_type().is_dir() && SKIPPED.iter().any(|s| e.file_name() == *s) && (e.file_name() != "modules" || e.depth() == 1)))
+    let walk = ctx
+        .sys
+        .walk(&ctx.sys.path("/usr/lib"))
+        .filter_entry(|e| {
+            !(e.file_type().is_dir()
+                && SKIPPED.iter().any(|s| e.file_name() == *s)
+                && (e.file_name() != "modules" || e.depth() == 1))
+        })
         .filter_map(|e| e.ok());
     let walk = capped(walk, 600_000, "/usr/lib for programs of no package (files and folders)");
     let (mut candidates, mut listed) = (Vec::new(), Vec::new());
@@ -468,7 +538,9 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     note_false_listings(ctx, listed);
     let mut found = without_copies(ctx, candidates);
     found.sort();
-    let serious = |p: &String| ["/security/", "/systemd/"].iter().any(|d| p.contains(d)) || p.split('/').any(|part| part.starts_with('.'));
+    let serious = |p: &String| {
+        ["/security/", "/systemd/"].iter().any(|d| p.contains(d)) || p.split('/').any(|part| part.starts_with('.'))
+    };
     let (serious, others): (Vec<String>, Vec<String>) = found.into_iter().partition(serious);
     const NOT_FROM_APT: &str = "apt did not put this file in the system's library folder, and apt never checks or updates it. Software installed by hand does this; so does a planted program.";
     // many libraries installed by hand are one thing to look at
@@ -502,7 +574,8 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         for entry in capped(walk, 2000, dir).filter(|e| e.file_type().is_file()) {
             let path = ctx.sys.display(entry.path());
             // units, drop-ins and generators have their own checks
-            let covered = [".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e)) || path.contains("-generators/");
+            let covered = [".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e))
+                || path.contains("-generators/");
             if !covered && !owned.contains(&path) {
                 let program = entry.metadata().map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
                 record(ctx, col, &path);
@@ -513,7 +586,8 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     if !added.is_empty() {
         added.sort();
         let severity = if added.iter().any(|a| a.0) { Severity::Medium } else { Severity::Low };
-        let lines: Vec<String> = added.iter().map(|(program, p)| format!("{p}{}", if *program { " (can be run)" } else { "" })).collect();
+        let lines: Vec<String> =
+            added.iter().map(|(program, p)| format!("{p}{}", if *program { " (can be run)" } else { "" })).collect();
         col.push(
             Finding::new(severity, MODULE, "PERS-UNOWNED-SYSTEM", "Other files of no package in systemd's folders")
                 .evidence(clip(&lines.join("\n"), 800))

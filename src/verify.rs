@@ -418,7 +418,24 @@ mod tests {
 
     #[test]
     fn every_value_is_one_word_whatever_it_holds() {
-        for name in ["plain", "with space", "it's", "a;b", "$(id)", "`id`", "a|b", "new\nline", "back\\slash", "*", "-rf", "", "tab\there", "ä ö", "\u{202e}rtl", "x' ; id ; '"] {
+        for name in [
+            "plain",
+            "with space",
+            "it's",
+            "a;b",
+            "$(id)",
+            "`id`",
+            "a|b",
+            "new\nline",
+            "back\\slash",
+            "*",
+            "-rf",
+            "",
+            "tab\there",
+            "ä ö",
+            "\u{202e}rtl",
+            "x' ; id ; '",
+        ] {
             let line: Line = Verify::cmd("stat -c '%a'").arg(name).pipe(Verify::cmd("grep -F --").arg(name)).into();
             let read = words(line.as_str()).unwrap_or_else(|| panic!("unreadable: {line}"));
             assert_eq!(read, ["stat", "-c", "%a", name, "|", "grep", "-F", "--", name], "{line}");
@@ -429,7 +446,10 @@ mod tests {
 
     #[test]
     fn the_output_of_a_command_is_one_word() {
-        let line: Line = Verify::cmd("debsums -s").output_of(Verify::cmd("dpkg -S").arg("/usr/bin/a b").pipe(Verify::cmd("cut -d: -f1"))).comment("only changed files").into();
+        let line: Line = Verify::cmd("debsums -s")
+            .output_of(Verify::cmd("dpkg -S").arg("/usr/bin/a b").pipe(Verify::cmd("cut -d: -f1")))
+            .comment("only changed files")
+            .into();
         assert_eq!(line.as_str(), "debsums -s \"$(dpkg -S '/usr/bin/a b' | cut -d: -f1)\"   # only changed files");
         assert_eq!(words(&line).unwrap(), line.intended_words().unwrap());
     }

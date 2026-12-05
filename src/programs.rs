@@ -39,7 +39,13 @@ impl Facts {
 
     /// "ELF program, sha256 …, packed with UPX"
     pub fn line(&self) -> String {
-        let kind = if self.elf { "ELF program" } else if self.script { "script" } else { "file" };
+        let kind = if self.elf {
+            "ELF program"
+        } else if self.script {
+            "script"
+        } else {
+            "file"
+        };
         let packed = if self.upx { ", packed with UPX" } else { "" };
         format!("{kind}, {}{packed}", self.hash())
     }
@@ -127,6 +133,9 @@ mod tests {
         assert!(!facts("inside", &inside).upx);
         // nor is a text about it
         assert!(!facts("note", b"#!/bin/sh\necho UPX!\n").upx);
-        assert_eq!(facts("note", b"#!/bin/sh\n").hash(), format!("sha256 {}", crate::sys::sha256_bytes(b"#!/bin/sh\n")));
+        assert_eq!(
+            facts("note", b"#!/bin/sh\n").hash(),
+            format!("sha256 {}", crate::sys::sha256_bytes(b"#!/bin/sh\n"))
+        );
     }
 }

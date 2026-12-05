@@ -3,7 +3,6 @@
 //! KeePassXC) and to KWallet. `dbus-monitor --profile` prints only who asked for what, so
 //! passwords never pass through the scanner.
 
-use crate::verify::Verify;
 use super::common::{clip, risky_home_place};
 use super::proc_audit::MODULE;
 use super::secrets::{foreign_note, without_exception};
@@ -12,6 +11,7 @@ use crate::config::Config;
 use crate::external_tools::{find_binary, run_capture};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::{read_proc, ProcInfo};
+use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -28,7 +28,20 @@ const MATCHES: [&str; 4] = [
 
 /// Programs that can send any request typed on a command line or written in a script.
 const GENERAL_TOOLS: [&str; 14] = [
-    "python", "python3", "perl", "ruby", "node", "bash", "sh", "dash", "secret-tool", "gdbus", "dbus-send", "busctl", "qdbus", "kwallet-query",
+    "python",
+    "python3",
+    "perl",
+    "ruby",
+    "node",
+    "bash",
+    "sh",
+    "dash",
+    "secret-tool",
+    "gdbus",
+    "dbus-send",
+    "busctl",
+    "qdbus",
+    "kwallet-query",
 ];
 
 /// A line of `dbus-monitor --profile` that is a method call: (sender, interface, member).
@@ -40,7 +53,10 @@ pub fn parse_call(line: &str) -> Option<(&str, &str, &str)> {
 
 /// Does this call open the wallet or fetch from it? Questions such as "is the wallet on?" do not.
 pub fn asks_for_secrets(member: &str) -> bool {
-    ["GetSecrets", "GetSecret", "SearchItems", "Unlock", "OpenSession", "open", "openAsync", "openPath"].contains(&member) || member.starts_with("read") || member.ends_with("List")
+    ["GetSecrets", "GetSecret", "SearchItems", "Unlock", "OpenSession", "open", "openAsync", "openPath"]
+        .contains(&member)
+        || member.starts_with("read")
+        || member.ends_with("List")
 }
 
 /// How worrying it is that this program asks the wallet: (severity, why). `Low` is an installed
@@ -53,10 +69,16 @@ pub fn judge_caller(cfg: &Config, names: &[String], exe: &str) -> (Severity, &'s
         return (Severity::High, "it runs from a download, cache or hidden folder, or its file is gone");
     }
     // "python3.13" is python
-    if crate::procinfo::runs_any_code(crate::procinfo::basename(exe.trim_end_matches(" (deleted)"))) || names.iter().any(|n| GENERAL_TOOLS.contains(&n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')) || GENERAL_TOOLS.contains(&n.as_str())) {
+    if crate::procinfo::runs_any_code(crate::procinfo::basename(exe.trim_end_matches(" (deleted)")))
+        || names.iter().any(|n| {
+            GENERAL_TOOLS.contains(&n.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+                || GENERAL_TOOLS.contains(&n.as_str())
+        })
+    {
         return (Severity::Medium, "it is a script or command line tool, which any script can use");
     }
-    let installed = ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let installed =
+        ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
     if installed {
         (Severity::Low, "an installed program")
     } else {
@@ -66,7 +88,9 @@ pub fn judge_caller(cfg: &Config, names: &[String], exe: &str) -> (Severity, &'s
 
 /// A user's session bus: (uid, gid, address).
 pub(crate) fn sessions(ctx: &ScanCtx) -> Vec<(u32, u32, String)> {
-    let own: Option<u32> = ctx.sys.read_string("/proc/self/status").ok().and_then(|s| crate::procinfo::status_field(&s, "Uid").and_then(|v| v.split_whitespace().next().and_then(|u| u.parse().ok())));
+    let own: Option<u32> = ctx.sys.read_string("/proc/self/status").ok().and_then(|s| {
+        crate::procinfo::status_field(&s, "Uid").and_then(|v| v.split_whitespace().next().and_then(|u| u.parse().ok()))
+    });
     let passwd = ctx.sys.read_string("/etc/passwd").unwrap_or_default();
     passwd
         .lines()
@@ -83,12 +107,23 @@ pub(crate) fn sessions(ctx: &ScanCtx) -> Vec<(u32, u32, String)> {
 
 /// The command that runs `program` on the user's bus: as that user when the scan runs as root,
 /// because a session bus only talks to its owner.
-pub(crate) fn as_user(ctx: &ScanCtx, uid: u32, gid: u32, program: PathBuf, args: Vec<String>) -> Option<(PathBuf, Vec<String>)> {
+pub(crate) fn as_user(
+    ctx: &ScanCtx,
+    uid: u32,
+    gid: u32,
+    program: PathBuf,
+    args: Vec<String>,
+) -> Option<(PathBuf, Vec<String>)> {
     if !ctx.privileged || uid == 0 {
         return Some((program, args));
     }
     let setpriv = find_binary("setpriv")?;
-    let mut all = vec![format!("--reuid={uid}"), format!("--regid={gid}"), "--clear-groups".to_string(), program.display().to_string()];
+    let mut all = vec![
+        format!("--reuid={uid}"),
+        format!("--regid={gid}"),
+        "--clear-groups".to_string(),
+        program.display().to_string(),
+    ];
     all.extend(args);
     Some((setpriv, all))
 }
@@ -97,7 +132,15 @@ pub(crate) fn as_user(ctx: &ScanCtx, uid: u32, gid: u32, program: PathBuf, args:
 /// look like one that found nothing.
 pub(crate) fn reach_bus(ctx: &ScanCtx, uid: u32, gid: u32, address: &str) -> Result<(), String> {
     let busctl = find_binary("busctl").ok_or("busctl is not installed")?;
-    let args = vec![format!("--address={address}"), "--auto-start=no".into(), "call".into(), "org.freedesktop.DBus".into(), "/org/freedesktop/DBus".into(), "org.freedesktop.DBus".into(), "GetId".into()];
+    let args = vec![
+        format!("--address={address}"),
+        "--auto-start=no".into(),
+        "call".into(),
+        "org.freedesktop.DBus".into(),
+        "/org/freedesktop/DBus".into(),
+        "org.freedesktop.DBus".into(),
+        "GetId".into(),
+    ];
     let (program, args) = as_user(ctx, uid, gid, busctl, args).ok_or("setpriv is not installed")?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     crate::external_tools::run_checked(&program, &args, 5).map(|_| ())
@@ -105,7 +148,15 @@ pub(crate) fn reach_bus(ctx: &ScanCtx, uid: u32, gid: u32, address: &str) -> Res
 
 /// The program behind a bus name, asked while it is still connected.
 fn caller(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, sender: &str) -> Option<ProcInfo> {
-    let args = ["call", "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID", "s", sender];
+    let args = [
+        "call",
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixProcessID",
+        "s",
+        sender,
+    ];
     let mut all = vec![format!("--address={address}")];
     all.extend(args.iter().map(|a| a.to_string()));
     let (program, args) = as_user(ctx, uid, gid, find_binary("busctl")?, all)?;
@@ -117,11 +168,24 @@ fn caller(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, sender: &str) -> Opt
 }
 
 /// Listen on one bus for `secs` seconds: program (if still known) → the calls it made.
-fn listen(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, secs: u64) -> Option<Vec<(Option<ProcInfo>, BTreeSet<String>)>> {
+fn listen(
+    ctx: &ScanCtx,
+    uid: u32,
+    gid: u32,
+    address: &str,
+    secs: u64,
+) -> Option<Vec<(Option<ProcInfo>, BTreeSet<String>)>> {
     let mut args = vec!["--address".to_string(), address.to_string(), "--profile".to_string()];
     args.extend(MATCHES.iter().map(|m| m.to_string()));
     let (program, args) = as_user(ctx, uid, gid, find_binary("dbus-monitor")?, args)?;
-    let mut child = Command::new(program).args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = Command::new(program)
+        .args(args)
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
     let out = child.stdout.take()?;
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
@@ -142,7 +206,9 @@ fn listen(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, secs: u64) -> Option
         if !asks_for_secrets(member) || calls.len() >= 50 && !calls.contains_key(sender) {
             continue;
         }
-        let entry = calls.entry(sender.to_string()).or_insert_with(|| (caller(ctx, uid, gid, address, sender), BTreeSet::new()));
+        let entry = calls
+            .entry(sender.to_string())
+            .or_insert_with(|| (caller(ctx, uid, gid, address, sender), BTreeSet::new()));
         entry.1.insert(format!("{interface}.{member}"));
     }
     let failed = !heard_anything && matches!(child.try_wait(), Ok(Some(_)));
@@ -154,7 +220,10 @@ fn listen(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, secs: u64) -> Option
 /// Names on the session bus that receive passwords or hand out files and the screen, with the
 /// programs that normally provide them.
 pub(crate) const OWNERS: [(&str, &[&str]); 4] = [
-    ("org.freedesktop.secrets", &["gnome-keyring-daemon", "ksecretd", "kwalletd5", "kwalletd6", "keepassxc", "oo7-daemon"]),
+    (
+        "org.freedesktop.secrets",
+        &["gnome-keyring-daemon", "ksecretd", "kwalletd5", "kwalletd6", "keepassxc", "oo7-daemon"],
+    ),
     ("org.kde.kwalletd6", &["ksecretd", "kwalletd6"]),
     ("org.kde.kwalletd5", &["ksecretd", "kwalletd5", "kwalletd6"]),
     ("org.freedesktop.portal.Desktop", &["xdg-desktop-portal"]),
@@ -164,7 +233,8 @@ pub(crate) const OWNERS: [(&str, &[&str]); 4] = [
 /// known by their program file only.
 pub fn judge_owner(cfg: &Config, name: &str, exe: &str) -> Option<Severity> {
     let usual = OWNERS.iter().find(|o| o.0 == name)?.1;
-    let installed = ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let installed =
+        ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
     if installed && crate::procinfo::is_program_path(exe, usual) {
         None
     } else if !installed || cfg.is_temp_path(exe) || risky_home_place(exe, cfg).is_some() {
@@ -180,16 +250,27 @@ pub fn judge_holder(ctx: &ScanCtx, uid: u32, name: &str, p: &ProcInfo) -> Option
     let judged = judge_owner(ctx.cfg, name, p.exe_path().unwrap_or(""));
     let usual = OWNERS.iter().find(|o| o.0 == name)?.1;
     // whoever holds a name of the password wallet gets no exceptions for the code it runs
-    let code = if name == "org.freedesktop.portal.Desktop" { p.foreign_code(ctx) } else { p.foreign_code_strict(ctx.sys) };
+    let code =
+        if name == "org.freedesktop.portal.Desktop" { p.foreign_code(ctx) } else { p.foreign_code_strict(ctx.sys) };
     let clean = judged.is_some() || code.as_ref().is_some_and(|c| c.is_empty()) && p.is_program(usual);
     let (severity, title, foreign) = match judged {
         // the path says nothing about what this program is
-        judged if p.claimed().is_some() => (judged.unwrap_or(Severity::High).max(Severity::High), format!("A program that is not the installed one answers as {name}: {}", p.display_name()), p.mount_note()),
+        judged if p.claimed().is_some() => (
+            judged.unwrap_or(Severity::High).max(Severity::High),
+            format!("A program that is not the installed one answers as {name}: {}", p.display_name()),
+            p.mount_note(),
+        ),
         _ if !clean => {
             let what = if code.is_some() { "runs foreign code" } else { "cannot be checked" };
-            (without_exception(&code, Severity::High, Severity::Medium), format!("The program answering as {name} {what}: {}", p.display_name()), foreign_note(&code))
+            (
+                without_exception(&code, Severity::High, Severity::Medium),
+                format!("The program answering as {name} {what}: {}", p.display_name()),
+                foreign_note(&code),
+            )
         }
-        Some(severity) => (severity, format!("An unusual program answers as {name}: {}", p.display_name()), String::new()),
+        Some(severity) => {
+            (severity, format!("An unusual program answers as {name}: {}", p.display_name()), String::new())
+        }
         None => return None,
     };
     Some(
@@ -267,8 +348,18 @@ pub(crate) fn watch(ctx: &ScanCtx, col: &mut Collector) {
             }
             if severity == Severity::Low {
                 match p.foreign_code(ctx) {
-                    Some(code) if !code.is_empty() => (severity, why) = (Severity::High, "an installed program that runs code from a place your programs can write to"),
-                    None => (severity, why) = (Severity::Medium, "an installed program whose code could not be checked (it may have ended)"),
+                    Some(code) if !code.is_empty() => {
+                        (severity, why) = (
+                            Severity::High,
+                            "an installed program that runs code from a place your programs can write to",
+                        )
+                    }
+                    None => {
+                        (severity, why) = (
+                            Severity::Medium,
+                            "an installed program whose code could not be checked (it may have ended)",
+                        )
+                    }
                     Some(_) => {}
                 }
             }
@@ -285,7 +376,8 @@ pub(crate) fn watch(ctx: &ScanCtx, col: &mut Collector) {
                     .verify(Verify::cmd("pstree -asp").arg(p.pid)),
             );
         }
-        let who = if normal.is_empty() { "none".to_string() } else { normal.into_iter().collect::<Vec<_>>().join(", ") };
+        let who =
+            if normal.is_empty() { "none".to_string() } else { normal.into_iter().collect::<Vec<_>>().join(", ") };
         col.note(format!("Password wallet: listened {secs} s to the session of user {uid}; installed programs that asked for secrets: {who}"));
     }
 }

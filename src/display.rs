@@ -10,7 +10,8 @@ use std::fmt::Write as _;
 /// A character that is not seen for what it is: control characters, and the ones that change
 /// the direction of text, break lines or take no room.
 pub fn is_hidden(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 fn write_out(out: &mut String, c: char) {

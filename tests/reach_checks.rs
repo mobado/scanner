@@ -51,7 +51,8 @@ fn projects_come_before_caches_and_tool_folders() {
     let home = "/home/anna";
     // far more files in caches and hidden folders than the limit allows
     for n in 0..60 {
-        for place in [".cargo/registry", ".rustup", ".npm", ".gradle", ".m2", ".conda/pkgs", "go/pkg/mod", ".aaa-tool"] {
+        for place in [".cargo/registry", ".rustup", ".npm", ".gradle", ".m2", ".conda/pkgs", "go/pkg/mod", ".aaa-tool"]
+        {
             write(root, &format!("{home}/{place}/file{n}"), "");
         }
     }
@@ -64,10 +65,24 @@ fn projects_come_before_caches_and_tool_folders() {
     write(root, &format!("{home}/.cargo/registry/x/site-packages/a.pth"), "");
     let sys = SysRoot::new(root);
     let cfg = Config::default();
-    let ctx = ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes: &[], accounts: scanner::procinfo::read_accounts(&sys) };
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: scanner::procinfo::read_accounts(&sys),
+    };
     take_cut_short();
     let index = homeindex::build(&ctx, home, 40);
-    for wanted in ["zz-project/.venv", ".virtualenvs/x", ".pyenv/versions/3.12/envs/y", ".conda/envs/z", ".cache/pypoetry/virtualenvs/p"] {
+    for wanted in [
+        "zz-project/.venv",
+        ".virtualenvs/x",
+        ".pyenv/versions/3.12/envs/y",
+        ".conda/envs/z",
+        ".cache/pypoetry/virtualenvs/p",
+    ] {
         assert!(index.site_packages.iter().any(|p| p.contains(wanted)), "{wanted}: {:?}", index.site_packages);
     }
     assert!(!index.site_packages.iter().any(|p| p.contains("registry")));
@@ -86,10 +101,27 @@ fn folders_others_can_write_to_are_seen_wherever_they_are() {
     let me = fs::metadata(root).expect("meta").uid();
     let group = fs::metadata(root).expect("meta").gid();
     let site = "/usr/local/lib/python3.13/dist-packages";
-    for folder in ["/opt/open", "/srv/shared/lib", "/srv/team", "/opt/fine", "/opt/own-group", "/opt/sticky/lib", "/opt/loose/inner"] {
+    for folder in [
+        "/opt/open",
+        "/srv/shared/lib",
+        "/srv/team",
+        "/opt/fine",
+        "/opt/own-group",
+        "/opt/sticky/lib",
+        "/opt/loose/inner",
+    ] {
         write(root, &format!("{folder}/x.py"), "");
     }
-    for (name, folder) in [("a", "/opt/open"), ("b", "/srv/shared/lib"), ("c", "/srv/team"), ("d", "/opt/fine"), ("e", "/opt/sticky/lib"), ("f", "/opt/loose/inner"), ("g", "/opt/link"), ("h", "/opt/drop/not-there-yet")] {
+    for (name, folder) in [
+        ("a", "/opt/open"),
+        ("b", "/srv/shared/lib"),
+        ("c", "/srv/team"),
+        ("d", "/opt/fine"),
+        ("e", "/opt/sticky/lib"),
+        ("f", "/opt/loose/inner"),
+        ("g", "/opt/link"),
+        ("h", "/opt/drop/not-there-yet"),
+    ] {
         write(root, &format!("{site}/{name}.pth"), &format!("{folder}\n"));
     }
     fs::create_dir_all(root.join("opt/drop")).expect("mkdir");
@@ -111,8 +143,16 @@ fn folders_others_can_write_to_are_seen_wherever_they_are() {
     rights(root, "/etc", 0o755);
     let report = scan(root, &[ModuleId::Persistence]);
     let found = of(&report, "PERS-PYTHON-PATH");
-    let flagged = |name: &str| found.iter().find(|f| f.title.ends_with(&format!("/{name}.pth"))).map(|f| f.evidence.clone());
-    for (name, why) in [("a", "everyone can write to /opt/open"), ("b", "everyone can write to /srv/shared"), ("c", "group staff can write to /srv/team (bo)"), ("f", "everyone can write to /opt/loose"), ("g", "everyone can write to /opt/open"), ("h", "everyone can write to /opt/drop")] {
+    let flagged =
+        |name: &str| found.iter().find(|f| f.title.ends_with(&format!("/{name}.pth"))).map(|f| f.evidence.clone());
+    for (name, why) in [
+        ("a", "everyone can write to /opt/open"),
+        ("b", "everyone can write to /srv/shared"),
+        ("c", "group staff can write to /srv/team (bo)"),
+        ("f", "everyone can write to /opt/loose"),
+        ("g", "everyone can write to /opt/open"),
+        ("h", "everyone can write to /opt/drop"),
+    ] {
         assert!(flagged(name).is_some_and(|e| e.contains(why)), "{name}: {:?}", flagged(name));
     }
     assert!(flagged("d").is_none() && flagged("e").is_none(), "{found:?}");
@@ -121,7 +161,8 @@ fn folders_others_can_write_to_are_seen_wherever_they_are() {
 
 #[test]
 fn installer_and_aptitude_records_explain_old_packages() {
-    let installed = |name: &str, version: &str| Installed { name: name.into(), version: version.into(), maintainer: String::new() };
+    let installed =
+        |name: &str, version: &str| Installed { name: name.into(), version: version.into(), maintainer: String::new() };
     let mut apt = AptRecords::default();
     apt.read_installer("Package: base-lib\nStatus: install ok installed\nVersion: 1.0-1\n");
     apt.read_aptitude("Aptitude 0.8.13: log report\n========\n[INSTALL, DEPENDENCIES] liba:amd64 2.0\n[UPGRADE] libb:amd64 1.0 -> 1.1\n[REMOVE] gone:amd64 3\n");
@@ -134,9 +175,23 @@ fn installer_and_aptitude_records_explain_old_packages() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let entry = |name: &str| format!("Package: {name}\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: 1\n\n");
-    write(root, "/var/lib/dpkg/status", &format!("Package: dpkg\nStatus: install ok installed\nVersion: 1\n\n{}{}", entry("from-installer"), entry("from-aptitude")));
-    write(root, "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages", "Package: dpkg\nVersion: 1\n");
+    let entry = |name: &str| {
+        format!("Package: {name}\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: 1\n\n")
+    };
+    write(
+        root,
+        "/var/lib/dpkg/status",
+        &format!(
+            "Package: dpkg\nStatus: install ok installed\nVersion: 1\n\n{}{}",
+            entry("from-installer"),
+            entry("from-aptitude")
+        ),
+    );
+    write(
+        root,
+        "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages",
+        "Package: dpkg\nVersion: 1\n",
+    );
     write(root, "/var/log/installer/status", &entry("from-installer"));
     write(root, "/var/log/aptitude", "[INSTALL] from-aptitude:amd64 1\n");
     let report = scan(root, &[ModuleId::Persistence]);
@@ -148,10 +203,16 @@ fn installer_and_aptitude_records_explain_old_packages() {
 fn a_swapped_package_with_the_same_version_is_seen() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    let entry = |name: &str, version: &str| format!("Package: {name}\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: {version}\n\n");
+    let entry = |name: &str, version: &str| {
+        format!("Package: {name}\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: {version}\n\n")
+    };
     let status = format!("{}{}{}", entry("dpkg", "1"), entry("retired", "1"), entry("offered", "1"));
     write(root, "/var/lib/dpkg/status", &status);
-    write(root, "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages", "Package: dpkg\nVersion: 1\n\nPackage: offered\nVersion: 1\n");
+    write(
+        root,
+        "/var/lib/apt/lists/deb.debian.org_dists_trixie_main_binary-amd64_Packages",
+        "Package: dpkg\nVersion: 1\n\nPackage: offered\nVersion: 1\n",
+    );
     write(root, "/var/lib/apt/extended_states", "Package: retired\nAuto-Installed: 1\n");
     for name in ["retired", "offered", "dpkg"] {
         write(root, &format!("/var/lib/dpkg/info/{name}.md5sums"), "aaaa  usr/bin/x\n");
@@ -160,7 +221,11 @@ fn a_swapped_package_with_the_same_version_is_seen() {
     let base = Baseline::from_report(&before);
     let replaced = |now: &Report| {
         let (changes, _) = baseline::compare(&base, &now.inventory, &now.modules);
-        changes.into_iter().filter(|f| f.rule == "BASE-PACKAGE-REPLACED").map(|f| (f.severity, f.title.rsplit(' ').next().unwrap_or("").to_string())).collect::<Vec<_>>()
+        changes
+            .into_iter()
+            .filter(|f| f.rule == "BASE-PACKAGE-REPLACED")
+            .map(|f| (f.severity, f.title.rsplit(' ').next().unwrap_or("").to_string()))
+            .collect::<Vec<_>>()
     };
     assert!(replaced(&scan(root, &[ModuleId::Persistence])).is_empty());
     // the same version, other files; and an install script that was not there
@@ -168,8 +233,18 @@ fn a_swapped_package_with_the_same_version_is_seen() {
     write(root, "/var/lib/dpkg/info/offered.postinst", "#!/bin/sh\n");
     write(root, "/var/lib/dpkg/info/offered.list", "/usr/bin/x\n");
     let after = scan(root, &[ModuleId::Persistence]);
-    assert_eq!(replaced(&after), vec![(Severity::Medium, "offered".to_string()), (Severity::High, "retired".to_string())]);
+    assert_eq!(
+        replaced(&after),
+        vec![(Severity::Medium, "offered".to_string()), (Severity::High, "retired".to_string())]
+    );
     // a new version is an ordinary upgrade
-    write(root, "/var/lib/dpkg/status", &status.replace("Package: retired\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: 1", "Package: retired\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: 2"));
+    write(
+        root,
+        "/var/lib/dpkg/status",
+        &status.replace(
+            "Package: retired\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: 1",
+            "Package: retired\nStatus: install ok installed\nMaintainer: A <a@debian.org>\nVersion: 2",
+        ),
+    );
     assert_eq!(replaced(&scan(root, &[ModuleId::Persistence])), vec![(Severity::Medium, "offered".to_string())]);
 }

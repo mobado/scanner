@@ -29,7 +29,11 @@ fn link(root: &Path, abs: &str, target: &str) {
 
 fn process(root: &Path, pid: u32, exe: &str, cmdline: &str, sockets: &[u64]) {
     let base = format!("/proc/{pid}");
-    write(root, &format!("{base}/stat"), format!("{pid} (x) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(
+        root,
+        &format!("{base}/stat"),
+        format!("{pid} (x) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"),
+    );
     write(root, &format!("{base}/status"), "Name:\tx\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
     write(root, &format!("{base}/cmdline"), format!("{}\0", cmdline.replace(' ', "\0")));
     link(root, &format!("{base}/exe"), exe);
@@ -93,10 +97,23 @@ fn a_program_that_removed_itself_and_calls_home_is_one_critical_finding() {
         assert!(linked.evidence.contains(part), "{part}\n{}", linked.evidence);
     }
     // everything else about the program is listed under it, nothing beside it
-    let beside: Vec<&Finding> = report.findings.iter().filter(|f| f.rule != "CORR-SAME-PROGRAM" && f.part_of.is_none() && f.severity > Severity::Info && f.rule != "NET-NO-FIREWALL").collect();
+    let beside: Vec<&Finding> = report
+        .findings
+        .iter()
+        .filter(|f| {
+            f.rule != "CORR-SAME-PROGRAM"
+                && f.part_of.is_none()
+                && f.severity > Severity::Info
+                && f.rule != "NET-NO-FIREWALL"
+        })
+        .collect();
     assert!(beside.is_empty(), "{beside:#?}");
     for rule in ["NET-DELETED-SOCKET", "PROC-DELETED", "BASE-LISTEN-NEW", "NET-OUTBOUND-UNUSUAL", "PROC-HOME-EXE"] {
-        assert!(about(&report, rule).iter().any(|f| f.part_of.as_deref() == Some(linked.title.as_str())), "{rule}: {:#?}", report.findings);
+        assert!(
+            about(&report, rule).iter().any(|f| f.part_of.as_deref() == Some(linked.title.as_str())),
+            "{rule}: {:#?}",
+            report.findings
+        );
     }
     // the connection home is in the Critical finding about the sockets, before the lock port
     let socket = about(&report, "NET-DELETED-SOCKET")[0];
@@ -126,7 +143,11 @@ fn updates_and_programs_that_stay_on_this_computer_are_not_linked() {
     fs::remove_dir_all(root.join("proc/4656")).expect("remove");
     write(root, "/home/anna/.local/share/tool/versions/2.1.10", "\x7fELF");
     write(root, "/home/anna/.local/share/app/app-1.3/tool", "\x7fELF");
-    for old in ["/home/anna/.local/share/tool/versions/2.1.9", "/home/anna/.local/share/app/app-1.2/tool", "/home/anna/.local/share/app/app-1.2/bin/tool"] {
+    for old in [
+        "/home/anna/.local/share/tool/versions/2.1.9",
+        "/home/anna/.local/share/app/app-1.2/tool",
+        "/home/anna/.local/share/app/app-1.2/bin/tool",
+    ] {
         process(root, 4656, &format!("{old} (deleted)"), "tool", &[901, 902]);
         sockets(root, &[("0A0200C0:9C40", HOME, "01", 902)]);
         assert!(about(&scan_with(root, None), "CORR-SAME-PROGRAM").is_empty(), "{old}");
@@ -137,7 +158,11 @@ fn updates_and_programs_that_stay_on_this_computer_are_not_linked() {
 /// As `process`, with a parent, and without sockets unless given.
 fn child(root: &Path, pid: u32, ppid: u32, exe: &str, sockets: &[u64]) {
     process(root, pid, exe, exe.trim_end_matches(" (deleted)"), sockets);
-    write(root, &format!("/proc/{pid}/stat"), format!("{pid} (x) S {ppid} {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/stat"),
+        format!("{pid} (x) S {ppid} {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"),
+    );
     write(root, &format!("/proc/{pid}/status"), format!("Name:\tx\nPPid:\t{ppid}\nUid:\t1000 1000 1000 1000\n"));
 }
 
@@ -170,11 +195,16 @@ fn what_a_program_that_removed_itself_dropped_and_started_is_linked() {
         let Some(linked) = linked.first() else { continue };
         assert_eq!(linked.severity, Severity::Critical);
         assert_eq!(linked.title, format!("Several signs point to the same program: {program}"));
-        let line = format!("linked: PID 102 was started by PID 100, which removed the file it was started from: {PROGRAM}");
+        let line =
+            format!("linked: PID 102 was started by PID 100, which removed the file it was started from: {PROGRAM}");
         assert!(linked.evidence.contains(&line), "{}", linked.evidence);
         assert!(linked.description.contains("drops a second program"), "{}", linked.description);
         // what is said of the removed program is listed under it
-        assert!(about(&report, "PROC-DELETED").iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())), "{:#?}", report.findings);
+        assert!(
+            about(&report, "PROC-DELETED").iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())),
+            "{:#?}",
+            report.findings
+        );
     }
 }
 
@@ -214,8 +244,18 @@ fn a_packed_program_dropped_by_one_that_removed_itself_needs_no_network() {
         assert_eq!(linked.len(), expected, "{upx} {starter_removed} {program}: {:#?}", report.findings);
         let Some(linked) = linked.first() else { continue };
         assert_eq!(linked.severity, Severity::Critical);
-        assert!(linked.evidence.contains("linked: PID 102 was started by PID 100, which removed the file it was started from"), "{}", linked.evidence);
-        assert!(linked.description.contains("packed with UPX") && !linked.description.contains("is on the network"), "{}", linked.description);
+        assert!(
+            linked
+                .evidence
+                .contains("linked: PID 102 was started by PID 100, which removed the file it was started from"),
+            "{}",
+            linked.evidence
+        );
+        assert!(
+            linked.description.contains("packed with UPX") && !linked.description.contains("is on the network"),
+            "{}",
+            linked.description
+        );
     }
 }
 
@@ -247,7 +287,11 @@ fn a_program_that_wiped_its_name_and_calls_home_is_linked() {
     write(root, "/proc/4656/stat", "4656 (tool) S 1 4656 4656 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n");
     write(root, "/proc/4656/status", "Name:\ttool\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
     let report = scan_with(root, None);
-    assert!(about(&report, "NET-NAME-ERASED").is_empty() && about(&report, "CORR-SAME-PROGRAM").is_empty(), "{:#?}", report.findings);
+    assert!(
+        about(&report, "NET-NAME-ERASED").is_empty() && about(&report, "CORR-SAME-PROGRAM").is_empty(),
+        "{:#?}",
+        report.findings
+    );
 }
 
 /// As seen of a real sample (Tsunami): run from the download folder, it says in its command line
@@ -279,7 +323,13 @@ fn a_download_that_calls_itself_a_system_program_and_calls_home_is_linked() {
         let Some(linked) = linked.first() else { continue };
         assert_eq!(linked.severity, Severity::Critical);
         let name = called.split([' ', ':']).next().expect("name");
-        assert!(linked.evidence.contains(&format!("linked: PID 4656 calls itself {name}, which is not the program it runs")), "{}", linked.evidence);
+        assert!(
+            linked
+                .evidence
+                .contains(&format!("linked: PID 4656 calls itself {name}, which is not the program it runs")),
+            "{}",
+            linked.evidence
+        );
         assert!(linked.description.contains("calls itself a program of the system"), "{}", linked.description);
     }
 }
@@ -300,11 +350,19 @@ fn a_program_that_copied_itself_to_hidden_places_is_linked() {
         write(root, PROGRAM, "\x7fELF same");
         process(root, 4656, PROGRAM, PROGRAM, &[]);
         for copy in copies {
-            let path = if hidden_name { copy.to_string() } else { copy.replace(".helper", "helper").replace(".cache/", "") };
+            let path =
+                if hidden_name { copy.to_string() } else { copy.replace(".helper", "helper").replace(".cache/", "") };
             write(root, &path, content);
-            fs::set_permissions(root.join(path.trim_start_matches('/')), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+            fs::set_permissions(
+                root.join(path.trim_start_matches('/')),
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .expect("mode");
         }
-        let opts = ScanOptions { modules: vec![ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Persistence, ModuleId::FsPerms], ..ScanOptions::default() };
+        let opts = ScanOptions {
+            modules: vec![ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::Persistence, ModuleId::FsPerms],
+            ..ScanOptions::default()
+        };
         let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
         let linked = about(&report, "CORR-SAME-PROGRAM");
         assert_eq!(linked.len(), expected, "{name}: {:#?}", report.findings);
@@ -316,7 +374,11 @@ fn a_program_that_copied_itself_to_hidden_places_is_linked() {
         assert!(linked.description.contains("copied itself to a hidden place"), "{}", linked.description);
         // what the file checks said of the copies is listed under it
         for rule in ["FS-HOME-HIDDEN-PROGRAM", "FS-TMP-EXEC"] {
-            assert!(about(&report, rule).iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())), "{rule}: {:#?}", report.findings);
+            assert!(
+                about(&report, rule).iter().all(|f| f.part_of.as_deref() == Some(linked.title.as_str())),
+                "{rule}: {:#?}",
+                report.findings
+            );
         }
     }
 }
@@ -331,7 +393,12 @@ fn a_program_that_removed_its_whole_folder_is_linked() {
     write(root, "/home/anna/.cache/thumbnails/x", "x");
     write(root, "/home/anna/apps/other-1.3/tool", "x");
     write(root, "/home/anna/apps/app-1.3", "a file");
-    for old in ["/home/anna/.cache/.x/bot", "/home/anna/.cache/.x1/bot", "/home/anna/apps/app-1.2/tool", "/home/anna/gone/1/bot"] {
+    for old in [
+        "/home/anna/.cache/.x/bot",
+        "/home/anna/.cache/.x1/bot",
+        "/home/anna/apps/app-1.2/tool",
+        "/home/anna/gone/1/bot",
+    ] {
         process(root, 4656, &format!("{old} (deleted)"), "bot", &[901, 902]);
         sockets(root, &[("0A0200C0:9C40", HOME, "01", 902)]);
         let report = scan_with(root, None);

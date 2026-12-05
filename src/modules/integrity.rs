@@ -1,10 +1,10 @@
 //! integrity: signs that logs were cleared or logging stopped, damaged login records, and a
 //! clock that can't be trusted (which breaks the timeline of an investigation).
 
-use crate::verify::Verify;
 use super::{Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
+use crate::verify::Verify;
 use jiff::Timestamp;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, SystemTime};
@@ -27,10 +27,18 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 fn check_silenced_logs(ctx: &ScanCtx, col: &mut Collector) {
-    let mut paths: Vec<(String, Severity)> = ["/var/log/auth.log", "/var/log/syslog", "/var/log/wtmp", "/var/log/btmp", "/var/log/lastlog", "/var/log/dpkg.log", "/var/log/journal"]
-        .iter()
-        .map(|p| (p.to_string(), Severity::High))
-        .collect();
+    let mut paths: Vec<(String, Severity)> = [
+        "/var/log/auth.log",
+        "/var/log/syslog",
+        "/var/log/wtmp",
+        "/var/log/btmp",
+        "/var/log/lastlog",
+        "/var/log/dpkg.log",
+        "/var/log/journal",
+    ]
+    .iter()
+    .map(|p| (p.to_string(), Severity::High))
+    .collect();
     let mut homes = vec!["/root".to_string()];
     homes.extend(ctx.sys.dir_names("/home").into_iter().map(|n| format!("/home/{n}")));
     for h in &homes {
@@ -65,11 +73,21 @@ fn check_empty_logs(ctx: &ScanCtx, col: &mut Collector) {
         // right after rotation a new log is briefly empty
         if len == 0 && older && since > Duration::from_secs(2 * 86_400) {
             col.push(
-                Finding::new(Severity::Medium, MODULE, "INT-LOG-EMPTY", format!("Log is empty and has stayed so: {log}"))
-                    .evidence(format!("{log} is 0 bytes (last changed {} days ago), {log}.1 has content", since.as_secs() / 86_400))
-                    .description("The log was emptied or logging stopped. Check that rsyslog runs and whether someone truncated it.")
-                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(format!("{log}*")))
-                    .verify("systemctl status rsyslog systemd-journald"),
+                Finding::new(
+                    Severity::Medium,
+                    MODULE,
+                    "INT-LOG-EMPTY",
+                    format!("Log is empty and has stayed so: {log}"),
+                )
+                .evidence(format!(
+                    "{log} is 0 bytes (last changed {} days ago), {log}.1 has content",
+                    since.as_secs() / 86_400
+                ))
+                .description(
+                    "The log was emptied or logging stopped. Check that rsyslog runs and whether someone truncated it.",
+                )
+                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(format!("{log}*")))
+                .verify("systemctl status rsyslog systemd-journald"),
             );
         }
     }
@@ -135,7 +153,11 @@ pub fn backward_jumps(text: &str) -> Vec<String> {
         let Some((t, _)) = clock::parse_iso(stamp) else { continue };
         if let Some((prev, prev_line)) = last {
             if prev.duration_since(t).as_secs() > 3600 && out.len() < 5 {
-                out.push(format!("{}\n  then: {}", crate::modules::common::clip(prev_line, 140), crate::modules::common::clip(line, 140)));
+                out.push(format!(
+                    "{}\n  then: {}",
+                    crate::modules::common::clip(prev_line, 140),
+                    crate::modules::common::clip(line, 140)
+                ));
             }
         }
         last = Some((t, line));
@@ -151,11 +173,15 @@ fn check_time_order(ctx: &ScanCtx, col: &mut Collector) {
         let jumps = backward_jumps(&recent.join("\n"));
         if !jumps.is_empty() {
             // the times on both sides of each jump, to show what happened around them
-            let times: Vec<_> = jumps.iter().flat_map(|j| j.split_whitespace().filter_map(|w| clock::parse_iso(w).map(|(t, _)| t))).collect();
+            let times: Vec<_> = jumps
+                .iter()
+                .flat_map(|j| j.split_whitespace().filter_map(|w| clock::parse_iso(w).map(|(t, _)| t)))
+                .collect();
             let mut evidence = jumps.join("\n");
             let near = logins_near(&recent, &times);
             if !near.is_empty() {
-                evidence.push_str(&format!("\nlogins and administrator actions within 10 minutes:\n{}", near.join("\n")));
+                evidence
+                    .push_str(&format!("\nlogins and administrator actions within 10 minutes:\n{}", near.join("\n")));
             }
             col.push(
                 Finding::new(Severity::Medium, MODULE, "INT-TIME-BACKWARDS", format!("Time jumps backwards in {log}"))
@@ -196,7 +222,8 @@ fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
             if o.timed_out {
                 col.note(format!("integrity: verifying the journal was stopped after {limit} s (journal_verify_secs); run 'sudo journalctl --verify' to check all of it"));
             }
-            let failed: Vec<&str> = o.stderr.lines().chain(o.stdout.lines()).filter(|l| l.starts_with("FAIL")).take(10).collect();
+            let failed: Vec<&str> =
+                o.stderr.lines().chain(o.stdout.lines()).filter(|l| l.starts_with("FAIL")).take(10).collect();
             if !failed.is_empty() {
                 col.push(journal_finding(&failed));
             }
@@ -208,11 +235,16 @@ fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
 /// The finding for "FAIL: /var/log/journal/…" lines. journald itself renames a file that was
 /// not closed properly (crash, power cut) to "….journal~" and starts a new one.
 pub fn journal_finding(failed: &[&str]) -> Finding {
-    let leftovers = failed.iter().all(|l| l.split_whitespace().nth(1).map(|path| path.ends_with(".journal~")).unwrap_or(false));
+    let leftovers =
+        failed.iter().all(|l| l.split_whitespace().nth(1).map(|path| path.ends_with(".journal~")).unwrap_or(false));
     let (severity, title, text) = if leftovers {
         (Severity::Low, "Journal files left over from an unclean shutdown", "Only files that journald set aside itself (ending in '~') are damaged. That happens after a crash, a power cut or holding the power button, and old files are removed in time.")
     } else {
-        (Severity::Medium, "The system journal fails verification", "Journal files are damaged. A crash can cause this; so can someone editing logs.")
+        (
+            Severity::Medium,
+            "The system journal fails verification",
+            "Journal files are damaged. A crash can cause this; so can someone editing logs.",
+        )
     };
     Finding::new(severity, MODULE, "INT-JOURNAL-CORRUPT", title)
         .about(failed)
@@ -224,8 +256,13 @@ pub fn journal_finding(failed: &[&str]) -> Finding {
 
 fn check_clock(col: &mut Collector) {
     let Some(timedatectl) = crate::external_tools::find_binary("timedatectl") else { return };
-    let Ok(o) = crate::external_tools::run_capture(&timedatectl, &["show", "-p", "NTP", "-p", "NTPSynchronized"], 20) else { return };
-    let value = |k: &str| o.stdout.lines().find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('=')).map(|v| v.trim().to_string()));
+    let Ok(o) = crate::external_tools::run_capture(&timedatectl, &["show", "-p", "NTP", "-p", "NTPSynchronized"], 20)
+    else {
+        return;
+    };
+    let value = |k: &str| {
+        o.stdout.lines().find_map(|l| l.strip_prefix(k).and_then(|v| v.strip_prefix('=')).map(|v| v.trim().to_string()))
+    };
     if value("NTPSynchronized").as_deref() == Some("no") {
         let off = value("NTP").as_deref() == Some("no");
         col.push(

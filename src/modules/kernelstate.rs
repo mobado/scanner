@@ -2,13 +2,13 @@
 //! "tainted", Secure Boot and lockdown, and the firmware's boot entries. Everything is read
 //! from /proc, /sys and, when installed, `bpftool` (list commands only).
 
-use crate::verify::Verify;
 use super::kernel::{parse_modules, MODULE};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{capped, clip};
 use crate::pkgverify::{verify_paths, Verdict};
 use crate::procinfo::ProcInfo;
+use crate::verify::Verify;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,14 +16,38 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Program types that can watch or change system calls and network traffic.
 const WATCHING: [(u64, &str); 11] = [
-    (2, "kprobe"), (3, "sched_cls"), (4, "sched_act"), (5, "tracepoint"), (6, "xdp"), (7, "perf_event"),
-    (17, "raw_tracepoint"), (24, "raw_tracepoint_writable"), (26, "tracing"), (29, "lsm"), (31, "syscall"),
+    (2, "kprobe"),
+    (3, "sched_cls"),
+    (4, "sched_act"),
+    (5, "tracepoint"),
+    (6, "xdp"),
+    (7, "perf_event"),
+    (17, "raw_tracepoint"),
+    (24, "raw_tracepoint_writable"),
+    (26, "tracing"),
+    (29, "lsm"),
+    (31, "syscall"),
 ];
 
 /// Programs that load eBPF as part of their normal work.
 const KNOWN_LOADERS: [&str; 17] = [
-    "systemd", "systemd-networkd", "NetworkManager", "tailscaled", "dockerd", "containerd", "cilium-agent", "falco",
-    "tetragon", "osqueryd", "firewalld", "snapd", "bpftrace", "bpftool", "below", "scx_loader", "gamemoded",
+    "systemd",
+    "systemd-networkd",
+    "NetworkManager",
+    "tailscaled",
+    "dockerd",
+    "containerd",
+    "cilium-agent",
+    "falco",
+    "tetragon",
+    "osqueryd",
+    "firewalld",
+    "snapd",
+    "bpftrace",
+    "bpftool",
+    "below",
+    "scx_loader",
+    "gamemoded",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -38,7 +62,8 @@ pub struct BpfProgram {
 impl BpfProgram {
     /// systemd's own filters, loaded for services.
     fn is_systemd_filter(&self) -> bool {
-        (self.name.starts_with("sd_") || self.name.starts_with("restrict_")) && self.holders.iter().all(|h| h == "systemd")
+        (self.name.starts_with("sd_") || self.name.starts_with("restrict_"))
+            && self.holders.iter().all(|h| h == "systemd")
     }
 
     fn is_expected(&self) -> bool {
@@ -55,8 +80,17 @@ pub fn parse_bpftool(json: &str) -> Vec<BpfProgram> {
             if !WATCHING.iter().any(|(_, k)| *k == kind) {
                 return None;
             }
-            let holders = p.get("pids").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.get("comm")?.as_str().map(String::from)).collect()).unwrap_or_default();
-            Some(BpfProgram { id: p.get("id")?.as_u64()?, kind, name: p.get("name").and_then(Value::as_str).unwrap_or("").to_string(), holders })
+            let holders = p
+                .get("pids")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(|x| x.get("comm")?.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            Some(BpfProgram {
+                id: p.get("id")?.as_u64()?,
+                kind,
+                name: p.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+                holders,
+            })
         })
         .collect()
 }
@@ -65,7 +99,8 @@ pub fn parse_bpftool(json: &str) -> Vec<BpfProgram> {
 /// what the list of known loaders is about. A process chooses its other names itself, so for
 /// anything else both are shown and neither counts as known.
 fn holder_name(p: &ProcInfo) -> String {
-    let installed = p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/snap/", "/lib/"].iter().any(|d| e.starts_with(d)));
+    let installed =
+        p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/snap/", "/lib/"].iter().any(|d| e.starts_with(d)));
     match p.program_name().filter(|_| installed) {
         Some(name) => name.to_string(),
         None => match p.exe_path() {
@@ -79,7 +114,9 @@ fn holder_name(p: &ProcInfo) -> String {
 fn holders_by_file(programs: &mut [BpfProgram], json: &str, processes: &[ProcInfo]) {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else { return };
     for program in programs {
-        let Some(entry) = list.iter().find(|p| p.get("id").and_then(Value::as_u64) == Some(program.id)) else { continue };
+        let Some(entry) = list.iter().find(|p| p.get("id").and_then(Value::as_u64) == Some(program.id)) else {
+            continue;
+        };
         program.holders = entry
             .get("pids")
             .and_then(Value::as_array)
@@ -88,7 +125,9 @@ fn holders_by_file(programs: &mut [BpfProgram], json: &str, processes: &[ProcInf
             .filter_map(|x| {
                 let pid = x.get("pid").and_then(Value::as_u64)?;
                 let process = processes.iter().find(|p| u64::from(p.pid) == pid);
-                Some(process.map(holder_name).unwrap_or_else(|| format!("{} (program file unknown)", x.get("comm").and_then(Value::as_str).unwrap_or("?"))))
+                Some(process.map(holder_name).unwrap_or_else(|| {
+                    format!("{} (program file unknown)", x.get("comm").and_then(Value::as_str).unwrap_or("?"))
+                }))
             })
             .collect();
     }
@@ -103,13 +142,20 @@ fn programs_from_proc(ctx: &ScanCtx) -> Vec<BpfProgram> {
                 continue;
             }
             let Ok(info) = ctx.sys.read_string(format!("/proc/{}/fdinfo/{fd}", p.pid)) else { continue };
-            let field = |key: &str| info.lines().find_map(|l| l.strip_prefix(key)?.trim_start_matches(':').trim().parse::<u64>().ok());
+            let field = |key: &str| {
+                info.lines().find_map(|l| l.strip_prefix(key)?.trim_start_matches(':').trim().parse::<u64>().ok())
+            };
             let (Some(kind), Some(id)) = (field("prog_type"), field("prog_id")) else { continue };
             let Some((_, kind)) = WATCHING.iter().find(|(n, _)| *n == kind) else { continue };
             // systemd's own file system filter, held by the first process
             let own = p.pid == 1 && *kind == "lsm" && p.exe_path() == Some("/usr/lib/systemd/systemd");
             let name = if own { "restrict_filesystems" } else { "" };
-            let entry = found.entry(id).or_insert_with(|| BpfProgram { id, kind: kind.to_string(), name: name.to_string(), holders: Vec::new() });
+            let entry = found.entry(id).or_insert_with(|| BpfProgram {
+                id,
+                kind: kind.to_string(),
+                name: name.to_string(),
+                holders: Vec::new(),
+            });
             let holder = holder_name(p);
             if !entry.holders.contains(&holder) {
                 entry.holders.push(holder);
@@ -150,7 +196,16 @@ pub fn judge_bpf(programs: &[BpfProgram], network: &[String], col: &mut Collecto
         .collect();
     let mut lines: Vec<String> = listed
         .iter()
-        .map(|p| format!("id {} {} {} held by {}{}", p.id, p.kind, p.name, if p.holders.is_empty() { "no process".to_string() } else { p.holders.join(", ") }, if p.is_expected() { "" } else { "  ← unfamiliar" }))
+        .map(|p| {
+            format!(
+                "id {} {} {} held by {}{}",
+                p.id,
+                p.kind,
+                p.name,
+                if p.holders.is_empty() { "no process".to_string() } else { p.holders.join(", ") },
+                if p.is_expected() { "" } else { "  ← unfamiliar" }
+            )
+        })
         .collect();
     lines.sort_by_key(|l| !l.ends_with("unfamiliar"));
     lines.truncate(25);
@@ -168,7 +223,8 @@ pub fn judge_bpf(programs: &[BpfProgram], network: &[String], col: &mut Collecto
 fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
     let programs;
     let mut network = Vec::new();
-    let bpftool = (ctx.sys.is_live() && ctx.privileged).then(|| crate::external_tools::find_binary("bpftool")).flatten();
+    let bpftool =
+        (ctx.sys.is_live() && ctx.privileged).then(|| crate::external_tools::find_binary("bpftool")).flatten();
     match &bpftool {
         Some(tool) => {
             let run = |args: &[&str]| crate::external_tools::run_checked(tool, args, 30);
@@ -196,13 +252,15 @@ fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
                         }
                     }
                 }
-                Err(why) => col.note(format!("eBPF: NOT CHECKED – programs attached to the network could not be listed ({why})")),
+                Err(why) => col
+                    .note(format!("eBPF: NOT CHECKED – programs attached to the network could not be listed ({why})")),
             }
         }
         None => {
             programs = programs_from_proc(ctx);
             if ctx.sys.is_live() {
-                let how = if ctx.privileged { "install the bpftool package" } else { "run as root with the bpftool package" };
+                let how =
+                    if ctx.privileged { "install the bpftool package" } else { "run as root with the bpftool package" };
                 col.note(format!("eBPF: only programs that a process holds open were checked ({how} for all of them)"));
             }
         }
@@ -210,7 +268,12 @@ fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
     judge_bpf(&programs, &network, col);
     // objects "pinned" here stay loaded without any process
     let mut pinned = Vec::new();
-    let walk = ctx.sys.walk(&ctx.sys.path("/sys/fs/bpf")).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
+    let walk = ctx
+        .sys
+        .walk(&ctx.sys.path("/sys/fs/bpf"))
+        .max_depth(4)
+        .filter_map(|e| e.ok())
+        .filter(|e| !e.file_type().is_dir());
     for entry in capped(walk, 100, "/sys/fs/bpf") {
         pinned.push(ctx.sys.display(entry.path()));
     }
@@ -230,12 +293,24 @@ fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
 
 /// (bit, letter, meaning) of /proc/sys/kernel/tainted.
 const TAINT: [(u32, char, &str); 19] = [
-    (0, 'P', "a proprietary module was loaded"), (1, 'F', "a module was loaded by force"), (2, 'S', "the processor runs outside its specification"),
-    (3, 'R', "a module was removed by force"), (4, 'M', "the processor reported a hardware error"), (5, 'B', "a bad memory page was found"),
-    (6, 'U', "a program asked for the mark"), (7, 'D', "the kernel crashed (oops)"), (8, 'A', "a firmware table was replaced"),
-    (9, 'W', "the kernel issued a warning"), (10, 'C', "an unfinished (staging) driver was loaded"), (11, 'I', "a firmware bug is worked around"),
-    (12, 'O', "a module built outside the kernel was loaded"), (13, 'E', "an unsigned module was loaded"), (14, 'L', "the processor was stuck for a while"),
-    (15, 'K', "the kernel was patched while running"), (16, 'X', "a distribution-specific mark"), (17, 'T', "built with randomised structures"),
+    (0, 'P', "a proprietary module was loaded"),
+    (1, 'F', "a module was loaded by force"),
+    (2, 'S', "the processor runs outside its specification"),
+    (3, 'R', "a module was removed by force"),
+    (4, 'M', "the processor reported a hardware error"),
+    (5, 'B', "a bad memory page was found"),
+    (6, 'U', "a program asked for the mark"),
+    (7, 'D', "the kernel crashed (oops)"),
+    (8, 'A', "a firmware table was replaced"),
+    (9, 'W', "the kernel issued a warning"),
+    (10, 'C', "an unfinished (staging) driver was loaded"),
+    (11, 'I', "a firmware bug is worked around"),
+    (12, 'O', "a module built outside the kernel was loaded"),
+    (13, 'E', "an unsigned module was loaded"),
+    (14, 'L', "the processor was stuck for a while"),
+    (15, 'K', "the kernel was patched while running"),
+    (16, 'X', "a distribution-specific mark"),
+    (17, 'T', "built with randomised structures"),
     (18, 'N', "a test was run in the kernel"),
 ];
 
@@ -245,17 +320,35 @@ pub fn decode_taint(value: u64) -> Vec<(char, &'static str)> {
 }
 
 fn check_taint(ctx: &ScanCtx, col: &mut Collector) {
-    let Some(value) = ctx.sys.read_string("/proc/sys/kernel/tainted").ok().and_then(|v| v.trim().parse::<u64>().ok()) else { return };
+    let Some(value) = ctx.sys.read_string("/proc/sys/kernel/tainted").ok().and_then(|v| v.trim().parse::<u64>().ok())
+    else {
+        return;
+    };
     let marks = decode_taint(value);
     if marks.is_empty() {
         return;
     }
-    let loaded: BTreeSet<char> = ctx.sys.read_string("/proc/modules").map(|t| parse_modules(&t).values().flat_map(|v| v.chars().collect::<Vec<_>>()).collect()).unwrap_or_default();
+    let loaded: BTreeSet<char> = ctx
+        .sys
+        .read_string("/proc/modules")
+        .map(|t| parse_modules(&t).values().flat_map(|v| v.chars().collect::<Vec<_>>()).collect())
+        .unwrap_or_default();
     // a module mark that no loaded module carries: the module is gone again
     let gone: Vec<char> = marks.iter().map(|m| m.0).filter(|l| "PFOE".contains(*l) && !loaded.contains(l)).collect();
     let forced_removal = marks.iter().any(|m| m.0 == 'R');
-    let severity = if forced_removal { Severity::High } else if !gone.is_empty() { Severity::Medium } else { Severity::Low };
-    let mut lines: Vec<String> = marks.iter().map(|(l, t)| format!("{l}: {t}{}", if gone.contains(l) { " – no module loaded now carries this mark" } else { "" })).collect();
+    let severity = if forced_removal {
+        Severity::High
+    } else if !gone.is_empty() {
+        Severity::Medium
+    } else {
+        Severity::Low
+    };
+    let mut lines: Vec<String> = marks
+        .iter()
+        .map(|(l, t)| {
+            format!("{l}: {t}{}", if gone.contains(l) { " – no module loaded now carries this mark" } else { "" })
+        })
+        .collect();
     lines.insert(0, format!("/proc/sys/kernel/tainted = {value}"));
     col.push(
         Finding::new(severity, MODULE, "KERN-TAINTED", "The kernel is marked as tainted")
@@ -327,7 +420,8 @@ fn check_boot(ctx: &ScanCtx, col: &mut Collector) {
     if let Some(on) = secure {
         col.inventory.boot.insert("secure_boot".into(), if on { "on" } else { "off" }.into());
         if !on || lockdown.as_deref() == Some("none") {
-            let value = |path: &str| ctx.sys.read_string(path).map(|v| v.trim().to_string()).unwrap_or_else(|_| "?".into());
+            let value =
+                |path: &str| ctx.sys.read_string(path).map(|v| v.trim().to_string()).unwrap_or_else(|_| "?".into());
             col.push(
                 Finding::new(if on { Severity::Medium } else { Severity::Low }, MODULE, "KERN-SECUREBOOT", if on { "Secure Boot is on but the kernel is not locked down" } else { "Secure Boot is off" })
                     .evidence(format!(
@@ -344,16 +438,28 @@ fn check_boot(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if let Some(order) = efi_variable(ctx, "BootOrder") {
-        let list: Vec<String> = order.get(4..).unwrap_or_default().as_chunks::<2>().0.iter().map(|c| format!("{:04X}", u16::from_le_bytes([c[0], c[1]]))).collect();
+        let list: Vec<String> = order
+            .get(4..)
+            .unwrap_or_default()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| format!("{:04X}", u16::from_le_bytes([c[0], c[1]])))
+            .collect();
         col.inventory.boot.insert("boot_order".into(), list.join(","));
     }
     let mut unfamiliar = Vec::new();
     for name in ctx.sys.dir_names(EFI_DIR) {
-        let Some(id) = name.strip_suffix(&format!("-{EFI_GLOBAL}")).and_then(|n| n.strip_prefix("Boot")) else { continue };
+        let Some(id) = name.strip_suffix(&format!("-{EFI_GLOBAL}")).and_then(|n| n.strip_prefix("Boot")) else {
+            continue;
+        };
         if id.len() != 4 || !id.chars().all(|c| c.is_ascii_hexdigit()) {
             continue;
         }
-        let Some((description, path)) = efi_variable(ctx, &format!("Boot{id}")).and_then(|d| parse_boot_entry(&d)) else { continue };
+        let Some((description, path)) = efi_variable(ctx, &format!("Boot{id}")).and_then(|d| parse_boot_entry(&d))
+        else {
+            continue;
+        };
         col.inventory.boot.insert(format!("boot_entry {id}"), format!("{description} | {path}"));
         let lower = path.to_lowercase();
         let known = ["\\efi\\debian\\", "\\efi\\boot\\", "\\efi\\microsoft\\"].iter().any(|p| lower.starts_with(p));
@@ -396,7 +502,12 @@ pub fn complain_profiles(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
         .filter(|l| !l.starts_with('#') && l.ends_with('{'))
-        .filter(|l| l.split_once("flags=(").and_then(|(_, f)| f.split_once(')')).map(|(f, _)| f.split([',', ' ']).any(|w| w == "complain")).unwrap_or(false))
+        .filter(|l| {
+            l.split_once("flags=(")
+                .and_then(|(_, f)| f.split_once(')'))
+                .map(|(f, _)| f.split([',', ' ']).any(|w| w == "complain"))
+                .unwrap_or(false)
+        })
         .filter_map(|l| {
             let mut words = l.split_whitespace();
             let first = words.next()?;
@@ -424,7 +535,9 @@ fn shipped_complaining(ctx: &ScanCtx) -> BTreeSet<String> {
     let verdicts = verify_paths(ctx.sys, &paths, std::time::SystemTime::UNIX_EPOCH);
     declared
         .into_iter()
-        .filter(|(path, _)| matches!(verdicts.get(path), Some(Verdict::Upgraded { .. } | Verdict::MatchesButNoUpgrade { .. })))
+        .filter(|(path, _)| {
+            matches!(verdicts.get(path), Some(Verdict::Upgraded { .. } | Verdict::MatchesButNoUpgrade { .. }))
+        })
         .flat_map(|(_, names)| names)
         .collect()
 }
@@ -469,9 +582,14 @@ fn check_security_module(ctx: &ScanCtx, col: &mut Collector) {
             }
             let shipped = shipped_complaining(ctx);
             // "name//child" belongs to the profile "name"
-            let (usual, changed): (Vec<String>, Vec<String>) = complaining.into_iter().partition(|p| shipped.contains(p.split("//").next().unwrap_or(p)));
+            let (usual, changed): (Vec<String>, Vec<String>) =
+                complaining.into_iter().partition(|p| shipped.contains(p.split("//").next().unwrap_or(p)));
             if !usual.is_empty() {
-                col.note(format!("AppArmor: {} profile(s) only log because their package ships them that way: {}", usual.len(), clip(&usual.join(", "), 600)));
+                col.note(format!(
+                    "AppArmor: {} profile(s) only log because their package ships them that way: {}",
+                    usual.len(),
+                    clip(&usual.join(", "), 600)
+                ));
             }
             weak.extend(changed.into_iter().map(|p| format!("only complains: {p}")));
         }

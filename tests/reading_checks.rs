@@ -111,11 +111,18 @@ fn nothing_is_read_for_a_person_who_may_not_read_it() {
     assert!(sys.read_string("/home/anna/closed").is_err());
     let log = sys.take_read_log();
     let refused: Vec<(&str, bool)> = log.refused.iter().map(|(path, r)| (path.as_str(), r.through_link)).collect();
-    assert_eq!(refused, [("/home/anna/.bash_history", true), ("/home/anna/.config/autostart", true), ("/home/anna/closed", false)]);
+    assert_eq!(
+        refused,
+        [("/home/anna/.bash_history", true), ("/home/anna/.config/autostart", true), ("/home/anna/closed", false)]
+    );
     assert!(log.refused.values().all(|r| r.user == "anna" || r.user.parse::<u32>().is_ok()));
 
     let report = scan(root, &[ModuleId::Persistence]);
-    assert!(report.notes.iter().any(|n| n.contains("/home/anna/.bash_history leads to a file that user")), "{:?}", report.notes);
+    assert!(
+        report.notes.iter().any(|n| n.contains("/home/anna/.bash_history leads to a file that user")),
+        "{:?}",
+        report.notes
+    );
     let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "FS-LINK-UNREADABLE").collect();
     assert!(found.len() == 1 && found[0].evidence.contains("/home/anna/.bash_history"), "{found:?}");
     fs::set_permissions(root.join("root"), fs::Permissions::from_mode(0o755)).expect("mode");

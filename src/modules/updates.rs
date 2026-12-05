@@ -4,10 +4,10 @@
 //! reads the answer. It only knows what the package lists say, so it also reports
 //! how old the lists are.
 
-use crate::verify::Verify;
-use crate::sys::LARGE_READ;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
+use crate::sys::LARGE_READ;
+use crate::verify::Verify;
 use std::time::{Duration, SystemTime};
 
 pub const MODULE: &str = "updates";
@@ -35,7 +35,8 @@ pub fn parse_apt_simulation(out: &str) -> Vec<Pending> {
             .find('[')
             .and_then(|a| rest[a + 1..].find(']').map(|b| rest[a + 1..a + 1 + b].to_string()))
             .filter(|_| rest.find('[') < rest.find('('));
-        let inside = rest.find('(').and_then(|a| rest[a + 1..].find(')').map(|b| &rest[a + 1..a + 1 + b])).unwrap_or("");
+        let inside =
+            rest.find('(').and_then(|a| rest[a + 1..].find(')').map(|b| &rest[a + 1..a + 1 + b])).unwrap_or("");
         let mut parts = inside.split_whitespace();
         let new = parts.next().unwrap_or("?").to_string();
         let origin = parts.next().unwrap_or("").to_string();
@@ -65,15 +66,20 @@ fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
     let (sources, _) = super::persistence::apt::read_sources(ctx);
     let debian: Vec<_> = sources
         .iter()
-        .filter(|s| super::persistence::apt::host_of(&s.uri).map(|h| h == "debian.org" || h.ends_with(".debian.org")).unwrap_or(false))
+        .filter(|s| {
+            super::persistence::apt::host_of(&s.uri)
+                .map(|h| h == "debian.org" || h.ends_with(".debian.org"))
+                .unwrap_or(false)
+        })
         .collect();
-    let release = ctx
-        .sys
-        .read_string("/etc/os-release")
-        .ok()
-        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("VERSION_CODENAME=").map(|v| v.trim_matches('"').to_string())));
+    let release = ctx.sys.read_string("/etc/os-release").ok().and_then(|t| {
+        t.lines().find_map(|l| l.strip_prefix("VERSION_CODENAME=").map(|v| v.trim_matches('"').to_string()))
+    });
     // mirrors under other names also carry "<release>-security"
-    let secured = sources.iter().any(|s| s.suites.split_whitespace().any(|w| w.ends_with("-security") || w.ends_with("/updates")) || s.uri.contains("security.debian.org"));
+    let secured = sources.iter().any(|s| {
+        s.suites.split_whitespace().any(|w| w.ends_with("-security") || w.ends_with("/updates"))
+            || s.uri.contains("security.debian.org")
+    });
     if !debian.is_empty() && !secured {
         col.push(
             Finding::new(Severity::Medium, MODULE, "UPD-NO-SECURITY-REPO", "The Debian security updates are not enabled")
@@ -89,7 +95,15 @@ fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
     let Some(current) = RELEASES.iter().position(|r| *r == release) else { return };
     let old: Vec<String> = debian
         .iter()
-        .filter(|s| s.suites.split_whitespace().any(|w| RELEASES.iter().position(|r| w.split(['-', '/']).next() == Some(*r)).map(|i| i < current).unwrap_or(false)))
+        .filter(|s| {
+            s.suites.split_whitespace().any(|w| {
+                RELEASES
+                    .iter()
+                    .position(|r| w.split(['-', '/']).next() == Some(*r))
+                    .map(|i| i < current)
+                    .unwrap_or(false)
+            })
+        })
         .map(|s| format!("{} {} {}", s.origin, s.uri, s.suites))
         .collect();
     if !old.is_empty() {
@@ -105,14 +119,19 @@ fn check_debian_sources(ctx: &ScanCtx, col: &mut Collector) {
 
 /// Is this package installed according to dpkg's status file?
 fn installed(status: &str, package: &str) -> bool {
-    status
-        .split("\n\n")
-        .any(|block| block.lines().any(|l| l == format!("Package: {package}")) && block.lines().any(|l| l == "Status: install ok installed"))
+    status.split("\n\n").any(|block| {
+        block.lines().any(|l| l == format!("Package: {package}"))
+            && block.lines().any(|l| l == "Status: install ok installed")
+    })
 }
 
 /// Processor microcode and firmware updates on real (not virtual) machines.
 fn check_firmware(ctx: &ScanCtx, col: &mut Collector) {
-    let (Ok(cpu), Ok(status)) = (ctx.sys.read_string("/proc/cpuinfo"), ctx.sys.read_string_max("/var/lib/dpkg/status", LARGE_READ)) else { return };
+    let (Ok(cpu), Ok(status)) =
+        (ctx.sys.read_string("/proc/cpuinfo"), ctx.sys.read_string_max("/var/lib/dpkg/status", LARGE_READ))
+    else {
+        return;
+    };
     if cpu.lines().any(|l| l.starts_with("flags") && l.split_whitespace().any(|f| f == "hypervisor")) {
         return;
     }
@@ -135,7 +154,12 @@ fn check_firmware(ctx: &ScanCtx, col: &mut Collector) {
     if !ctx.sys.exists("/sys/firmware/efi") {
         return;
     }
-    let metadata = ctx.sys.dir_names("/var/lib/fwupd/metadata").into_iter().filter_map(|d| age_days(ctx, &format!("/var/lib/fwupd/metadata/{d}"))).min();
+    let metadata = ctx
+        .sys
+        .dir_names("/var/lib/fwupd/metadata")
+        .into_iter()
+        .filter_map(|d| age_days(ctx, &format!("/var/lib/fwupd/metadata/{d}")))
+        .min();
     let problem = if !installed(&status, "fwupd") {
         Some("fwupd is not installed, so firmware (BIOS, SSD, dock) updates are not offered".to_string())
     } else {
@@ -217,7 +241,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     }
 
     // How fresh is the information above?
-    let stamp = age_days(ctx, "/var/lib/apt/periodic/update-success-stamp").or_else(|| age_days(ctx, "/var/lib/apt/lists"));
+    let stamp =
+        age_days(ctx, "/var/lib/apt/periodic/update-success-stamp").or_else(|| age_days(ctx, "/var/lib/apt/lists"));
     if let Some(days) = stamp.filter(|d| *d >= 7) {
         col.push(
             Finding::new(Severity::Low, MODULE, "UPD-STALE-LISTS", format!("The package lists are {days} days old"))
@@ -236,7 +261,8 @@ fn check_reboot_required(ctx: &ScanCtx, col: &mut Collector) {
     let Some(flag) = flag else { return };
     let pkgs = ctx.sys.read_string("/run/reboot-required.pkgs").unwrap_or_default();
     let list: Vec<&str> = pkgs.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-    let important = list.iter().any(|p| p.starts_with("linux-image") || p.starts_with("libc6") || p.starts_with("systemd"));
+    let important =
+        list.iter().any(|p| p.starts_with("linux-image") || p.starts_with("libc6") || p.starts_with("systemd"));
     col.push(
         Finding::new(
             if important { Severity::Medium } else { Severity::Low },

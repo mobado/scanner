@@ -2,27 +2,41 @@
 //! scripts that start shell commands, and VS Code-family extensions that did not come from the
 //! marketplace. The extensions are recorded so that the baseline notices new ones.
 
-use crate::verify::Verify;
 use super::history::judge_command;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, capped, clip, clip_id};
 use crate::modules::{homeindex, Collector, ScanCtx};
+use crate::verify::Verify;
 use serde_json::Value;
 
 type Homes = [(String, u32, String)];
 
 /// Ways a Vim or Lua script starts a program.
-const SHELL_CALLS: [&str; 10] = ["system(", "systemlist(", "jobstart(", "os.execute(", "io.popen(", "vim.system(", "vim.loop.spawn(", "uv.spawn(", ":!", "silent !"];
+const SHELL_CALLS: [&str; 10] = [
+    "system(",
+    "systemlist(",
+    "jobstart(",
+    "os.execute(",
+    "io.popen(",
+    "vim.system(",
+    "vim.loop.spawn(",
+    "uv.spawn(",
+    ":!",
+    "silent !",
+];
 
 /// The shell command in `vim.cmd("!…")`, `vim.cmd [[silent !…]]` and the older `nvim_command`
 /// and `nvim_exec`.
 fn command_from_lua(line: &str) -> Option<&str> {
-    ["vim.cmd", "nvim_command", "nvim_exec2", "nvim_exec"].iter().filter_map(|call| line.split_once(call)).find_map(|(_, rest)| {
-        let text = rest.trim_start_matches(['(', ' ', '"', '\'', '[', '=']);
-        let text = ["silent! ", "silent ", "sil! ", "sil "].iter().find_map(|s| text.strip_prefix(s)).unwrap_or(text);
-        text.strip_prefix('!')
-    })
+    ["vim.cmd", "nvim_command", "nvim_exec2", "nvim_exec"].iter().filter_map(|call| line.split_once(call)).find_map(
+        |(_, rest)| {
+            let text = rest.trim_start_matches(['(', ' ', '"', '\'', '[', '=']);
+            let text =
+                ["silent! ", "silent ", "sil! ", "sil "].iter().find_map(|s| text.strip_prefix(s)).unwrap_or(text);
+            text.strip_prefix('!')
+        },
+    )
 }
 
 /// Lines of an editor script that run a command typical of a break-in: (severity, line).
@@ -31,7 +45,12 @@ pub fn editor_commands(ctx: &ScanCtx, text: &str, lua: bool) -> Vec<(Severity, S
     text.lines()
         .map(str::trim)
         .filter(|l| !l.starts_with(comment))
-        .filter(|l| SHELL_CALLS.iter().any(|c| l.contains(c)) || l.starts_with('!') || l.contains("autocmd") && l.contains(" !") || command_from_lua(l).is_some())
+        .filter(|l| {
+            SHELL_CALLS.iter().any(|c| l.contains(c))
+                || l.starts_with('!')
+                || l.contains("autocmd") && l.contains(" !")
+                || command_from_lua(l).is_some()
+        })
         .filter_map(|l| {
             // the command itself stands after the call or between quotes
             let inner = command_from_lua(l)
@@ -51,7 +70,16 @@ fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
     for (_, _, home) in homes {
         files.extend([".vimrc", ".vim/vimrc", ".gvimrc", ".exrc"].iter().map(|f| format!("{home}/{f}")));
         // ".local/share/nvim/lazy" is where the lazy.nvim plugin manager puts plugins
-        for (folder, depth) in [(".vim/plugin", 2), (".vim/after", 3), (".vim/autoload", 2), (".vim/ftplugin", 2), (".vim/pack", 6), (".config/nvim", 5), (".local/share/nvim/site", 6), (".local/share/nvim/lazy", 7)] {
+        for (folder, depth) in [
+            (".vim/plugin", 2),
+            (".vim/after", 3),
+            (".vim/autoload", 2),
+            (".vim/ftplugin", 2),
+            (".vim/pack", 6),
+            (".config/nvim", 5),
+            (".local/share/nvim/site", 6),
+            (".local/share/nvim/lazy", 7),
+        ] {
             let folder = format!("{home}/{folder}");
             if !ctx.sys.may_read(&folder) {
                 continue;
@@ -62,7 +90,10 @@ fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
                 .max_depth(depth)
                 .filter_entry(|e| e.file_name() != ".git")
                 .filter_map(|e| e.ok())
-                .filter(|e| e.file_type().is_file() && e.file_name().to_str().is_some_and(|n| n.ends_with(".vim") || n.ends_with(".lua")));
+                .filter(|e| {
+                    e.file_type().is_file()
+                        && e.file_name().to_str().is_some_and(|n| n.ends_with(".vim") || n.ends_with(".lua"))
+                });
             files.extend(capped(walk, 5000, format!("{folder} for editor scripts")).map(|e| ctx.sys.display(e.path())));
         }
     }
@@ -91,8 +122,12 @@ fn check_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 /// Folders where VS Code and its relatives keep extensions, below a home folder.
 const EXTENSION_ROOTS: [&str; 6] = [
-    ".vscode/extensions", ".vscode-oss/extensions", ".vscode-server/extensions", ".cursor/extensions",
-    ".var/app/com.vscodium.codium/data/codium/extensions", ".var/app/com.visualstudio.code/data/vscode/extensions",
+    ".vscode/extensions",
+    ".vscode-oss/extensions",
+    ".vscode-server/extensions",
+    ".cursor/extensions",
+    ".var/app/com.vscodium.codium/data/codium/extensions",
+    ".var/app/com.visualstudio.code/data/vscode/extensions",
 ];
 
 /// An extension from `extensions.json`: (id, where it lies, where it came from).
@@ -101,7 +136,11 @@ pub fn listed_extensions(json: &str) -> Vec<(String, String, String)> {
     list.iter()
         .filter_map(|e| {
             let id = e.pointer("/identifier/id")?.as_str()?.to_string();
-            let path = e.pointer("/location/path").or_else(|| e.pointer("/location/fsPath")).and_then(Value::as_str).unwrap_or("");
+            let path = e
+                .pointer("/location/path")
+                .or_else(|| e.pointer("/location/fsPath"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let relative = e.get("relativeLocation").and_then(Value::as_str).unwrap_or("");
             let place = if path.is_empty() { relative } else { path };
             let source = e.pointer("/metadata/source").and_then(Value::as_str).unwrap_or("");
@@ -129,7 +168,12 @@ fn check_extensions(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             }
             let index = format!("{root}/extensions.json");
             let listed = ctx.sys.read_string(&index).ok().map(|t| listed_extensions(&t));
-            let folders: Vec<String> = ctx.sys.dir_names(&root).into_iter().filter(|n| !n.starts_with('.') && ctx.sys.exists(format!("{root}/{n}/package.json"))).collect();
+            let folders: Vec<String> = ctx
+                .sys
+                .dir_names(&root)
+                .into_iter()
+                .filter(|n| !n.starts_with('.') && ctx.sys.exists(format!("{root}/{n}/package.json")))
+                .collect();
             let mut lines = Vec::new();
             let mut worst = None;
             for (id, place, source) in listed.iter().flatten() {
@@ -148,10 +192,14 @@ fn check_extensions(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 for folder in &folders {
                     // folders are named "publisher.name-version"
                     let lower = folder.to_ascii_lowercase();
-                    if !listed.iter().any(|(id, place, _)| folder_of(&lower, &id.to_ascii_lowercase()) || place.rsplit('/').next() == Some(folder.as_str())) {
+                    if !listed.iter().any(|(id, place, _)| {
+                        folder_of(&lower, &id.to_ascii_lowercase()) || place.rsplit('/').next() == Some(folder.as_str())
+                    }) {
                         inventory.push(format!("{root}: {folder}"));
                         worst = worst.max(Some(Severity::Low));
-                        lines.push(format!("{folder}: a folder the editor's list does not name (old version, or added by hand)"));
+                        lines.push(format!(
+                            "{folder}: a folder the editor's list does not name (old version, or added by hand)"
+                        ));
                     }
                 }
             } else {
@@ -228,12 +276,22 @@ pub fn folder_open_tasks(text: &str) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     let json: Value = serde_json::from_str(&plain_json(text)).ok()?;
-    let text_of = |v: &Value| v.as_str().map(String::from).or_else(|| v.get("value").and_then(Value::as_str).map(String::from));
+    let text_of =
+        |v: &Value| v.as_str().map(String::from).or_else(|| v.get("value").and_then(Value::as_str).map(String::from));
     // a task, or its settings for Linux, names a program and its arguments
     let command = |task: &Value| -> Option<String> {
         let place = task.get("linux").filter(|l| l.get("command").is_some()).unwrap_or(task);
-        let program = place.get("command").and_then(text_of).or_else(|| task.get("script").and_then(text_of).map(|s| format!("npm run {s}")))?;
-        let arguments = place.get("args").or_else(|| task.get("args")).and_then(Value::as_array).into_iter().flatten().filter_map(text_of);
+        let program = place
+            .get("command")
+            .and_then(text_of)
+            .or_else(|| task.get("script").and_then(text_of).map(|s| format!("npm run {s}")))?;
+        let arguments = place
+            .get("args")
+            .or_else(|| task.get("args"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(text_of);
         Some(std::iter::once(program).chain(arguments).collect::<Vec<_>>().join(" "))
     };
     let tasks = json.get("tasks").and_then(Value::as_array)?;
@@ -241,15 +299,25 @@ pub fn folder_open_tasks(text: &str) -> Option<Vec<String>> {
         tasks
             .iter()
             .filter(|t| t.pointer("/runOptions/runOn").and_then(Value::as_str) == Some("folderOpen"))
-            .map(|t| command(t).unwrap_or_else(|| format!("task {}", t.get("label").and_then(Value::as_str).unwrap_or("without a name"))))
+            .map(|t| {
+                command(t).unwrap_or_else(|| {
+                    format!("task {}", t.get("label").and_then(Value::as_str).unwrap_or("without a name"))
+                })
+            })
             .collect(),
     )
 }
 
 /// Where VS Code and its relatives keep a user's own settings and tasks, below a home folder.
 const USER_FOLDERS: [&str; 8] = [
-    ".config/Code/User", ".config/Code - Insiders/User", ".config/Code - OSS/User", ".config/VSCodium/User", ".config/Cursor/User",
-    ".var/app/com.visualstudio.code/config/Code/User", ".var/app/com.vscodium.codium/config/VSCodium/User", ".vscode-server/data/User",
+    ".config/Code/User",
+    ".config/Code - Insiders/User",
+    ".config/Code - OSS/User",
+    ".config/VSCodium/User",
+    ".config/Cursor/User",
+    ".var/app/com.visualstudio.code/config/Code/User",
+    ".var/app/com.vscodium.codium/config/VSCodium/User",
+    ".vscode-server/data/User",
 ];
 
 /// The user folders a home has, with their profiles, and the settings of a remote server.
@@ -259,7 +327,9 @@ fn user_folders(ctx: &ScanCtx, home: &str) -> Vec<String> {
         if !ctx.sys.exists(&folder) {
             continue;
         }
-        found.extend(ctx.sys.dir_names(format!("{folder}/profiles")).into_iter().map(|p| format!("{folder}/profiles/{p}")));
+        found.extend(
+            ctx.sys.dir_names(format!("{folder}/profiles")).into_iter().map(|p| format!("{folder}/profiles/{p}")),
+        );
         found.push(folder);
     }
     found.push(format!("{home}/.vscode-server/data/Machine"));
@@ -272,7 +342,9 @@ pub fn allows_automatic_tasks(settings: &str) -> bool {
     match serde_json::from_str::<Value>(&plain_json(settings)) {
         Ok(json) => json.get(KEY).and_then(Value::as_str) == Some("on"),
         // a damaged file: look at the line that sets it
-        Err(_) => settings.lines().map(str::trim).any(|l| !l.starts_with("//") && l.contains(KEY) && l.contains("\"on\"")),
+        Err(_) => {
+            settings.lines().map(str::trim).any(|l| !l.starts_with("//") && l.contains(KEY) && l.contains("\"on\""))
+        }
     }
 }
 
@@ -287,13 +359,23 @@ fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowe
     }
     record(ctx, col, path);
     // a file that cannot be read as settings is judged as plain text
-    let commands = tasks.unwrap_or_else(|| text.lines().map(|l| l.trim().to_string()).filter(|l| l.contains("\"command\"") || l.contains("folderOpen")).collect());
+    let commands = tasks.unwrap_or_else(|| {
+        text.lines()
+            .map(|l| l.trim().to_string())
+            .filter(|l| l.contains("\"command\"") || l.contains("folderOpen"))
+            .collect()
+    });
     let mut suspicious = false;
     let mut lines: Vec<String> = commands
         .iter()
         .map(|command| {
             let typed = judge_command(ctx, command).filter(|j| j.0 >= Severity::Medium).map(|j| j.1);
-            let why = typed.or_else(|| analyze_command(command, ctx.cfg).into_iter().find(|i| i.severity >= Severity::Critical).map(|i| i.reason));
+            let why = typed.or_else(|| {
+                analyze_command(command, ctx.cfg)
+                    .into_iter()
+                    .find(|i| i.severity >= Severity::Critical)
+                    .map(|i| i.reason)
+            });
             suspicious |= why.is_some();
             match why {
                 Some(why) => format!("{}  ← {why}", clip_id(command, 220)),
@@ -310,11 +392,16 @@ fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowe
         ("A project runs a command as soon as its folder is opened", "VS Code and its relatives run this task when the folder is opened, once you trust the folder and allow automatic tasks. Cloned projects use it to run code on your computer. Check the command before you open the folder.")
     };
     col.push(
-        Finding::new(if suspicious || allowed.is_some() { Severity::High } else { Severity::Medium }, MODULE, "PERS-VSCODE-TASK", format!("{title}: {path}"))
-            .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
-            .about(lines.iter().map(|l| format!("{path}: {l}")))
-            .description(text)
-            .verify(Verify::cmd("cat").arg(path)),
+        Finding::new(
+            if suspicious || allowed.is_some() { Severity::High } else { Severity::Medium },
+            MODULE,
+            "PERS-VSCODE-TASK",
+            format!("{title}: {path}"),
+        )
+        .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
+        .about(lines.iter().map(|l| format!("{path}: {l}")))
+        .description(text)
+        .verify(Verify::cmd("cat").arg(path)),
     );
 }
 
@@ -354,7 +441,12 @@ fn jetbrains_plugins(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
     for (_, _, home) in homes {
         let base = format!("{home}/.local/share/JetBrains");
         // "IntelliJIdea2025.1", "PyCharm2024.3": other folders hold the Toolbox and shared data
-        for editor in ctx.sys.dir_names(&base).into_iter().filter(|n| n.contains("20") && n.chars().next_back().is_some_and(|c| c.is_ascii_digit())) {
+        for editor in ctx
+            .sys
+            .dir_names(&base)
+            .into_iter()
+            .filter(|n| n.contains("20") && n.chars().next_back().is_some_and(|c| c.is_ascii_digit()))
+        {
             let folder = format!("{base}/{editor}");
             for name in ctx.sys.dir_names(&folder) {
                 if name.ends_with(".jar") || ctx.sys.exists(format!("{folder}/{name}/lib")) {

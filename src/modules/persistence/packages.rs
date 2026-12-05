@@ -1,17 +1,17 @@
 //! Installed packages that no software source offers: a `.deb` installed from a file, or a
 //! version newer than anything the sources have. Compared with apt's package lists.
 
-use crate::verify::Verify;
-use crate::sys::LARGE_READ;
 use super::{apt, MODULE};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
 use crate::modules::{Collector, ScanCtx};
 use crate::sys::SysRoot;
+use crate::sys::LARGE_READ;
+use crate::verify::Verify;
 use jiff::Timestamp;
-use std::cmp::Ordering;
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
@@ -27,8 +27,23 @@ pub const RETIRED: &str = " (retired by Debian)";
 
 /// Packages whose replacement by a "newer" local build would matter most.
 const CORE: [&str; 17] = [
-    "openssh-server", "openssh-client", "sudo", "libpam-modules", "libpam-runtime", "libpam0g", "systemd", "libc6", "coreutils",
-    "bash", "login", "passwd", "apt", "dpkg", "polkitd", "gpgv", "curl",
+    "openssh-server",
+    "openssh-client",
+    "sudo",
+    "libpam-modules",
+    "libpam-runtime",
+    "libpam0g",
+    "systemd",
+    "libc6",
+    "coreutils",
+    "bash",
+    "login",
+    "passwd",
+    "apt",
+    "dpkg",
+    "polkitd",
+    "gpgv",
+    "curl",
 ];
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -55,7 +70,11 @@ pub fn installed_packages(status: &str) -> Vec<Installed> {
             if words.next() != Some("ok") || !words.next().is_some_and(|w| IN_PLACE.contains(&w)) {
                 return None;
             }
-            Some(Installed { name: field("Package:")?, version: field("Version:")?, maintainer: field("Maintainer:").unwrap_or_default() })
+            Some(Installed {
+                name: field("Package:")?,
+                version: field("Version:")?,
+                maintainer: field("Maintainer:").unwrap_or_default(),
+            })
         })
         .collect()
 }
@@ -111,12 +130,16 @@ fn compare_part(a: &[u8], b: &[u8]) -> Ordering {
 /// Compare two Debian versions ("epoch:upstream-revision") as dpkg does.
 pub fn compare_versions(a: &str, b: &str) -> Ordering {
     let parts = |v: &str| {
-        let (epoch, rest) = v.split_once(':').map(|(e, r)| (e.parse().unwrap_or(0u64), r.to_string())).unwrap_or((0, v.to_string()));
-        let (upstream, revision) = rest.rsplit_once('-').map(|(u, r)| (u.to_string(), r.to_string())).unwrap_or((rest.clone(), String::new()));
+        let (epoch, rest) =
+            v.split_once(':').map(|(e, r)| (e.parse().unwrap_or(0u64), r.to_string())).unwrap_or((0, v.to_string()));
+        let (upstream, revision) =
+            rest.rsplit_once('-').map(|(u, r)| (u.to_string(), r.to_string())).unwrap_or((rest.clone(), String::new()));
         (epoch, upstream, revision)
     };
     let (a, b) = (parts(a), parts(b));
-    a.0.cmp(&b.0).then_with(|| compare_part(a.1.as_bytes(), b.1.as_bytes())).then_with(|| compare_part(a.2.as_bytes(), b.2.as_bytes()))
+    a.0.cmp(&b.0)
+        .then_with(|| compare_part(a.1.as_bytes(), b.1.as_bytes()))
+        .then_with(|| compare_part(a.2.as_bytes(), b.2.as_bytes()))
 }
 
 const PACKED: [&str; 6] = [".lz4", ".gz", ".xz", ".zst", ".bz2", ".lzma"];
@@ -171,7 +194,12 @@ fn unpack(path: &Path, read: impl FnOnce(&mut BufReader<std::process::ChildStdou
 
 /// The versions apt's lists offer for the wanted packages. `None` when there are no lists.
 fn offered(ctx: &ScanCtx, col: &mut Collector, wanted: &HashMap<&str, &str>) -> Option<HashMap<String, Vec<String>>> {
-    let lists: Vec<String> = ctx.sys.dir_names("/var/lib/apt/lists").into_iter().filter(|n| n.ends_with("_Packages") || compressed(n)).collect();
+    let lists: Vec<String> = ctx
+        .sys
+        .dir_names("/var/lib/apt/lists")
+        .into_iter()
+        .filter(|n| n.ends_with("_Packages") || compressed(n))
+        .collect();
     if lists.is_empty() {
         return None;
     }
@@ -271,13 +299,21 @@ pub fn history_runs(text: &str) -> Vec<Run> {
         .map(|block| {
             let from_file = block.lines().filter_map(|l| l.strip_prefix("Commandline: ")).any(|c| {
                 // the software centre says "install-files" instead of naming the file
-                c.contains("install-files") || c.split_whitespace().any(|w| w.trim_matches(['"', '\'']).ends_with(".deb"))
+                c.contains("install-files")
+                    || c.split_whitespace().any(|w| w.trim_matches(['"', '\'']).ends_with(".deb"))
             });
             let time = |key: &str| block.lines().find_map(|l| l.strip_prefix(key)).and_then(local_time);
-            let mut run = Run { began: time("Start-Date: "), ended: time("End-Date: "), installed: Vec::new(), from_file };
+            let mut run =
+                Run { began: time("Start-Date: "), ended: time("End-Date: "), installed: Vec::new(), from_file };
             for line in block.lines() {
                 // "Upgrade: name:amd64 (old, new), …" names the new version second
-                let Some((list, second)) = ["Install: ", "Reinstall: "].iter().find_map(|k| line.strip_prefix(k).map(|l| (l, false))).or_else(|| ["Upgrade: ", "Downgrade: "].iter().find_map(|k| line.strip_prefix(k).map(|l| (l, true)))) else { continue };
+                let Some((list, second)) =
+                    ["Install: ", "Reinstall: "].iter().find_map(|k| line.strip_prefix(k).map(|l| (l, false))).or_else(
+                        || ["Upgrade: ", "Downgrade: "].iter().find_map(|k| line.strip_prefix(k).map(|l| (l, true))),
+                    )
+                else {
+                    continue;
+                };
                 let new = line.starts_with("Install: ");
                 for entry in list.split("), ") {
                     let Some((name, versions)) = entry.split_once(" (") else { continue };
@@ -301,7 +337,9 @@ pub fn history_runs(text: &str) -> Vec<Run> {
 pub fn aptitude_runs(text: &str) -> Vec<Run> {
     let mut runs: Vec<Run> = vec![Run::default()];
     for line in text.lines() {
-        if let Ok(date) = Timestamp::strptime("%a, %b %d %Y %H:%M:%S %z", line.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        if let Ok(date) =
+            Timestamp::strptime("%a, %b %d %Y %H:%M:%S %z", line.split_whitespace().collect::<Vec<_>>().join(" "))
+        {
             runs.push(Run { began: clock::system_time(date), ..Run::default() });
             continue;
         }
@@ -348,14 +386,20 @@ fn older_histories(sys: &SysRoot) -> Vec<String> {
     let mut older: Vec<(u32, String)> = sys
         .dir_names("/var/log/apt")
         .into_iter()
-        .filter_map(|n| Some((n.strip_prefix("history.log.")?.split('.').next()?.parse().ok()?, format!("/var/log/apt/{n}"))))
+        .filter_map(|n| {
+            Some((n.strip_prefix("history.log.")?.split('.').next()?.parse().ok()?, format!("/var/log/apt/{n}")))
+        })
         .collect();
     older.sort();
     older.into_iter().map(|o| o.1).collect()
 }
 
 fn aptitude_logs(sys: &SysRoot) -> Vec<String> {
-    sys.dir_names("/var/log").into_iter().filter(|n| n == "aptitude" || n.starts_with("aptitude.")).map(|n| format!("/var/log/{n}")).collect()
+    sys.dir_names("/var/log")
+        .into_iter()
+        .filter(|n| n == "aptitude" || n.starts_with("aptitude."))
+        .map(|n| format!("/var/log/{n}"))
+        .collect()
 }
 
 /// Of these (name, version) pairs, the packages whose present state apt explains: apt or
@@ -394,7 +438,9 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
     let mut accounts_for = |runs: Vec<Run>| {
         for run in runs {
             // aptitude states no end; an interrupted apt run has none either
-            let Some(ended) = run.ended.or_else(|| run.began.map(|b| b + Duration::from_secs(6 * 3600))) else { continue };
+            let Some(ended) = run.ended.or_else(|| run.began.map(|b| b + Duration::from_secs(6 * 3600))) else {
+                continue;
+            };
             if ended < since {
                 continue;
             }
@@ -402,7 +448,12 @@ pub fn explained_by_apt(sys: &SysRoot, since: SystemTime, wanted: &[(String, Str
                 let in_time = written.get(name.as_str()).is_some_and(|w| *w <= ended + Duration::from_secs(60));
                 if in_time && wanted.iter().any(|w| w.0 == *name && w.1 == *version) {
                     explained.insert(name.clone());
-                    if run.from_file && lists.iter().filter(|(n, _)| n == name).all(|(_, file)| changed_at(sys, file).is_some_and(|t| during(&run, t))) {
+                    if run.from_file
+                        && lists
+                            .iter()
+                            .filter(|(n, _)| n == name)
+                            .all(|(_, file)| changed_at(sys, file).is_some_and(|t| during(&run, t)))
+                    {
                         pulled.insert(name.clone());
                     }
                 }
@@ -487,7 +538,9 @@ pub fn package_sums(ctx: &ScanCtx, installed: &[Installed]) -> BTreeMap<String, 
     let mut files: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for file in ctx.sys.dir_names("/var/lib/dpkg/info") {
         let Some((package, kind)) = file.rsplit_once('.') else { continue };
-        if SCRIPTS.iter().chain(&SETTINGS).chain(&LIST).any(|k| *k == kind) && names.contains(package.split(':').next().unwrap_or(package)) {
+        if SCRIPTS.iter().chain(&SETTINGS).chain(&LIST).any(|k| *k == kind)
+            && names.contains(package.split(':').next().unwrap_or(package))
+        {
             files.entry(package.to_string()).or_default().push(kind.to_string());
         }
     }
@@ -538,12 +591,17 @@ fn during(run: &Run, time: SystemTime) -> bool {
 
 /// Which of these files were last written while apt or aptitude was installing, after `since`?
 pub fn written_during_apt(sys: &SysRoot, since: SystemTime, files: &[String]) -> HashSet<String> {
-    let times: Vec<(&String, SystemTime)> = files.iter().filter_map(|f| Some((f, changed_at(sys, f)?))).filter(|(_, t)| *t >= since).collect();
+    let times: Vec<(&String, SystemTime)> =
+        files.iter().filter_map(|f| Some((f, changed_at(sys, f)?))).filter(|(_, t)| *t >= since).collect();
     let mut found = HashSet::new();
     let mut unread = Vec::new();
     // a run that was handed a file explains no file: what that file's own scripts wrote
     // happened during it too
-    let mut runs: Vec<Run> = aptitude_logs(sys).iter().filter_map(|path| read_log(sys, &mut unread, path)).flat_map(|text| aptitude_runs(&text)).collect();
+    let mut runs: Vec<Run> = aptitude_logs(sys)
+        .iter()
+        .filter_map(|path| read_log(sys, &mut unread, path))
+        .flat_map(|text| aptitude_runs(&text))
+        .collect();
     for path in std::iter::once("/var/log/apt/history.log".to_string()).chain(older_histories(sys)) {
         let Some(text) = read_log(sys, &mut unread, &path) else { continue };
         let more = history_runs(&text);
@@ -569,7 +627,12 @@ pub fn local_packages(installed: &[Installed], offered: &HashMap<String, Vec<Str
     for p in installed {
         match offered.get(&p.name) {
             // kernels of earlier updates leave the sources while they stay installed
-            None if p.name.starts_with("linux-") && p.maintainer.contains("Debian Kernel") && apt.installed_by_apt(p) => out.kernels.push(p.name.clone()),
+            None if p.name.starts_with("linux-")
+                && p.maintainer.contains("Debian Kernel")
+                && apt.installed_by_apt(p) =>
+            {
+                out.kernels.push(p.name.clone())
+            }
             None if from_debian(&p.maintainer) && apt.installed_by_apt(p) => out.retired.push(p.clone()),
             None => out.unknown.push(p.clone()),
             Some(versions) if !versions.contains(&p.version) => {
@@ -603,25 +666,48 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
     };
     // without the lists of the distribution everything would look local
     if !offered.contains_key("dpkg") && wanted.contains_key("dpkg") {
-        col.note("Locally installed packages were not looked for: apt's package lists look incomplete (run apt update)");
+        col.note(
+            "Locally installed packages were not looked for: apt's package lists look incomplete (run apt update)",
+        );
         return;
     }
     // only packages that claim to be Debian's and that no source offers need apt's records
-    let claiming: Vec<&Installed> = installed.iter().filter(|p| !offered.contains_key(&p.name) && (from_debian(&p.maintainer) || p.maintainer.contains("Debian Kernel"))).collect();
-    let Local { mut unknown, newer, kernels, retired } = local_packages(&installed, &offered, &apt_records(ctx, col, &claiming));
+    let claiming: Vec<&Installed> = installed
+        .iter()
+        .filter(|p| {
+            !offered.contains_key(&p.name) && (from_debian(&p.maintainer) || p.maintainer.contains("Debian Kernel"))
+        })
+        .collect();
+    let Local { mut unknown, newer, kernels, retired } =
+        local_packages(&installed, &offered, &apt_records(ctx, col, &claiming));
     // scanner installed from its .deb brings its own source, which apt has not read yet: until
     // it has, nothing says that no source offers it
     if unknown.iter().any(|p| p.name == apt::OWN_PACKAGE) && apt::own_source_not_fetched(ctx) {
         unknown.retain(|p| p.name != apt::OWN_PACKAGE);
         col.note("scanner's own software source is set up, but apt has not fetched its package list yet (sudo apt update), so scanner is not listed as a package from outside the sources");
     }
-    let line = |p: &Installed| format!("{} {} (maintainer: {})", p.name, p.version, if p.maintainer.is_empty() { "not stated" } else { &p.maintainer });
+    let line = |p: &Installed| {
+        format!(
+            "{} {} (maintainer: {})",
+            p.name,
+            p.version,
+            if p.maintainer.is_empty() { "not stated" } else { &p.maintainer }
+        )
+    };
     // the baseline remembers Debian's retired packages too, marked as such
     col.inventory.local_packages = Some(
-        unknown.iter().map(|p| p.name.clone()).chain(newer.iter().map(|n| n.0.name.clone())).chain(retired.iter().map(|p| format!("{}{RETIRED}", p.name))).collect(),
+        unknown
+            .iter()
+            .map(|p| p.name.clone())
+            .chain(newer.iter().map(|n| n.0.name.clone()))
+            .chain(retired.iter().map(|p| format!("{}{RETIRED}", p.name)))
+            .collect(),
     );
     if !kernels.is_empty() {
-        col.note(format!("{} installed kernel package(s) are no longer offered by any source (kernels of earlier updates)", kernels.len()));
+        col.note(format!(
+            "{} installed kernel package(s) are no longer offered by any source (kernels of earlier updates)",
+            kernels.len()
+        ));
     }
     if !retired.is_empty() {
         let names: Vec<&str> = retired.iter().map(|p| p.name.as_str()).collect();
@@ -648,7 +734,8 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
     }
     if !newer.is_empty() {
         let core = newer.iter().any(|(p, _)| CORE.contains(&p.name.as_str()));
-        let lines: Vec<String> = newer.iter().map(|(p, highest)| format!("{} – newest offered: {highest}", line(p))).collect();
+        let lines: Vec<String> =
+            newer.iter().map(|(p, highest)| format!("{} – newest offered: {highest}", line(p))).collect();
         col.push(
             Finding::new(if core { Severity::Medium } else { Severity::Low }, MODULE, "PERS-PKG-NEWER", format!("{} package(s) newer than anything the sources offer", newer.len()))
                 .evidence(clip(&lines.join("\n"), 1500))

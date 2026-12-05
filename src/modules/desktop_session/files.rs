@@ -2,13 +2,13 @@
 //! Nautilus, Nemo, Caja, Thunar, PCManFM-Qt), and the Python extensions that Nautilus, Nemo and
 //! Caja load every time they start.
 
-use crate::verify::Verify;
 use super::environments::{judge_desktop_command, report_commands};
 use super::MODULE;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::capped;
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::{Collector, ScanCtx};
+use crate::verify::Verify;
 
 type Homes = [(String, u32, String)];
 
@@ -43,7 +43,12 @@ const MOST: usize = 500;
 
 /// Is it a file whose commands run only when somebody chooses them in a menu?
 pub fn runs_only_on_request(path: &str) -> bool {
-    SCRIPTS.iter().map(|s| s.0).chain(ACTIONS.iter().map(|a| a.0)).chain([THUNAR]).any(|place| path.contains(&format!("/{place}")))
+    SCRIPTS
+        .iter()
+        .map(|s| s.0)
+        .chain(ACTIONS.iter().map(|a| a.0))
+        .chain([THUNAR])
+        .any(|place| path.contains(&format!("/{place}")))
 }
 
 /// Is it a Python extension, which runs as soon as its file manager starts?
@@ -57,7 +62,13 @@ pub fn quoted_strings(text: &str) -> Vec<(String, String)> {
     text.lines()
         .map(str::trim)
         .filter(|line| !line.starts_with('#'))
-        .flat_map(|line| line.split(['\'', '"']).skip(1).step_by(2).filter(|s| !s.trim().is_empty()).map(move |s| (line.to_string(), s.to_string())))
+        .flat_map(|line| {
+            line.split(['\'', '"'])
+                .skip(1)
+                .step_by(2)
+                .filter(|s| !s.trim().is_empty())
+                .map(move |s| (line.to_string(), s.to_string()))
+        })
         .collect()
 }
 
@@ -66,7 +77,14 @@ pub fn thunar_commands(text: &str) -> Vec<String> {
     text.split("<command>")
         .skip(1)
         .filter_map(|rest| rest.split_once("</command>"))
-        .map(|(command, _)| command.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+        .map(|(command, _)| {
+            command
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+        })
         .filter(|command| !command.trim().is_empty())
         .collect()
 }
@@ -116,7 +134,11 @@ pub(super) fn check_file_managers(ctx: &ScanCtx, col: &mut Collector, homes: &Ho
                 record(ctx, col, &path);
                 let Ok(text) = ctx.sys.read_string(&path) else { continue };
                 let commands: Vec<String> = if path.ends_with(ending) {
-                    parse_unit(&text).into_iter().filter(|(_, key, value)| key == "Exec" && !value.is_empty()).map(|(_, _, value)| value.trim_matches(['<', '>']).to_string()).collect()
+                    parse_unit(&text)
+                        .into_iter()
+                        .filter(|(_, key, value)| key == "Exec" && !value.is_empty())
+                        .map(|(_, _, value)| value.trim_matches(['<', '>']).to_string())
+                        .collect()
                 } else {
                     lines_of(&text)
                 };

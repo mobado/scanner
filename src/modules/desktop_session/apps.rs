@@ -1,13 +1,13 @@
 //! Applications outside apt and ways to see the screen: remote-desktop programs, Flatpak
 //! permissions and sources, Snap packages and AppImages.
 
-use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{capped, clip};
 use crate::modules::homefiles::download_folders;
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::{Collector, ScanCtx};
+use crate::verify::Verify;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 
@@ -19,12 +19,15 @@ type Homes = [(String, u32, String)];
 pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
     let mut seen = std::collections::BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
-        let Some(name) = p.candidate_names().into_iter().find(|n| ctx.cfg.remote_desktop_programs.contains(n)) else { continue };
+        let Some(name) = p.candidate_names().into_iter().find(|n| ctx.cfg.remote_desktop_programs.contains(n)) else {
+            continue;
+        };
         if !seen.insert(name.clone()) {
             continue;
         }
         let exe = p.exe_path().unwrap_or("");
-        let system = ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let system =
+            ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
         col.push(
             Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "DESK-REMOTE-SCREEN", format!("A remote desktop program is running: {name}"))
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
@@ -68,8 +71,12 @@ pub fn flatpak_grants(text: &str) -> Vec<(Severity, String)> {
         for item in value.split(';').map(str::trim).filter(|v| !v.is_empty() && !v.starts_with('!')) {
             let read_only = item.ends_with(":ro");
             let grant = match (key.as_str(), item.split(':').next().unwrap_or(item)) {
-                ("filesystems", "host" | "home" | "~") => Some((if read_only { Severity::Low } else { Severity::Medium }, "files")),
-                ("filesystems", p) if p.contains(".config/autostart") || p.contains(".ssh") => Some((Severity::High, "startup or key files")),
+                ("filesystems", "host" | "home" | "~") => {
+                    Some((if read_only { Severity::Low } else { Severity::Medium }, "files"))
+                }
+                ("filesystems", p) if p.contains(".config/autostart") || p.contains(".ssh") => {
+                    Some((Severity::High, "startup or key files"))
+                }
                 ("filesystems", "host-etc" | "host-os") => Some((Severity::Low, "system files")),
                 ("sockets", "session-bus" | "system-bus") => Some((Severity::Medium, "the whole message bus")),
                 ("sockets", "x11") => Some((Severity::Low, "the X11 display (can read the keyboard there)")),
@@ -109,7 +116,8 @@ fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         }
         for app in ctx.sys.dir_names(format!("{base}/app")) {
             let Ok(text) = ctx.sys.read_string(format!("{base}/app/{app}/current/active/metadata")) else { continue };
-            let broad: Vec<String> = flatpak_grants(&text).into_iter().filter(|g| g.0 >= Severity::Medium).map(|g| g.1).collect();
+            let broad: Vec<String> =
+                flatpak_grants(&text).into_iter().filter(|g| g.0 >= Severity::Medium).map(|g| g.1).collect();
             if !broad.is_empty() {
                 apps.push(format!("{app}: {}", broad.join(", ")));
             }
@@ -128,16 +136,31 @@ fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 }
             }
             for (name, (url, verified)) in remotes {
-                let known = ["https://dl.flathub.org/", "https://flathub.org/", "https://registry.fedoraproject.org/", "oci+https://registry.fedoraproject.org"].iter().any(|k| url.starts_with(k));
+                let known = [
+                    "https://dl.flathub.org/",
+                    "https://flathub.org/",
+                    "https://registry.fedoraproject.org/",
+                    "oci+https://registry.fedoraproject.org",
+                ]
+                .iter()
+                .any(|k| url.starts_with(k));
                 if known && verified {
                     continue;
                 }
                 col.push(
-                    Finding::new(if verified { Severity::Low } else { Severity::Medium }, MODULE, "DESK-FLATPAK-REMOTE", format!("Flatpak source {}: {name}", if verified { "outside Flathub" } else { "without signature check" }))
-                        .about([format!("{config}: {name} {url}")])
-                        .evidence(format!("{config}\n{name} {url}{}", if verified { "" } else { " (gpg-verify=false)" }))
-                        .description("Apps and updates from this source run as you. Check that you added it yourself.")
-                        .verify("flatpak remotes --show-details"),
+                    Finding::new(
+                        if verified { Severity::Low } else { Severity::Medium },
+                        MODULE,
+                        "DESK-FLATPAK-REMOTE",
+                        format!(
+                            "Flatpak source {}: {name}",
+                            if verified { "outside Flathub" } else { "without signature check" }
+                        ),
+                    )
+                    .about([format!("{config}: {name} {url}")])
+                    .evidence(format!("{config}\n{name} {url}{}", if verified { "" } else { " (gpg-verify=false)" }))
+                    .description("Apps and updates from this source run as you. Check that you added it yourself.")
+                    .verify("flatpak remotes --show-details"),
                 );
             }
         }
@@ -164,10 +187,14 @@ fn check_snaps(ctx: &ScanCtx, col: &mut Collector) {
         let current = format!("/snap/{name}/current");
         let Ok(yaml) = ctx.sys.read_string(format!("{current}/meta/snap.yaml")) else { continue };
         // revisions "x1", "x2" … are installed from a local file, without the store's signature
-        let local = ctx.sys.read_link(&current).map(|t| crate::procinfo::basename(&t).starts_with('x')).unwrap_or(false);
+        let local =
+            ctx.sys.read_link(&current).map(|t| crate::procinfo::basename(&t).starts_with('x')).unwrap_or(false);
         let confinement = yaml.lines().find_map(|l| l.strip_prefix("confinement:")).map(str::trim).unwrap_or("strict");
         if local || confinement == "devmode" {
-            odd.push(format!("{name}: {}", if local { "installed from a local file (unsigned)" } else { "developer mode, no sandbox" }));
+            odd.push(format!(
+                "{name}: {}",
+                if local { "installed from a local file (unsigned)" } else { "developer mode, no sandbox" }
+            ));
         } else if confinement == "classic" {
             classic.push(name);
         }
@@ -197,12 +224,18 @@ fn check_snaps(ctx: &ScanCtx, col: &mut Collector) {
 /// Does the file start like an AppImage (an ELF with "AI" and its type at byte 8)?
 fn is_appimage(ctx: &ScanCtx, path: &str) -> bool {
     let mut head = [0u8; 11];
-    ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head.starts_with(b"\x7fELF") && head[8] == b'A' && head[9] == b'I' && (head[10] == 1 || head[10] == 2)
+    ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+        && head.starts_with(b"\x7fELF")
+        && head[8] == b'A'
+        && head[9] == b'I'
+        && (head[10] == 1 || head[10] == 2)
 }
 
 fn check_appimages(ctx: &ScanCtx, col: &mut Collector, user: &str, home: &str) {
     let mut folders = download_folders(ctx, home);
-    folders.extend(["Applications", "AppImages", ".local/bin", "Desktop", "Skrivbord"].iter().map(|d| format!("{home}/{d}")));
+    folders.extend(
+        ["Applications", "AppImages", ".local/bin", "Desktop", "Skrivbord"].iter().map(|d| format!("{home}/{d}")),
+    );
     folders.insert(home.to_string());
     let mut found = Vec::new();
     for folder in folders {

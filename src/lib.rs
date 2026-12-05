@@ -39,8 +39,8 @@ pub mod second_look;
 pub mod sys;
 pub mod trust;
 pub mod verify;
-pub mod watch;
 pub mod walk;
+pub mod watch;
 
 pub use config::Config;
 pub use error::ScanError;

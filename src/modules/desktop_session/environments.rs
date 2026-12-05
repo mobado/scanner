@@ -3,14 +3,14 @@
 //! start something from an odd place are reported, plus settings that reroute traffic, open
 //! the screen to others or switch the screen lock off.
 
-use crate::verify::Verify;
 use super::gvdb::{self, Setting};
 use super::{addons, desktops, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip_id, analyze_user_command, clip};
+use crate::modules::common::{analyze_user_command, clip, clip_id};
 use crate::modules::persistence::{parse_unit, record};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
+use crate::verify::Verify;
 use std::collections::{BTreeMap, HashSet};
 
 type Homes = [(String, u32, String)];
@@ -42,13 +42,23 @@ pub(super) fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, ki
         Finding::new(severity, MODULE, "PERS-DESKTOP-COMMAND", format!("{kind} runs a suspicious command: {path}"))
             .evidence(format!("{path}\n{}", lines.join("\n")))
             .about(about)
-            .description(format!("{kind} runs this as you, without asking first. Check that you set it up; remove it if not."))
+            .description(format!(
+                "{kind} runs this as you, without asking first. Check that you set it up; remove it if not."
+            ))
             .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
             .verify(Verify::cmd("less").arg(path)),
     );
 }
 
-pub(super) fn setting_finding(col: &mut Collector, severity: Severity, rule: &str, title: String, path: &str, evidence: Vec<String>, description: &str) {
+pub(super) fn setting_finding(
+    col: &mut Collector,
+    severity: Severity,
+    rule: &str,
+    title: String,
+    path: &str,
+    evidence: Vec<String>,
+    description: &str,
+) {
     col.push(
         Finding::new(severity, MODULE, rule, title)
             .about(evidence.iter().map(|line| format!("{path}: {line}")))
@@ -61,7 +71,9 @@ pub(super) fn setting_finding(col: &mut Collector, severity: Severity, rule: &st
 /// "http://user:secret@host" → "http://host"
 fn without_password(value: &str) -> String {
     match value.rsplit_once('@') {
-        Some((before, after)) => format!("{}{after}", before.split_once("://").map(|(s, _)| format!("{s}://")).unwrap_or_default()),
+        Some((before, after)) => {
+            format!("{}{after}", before.split_once("://").map(|(s, _)| format!("{s}://")).unwrap_or_default())
+        }
         None => value.to_string(),
     }
 }
@@ -70,8 +82,12 @@ fn without_password(value: &str) -> String {
 
 /// Service names that give whoever owns them passwords, files or the screen.
 const SENSITIVE_NAMES: [&str; 6] = [
-    "org.freedesktop.secrets", "org.kde.kwalletd5", "org.kde.kwalletd6", "org.freedesktop.portal.Desktop",
-    "org.freedesktop.impl.portal.Secret", "org.freedesktop.impl.portal.PermissionStore",
+    "org.freedesktop.secrets",
+    "org.kde.kwalletd5",
+    "org.kde.kwalletd6",
+    "org.freedesktop.portal.Desktop",
+    "org.freedesktop.impl.portal.Secret",
+    "org.freedesktop.impl.portal.PermissionStore",
 ];
 
 fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bool) {
@@ -83,7 +99,8 @@ fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has
         .filter_map(|n| ctx.sys.read_string(format!("/usr/share/dbus-1/services/{n}")).ok())
         .flat_map(|t| parse_unit(&t).into_iter().filter(|(_, k, _)| k == "Name").map(|(_, _, v)| v))
         .collect();
-    let mut dirs = vec!["/usr/local/share/dbus-1/services".to_string(), "/usr/local/share/dbus-1/system-services".to_string()];
+    let mut dirs =
+        vec!["/usr/local/share/dbus-1/services".to_string(), "/usr/local/share/dbus-1/system-services".to_string()];
     dirs.extend(homes.iter().map(|(_, _, h)| format!("{h}/.local/share/dbus-1/services")));
     for dir in dirs {
         for name in ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(".service")) {
@@ -91,7 +108,8 @@ fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);
             let entries = parse_unit(&text);
-            let get = |key: &str| entries.iter().find(|(_, k, _)| k == key).map(|(_, _, v)| v.clone()).unwrap_or_default();
+            let get =
+                |key: &str| entries.iter().find(|(_, k, _)| k == key).map(|(_, _, v)| v.clone()).unwrap_or_default();
             let (service, exec) = (get("Name"), get("Exec"));
             let judged = judge_desktop_command(ctx, &exec);
             let replaces = system.contains(&service);
@@ -109,7 +127,8 @@ fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has
                 evidence.push("this name hands out saved passwords or access to files and the screen".into());
             }
             if replaces {
-                evidence.push("a service with this name is installed with the system; this file takes its place".into());
+                evidence
+                    .push("a service with this name is installed with the system; this file takes its place".into());
             }
             setting_finding(col, severity, "PERS-DBUS-SERVICE", format!("Own D-Bus service: {path}"), &path, evidence, "The session starts this program by itself as soon as anything asks for the service, for example a portal or a notification. A file here can quietly replace a system service.");
         }
@@ -204,7 +223,13 @@ fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let enabled: Vec<String> = ctx
         .sys
         .read_string(format!("{config}/kwinrc"))
-        .map(|t| parse_unit(&t).into_iter().filter(|(g, k, v)| g == "Plugins" && k.ends_with("Enabled") && v == "true").map(|(_, k, _)| k.trim_end_matches("Enabled").to_string()).collect())
+        .map(|t| {
+            parse_unit(&t)
+                .into_iter()
+                .filter(|(g, k, v)| g == "Plugins" && k.ends_with("Enabled") && v == "true")
+                .map(|(_, k, _)| k.trim_end_matches("Enabled").to_string())
+                .collect()
+        })
         .unwrap_or_default();
     let effects = format!("{home}/.local/share/kwin/effects");
     for id in ctx.sys.dir_names(&effects) {
@@ -225,7 +250,8 @@ fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             continue;
         }
         // callDBus can ask systemd or the launcher to start programs
-        let starts = code.contains("callDBus") && ["systemd1", "klauncher", "krunner", "org.freedesktop.Flatpak"].iter().any(|s| code.contains(s));
+        let starts = code.contains("callDBus")
+            && ["systemd1", "klauncher", "krunner", "org.freedesktop.Flatpak"].iter().any(|s| code.contains(s));
         let path = format!("{scripts}/{id}");
         setting_finding(
             col,
@@ -251,15 +277,21 @@ fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     if let Ok(text) = ctx.sys.read_string(&locker) {
         let weak = weak_kde_lock(&text);
         if !weak.is_empty() {
-            let severity = if weak.iter().any(|w| w.starts_with("RequirePassword")) { Severity::Medium } else { Severity::Low };
+            let severity =
+                if weak.iter().any(|w| w.starts_with("RequirePassword")) { Severity::Medium } else { Severity::Low };
             setting_finding(col, severity, "PERS-SCREEN-LOCK", format!("The screen lock is weakened: {locker}"), &locker, weak, "The screen can stay open, or open again without a password, when you leave. Change it in System Settings, Screen Locking, if you did not choose this.");
         }
     }
     let proxy = format!("{config}/kioslaverc");
     if let Ok(text) = ctx.sys.read_string(&proxy) {
-        let entries: Vec<(String, String)> = parse_unit(&text).into_iter().filter(|(g, _, _)| g == "Proxy Settings").map(|(_, k, v)| (k, v)).collect();
+        let entries: Vec<(String, String)> =
+            parse_unit(&text).into_iter().filter(|(g, _, _)| g == "Proxy Settings").map(|(_, k, v)| (k, v)).collect();
         if entries.iter().any(|(k, v)| k == "ProxyType" && (v == "1" || v == "2")) {
-            let lines = entries.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={}", without_password(v))).collect();
+            let lines = entries
+                .iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| format!("{k}={}", without_password(v)))
+                .collect();
             setting_finding(col, Severity::Medium, "PERS-DESKTOP-PROXY", format!("KDE sends traffic through a proxy: {proxy}"), &proxy, lines, "Programs that follow the desktop's settings send their traffic through this server. VPNs and company networks do that; malware does it to read traffic.");
         }
     }
@@ -273,7 +305,11 @@ fn judge_gnome(ctx: &ScanCtx, col: &mut Collector, path: &str, settings: &BTreeM
     let flag = |key: &str, value: bool| settings.get(key) == Some(&Setting::Flag(value));
     let commands: Vec<String> = settings
         .iter()
-        .filter(|(k, _)| k.starts_with("/org/gnome/") && (k.contains("/custom-keybindings/") && k.ends_with("/command") || k.ends_with("/default-applications/terminal/exec")))
+        .filter(|(k, _)| {
+            k.starts_with("/org/gnome/")
+                && (k.contains("/custom-keybindings/") && k.ends_with("/command")
+                    || k.ends_with("/default-applications/terminal/exec"))
+        })
         .filter_map(|(_, v)| v.text().map(str::to_string))
         .collect();
     report_commands(ctx, col, path, "A GNOME keyboard shortcut or default program", &commands);
@@ -286,12 +322,26 @@ fn judge_gnome(ctx: &ScanCtx, col: &mut Collector, path: &str, settings: &BTreeM
             .collect();
         setting_finding(col, Severity::Medium, "PERS-DESKTOP-PROXY", format!("GNOME settings send traffic through a proxy: {path}"), path, lines, "Programs that follow the desktop's settings send their traffic through this server. VPNs and company networks do that; malware does it to read traffic.");
     }
-    let sharing: Vec<String> = ["rdp", "vnc"].iter().filter(|p| flag(&format!("/org/gnome/desktop/remote-desktop/{p}/enable"), true)).map(|p| format!("remote desktop ({p}) is on")).collect();
+    let sharing: Vec<String> = ["rdp", "vnc"]
+        .iter()
+        .filter(|p| flag(&format!("/org/gnome/desktop/remote-desktop/{p}/enable"), true))
+        .map(|p| format!("remote desktop ({p}) is on"))
+        .collect();
     if !sharing.is_empty() {
         setting_finding(col, Severity::Medium, "PERS-REMOTE-DESKTOP", format!("Remote desktop is switched on: {path}"), path, sharing, "Others on the network can see and control the screen. Switch it off in the sharing settings if you do not use it.");
     }
-    if flag("/org/gnome/desktop/screensaver/lock-enabled", false) || flag("/org/gnome/desktop/lockdown/disable-lock-screen", true) {
-        setting_finding(col, Severity::Low, "PERS-SCREEN-LOCK", format!("The screen lock is switched off: {path}"), path, vec!["lock-enabled = false or disable-lock-screen = true".into()], "Anyone at the keyboard gets your session. Switch the lock on again if you did not choose this.");
+    if flag("/org/gnome/desktop/screensaver/lock-enabled", false)
+        || flag("/org/gnome/desktop/lockdown/disable-lock-screen", true)
+    {
+        setting_finding(
+            col,
+            Severity::Low,
+            "PERS-SCREEN-LOCK",
+            format!("The screen lock is switched off: {path}"),
+            path,
+            vec!["lock-enabled = false or disable-lock-screen = true".into()],
+            "Anyone at the keyboard gets your session. Switch the lock on again if you did not choose this.",
+        );
     }
 }
 
@@ -308,7 +358,8 @@ fn check_gnome(ctx: &ScanCtx, col: &mut Collector, home: &str) {
         }
     }
     // GNOME starts saved-session programs again at login
-    for dir in [format!("{home}/.config/gnome-session/saved-session"), format!("{home}/.config/gnome-session/sessions")] {
+    for dir in [format!("{home}/.config/gnome-session/saved-session"), format!("{home}/.config/gnome-session/sessions")]
+    {
         for name in ctx.sys.dir_names(&dir) {
             let path = format!("{dir}/{name}");
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
@@ -335,7 +386,10 @@ pub fn xfconf_commands(text: &str) -> Vec<String> {
     let mut list: Option<Vec<String>> = None;
     for line in text.lines().map(str::trim) {
         let value = attribute(line, "value").map(xml_text);
-        if line.starts_with("<property") && attribute(line, "name").map(|n| n.ends_with("_Command")).unwrap_or(false) && !line.ends_with("/>") {
+        if line.starts_with("<property")
+            && attribute(line, "name").map(|n| n.ends_with("_Command")).unwrap_or(false)
+            && !line.ends_with("/>")
+        {
             list = Some(Vec::new());
         } else if let Some(parts) = list.as_mut() {
             if line.starts_with("<value") {
@@ -352,7 +406,9 @@ pub fn xfconf_commands(text: &str) -> Vec<String> {
 
 fn check_xfce(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let settings = format!("{home}/.config/xfce4/xfconf/xfce-perchannel-xml");
-    for name in ["xfce4-session.xml", "xfce4-keyboard-shortcuts.xml", "xfce4-power-manager.xml", "xfce4-screensaver.xml"] {
+    for name in
+        ["xfce4-session.xml", "xfce4-keyboard-shortcuts.xml", "xfce4-power-manager.xml", "xfce4-screensaver.xml"]
+    {
         let path = format!("{settings}/{name}");
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         report_commands(ctx, col, &path, "An XFCE setting (session or shortcut)", &xfconf_commands(&text));
@@ -361,7 +417,8 @@ fn check_xfce(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     for name in ctx.sys.dir_names(&sessions).into_iter().filter(|n| n.starts_with("xfce4-session")) {
         let path = format!("{sessions}/{name}");
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let commands: Vec<String> = text.lines().filter_map(|l| l.split_once("_RestartCommand=")).map(|(_, v)| v.replace(',', " ")).collect();
+        let commands: Vec<String> =
+            text.lines().filter_map(|l| l.split_once("_RestartCommand=")).map(|(_, v)| v.replace(',', " ")).collect();
         report_commands(ctx, col, &path, "XFCE's saved session", &commands);
     }
     let panel = format!("{home}/.config/xfce4/panel");
@@ -415,9 +472,16 @@ pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
             // and Hyprland's compositor plugins ("plugin = /path.so")
             let command = if let Some(rest) = line.strip_prefix("exec_always ").or_else(|| line.strip_prefix("exec ")) {
                 Some(rest)
-            } else if line.starts_with("exec-once") || line.starts_with("exec =") || line.starts_with("exec=") || line.starts_with("plugin =") {
+            } else if line.starts_with("exec-once")
+                || line.starts_with("exec =")
+                || line.starts_with("exec=")
+                || line.starts_with("plugin =")
+            {
                 line.split_once('=').map(|(_, v)| v)
-            } else if ["lock_cmd", "unlock_cmd", "on-timeout", "on-resume", "before_sleep_cmd", "after_sleep_cmd"].iter().any(|k| line.starts_with(k)) {
+            } else if ["lock_cmd", "unlock_cmd", "on-timeout", "on-resume", "before_sleep_cmd", "after_sleep_cmd"]
+                .iter()
+                .any(|k| line.starts_with(k))
+            {
                 line.split_once('=').map(|(_, v)| v)
             } else {
                 line.split_once(", exec, ").or_else(|| line.split_once(" exec ")).map(|(_, v)| v)
@@ -429,14 +493,24 @@ pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
 }
 
 const HOME_MANAGERS: [&str; 11] = [
-    ".config/sway/config", ".config/i3/config", ".i3/config", ".config/hypr/hyprland.conf", ".config/hypr/hypridle.conf",
-    ".config/swayidle/config", ".config/openbox/autostart", ".config/labwc/autostart", ".config/wayfire.ini",
-    ".fluxbox/startup", ".xscreensaver",
+    ".config/sway/config",
+    ".config/i3/config",
+    ".i3/config",
+    ".config/hypr/hyprland.conf",
+    ".config/hypr/hypridle.conf",
+    ".config/swayidle/config",
+    ".config/openbox/autostart",
+    ".config/labwc/autostart",
+    ".config/wayfire.ini",
+    ".fluxbox/startup",
+    ".xscreensaver",
 ];
 
 fn check_window_managers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let mut files = vec!["/etc/xdg/openbox/autostart".to_string()];
-    files.extend(ctx.sys.dir_names("/etc/xdg/lxsession").into_iter().map(|p| format!("/etc/xdg/lxsession/{p}/autostart")));
+    files.extend(
+        ctx.sys.dir_names("/etc/xdg/lxsession").into_iter().map(|p| format!("/etc/xdg/lxsession/{p}/autostart")),
+    );
     files.extend(ctx.sys.dir_names("/etc/sway/config.d").into_iter().map(|n| format!("/etc/sway/config.d/{n}")));
     for (_, _, home) in homes {
         files.extend(HOME_MANAGERS.iter().map(|f| format!("{home}/{f}")));
@@ -446,7 +520,9 @@ fn check_window_managers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         // a session's copy of the system's own list, made at the first login, starts nothing new
-        let copied = path.split_once("/.config/lxsession/").is_some_and(|(_, rest)| ctx.sys.read_string(format!("/etc/xdg/lxsession/{rest}")).is_ok_and(|usual| usual == text));
+        let copied = path.split_once("/.config/lxsession/").is_some_and(|(_, rest)| {
+            ctx.sys.read_string(format!("/etc/xdg/lxsession/{rest}")).is_ok_and(|usual| usual == text)
+        });
         if !copied {
             record(ctx, col, &path);
         }
@@ -459,18 +535,26 @@ fn check_window_managers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 /// Does a line let other users or programs into the X11 display (`xhost +`)?
 pub fn opens_x11(line: &str) -> bool {
     let words: Vec<&str> = line.split_whitespace().collect();
-    words.windows(2).any(|w| crate::procinfo::basename(w[0]) == "xhost" && w[1].starts_with('+') && !w[1].to_lowercase().starts_with("+si:"))
+    words.windows(2).any(|w| {
+        crate::procinfo::basename(w[0]) == "xhost" && w[1].starts_with('+') && !w[1].to_lowercase().starts_with("+si:")
+    })
 }
 
 fn check_x11_access(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
-    let mut files: Vec<String> = ctx.sys.dir_names("/etc/X11/Xsession.d").into_iter().map(|n| format!("/etc/X11/Xsession.d/{n}")).collect();
+    let mut files: Vec<String> =
+        ctx.sys.dir_names("/etc/X11/Xsession.d").into_iter().map(|n| format!("/etc/X11/Xsession.d/{n}")).collect();
     files.push("/etc/profile".into());
     for (_, _, home) in homes {
-        files.extend([".xprofile", ".xinitrc", ".xsessionrc", ".xsession", ".profile", ".bashrc", ".config/openbox/autostart"].iter().map(|f| format!("{home}/{f}")));
+        files.extend(
+            [".xprofile", ".xinitrc", ".xsessionrc", ".xsession", ".profile", ".bashrc", ".config/openbox/autostart"]
+                .iter()
+                .map(|f| format!("{home}/{f}")),
+        );
     }
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let lines: Vec<String> = text.lines().map(str::trim).filter(|l| !l.starts_with('#') && opens_x11(l)).map(str::to_string).collect();
+        let lines: Vec<String> =
+            text.lines().map(str::trim).filter(|l| !l.starts_with('#') && opens_x11(l)).map(str::to_string).collect();
         if !lines.is_empty() {
             setting_finding(col, Severity::Medium, "PERS-X11-OPEN", format!("The X11 display is opened to others: {path}"), &path, lines, "xhost + lets other users, or the whole network, read the keyboard and screen and type into your windows. Remove the line, or allow only a named user (xhost +si:localuser:name).");
         }

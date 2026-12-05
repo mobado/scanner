@@ -1,10 +1,12 @@
 //! SSH: sshd_config (with Include) and authorized_keys.
 
-use crate::verify::Verify;
-use super::{record, check_perms, MODULE};
-use crate::modules::common::{analyze_command, base64_decode, clip, max_severity, mode_string, reasons, writable_by_others};
-use crate::modules::{Collector, ScanCtx};
+use super::{check_perms, record, MODULE};
 use crate::finding::{Finding, Severity};
+use crate::modules::common::{
+    analyze_command, base64_decode, clip, max_severity, mode_string, reasons, writable_by_others,
+};
+use crate::modules::{Collector, ScanCtx};
+use crate::verify::Verify;
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 
@@ -97,7 +99,13 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
     check_perms(ctx, col, "/etc/ssh/sshd_config", "PERS-SSHD-PERMS", "sshd_config");
     let mk = |sev, rule: &str, title: String, s: &SshdSetting, desc: &str| {
         Finding::new(sev, MODULE, rule, title)
-            .about([format!("{}: {} {}{}", s.file, s.key, s.value, if s.in_match { " (inside a Match block)" } else { "" })])
+            .about([format!(
+                "{}: {} {}{}",
+                s.file,
+                s.key,
+                s.value,
+                if s.in_match { " (inside a Match block)" } else { "" }
+            )])
             .evidence(format!(
                 "{}: {} {}{}",
                 s.file,
@@ -117,26 +125,85 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
         }
         let v = s.value.to_lowercase();
         match s.key.as_str() {
-            "permitrootlogin" if v == "yes" => col.push(mk(Severity::High, "PERS-SSHD-ROOTLOGIN", "sshd allows root login with a password (PermitRootLogin yes)".into(), s, "Debian 13 defaults to prohibit-password. 'yes' allows password guessing directly against root.")),
-            "permitemptypasswords" if v == "yes" => col.push(mk(Severity::Critical, "PERS-SSHD-EMPTYPW", "sshd allows empty passwords".into(), s, "Accounts without a password can log in over the network.")),
+            "permitrootlogin" if v == "yes" => col.push(mk(
+                Severity::High,
+                "PERS-SSHD-ROOTLOGIN",
+                "sshd allows root login with a password (PermitRootLogin yes)".into(),
+                s,
+                "Debian 13 defaults to prohibit-password. 'yes' allows password guessing directly against root.",
+            )),
+            "permitemptypasswords" if v == "yes" => col.push(mk(
+                Severity::Critical,
+                "PERS-SSHD-EMPTYPW",
+                "sshd allows empty passwords".into(),
+                s,
+                "Accounts without a password can log in over the network.",
+            )),
             "authorizedkeysfile" => {
                 let default_like = s.value.split_whitespace().all(|p| {
-                    matches!(p, ".ssh/authorized_keys" | ".ssh/authorized_keys2" | "%h/.ssh/authorized_keys" | "%h/.ssh/authorized_keys2")
+                    matches!(
+                        p,
+                        ".ssh/authorized_keys"
+                            | ".ssh/authorized_keys2"
+                            | "%h/.ssh/authorized_keys"
+                            | "%h/.ssh/authorized_keys2"
+                    )
                 });
                 if !default_like {
                     col.push(mk(Severity::High, "PERS-SSHD-AKF", format!("Changed AuthorizedKeysFile: {}", s.value), s, "The key file has been moved from its default location. Attackers do this to put their keys where nobody looks."));
                 }
             }
-            "authorizedkeyscommand" if v != "none" => col.push(mk(Severity::Medium, "PERS-SSHD-AKC", format!("AuthorizedKeysCommand is used: {}", s.value), s, "An external program decides which keys are accepted. Check that the program is known and protected.")),
-            "passwordauthentication" if v == "yes" => col.push(mk(Severity::Low, "PERS-SSHD-PASSWORD", "Password login is explicitly enabled in sshd".into(), s, "Password login makes the server vulnerable to password guessing. Consider key-only login.")),
-            "permituserenvironment" if v != "no" => col.push(mk(Severity::Medium, "PERS-SSHD-USERENV", "PermitUserEnvironment is enabled".into(), s, "Users can set environment variables (e.g. LD_PRELOAD) through ~/.ssh/environment.")),
-            "gatewayports" if v == "yes" => col.push(mk(Severity::Medium, "PERS-SSHD-GATEWAY", "GatewayPorts yes".into(), s, "Forwarded ports become reachable from other computers – can be used as a tunnel into the network.")),
-            "forcecommand" if !s.in_match => col.push(mk(Severity::Medium, "PERS-SSHD-FORCECMD", format!("ForceCommand for every login: {}", s.value), s, "A command runs at every SSH login.")),
+            "authorizedkeyscommand" if v != "none" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-AKC",
+                format!("AuthorizedKeysCommand is used: {}", s.value),
+                s,
+                "An external program decides which keys are accepted. Check that the program is known and protected.",
+            )),
+            "passwordauthentication" if v == "yes" => col.push(mk(
+                Severity::Low,
+                "PERS-SSHD-PASSWORD",
+                "Password login is explicitly enabled in sshd".into(),
+                s,
+                "Password login makes the server vulnerable to password guessing. Consider key-only login.",
+            )),
+            "permituserenvironment" if v != "no" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-USERENV",
+                "PermitUserEnvironment is enabled".into(),
+                s,
+                "Users can set environment variables (e.g. LD_PRELOAD) through ~/.ssh/environment.",
+            )),
+            "gatewayports" if v == "yes" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-GATEWAY",
+                "GatewayPorts yes".into(),
+                s,
+                "Forwarded ports become reachable from other computers – can be used as a tunnel into the network.",
+            )),
+            "forcecommand" if !s.in_match => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-FORCECMD",
+                format!("ForceCommand for every login: {}", s.value),
+                s,
+                "A command runs at every SSH login.",
+            )),
             "subsystem" => {
-                let ok = ["/usr/lib/openssh/sftp-server", "internal-sftp", "/usr/libexec/openssh/sftp-server", "/usr/libexec/sftp-server"];
+                let ok = [
+                    "/usr/lib/openssh/sftp-server",
+                    "internal-sftp",
+                    "/usr/libexec/openssh/sftp-server",
+                    "/usr/libexec/sftp-server",
+                ];
                 let prog = s.value.split_whitespace().nth(1).unwrap_or("");
                 if !ok.contains(&prog) {
-                    col.push(mk(Severity::High, "PERS-SSHD-SUBSYSTEM", format!("Unusual SSH subsystem: {}", s.value), s, "The subsystem program runs on connection. An unknown program here can be a backdoor."));
+                    col.push(mk(
+                        Severity::High,
+                        "PERS-SSHD-SUBSYSTEM",
+                        format!("Unusual SSH subsystem: {}", s.value),
+                        s,
+                        "The subsystem program runs on connection. An unknown program here can be a backdoor.",
+                    ));
                 }
             }
             _ => {}
@@ -148,11 +215,16 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
         let text = ctx.sys.read_string(rc).unwrap_or_default();
         let (issues, _) = super::hooks::serious_lines(ctx, &text);
         col.push(
-            Finding::new(crate::modules::common::max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium), MODULE, "PERS-SSH-RC", format!("{rc} exists (runs at every SSH login)"))
-                .evidence(clip(&text, 600))
-                .about([format!("{rc} content {}", crate::finding::fingerprint(&text))])
-                .description("sshrc runs for every user at login and is rarely used on Debian.")
-                .verify(Verify::cmd("cat").arg(rc)),
+            Finding::new(
+                crate::modules::common::max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium),
+                MODULE,
+                "PERS-SSH-RC",
+                format!("{rc} exists (runs at every SSH login)"),
+            )
+            .evidence(clip(&text, 600))
+            .about([format!("{rc} content {}", crate::finding::fingerprint(&text))])
+            .description("sshrc runs for every user at login and is rarely used on Debian.")
+            .verify(Verify::cmd("cat").arg(rc)),
         );
     }
     sshd_effective(&settings, "authorizedkeysfile")
@@ -177,9 +249,7 @@ impl AuthKey {
     }
 
     pub fn has_option(&self, name: &str) -> bool {
-        self.options
-            .iter()
-            .any(|o| o.split('=').next().map(|k| k.eq_ignore_ascii_case(name)).unwrap_or(false))
+        self.options.iter().any(|o| o.split('=').next().map(|k| k.eq_ignore_ascii_case(name)).unwrap_or(false))
     }
 
     /// Size in bits for RSA keys (reads the modulus from the key blob).
@@ -304,7 +374,10 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                 let Some(k) = parse_authorized_key(line) else { continue };
                 let fp = k.fingerprint().unwrap_or_else(|| "?".into());
                 let bits = k.rsa_bits();
-                col.inventory.ssh_keys.get_or_insert_with(Vec::new).push(format!("{path} {} {fp} {}", k.key_type, k.comment));
+                col.inventory
+                    .ssh_keys
+                    .get_or_insert_with(Vec::new)
+                    .push(format!("{path} {} {fp} {}", k.key_type, k.comment));
                 inventory.push(format!(
                     "{} {}{} \"{}\"{}",
                     k.key_type,
@@ -315,7 +388,11 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                 ));
                 let ev = format!("{path}:{} ({user})\n{}", lineno + 1, clip(line.trim(), 400));
                 // the key by its fingerprint, with what it may do
-                let about = [format!("{path}: {} {fp}{}", k.key_type, if k.options.is_empty() { String::new() } else { format!(" [{}]", k.options.join(",")) })];
+                let about = [format!(
+                    "{path}: {} {fp}{}",
+                    k.key_type,
+                    if k.options.is_empty() { String::new() } else { format!(" [{}]", k.options.join(",")) }
+                )];
                 let verify = vec![
                     Verify::cmd("ssh-keygen -lf").arg(&path),
                     Verify::cmd("sed -n").arg(format!("{}p", lineno + 1)).arg(&path),
@@ -337,11 +414,16 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                 }
                 if k.has_option("environment") {
                     col.push(
-                        Finding::new(Severity::High, MODULE, "PERS-SSH-ENV", format!("SSH key with environment= for {user}"))
-                            .evidence(ev.clone())
-                            .about(&about)
-                            .description("The key sets environment variables at login (e.g. LD_PRELOAD).")
-                            .verify_all(verify.clone()),
+                        Finding::new(
+                            Severity::High,
+                            MODULE,
+                            "PERS-SSH-ENV",
+                            format!("SSH key with environment= for {user}"),
+                        )
+                        .evidence(ev.clone())
+                        .about(&about)
+                        .description("The key sets environment variables at login (e.g. LD_PRELOAD).")
+                        .verify_all(verify.clone()),
                     );
                 }
                 if k.has_option("permitopen") || k.has_option("permitlisten") || k.has_option("tunnel") {
@@ -370,13 +452,20 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                             .description("The key has no comment, so you cannot see whose it is. Attackers often add keys without a comment.")
                             .verify_all(verify.clone()),
                     );
-                } else if !ctx.cfg.allowed_ssh_key_comments.is_empty() && !ctx.cfg.allowed_ssh_key_comments.contains(&k.comment) {
+                } else if !ctx.cfg.allowed_ssh_key_comments.is_empty()
+                    && !ctx.cfg.allowed_ssh_key_comments.contains(&k.comment)
+                {
                     col.push(
-                        Finding::new(if *uid == 0 { Severity::High } else { Severity::Medium }, MODULE, "PERS-SSH-UNKNOWN-KEY", format!("Unknown SSH key for {user}: \"{}\"", k.comment))
-                            .evidence(ev.clone())
-                            .about(&about)
-                            .description("The key's comment is not in allowed_ssh_key_comments.")
-                            .verify_all(verify.clone()),
+                        Finding::new(
+                            if *uid == 0 { Severity::High } else { Severity::Medium },
+                            MODULE,
+                            "PERS-SSH-UNKNOWN-KEY",
+                            format!("Unknown SSH key for {user}: \"{}\"", k.comment),
+                        )
+                        .evidence(ev.clone())
+                        .about(&about)
+                        .description("The key's comment is not in allowed_ssh_key_comments.")
+                        .verify_all(verify.clone()),
                     );
                 }
             }
@@ -413,7 +502,9 @@ fn check_key_file_perms(ctx: &ScanCtx, col: &mut Collector, path: &str, uid: u32
             col.push(
                 Finding::new(Severity::High, MODULE, "PERS-SSH-PERMS", format!("Unsafe permissions on {path}"))
                     .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
-                    .description("If others can write to authorized_keys they can add their own keys and log in as the user.")
+                    .description(
+                        "If others can write to authorized_keys they can add their own keys and log in as the user.",
+                    )
                     .verify(Verify::cmd("stat").arg(path)),
             );
         }

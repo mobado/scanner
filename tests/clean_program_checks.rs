@@ -31,7 +31,11 @@ fn uid() -> u32 {
 fn process(root: &Path, pid: u32, exe: &str, fds: &[&str]) {
     let base = format!("/proc/{pid}");
     let uid = uid();
-    write(root, &format!("{base}/stat"), format!("{pid} (x) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(
+        root,
+        &format!("{base}/stat"),
+        format!("{pid} (x) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"),
+    );
     write(root, &format!("{base}/status"), format!("Name:\tx\nPPid:\t1\nUid:\t{uid} {uid} {uid} {uid}\n"));
     write(root, &format!("{base}/cmdline"), format!("{}\0", exe.trim_end_matches(" (deleted)")));
     link(root, &format!("{base}/exe"), exe);
@@ -46,7 +50,11 @@ fn listening(root: &Path, address: &str, inode: u64) {
 }
 
 fn machine(root: &Path) {
-    write(root, "/etc/passwd", format!("root:x:0:0:root:/root:/bin/bash\nanna:x:{}:{}::/home/anna:/bin/bash\n", uid(), uid()));
+    write(
+        root,
+        "/etc/passwd",
+        format!("root:x:0:0:root:/root:/bin/bash\nanna:x:{}:{}::/home/anna:/bin/bash\n", uid(), uid()),
+    );
     write(root, "/var/lib/dpkg/info/coreutils.list", "/usr/bin/ls\n");
     write(root, "/proc/net/tcp", "header\n");
 }
@@ -87,7 +95,9 @@ fn a_new_port_only_this_computer_reaches_is_medium_and_one_the_network_reaches_h
 #[test]
 fn an_application_that_updated_itself_while_it_ran_is_no_alarm() {
     let old = "/home/anna/.local/share/updater/app-1.2/app";
-    for (newer, expected_deleted, expected_socket) in [(true, Severity::Low, Severity::Medium), (false, Severity::High, Severity::Critical)] {
+    for (newer, expected_deleted, expected_socket) in
+        [(true, Severity::Low, Severity::Medium), (false, Severity::High, Severity::Critical)]
+    {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         machine(root);
@@ -143,7 +153,11 @@ fn an_appimage_with_its_own_loader_is_not_a_disguised_process() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         machine(root);
-        write(root, "/proc/mounts", format!("kdenlive.AppImage {mount} fuse.kdenlive.AppImage ro,nosuid,nodev,relatime 0 0\n"));
+        write(
+            root,
+            "/proc/mounts",
+            format!("kdenlive.AppImage {mount} fuse.kdenlive.AppImage ro,nosuid,nodev,relatime 0 0\n"),
+        );
         let loader = format!("{mount}/lib64/ld-linux-x86-64.so.2");
         write(root, &loader, "\x7fELF");
         process(root, 700, &loader, &["socket:[901]"]);

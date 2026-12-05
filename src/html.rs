@@ -51,7 +51,10 @@ details{margin:8px 0}summary{cursor:pointer;font-weight:bold}details .f{backgrou
             esc(&v.detail)
         ));
         let s = &self.summary;
-        o.push_str(&format!("<p>{} critical · {} high · {} medium · {} low · {} info ({} total)</p>", s.critical, s.high, s.medium, s.low, s.info, s.total));
+        o.push_str(&format!(
+            "<p>{} critical · {} high · {} medium · {} low · {} info ({} total)</p>",
+            s.critical, s.high, s.medium, s.low, s.info, s.total
+        ));
         for f in self.findings.iter().filter(|f| !self.is_listed_under_another(f)) {
             let under = self.under(f);
             let mut inside = String::new();

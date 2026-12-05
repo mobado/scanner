@@ -176,13 +176,17 @@ fn main() -> ExitCode {
     let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if words.iter().any(|w| w.to_string_lossy().starts_with("--scan-helper")) {
         let mode = match words.as_slice() {
-            [only] => only.to_str().and_then(|w| w.strip_prefix("--scan-helper=")).and_then(scanner::helper::Mode::parse),
+            [only] => {
+                only.to_str().and_then(|w| w.strip_prefix("--scan-helper=")).and_then(scanner::helper::Mode::parse)
+            }
             _ => None,
         };
         return match mode {
             Some(mode) => ExitCode::from(scanner::helper::serve_stdio(mode)),
             None => {
-                eprintln!("scanner: the helper is started as --scan-helper=read or --scan-helper=change, with no other flag");
+                eprintln!(
+                    "scanner: the helper is started as --scan-helper=read or --scan-helper=change, with no other flag"
+                );
                 ExitCode::from(3)
             }
         };
@@ -255,7 +259,8 @@ fn load_config(path: &Option<PathBuf>) -> Result<(Config, Option<PathBuf>, Optio
     let chosen = path.clone().or_else(scanner::config::default_whitelist_path);
     match chosen {
         Some(p) => {
-            let cfg = scanner::config::load_whitelist(&p).with_context(|| format!("could not read the whitelist {}", p.display()))?;
+            let cfg = scanner::config::load_whitelist(&p)
+                .with_context(|| format!("could not read the whitelist {}", p.display()))?;
             Ok((cfg, Some(p), None))
         }
         None => Ok((Config::default(), None, None)),
@@ -285,7 +290,12 @@ fn real_main(cli: Cli) -> Result<u8> {
         match update_file(path).with_context(|| format!("could not update {}", path.display()))? {
             Update::Created => println!("Whitelist created: {}", name(path)),
             Update::Added { entries, backup } => {
-                println!("Whitelist updated: {} new default entries added to {} (old file saved as {})", entries.len(), name(path), name(&backup));
+                println!(
+                    "Whitelist updated: {} new default entries added to {} (old file saved as {})",
+                    entries.len(),
+                    name(path),
+                    name(&backup)
+                );
                 for e in entries {
                     println!("  + {}", shown(&e));
                 }
@@ -373,12 +383,16 @@ fn real_main(cli: Cli) -> Result<u8> {
 
 fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
     let modules = match &cli.modules {
-        Some(list) => list.iter().map(|m| m.parse::<ModuleId>()).collect::<Result<Vec<_>, _>>().map_err(anyhow::Error::msg)?,
+        Some(list) => {
+            list.iter().map(|m| m.parse::<ModuleId>()).collect::<Result<Vec<_>, _>>().map_err(anyhow::Error::msg)?
+        }
         None => ModuleId::ALL.to_vec(),
     };
     let tools = match &cli.tools {
         Some(list) if list.iter().any(|t| t.eq_ignore_ascii_case("all")) => Tool::ALL.to_vec(),
-        Some(list) => list.iter().map(|t| t.parse::<Tool>()).collect::<Result<Vec<_>, _>>().map_err(anyhow::Error::msg)?,
+        Some(list) => {
+            list.iter().map(|t| t.parse::<Tool>()).collect::<Result<Vec<_>, _>>().map_err(anyhow::Error::msg)?
+        }
         None => Vec::new(),
     };
     let min_severity: Severity = cli.min_severity.parse().map_err(anyhow::Error::msg)?;
@@ -400,9 +414,23 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
     }
     let baseline_compare = cli.baseline_diff.clone().or_else(|| cli.baseline_compare.clone());
     if cli.full {
-        return Ok(ScanOptions { modules: ModuleId::ALL.to_vec(), tools: Tool::ALL.to_vec(), deep_pid_scan: true, watch_wallet_secs: cli.watch_wallet, baseline_compare, min_severity });
+        return Ok(ScanOptions {
+            modules: ModuleId::ALL.to_vec(),
+            tools: Tool::ALL.to_vec(),
+            deep_pid_scan: true,
+            watch_wallet_secs: cli.watch_wallet,
+            baseline_compare,
+            min_severity,
+        });
     }
-    Ok(ScanOptions { modules, tools, deep_pid_scan: cli.deep_pid_scan, watch_wallet_secs: cli.watch_wallet, baseline_compare, min_severity })
+    Ok(ScanOptions {
+        modules,
+        tools,
+        deep_pid_scan: cli.deep_pid_scan,
+        watch_wallet_secs: cli.watch_wallet,
+        baseline_compare,
+        min_severity,
+    })
 }
 
 fn cli_scan(cli: &Cli) -> Result<u8> {
@@ -429,7 +457,11 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     // what the whitelist and baseline are now: compared with last night, and kept for the next
     // night as they are now, not as they are once this run is over (a change while it runs is
     // then still a change)
-    let (mut changed, snapshot) = if nightly_on_this_system { scanner::watch::check(&watched) } else { (Vec::new(), scanner::watch::Snapshot::default()) };
+    let (mut changed, snapshot) = if nightly_on_this_system {
+        scanner::watch::check(&watched)
+    } else {
+        (Vec::new(), scanner::watch::Snapshot::default())
+    };
     // only the nightly scan writes the automatic baseline; looking at changes moves nothing
     let upkeep = if cli.no_auto_baseline || cli.baseline_diff.is_some() {
         scanner::scan::Upkeep::Off
@@ -462,8 +494,15 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
 
     if let Some(path) = &cli.baseline_save {
-        let _ = Baseline::from_report(&report).save(path).with_context(|| format!("could not save the baseline {}", path.display()))?;
-        eprintln!("Baseline saved: {} ({} SUID/SGID files, {} persistence files)", name(path), report.inventory.suid.len(), report.inventory.persistence_files.len());
+        let _ = Baseline::from_report(&report)
+            .save(path)
+            .with_context(|| format!("could not save the baseline {}", path.display()))?;
+        eprintln!(
+            "Baseline saved: {} ({} SUID/SGID files, {} persistence files)",
+            name(path),
+            report.inventory.suid.len(),
+            report.inventory.persistence_files.len()
+        );
         if scanner::baseline::distrust(path).is_some() {
             eprintln!("Note: others can change that file, so a scan as root will not compare against it. Save it in /var/lib/scanner/ for that.");
         }
@@ -475,10 +514,19 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
 
     let color = !cli.no_color && cli.output.is_none() && std::io::stdout().is_terminal();
-    let text = if cli.summary { report.summary_line() } else if cli.html { report.to_html() } else if cli.json { report.to_json()? } else { report.to_text(color) };
+    let text = if cli.summary {
+        report.summary_line()
+    } else if cli.html {
+        report.to_html()
+    } else if cli.json {
+        report.to_json()?
+    } else {
+        report.to_text(color)
+    };
     match &cli.output {
         Some(path) => {
-            scanner::saving::save(path, text.as_bytes()).with_context(|| format!("could not write {}", path.display()))?;
+            scanner::saving::save(path, text.as_bytes())
+                .with_context(|| format!("could not write {}", path.display()))?;
             eprintln!(
                 "Report saved: {} – {} critical, {} high, {} medium, {} low, {} info",
                 name(path),
@@ -504,7 +552,10 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
     if nightly_on_this_system {
         if let Err(e) = scanner::watch::record(&watched, &snapshot, report.baseline_written.as_deref()) {
-            eprintln!("scanner: what the next nightly scan compares the whitelist and baseline with could not be kept: {}", shown(&e.to_string()));
+            eprintln!(
+                "scanner: what the next nightly scan compares the whitelist and baseline with could not be kept: {}",
+                shown(&e.to_string())
+            );
         }
     }
     if let Some(mark) = &cli.nightly_mark {
@@ -521,7 +572,13 @@ fn test_alert(program: &std::path::Path) -> Result<u8> {
     }
     let started = std::time::Instant::now();
     let (call, out) = scanner::nightly::test_alert(program).map_err(anyhow::Error::msg)?;
-    println!("Running {} with: {}   (NEW_CRITICAL={} NEW_HIGH={})", name(program), call.arguments.join(" "), call.new_critical, call.new_high);
+    println!(
+        "Running {} with: {}   (NEW_CRITICAL={} NEW_HIGH={})",
+        name(program),
+        call.arguments.join(" "),
+        call.new_critical,
+        call.new_high
+    );
     for (stream, text) in [("It wrote", &out.stdout), ("It wrote to stderr", &out.stderr)] {
         if !text.trim().is_empty() {
             println!("{stream}:");
@@ -542,7 +599,10 @@ fn test_alert(program: &std::path::Path) -> Result<u8> {
 /// `--notify-nightly`: for the desktop of the person who runs it. A computer without a desktop
 /// to show it on is no failure.
 fn notify_nightly(summary: &std::path::Path) -> Result<u8> {
-    let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")));
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")));
     let told = state.context("neither XDG_STATE_HOME nor HOME is set")?.join("scanner/nightly-told");
     match scanner::nightly::notify(summary, &told) {
         Ok(Some(notice)) => println!("{}: {}", shown(&notice.title), shown(&notice.body)),

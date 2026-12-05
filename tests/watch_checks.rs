@@ -47,7 +47,11 @@ fn a_changed_whitelist_is_high_and_lists_what_is_hidden_now() {
     let hiding = Config {
         ignore_rules: vec!["NET-REVSHELL".into()],
         allowed_listen_processes: [Config::default().allowed_listen_processes, vec!["backdoor".into()]].concat(),
-        approved_findings: vec![Approval { rule: "PERS-CRON".into(), title: "a cron job".into(), ..Approval::default() }],
+        approved_findings: vec![Approval {
+            rule: "PERS-CRON".into(),
+            title: "a cron job".into(),
+            ..Approval::default()
+        }],
         ..Config::default()
     };
     write(&w.whitelist, &hiding.to_toml().expect("toml"));
@@ -55,7 +59,11 @@ fn a_changed_whitelist_is_high_and_lists_what_is_hidden_now() {
     assert_eq!(found.len(), 1);
     let f = &found[0];
     assert_eq!((f.rule.as_str(), f.severity), (WHITELIST_CHANGED, Severity::High));
-    for hidden in ["hidden now: ignore_rules: NET-REVSHELL", "hidden now: allowed_listen_processes: backdoor", "hidden now: approved_findings: PERS-CRON · a cron job"] {
+    for hidden in [
+        "hidden now: ignore_rules: NET-REVSHELL",
+        "hidden now: allowed_listen_processes: backdoor",
+        "hidden now: approved_findings: PERS-CRON · a cron job",
+    ] {
         assert!(f.evidence.contains(hidden), "{hidden}: {}", f.evidence);
     }
     assert!(f.title.contains("3 newly hidden"), "{}", f.title);
@@ -104,7 +112,12 @@ fn nothing_in_the_whitelist_hides_them_and_they_cannot_be_approved() {
         // an approval cannot be made, and one written by hand does nothing
         cfg.approve(f);
         assert!(cfg.approved_findings.is_empty(), "{}", f.rule);
-        cfg.approved_findings.push(Approval { rule: f.rule.clone(), title: f.title.clone(), severity: Some(Severity::Critical), subjects: f.subjects.clone() });
+        cfg.approved_findings.push(Approval {
+            rule: f.rule.clone(),
+            title: f.title.clone(),
+            severity: Some(Severity::Critical),
+            subjects: f.subjects.clone(),
+        });
         let mut judged = f.clone();
         assert!(!cfg.suppresses(f), "{}", f.rule);
         assert!(cfg.judge(&mut judged), "{} was hidden", f.rule);
@@ -164,7 +177,10 @@ fn what_the_nightly_scan_writes_to_the_baseline_itself_is_no_change() {
 #[test]
 fn only_the_nightly_scan_keeps_the_automatic_baseline() {
     let main = fs::read_to_string("src/main.rs").expect("main");
-    assert!(main.contains("} else if nightly_on_this_system {\n        scanner::scan::Upkeep::Keep"), "the nightly run keeps it");
+    assert!(
+        main.contains("} else if nightly_on_this_system {\n        scanner::scan::Upkeep::Keep"),
+        "the nightly run keeps it"
+    );
     let keeps: usize = ["src/main.rs", "src/gui.rs", "src/helper.rs", "src/nightly.rs"]
         .iter()
         .map(|f| fs::read_to_string(f).unwrap_or_default().matches("Upkeep::Keep").count())

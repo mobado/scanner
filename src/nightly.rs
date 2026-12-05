@@ -129,7 +129,9 @@ impl Summary {
 
     /// "1 Critical, 2 High (1 new)", or what else there is to say about the findings.
     fn counts(&self) -> String {
-        let named = |list: &[(usize, &str)]| list.iter().filter(|(n, _)| *n > 0).map(|(n, name)| format!("{n} {name}")).collect::<Vec<_>>().join(", ");
+        let named = |list: &[(usize, &str)]| {
+            list.iter().filter(|(n, _)| *n > 0).map(|(n, name)| format!("{n} {name}")).collect::<Vec<_>>().join(", ")
+        };
         let serious = named(&[(self.critical, "Critical"), (self.high, "High")]);
         if !serious.is_empty() {
             let new = self.new_critical + self.new_high;
@@ -215,7 +217,11 @@ fn new_since(before: &[Seen], report: &Report) -> (usize, usize) {
             // what cannot be told from other things is new every time
             let mut unknown = f.cannot_be_approved();
             for identity in identities(f) {
-                let known = if severity == Severity::Critical { take(true, &identity) } else { take(false, &identity) || take(true, &identity) };
+                let known = if severity == Severity::Critical {
+                    take(true, &identity)
+                } else {
+                    take(false, &identity) || take(true, &identity)
+                };
                 unknown |= !known;
             }
             new += usize::from(unknown);
@@ -269,7 +275,10 @@ pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::R
     }
     let path = std::path::absolute(path)?;
     if crate::saving::writer(&path)?.is_some() {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "others can change that folder, so root does not write the summary there"));
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "others can change that folder, so root does not write the summary there",
+        ));
     }
     let open_to_read = |p: &Path, mode: u32| std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode));
     if let Some(folder) = path.parent().filter(|f| !f.exists()) {
@@ -287,7 +296,9 @@ pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::R
     open_to_read(&new, 0o644)?;
     std::fs::rename(&new, &path)?;
     match compared {
-        Some(Err(e)) => Err(io::Error::other(format!("written, with everything counted as new, because what is new could not be told: {e}"))),
+        Some(Err(e)) => Err(io::Error::other(format!(
+            "written, with everything counted as new, because what is new could not be told: {e}"
+        ))),
         _ => Ok(()),
     }
 }
@@ -301,7 +312,10 @@ pub fn read_summary(path: &Path) -> Option<Summary> {
 /// "report-20261129-0312.json", as the nightly service names them.
 fn is_nightly_report(name: &str) -> bool {
     let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
-    name.strip_prefix("report-").and_then(|r| r.strip_suffix(".json")).and_then(|r| r.split_once('-')).is_some_and(|(day, time)| digits(day, 8) && digits(time, 4))
+    name.strip_prefix("report-")
+        .and_then(|r| r.strip_suffix(".json"))
+        .and_then(|r| r.split_once('-'))
+        .is_some_and(|(day, time)| digits(day, 8) && digits(time, 4))
 }
 
 /// The nightly reports in a folder, oldest first.
@@ -337,7 +351,8 @@ pub fn latest_report(folder: &Path) -> Result<(PathBuf, Report), String> {
         io::ErrorKind::PermissionDenied => format!("{} can only be read as root", folder.display()),
         _ => format!("{} could not be read: {e}", folder.display()),
     })?;
-    let path = found.into_iter().next_back().ok_or_else(|| format!("there is no nightly report in {}", folder.display()))?;
+    let path =
+        found.into_iter().next_back().ok_or_else(|| format!("there is no nightly report in {}", folder.display()))?;
     // as root, only a report that nobody else could have written
     if crate::sys::is_root() {
         if let Some(why) = crate::trust::changeable_by_others(&path) {
@@ -386,7 +401,9 @@ impl AlertCall {
 /// `unfinished` says that the run's mark is still there.
 pub fn alert_call(summary: Option<&Summary>, unfinished: bool, now: Timestamp, always: bool) -> Option<AlertCall> {
     match summary.filter(|s| s.is_of_this_run(now)) {
-        Some(s) if !unfinished => (always || s.critical + s.high > 0).then(|| AlertCall::new(&s.verdict, [s.critical, s.high, s.medium, s.low, s.info], s.new_critical, s.new_high)),
+        Some(s) if !unfinished => (always || s.critical + s.high > 0).then(|| {
+            AlertCall::new(&s.verdict, [s.critical, s.high, s.medium, s.low, s.info], s.new_critical, s.new_high)
+        }),
         _ => Some(AlertCall::new("failed", [0; 5], 0, 0)),
     }
 }
@@ -473,7 +490,12 @@ pub fn run_alert(program: &Path, summary: &Path, mark: &Path) -> Result<Alert, S
 /// Run the alert program once as a try, with the verdict "test" and made-up numbers, under the
 /// same checks and time limit as after a nightly run. Gives what it was told and what it did.
 pub fn test_alert(program: &Path) -> Result<(AlertCall, crate::external_tools::CmdOutput), String> {
-    let program = alert_program(program)?.ok_or_else(|| format!("there is no alert program at {}; an example is /usr/share/doc/scanner/examples/alert", program.display()))?;
+    let program = alert_program(program)?.ok_or_else(|| {
+        format!(
+            "there is no alert program at {}; an example is /usr/share/doc/scanner/examples/alert",
+            program.display()
+        )
+    })?;
     let call = AlertCall::new("test", [1, 1, 0, 0, 0], 1, 1);
     let out = program.run(&call)?;
     Ok((call, out))
@@ -497,7 +519,10 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
         return Some(Notice {
             key: format!("stale {}", summary.time),
             title: "The nightly scan has stopped".into(),
-            body: format!("No nightly scan has finished since {}. Check it with: systemctl status scanner-diff", summary.when()),
+            body: format!(
+                "No nightly scan has finished since {}. Check it with: systemctl status scanner-diff",
+                summary.when()
+            ),
             urgent: false,
         });
     }
@@ -505,8 +530,10 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
     if !serious && !summary.previous_unfinished {
         return None;
     }
-    let title = if serious { format!("Nightly scan: {}", summary.counts()) } else { "A nightly scan did not finish".into() };
-    let unfinished = if summary.previous_unfinished { "The nightly scan before the one of this time did not finish. " } else { "" };
+    let title =
+        if serious { format!("Nightly scan: {}", summary.counts()) } else { "A nightly scan did not finish".into() };
+    let unfinished =
+        if summary.previous_unfinished { "The nightly scan before the one of this time did not finish. " } else { "" };
     // what is switched off is said too, so that a short list is not mistaken for all there is
     let hidden = if summary.hidden_rules + summary.hidden_findings > 0 {
         format!("Your whitelist hides {} rule(s) and {} finding(s). ", summary.hidden_rules, summary.hidden_findings)
@@ -514,7 +541,12 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
         String::new()
     };
     // a notification that insists is for a Critical finding not told before
-    Some(Notice { key: format!("result {}", summary.time), title, body: format!("{}. {unfinished}{hidden}{open}", summary.when()), urgent: summary.new_critical > 0 })
+    Some(Notice {
+        key: format!("result {}", summary.time),
+        title,
+        body: format!("{}. {unfinished}{hidden}{open}", summary.when()),
+        urgent: summary.new_critical > 0,
+    })
 }
 
 /// Tell the person on this desktop about the summary at `path`, once for each result, with
@@ -522,15 +554,26 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
 /// Gives what was shown; an error only when something should have been shown and could not.
 pub fn notify(path: &Path, told: &Path) -> Result<Option<Notice>, String> {
     let Some(summary) = read_summary(path) else { return Ok(None) };
-    let uptime = std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split('.').next()?.parse().ok()).unwrap_or(0);
+    let uptime =
+        std::fs::read_to_string("/proc/uptime").ok().and_then(|t| t.split('.').next()?.parse().ok()).unwrap_or(0);
     let Some(notice) = notice(&summary, clock::now(), uptime) else { return Ok(None) };
     if std::fs::read_to_string(told).is_ok_and(|t| t.lines().any(|l| l == notice.key)) {
         return Ok(None);
     }
-    let program = crate::external_tools::find_binary("notify-send").ok_or("notify-send is not installed (package libnotify-bin)")?;
+    let program = crate::external_tools::find_binary("notify-send")
+        .ok_or("notify-send is not installed (package libnotify-bin)")?;
     let urgency = if notice.urgent { "critical" } else { "normal" };
-    let args = ["--app-name=Scanner", "--icon=scanner", "--urgency", urgency, "--", notice.title.as_str(), notice.body.as_str()];
-    crate::external_tools::run_checked(&program, &args, 20).map_err(|why| format!("the notification could not be shown: {why}"))?;
+    let args = [
+        "--app-name=Scanner",
+        "--icon=scanner",
+        "--urgency",
+        urgency,
+        "--",
+        notice.title.as_str(),
+        notice.body.as_str(),
+    ];
+    crate::external_tools::run_checked(&program, &args, 20)
+        .map_err(|why| format!("the notification could not be shown: {why}"))?;
     // only now: one that could not be shown is tried again
     if let Some(folder) = told.parent() {
         let _ = std::fs::create_dir_all(folder);

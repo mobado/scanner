@@ -1,13 +1,13 @@
 //! File checks beyond permissions (part of `fs_perms`): programs in temporary folders, file
 //! capabilities, locked (immutable) files and system programs that differ from their package.
 
-use crate::verify::Verify;
 use super::common::{clip, mode_string};
 use super::fs_perms::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::pkgverify::{self, Verdict};
 use crate::sys::SysRoot;
+use crate::verify::Verify;
 use md5::{Digest, Md5};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -19,26 +19,70 @@ use std::time::SystemTime;
 // ---------------------------------------------------------------- capabilities
 
 const CAP_NAMES: [&str; 41] = [
-    "cap_chown", "cap_dac_override", "cap_dac_read_search", "cap_fowner", "cap_fsetid", "cap_kill",
-    "cap_setgid", "cap_setuid", "cap_setpcap", "cap_linux_immutable", "cap_net_bind_service",
-    "cap_net_broadcast", "cap_net_admin", "cap_net_raw", "cap_ipc_lock", "cap_ipc_owner",
-    "cap_sys_module", "cap_sys_rawio", "cap_sys_chroot", "cap_sys_ptrace", "cap_sys_pacct",
-    "cap_sys_admin", "cap_sys_boot", "cap_sys_nice", "cap_sys_resource", "cap_sys_time",
-    "cap_sys_tty_config", "cap_mknod", "cap_lease", "cap_audit_write", "cap_audit_control",
-    "cap_setfcap", "cap_mac_override", "cap_mac_admin", "cap_syslog", "cap_wake_alarm",
-    "cap_block_suspend", "cap_audit_read", "cap_perfmon", "cap_bpf", "cap_checkpoint_restore",
+    "cap_chown",
+    "cap_dac_override",
+    "cap_dac_read_search",
+    "cap_fowner",
+    "cap_fsetid",
+    "cap_kill",
+    "cap_setgid",
+    "cap_setuid",
+    "cap_setpcap",
+    "cap_linux_immutable",
+    "cap_net_bind_service",
+    "cap_net_broadcast",
+    "cap_net_admin",
+    "cap_net_raw",
+    "cap_ipc_lock",
+    "cap_ipc_owner",
+    "cap_sys_module",
+    "cap_sys_rawio",
+    "cap_sys_chroot",
+    "cap_sys_ptrace",
+    "cap_sys_pacct",
+    "cap_sys_admin",
+    "cap_sys_boot",
+    "cap_sys_nice",
+    "cap_sys_resource",
+    "cap_sys_time",
+    "cap_sys_tty_config",
+    "cap_mknod",
+    "cap_lease",
+    "cap_audit_write",
+    "cap_audit_control",
+    "cap_setfcap",
+    "cap_mac_override",
+    "cap_mac_admin",
+    "cap_syslog",
+    "cap_wake_alarm",
+    "cap_block_suspend",
+    "cap_audit_read",
+    "cap_perfmon",
+    "cap_bpf",
+    "cap_checkpoint_restore",
 ];
 
 /// Capabilities that are enough to become root.
 const ROOT_CAPS: [&str; 13] = [
-    "cap_chown", "cap_dac_override", "cap_dac_read_search", "cap_fowner", "cap_setgid", "cap_setuid",
-    "cap_setpcap", "cap_sys_module", "cap_sys_rawio", "cap_sys_ptrace", "cap_sys_admin", "cap_setfcap", "cap_bpf",
+    "cap_chown",
+    "cap_dac_override",
+    "cap_dac_read_search",
+    "cap_fowner",
+    "cap_setgid",
+    "cap_setuid",
+    "cap_setpcap",
+    "cap_sys_module",
+    "cap_sys_rawio",
+    "cap_sys_ptrace",
+    "cap_sys_admin",
+    "cap_setfcap",
+    "cap_bpf",
 ];
 
 /// Programs that can run any command, so a root capability on them is a root shell.
 const ANY_COMMAND: [&str; 24] = [
-    "sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "python", "perl", "ruby", "php", "lua", "node",
-    "awk", "gawk", "find", "vim", "vi", "nano", "tar", "env", "gdb", "socat", "openssl",
+    "sh", "bash", "dash", "zsh", "ksh", "fish", "busybox", "python", "perl", "ruby", "php", "lua", "node", "awk",
+    "gawk", "find", "vim", "vi", "nano", "tar", "env", "gdb", "socat", "openssl",
 ];
 
 /// "python3.13" → "python", "bash" → "bash".
@@ -51,10 +95,7 @@ pub(crate) fn runs_any_command(path: &str) -> bool {
 /// Decode the `security.capability` attribute (struct vfs_cap_data) into capability names.
 pub fn parse_capabilities(data: &[u8]) -> Vec<&'static str> {
     let word = |i: usize| -> u32 {
-        data.get(i * 4..i * 4 + 4)
-            .and_then(|b| b.try_into().ok())
-            .map(u32::from_le_bytes)
-            .unwrap_or(0)
+        data.get(i * 4..i * 4 + 4).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes).unwrap_or(0)
     };
     let revision = word(0) >> 24;
     if revision == 0 || data.len() < 12 {
@@ -83,7 +124,12 @@ const PACKAGE_CAPS: [(&str, &str, &[&str]); 1] = [
 
 /// Does the file carry only the rights its own, unchanged package gives it?
 fn from_its_package(ctx: &ScanCtx, path: &str, caps: &[&str]) -> bool {
-    let Some((_, package, _)) = PACKAGE_CAPS.iter().find(|(program, _, expected)| *program == path && caps.iter().all(|c| expected.contains(c))) else { return false };
+    let Some((_, package, _)) = PACKAGE_CAPS
+        .iter()
+        .find(|(program, _, expected)| *program == path && caps.iter().all(|c| expected.contains(c)))
+    else {
+        return false;
+    };
     matches!(
         pkgverify::verify_paths(ctx.sys, &[path.to_string()], SystemTime::UNIX_EPOCH).remove(path),
         Some(pkgverify::Verdict::Upgraded { package: owner, .. } | pkgverify::Verdict::MatchesButNoUpgrade { package: owner }) if owner.split(':').next() == Some(*package)
@@ -133,7 +179,15 @@ pub(crate) fn check_capabilities(ctx: &ScanCtx, col: &mut Collector, path: &str,
 
 // ---------------------------------------------------------------- immutable files
 
-const LOCK_DIRS: [&str; 7] = ["/etc", "/usr/bin", "/usr/sbin", "/usr/lib/systemd", "/usr/lib/x86_64-linux-gnu/security", "/root", "/var/spool/cron"];
+const LOCK_DIRS: [&str; 7] = [
+    "/etc",
+    "/usr/bin",
+    "/usr/sbin",
+    "/usr/lib/systemd",
+    "/usr/lib/x86_64-linux-gnu/security",
+    "/root",
+    "/var/spool/cron",
+];
 
 /// Is this a place where a locked (immutable) file is worth knowing about?
 pub fn lock_matters(path: &str) -> bool {
@@ -184,7 +238,8 @@ fn foreign_mounts(ctx: &ScanCtx) -> HashSet<String> {
         .filter_map(|l| {
             let mut f = l.split_whitespace().skip(1);
             let (point, kind) = (f.next()?, f.next()?);
-            (kind.starts_with("fuse") || kind.starts_with("nfs") || kind == "cifs" || kind == "squashfs").then(|| point.to_string())
+            (kind.starts_with("fuse") || kind.starts_with("nfs") || kind == "cifs" || kind == "squashfs")
+                .then(|| point.to_string())
         })
         .collect()
 }
@@ -239,7 +294,8 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
         if !seen_roots.insert(canonical) {
             continue;
         }
-        let walker = ctx.sys.walk(&real_root).max_depth(TEMP_DEPTH).filter_entry(|e| !skip.contains(&ctx.sys.display(e.path())));
+        let walker =
+            ctx.sys.walk(&real_root).max_depth(TEMP_DEPTH).filter_entry(|e| !skip.contains(&ctx.sys.display(e.path())));
         for entry in walker.filter_map(|e| e.ok()) {
             if !entry.file_type().is_file() {
                 continue;
@@ -260,7 +316,9 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
                 // git's sample hooks, as `git init` copies them into every repository: git never
                 // runs a hook whose name ends in .sample
                 let sample_hook = git_sample_hook(ctx, &path);
-                if let Some(kind) = program_kind(ctx.sys, entry.path()).filter(|k| !(root == "/run/user" && *k == "script") && !sample_hook) {
+                if let Some(kind) = program_kind(ctx.sys, entry.path())
+                    .filter(|k| !(root == "/run/user" && *k == "script") && !sample_hook)
+                {
                     let below = path.strip_prefix(&format!("{root}/")).unwrap_or(&path);
                     let hidden = below.split('/').any(|part| part.starts_with('.'));
                     let severity = if root.ends_with("/shm") || (hidden && kind == "ELF program") {
@@ -273,7 +331,12 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
                     let top = format!("{root}/{}", below.split('/').next().unwrap_or(below));
                     let group = groups.entry(top).or_insert((severity, Vec::new()));
                     group.0 = group.0.max(severity);
-                    group.1.push(format!("{path} ({kind}, mode {}, owner {}, {} bytes)", mode_string(meta.mode()), meta.uid(), meta.size()));
+                    group.1.push(format!(
+                        "{path} ({kind}, mode {}, owner {}, {} bytes)",
+                        mode_string(meta.mode()),
+                        meta.uid(),
+                        meta.size()
+                    ));
                 }
             }
             if meta.mode() & 0o6000 != 0 {
@@ -285,7 +348,8 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
     for (top, (severity, mut files)) in groups.into_iter().take(40) {
         files.sort();
         // every file, also those the evidence only counts
-        let about: Vec<String> = files.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(path, _)| path).to_string()).collect();
+        let about: Vec<String> =
+            files.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(path, _)| path).to_string()).collect();
         let count = files.len();
         let more = count.saturating_sub(10);
         files.truncate(10);
@@ -312,7 +376,8 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
 const DAY: i64 = 86_400;
 
 /// Folders in /etc where a backdated file would be hiding something.
-const TIMED_ETC: [&str; 6] = ["/etc/cron", "/etc/systemd/system", "/etc/profile.d", "/etc/init.d", "/etc/ssh", "/etc/ld.so"];
+const TIMED_ETC: [&str; 6] =
+    ["/etc/cron", "/etc/systemd/system", "/etc/profile.d", "/etc/init.d", "/etc/ssh", "/etc/ld.so"];
 
 /// Which package lists each wanted file: path → time the package's file list was written.
 fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String, i64> {
@@ -346,11 +411,15 @@ const TEMPLATES: [(&str, &str); 1] = [("/etc/ssh/sshd_config", "/usr/share/opens
 fn kept_copy(ctx: &ScanCtx, path: &str) -> bool {
     let Ok(data) = ctx.sys.read_bytes(path) else { return false };
     let sum: String = Md5::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
-    let recorded = ctx.sys.read_string("/var/lib/ucf/hashfile").is_ok_and(|t| t.lines().any(|l| l.split_once("  ").is_some_and(|(s, p)| s == sum && p.trim() == path)));
+    let recorded = ctx
+        .sys
+        .read_string("/var/lib/ucf/hashfile")
+        .is_ok_and(|t| t.lines().any(|l| l.split_once("  ").is_some_and(|(s, p)| s == sum && p.trim() == path)));
     recorded
         || TEMPLATES.iter().filter(|t| t.0 == path).any(|(_, template)| {
             let unchanged = pkgverify::verify_paths(ctx.sys, &[template.to_string()], SystemTime::UNIX_EPOCH);
-            matches!(unchanged.get(*template), Some(Verdict::Upgraded { .. } | Verdict::MatchesButNoUpgrade { .. })) && ctx.sys.read_bytes(template).is_ok_and(|t| t == data)
+            matches!(unchanged.get(*template), Some(Verdict::Upgraded { .. } | Verdict::MatchesButNoUpgrade { .. }))
+                && ctx.sys.read_bytes(template).is_ok_and(|t| t == data)
         })
 }
 
@@ -384,7 +453,10 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
                     touched.push(path.clone());
                 }
                 if program && modified > changed + DAY {
-                    odd.push((Severity::Medium, format!("{path}: modification time is later than the last change of the file")));
+                    odd.push((
+                        Severity::Medium,
+                        format!("{path}: modification time is later than the last change of the file"),
+                    ));
                 }
             }
             None => {
@@ -392,10 +464,19 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
                 // `touch -d` leaves whole seconds; so do archives, hence /etc needs both signs
                 let backdated = changed - modified > 30 * DAY && (program || m.mtime_nsec() == 0);
                 if modified > changed + DAY {
-                    odd.push((Severity::Low, format!("{path}: modification time is later than the last change of the file")));
+                    odd.push((
+                        Severity::Low,
+                        format!("{path}: modification time is later than the last change of the file"),
+                    ));
                 } else if watched && backdated && !(!program && kept_copy(ctx, path)) {
                     let severity = if m.mode() & 0o6000 != 0 { Severity::Medium } else { Severity::Low };
-                    odd.push((severity, format!("{path}: not from a package, dated {} days before the file last changed", (changed - modified) / DAY)));
+                    odd.push((
+                        severity,
+                        format!(
+                            "{path}: not from a package, dated {} days before the file last changed",
+                            (changed - modified) / DAY
+                        ),
+                    ));
                 }
             }
         }
@@ -418,7 +499,8 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
                 .verify("dpkg -S <file>"),
         );
     }
-    let mut verdicts: Vec<(String, Verdict)> = pkgverify::verify_paths(ctx.sys, &touched, SystemTime::UNIX_EPOCH).into_iter().collect();
+    let mut verdicts: Vec<(String, Verdict)> =
+        pkgverify::verify_paths(ctx.sys, &touched, SystemTime::UNIX_EPOCH).into_iter().collect();
     verdicts.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, verdict) in verdicts {
         if let Verdict::Differs { package } = verdict {
@@ -437,13 +519,38 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
 // ---------------------------------------------------------------- system programs
 
 const SYSTEM_PROGRAMS: [&str; 32] = [
-    "/usr/lib/systemd/systemd", "/usr/lib/systemd/systemd-logind", "/usr/lib/systemd/systemd-journald",
-    "/usr/lib/systemd/systemd-udevd", "/usr/lib/polkit-1/polkitd", "/usr/bin/pkexec", "/usr/bin/newgrp", "/usr/bin/mount",
-    "/usr/bin/su", "/usr/bin/sudo", "/usr/bin/login", "/usr/bin/passwd", "/usr/bin/ssh", "/usr/sbin/sshd",
-    "/usr/lib/openssh/sshd-session", "/usr/lib/openssh/sshd-auth", "/usr/sbin/unix_chkpwd", "/usr/bin/ps",
-    "/usr/bin/top", "/usr/bin/ls", "/usr/bin/ss", "/usr/bin/netstat", "/usr/bin/lsof", "/usr/bin/find",
-    "/usr/bin/bash", "/usr/bin/dash", "/usr/bin/systemctl", "/usr/bin/journalctl", "/usr/sbin/cron",
-    "/usr/bin/dpkg", "/usr/sbin/insmod", "/usr/bin/kmod",
+    "/usr/lib/systemd/systemd",
+    "/usr/lib/systemd/systemd-logind",
+    "/usr/lib/systemd/systemd-journald",
+    "/usr/lib/systemd/systemd-udevd",
+    "/usr/lib/polkit-1/polkitd",
+    "/usr/bin/pkexec",
+    "/usr/bin/newgrp",
+    "/usr/bin/mount",
+    "/usr/bin/su",
+    "/usr/bin/sudo",
+    "/usr/bin/login",
+    "/usr/bin/passwd",
+    "/usr/bin/ssh",
+    "/usr/sbin/sshd",
+    "/usr/lib/openssh/sshd-session",
+    "/usr/lib/openssh/sshd-auth",
+    "/usr/sbin/unix_chkpwd",
+    "/usr/bin/ps",
+    "/usr/bin/top",
+    "/usr/bin/ls",
+    "/usr/bin/ss",
+    "/usr/bin/netstat",
+    "/usr/bin/lsof",
+    "/usr/bin/find",
+    "/usr/bin/bash",
+    "/usr/bin/dash",
+    "/usr/bin/systemctl",
+    "/usr/bin/journalctl",
+    "/usr/sbin/cron",
+    "/usr/bin/dpkg",
+    "/usr/sbin/insmod",
+    "/usr/bin/kmod",
 ];
 
 /// Compare the programs an attacker likes to replace (and every PAM module) with the
@@ -456,12 +563,23 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
     let is_file = |p: &str| ctx.sys.symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false);
     let mut paths: Vec<String> = SYSTEM_PROGRAMS.iter().map(|p| p.to_string()).filter(|p| is_file(p)).collect();
     let pam_dir = "/usr/lib/x86_64-linux-gnu/security";
-    paths.extend(ctx.sys.dir_names(pam_dir).into_iter().map(|n| format!("{pam_dir}/{n}")).filter(|p| p.ends_with(".so") && is_file(p)));
+    paths.extend(
+        ctx.sys
+            .dir_names(pam_dir)
+            .into_iter()
+            .map(|n| format!("{pam_dir}/{n}"))
+            .filter(|p| p.ends_with(".so") && is_file(p)),
+    );
     // the libraries every login goes through
     let lib_dir = "/usr/lib/x86_64-linux-gnu";
-    let core = |n: &String| ["libpam.so", "libpam_misc.so", "libpamc.so", "libc.so.6", "ld-linux"].iter().any(|p| n.starts_with(p));
-    paths.extend(ctx.sys.dir_names(lib_dir).into_iter().filter(core).map(|n| format!("{lib_dir}/{n}")).filter(|p| is_file(p)));
-    let mut verdicts: Vec<(String, Verdict)> = pkgverify::verify_paths(ctx.sys, &paths, SystemTime::UNIX_EPOCH).into_iter().collect();
+    let core = |n: &String| {
+        ["libpam.so", "libpam_misc.so", "libpamc.so", "libc.so.6", "ld-linux"].iter().any(|p| n.starts_with(p))
+    };
+    paths.extend(
+        ctx.sys.dir_names(lib_dir).into_iter().filter(core).map(|n| format!("{lib_dir}/{n}")).filter(|p| is_file(p)),
+    );
+    let mut verdicts: Vec<(String, Verdict)> =
+        pkgverify::verify_paths(ctx.sys, &paths, SystemTime::UNIX_EPOCH).into_iter().collect();
     verdicts.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, verdict) in verdicts {
         match verdict {
@@ -489,5 +607,8 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
 
 /// A file's path with the fingerprint of its content: changed once more is news once more.
 fn content_of(ctx: &ScanCtx, path: &str) -> String {
-    format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))
+    format!(
+        "{path} sha256 {}",
+        ctx.sys.sha256_real(&ctx.sys.path(path), 256 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into())
+    )
 }

@@ -1,27 +1,24 @@
 //! Machine-wide hooks that matter on servers too: network and sleep scripts, and polkit rules.
 //! The script helpers are shared with the desktop_session module.
 
-use crate::verify::Verify;
 use super::{check_perms, record, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
+use crate::verify::Verify;
 
 /// Folders with scripts that the system runs at network changes and at sleep.
-const MACHINE_DIRS: [&str; 3] = ["/etc/NetworkManager/dispatcher.d", "/etc/systemd/system-sleep", "/usr/lib/systemd/system-sleep"];
+const MACHINE_DIRS: [&str; 3] =
+    ["/etc/NetworkManager/dispatcher.d", "/etc/systemd/system-sleep", "/usr/lib/systemd/system-sleep"];
 
 /// The files at or below a path.
 pub(crate) fn files_at(ctx: &ScanCtx, path: &str) -> Vec<String> {
     if !ctx.sys.may_read(path) {
         return Vec::new();
     }
-    let walk = ctx
-        .sys
-        .walk(&ctx.sys.path(path))
-        .max_depth(3)
-        .filter_map(|e| e.ok())
-        .filter(|e| !e.file_type().is_dir());
+    let walk =
+        ctx.sys.walk(&ctx.sys.path(path)).max_depth(3).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
     let mut out: Vec<String> = capped(walk, 500, path).map(|e| ctx.sys.display(e.path())).collect();
     out.sort();
     out
@@ -46,7 +43,13 @@ pub(crate) fn script_issues(ctx: &ScanCtx, text: &str, in_home: bool) -> (Vec<Cm
     (issues, lines)
 }
 
-pub(crate) fn session_finding(severity: Severity, title: String, evidence: String, description: String, path: &str) -> Finding {
+pub(crate) fn session_finding(
+    severity: Severity,
+    title: String,
+    evidence: String,
+    description: String,
+    path: &str,
+) -> Finding {
     Finding::new(severity, MODULE, "PERS-SESSION-SCRIPT", title)
         .evidence(evidence)
         .description(description)
@@ -66,14 +69,19 @@ pub(crate) fn check_system_scripts(ctx: &ScanCtx, col: &mut Collector, places: &
         if let Some(severity) = max_severity(&issues) {
             // package scripts are checked against their package elsewhere; show only clear backdoors
             if !owned.contains(&path) || severity == Severity::Critical {
-                col.push(session_finding(
-                    severity,
-                    format!("Suspicious command in a session script: {path}"),
-                    format!("{path}\n{}", clip(&lines.join("\n"), 600)),
-                    format!("The system runs this script by itself at login, sleep or network changes. Suspicious: {}.", reasons(&issues)),
-                    &path,
-                )
-                .about(lines.iter().map(|l| format!("{path}: {l}"))));
+                col.push(
+                    session_finding(
+                        severity,
+                        format!("Suspicious command in a session script: {path}"),
+                        format!("{path}\n{}", clip(&lines.join("\n"), 600)),
+                        format!(
+                            "The system runs this script by itself at login, sleep or network changes. Suspicious: {}.",
+                            reasons(&issues)
+                        ),
+                        &path,
+                    )
+                    .about(lines.iter().map(|l| format!("{path}: {l}"))),
+                );
             }
         } else if has_dpkg && !owned.contains(&path) {
             col.push(session_finding(
@@ -98,7 +106,8 @@ pub fn judge_polkit_rule(text: &str) -> Option<(Severity, &'static str)> {
         rest = rest[start..].find("*/").map(|end| &rest[start + end + 2..]).unwrap_or("");
     }
     code.push_str(rest);
-    let code: String = code.lines().map(|l| if l.trim_start().starts_with("//") { "" } else { l }).collect::<Vec<_>>().join("\n");
+    let code: String =
+        code.lines().map(|l| if l.trim_start().starts_with("//") { "" } else { l }).collect::<Vec<_>>().join("\n");
     if code.contains("polkit.spawn(") {
         return Some((Severity::High, "runs a program when someone asks for permission"));
     }
@@ -115,7 +124,8 @@ pub fn judge_polkit_rule(text: &str) -> Option<(Severity, &'static str)> {
 }
 
 fn check_polkit(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)], has_dpkg: bool) {
-    let files: Vec<String> = ["/etc/polkit-1", "/usr/local/share/polkit-1", "/run/polkit-1"].iter().flat_map(|d| files_at(ctx, d)).collect();
+    let files: Vec<String> =
+        ["/etc/polkit-1", "/usr/local/share/polkit-1", "/run/polkit-1"].iter().flat_map(|d| files_at(ctx, d)).collect();
     let owned = owned_paths(ctx.sys, &files);
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
@@ -126,14 +136,18 @@ fn check_polkit(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Strin
         }
         let judged = if path.ends_with(".rules") {
             judge_polkit_rule(&text)
-        } else if path.ends_with(".pkla") && text.lines().any(|l| l.trim().starts_with("Result") && l.trim().ends_with("=yes")) {
+        } else if path.ends_with(".pkla")
+            && text.lines().any(|l| l.trim().starts_with("Result") && l.trim().ends_with("=yes"))
+        {
             Some((Severity::Medium, "allows actions without a password"))
         } else {
             None
         };
         let (severity, why) = match judged {
             Some(found) => found,
-            None if has_dpkg && (path.ends_with(".rules") || path.ends_with(".policy")) => (Severity::Low, "is a local rule that no package installed"),
+            None if has_dpkg && (path.ends_with(".rules") || path.ends_with(".policy")) => {
+                (Severity::Low, "is a local rule that no package installed")
+            }
             None => continue,
         };
         col.push(

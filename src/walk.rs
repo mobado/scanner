@@ -83,7 +83,8 @@ impl Entry {
 /// A handle (`O_PATH`) on `name` in `folder`, never through a link; `dir`: it must be a folder.
 fn look_in(folder: &fs::File, name: &OsStr, dir: bool) -> io::Result<fs::File> {
     use rustix::fs::{openat, Mode, OFlags};
-    let flags = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC | if dir { OFlags::DIRECTORY } else { OFlags::empty() };
+    let flags =
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC | if dir { OFlags::DIRECTORY } else { OFlags::empty() };
     Ok(fs::File::from(openat(folder, name, flags, Mode::empty())?))
 }
 
@@ -139,7 +140,16 @@ pub struct Walk<'a> {
 
 impl<'a> Walk<'a> {
     pub(crate) fn new(sys: &'a SysRoot, start: &Path, keep_out: impl Fn(&Path) -> bool + 'a) -> Self {
-        Walk { sys, start: Some(start.to_path_buf()), keep_out: Box::new(keep_out), wanted: Vec::new(), order: None, max_depth: usize::MAX, levels: Vec::new(), next_folder: None }
+        Walk {
+            sys,
+            start: Some(start.to_path_buf()),
+            keep_out: Box::new(keep_out),
+            wanted: Vec::new(),
+            order: None,
+            max_depth: usize::MAX,
+            levels: Vec::new(),
+            next_folder: None,
+        }
     }
 
     /// Go at most this many levels below the start.
@@ -190,7 +200,8 @@ impl<'a> Walk<'a> {
         let list = fs::read_dir(format!("/proc/self/fd/{}", next.handle.as_raw_fd()))?;
         let level = match &mut self.order {
             Some(order) => {
-                let (mut names, errors): (Vec<_>, Vec<_>) = list.map(|listed| listed.map(|e| e.file_name())).partition(|r| r.is_ok());
+                let (mut names, errors): (Vec<_>, Vec<_>) =
+                    list.map(|listed| listed.map(|e| e.file_name())).partition(|r| r.is_ok());
                 names.sort_by(|a, b| match (a, b) {
                     (Ok(a), Ok(b)) => order(a, b),
                     _ => Ordering::Equal,
@@ -200,7 +211,15 @@ impl<'a> Walk<'a> {
             None => Level::Open(list),
         };
         self.make_room();
-        self.levels.push(Folder { depth: next.depth + 1, path: next.path, name: next.name, id, handle: Some(Arc::new(next.handle)), trail: next.trail, level });
+        self.levels.push(Folder {
+            depth: next.depth + 1,
+            path: next.path,
+            name: next.name,
+            id,
+            handle: Some(Arc::new(next.handle)),
+            trail: next.trail,
+            level,
+        });
         Ok(())
     }
 
@@ -211,8 +230,12 @@ impl<'a> Walk<'a> {
         if let Some(handle) = &self.levels[last].handle {
             return Ok(handle.clone());
         }
-        let open = (0..last).rev().find(|&i| self.levels[i].handle.is_some()).ok_or_else(|| io::Error::other("no folder of the walk is open"))?;
-        let mut at = self.levels[open].handle.clone().ok_or_else(|| io::Error::other("no folder of the walk is open"))?;
+        let open = (0..last)
+            .rev()
+            .find(|&i| self.levels[i].handle.is_some())
+            .ok_or_else(|| io::Error::other("no folder of the walk is open"))?;
+        let mut at =
+            self.levels[open].handle.clone().ok_or_else(|| io::Error::other("no folder of the walk is open"))?;
         for folder in &self.levels[open + 1..] {
             let found = look_in(&at, &folder.name, true)?;
             let m = found.metadata()?;
@@ -235,7 +258,8 @@ impl<'a> Walk<'a> {
             Ok(found) => found,
             Err(e) => return Some(Err(e)),
         };
-        let entry = Entry { path: start, depth: 0, meta: start_found.meta, found: start_found.found, trail: start_found.trail };
+        let entry =
+            Entry { path: start, depth: 0, meta: start_found.meta, found: start_found.found, trail: start_found.trail };
         if !self.accept(&entry) {
             return None;
         }
@@ -285,7 +309,9 @@ impl Iterator for Walk<'_> {
                     return Some(Err(e));
                 }
             };
-            let entry = match look_in(&folder, &name, false).and_then(|found| Ok(Entry { path, depth, meta: found.metadata()?, found, trail })) {
+            let entry = match look_in(&folder, &name, false)
+                .and_then(|found| Ok(Entry { path, depth, meta: found.metadata()?, found, trail }))
+            {
                 Ok(entry) => entry,
                 Err(e) => return Some(Err(e)),
             };
@@ -296,7 +322,8 @@ impl Iterator for Walk<'_> {
                 match entry.found.try_clone() {
                     Ok(handle) => {
                         let trail = self.sys.trail_below(&entry.trail, &entry.found, &entry.meta);
-                        self.next_folder = Some(Next { path: entry.path.clone(), depth: entry.depth, name, handle, trail });
+                        self.next_folder =
+                            Some(Next { path: entry.path.clone(), depth: entry.depth, name, handle, trail });
                     }
                     Err(e) => return Some(Err(e)),
                 }

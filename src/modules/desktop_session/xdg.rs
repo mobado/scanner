@@ -1,30 +1,53 @@
 //! Shared XDG standards: autostart entries, session scripts and display manager hooks.
 
-use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, program_words, reasons, risky_home_place, CmdIssue};
+use crate::modules::common::{
+    analyze_command, analyze_user_command, capped, clip, max_severity, program_words, reasons, risky_home_place,
+    CmdIssue,
+};
 use crate::modules::persistence::record;
 use crate::modules::persistence::rules::{check_system_scripts, files_at, script_issues, session_finding};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
+use crate::verify::Verify;
 use std::collections::{HashMap, HashSet};
 
 /// Folders and files with scripts that run when a graphical session or login screen starts.
 const SESSION_DIRS: [&str; 9] = [
-    "/etc/X11/Xsession.d", "/etc/X11/xinit/xinitrc.d", "/etc/gdm3/Init", "/etc/gdm3/PostLogin", "/etc/gdm3/PreSession",
-    "/etc/gdm3/PostSession", "/etc/sddm", "/etc/X11/xinit/xinitrc", "/etc/X11/Xsession",
+    "/etc/X11/Xsession.d",
+    "/etc/X11/xinit/xinitrc.d",
+    "/etc/gdm3/Init",
+    "/etc/gdm3/PostLogin",
+    "/etc/gdm3/PreSession",
+    "/etc/gdm3/PostSession",
+    "/etc/sddm",
+    "/etc/X11/xinit/xinitrc",
+    "/etc/X11/Xsession",
 ];
 
 /// The same in a home folder.
 const HOME_SESSION: [&str; 8] = [
-    ".config/plasma-workspace/env", ".config/plasma-workspace/shutdown", ".config/autostart-scripts", ".config/xfce4/xinitrc",
-    ".xinitrc", ".xsession", ".xsessionrc", ".xprofile",
+    ".config/plasma-workspace/env",
+    ".config/plasma-workspace/shutdown",
+    ".config/autostart-scripts",
+    ".config/xfce4/xinitrc",
+    ".xinitrc",
+    ".xsession",
+    ".xsessionrc",
+    ".xprofile",
 ];
 
 const DM_KEYS: [&str; 9] = [
-    "greeter-setup-script", "session-setup-script", "session-cleanup-script", "display-setup-script", "display-stopped-script",
-    "DisplayCommand", "DisplayStopCommand", "SessionCommand", "EnterCommand",
+    "greeter-setup-script",
+    "session-setup-script",
+    "session-cleanup-script",
+    "display-setup-script",
+    "display-stopped-script",
+    "DisplayCommand",
+    "DisplayStopCommand",
+    "SessionCommand",
+    "EnterCommand",
 ];
 
 const SYSTEM_PREFIXES: [&str; 6] = ["/usr/", "/bin/", "/sbin/", "/opt/", "/snap/", "/var/lib/flatpak/"];
@@ -42,7 +65,10 @@ fn check_session_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
                         severity,
                         format!("Suspicious command in a session script: {path}"),
                         format!("{path}\n{}", clip(&lines.join("\n"), 600)),
-                        format!("The script runs when {user}'s desktop session starts or ends. Suspicious: {}.", reasons(&issues)),
+                        format!(
+                            "The script runs when {user}'s desktop session starts or ends. Suspicious: {}.",
+                            reasons(&issues)
+                        ),
                         &path,
                     ));
                 } else {
@@ -50,7 +76,9 @@ fn check_session_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
                         Severity::Low,
                         format!("Own script that runs with the desktop session: {path}"),
                         path.clone(),
-                        format!("The script runs when {user}'s desktop session starts or ends. Check that you know it."),
+                        format!(
+                            "The script runs when {user}'s desktop session starts or ends. Check that you know it."
+                        ),
                         &path,
                     ));
                 }
@@ -60,7 +88,8 @@ fn check_session_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
 }
 
 fn check_display_manager(ctx: &ScanCtx, col: &mut Collector) {
-    let mut files: Vec<String> = ["/etc/lightdm/lightdm.conf", "/etc/sddm.conf", "/etc/gdm3/daemon.conf"].map(String::from).to_vec();
+    let mut files: Vec<String> =
+        ["/etc/lightdm/lightdm.conf", "/etc/sddm.conf", "/etc/gdm3/daemon.conf"].map(String::from).to_vec();
     for dir in ["/etc/lightdm/lightdm.conf.d", "/etc/sddm.conf.d"] {
         files.extend(ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")));
     }
@@ -124,14 +153,18 @@ fn starts_installed_program(ctx: &ScanCtx, exec: &str) -> bool {
 }
 
 /// Folders whose entries start for every user.
-const SYSTEM_AUTOSTART: [&str; 4] = ["/etc/xdg/autostart", "/usr/share/autostart", "/usr/share/gnome/autostart", "/usr/local/share/autostart"];
+const SYSTEM_AUTOSTART: [&str; 4] =
+    ["/etc/xdg/autostart", "/usr/share/autostart", "/usr/share/gnome/autostart", "/usr/local/share/autostart"];
 
 /// The file a program word stands for, following links; `None` when there is no such program.
 fn program_file(ctx: &ScanCtx, word: &str) -> Option<String> {
     let mut path = if word.starts_with('/') {
         word.to_string()
     } else {
-        ["/usr/local/bin", "/usr/bin", "/usr/sbin", "/bin", "/usr/games"].iter().map(|d| format!("{d}/{word}")).find(|p| ctx.sys.exists(p))?
+        ["/usr/local/bin", "/usr/bin", "/usr/sbin", "/bin", "/usr/games"]
+            .iter()
+            .map(|d| format!("{d}/{word}"))
+            .find(|p| ctx.sys.exists(p))?
     };
     for _ in 0..8 {
         let Some(target) = ctx.sys.read_link(&path) else { break };
@@ -198,7 +231,8 @@ pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(Stri
             entries.push(Entry { path, exec, in_home, programs });
         }
     }
-    let wanted: Vec<String> = entries.iter().flat_map(|e| std::iter::once(e.path.clone()).chain(e.programs.iter().cloned())).collect();
+    let wanted: Vec<String> =
+        entries.iter().flat_map(|e| std::iter::once(e.path.clone()).chain(e.programs.iter().cloned())).collect();
     let owned = owned_paths(ctx.sys, &wanted);
     for Entry { path, exec, in_home, programs } in entries {
         // what a package installed system-wide is checked against its package, not here
@@ -250,7 +284,13 @@ pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(Stri
             _ => continue,
         };
         let about = [format!("{path}: Exec={}", crate::modules::common::clip_id(&exec, 400))];
-        col.push(Finding::new(severity, MODULE, "PERS-AUTOSTART", title).about(about).evidence(evidence).description(description).verify(Verify::cmd("cat").arg(&path)));
+        col.push(
+            Finding::new(severity, MODULE, "PERS-AUTOSTART", title)
+                .about(about)
+                .evidence(evidence)
+                .description(description)
+                .verify(Verify::cmd("cat").arg(&path)),
+        );
     }
 }
 
@@ -267,9 +307,11 @@ pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[
             if hidden {
                 continue;
             }
-            let issues: Vec<CmdIssue> = analyze_user_command(&exec, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+            let issues: Vec<CmdIssue> =
+                analyze_user_command(&exec, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
             let words = program_words(&exec);
-            let odd: Vec<&String> = words.iter().filter(|w| w.starts_with('/') && risky_home_place(w, ctx.cfg).is_some()).collect();
+            let odd: Vec<&String> =
+                words.iter().filter(|w| w.starts_with('/') && risky_home_place(w, ctx.cfg).is_some()).collect();
             let first = words.first().map(|w| crate::procinfo::basename(w).to_string()).unwrap_or_default();
             let usual = ctx
                 .sys
@@ -282,7 +324,10 @@ pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[
                 evidence.push_str(&format!("\n{}", reasons(&issues)));
                 (severity, format!("Menu entry with a suspicious command: {name}"))
             } else if !odd.is_empty() {
-                (Severity::Medium, format!("Menu entry starts something from a hidden, cache or download folder: {name}"))
+                (
+                    Severity::Medium,
+                    format!("Menu entry starts something from a hidden, cache or download folder: {name}"),
+                )
             } else if let Some(usual) = usual.filter(|u| *u != first && !starts_installed_program(ctx, &exec)) {
                 evidence.push_str(&format!("\nthe installed entry of the same name starts {usual}"));
                 (Severity::Medium, format!("Menu entry replaces an installed program: {name}"))
@@ -302,8 +347,17 @@ pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[
 
 /// Kinds of files and links where a planted handler would see or run the most.
 const SENSITIVE_TYPES: [&str; 12] = [
-    "x-scheme-handler/http", "x-scheme-handler/https", "x-scheme-handler/mailto", "x-scheme-handler/file", "x-scheme-handler/ssh",
-    "x-scheme-handler/ftp", "x-scheme-handler/terminal", "text/html", "application/pdf", "inode/directory", "text/plain",
+    "x-scheme-handler/http",
+    "x-scheme-handler/https",
+    "x-scheme-handler/mailto",
+    "x-scheme-handler/file",
+    "x-scheme-handler/ssh",
+    "x-scheme-handler/ftp",
+    "x-scheme-handler/terminal",
+    "text/html",
+    "application/pdf",
+    "inode/directory",
+    "text/plain",
     "application/x-shellscript",
 ];
 
@@ -315,7 +369,12 @@ pub fn mime_handlers(text: &str) -> Vec<(String, String)> {
         if line.starts_with('[') {
             wanted = line == "[Default Applications]" || line == "[Added Associations]";
         } else if let Some((kind, apps)) = line.split_once('=').filter(|_| wanted) {
-            out.extend(apps.split(';').map(str::trim).filter(|a| !a.is_empty()).map(|a| (kind.trim().to_string(), a.to_string())));
+            out.extend(
+                apps.split(';')
+                    .map(str::trim)
+                    .filter(|a| !a.is_empty())
+                    .map(|a| (kind.trim().to_string(), a.to_string())),
+            );
         }
     }
     out
@@ -324,7 +383,10 @@ pub fn mime_handlers(text: &str) -> Vec<(String, String)> {
 /// Which programs open links and files: entries of one's own that take over common types, and
 /// handlers with suspicious commands.
 pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
-    let mut lists: Vec<(String, String)> = ["/etc/xdg/mimeapps.list", "/usr/local/share/applications/mimeapps.list"].iter().map(|p| (p.to_string(), String::new())).collect();
+    let mut lists: Vec<(String, String)> = ["/etc/xdg/mimeapps.list", "/usr/local/share/applications/mimeapps.list"]
+        .iter()
+        .map(|p| (p.to_string(), String::new()))
+        .collect();
     for (_, _, home) in homes {
         let config = format!("{home}/.config");
         // "kde-mimeapps.list" and the like rule for one desktop
@@ -341,13 +403,21 @@ pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(
                 continue;
             }
             // the first folder that has the file decides, a user's own before the system's
-            let mut places = vec![("/usr/local/share/applications".to_string(), true), ("/usr/share/applications".to_string(), false)];
+            let mut places = vec![
+                ("/usr/local/share/applications".to_string(), true),
+                ("/usr/share/applications".to_string(), false),
+            ];
             if !home.is_empty() {
                 places.insert(0, (format!("{home}/.local/share/applications"), true));
             }
-            let Some((path, own)) = places.into_iter().map(|(d, own)| (format!("{d}/{app}"), own)).find(|(p, _)| ctx.sys.exists(p)) else { continue };
+            let Some((path, own)) =
+                places.into_iter().map(|(d, own)| (format!("{d}/{app}"), own)).find(|(p, _)| ctx.sys.exists(p))
+            else {
+                continue;
+            };
             let Some(exec) = ctx.sys.read_string(&path).ok().and_then(|t| desktop_entry(&t).0) else { continue };
-            let issues: Vec<CmdIssue> = analyze_user_command(&exec, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+            let issues: Vec<CmdIssue> =
+                analyze_user_command(&exec, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
             let line = format!("{kind} → {path}\n  Exec={}", crate::modules::common::clip_id(&exec, 200));
             if let Some(severity) = max_severity(&issues) {
                 found.push((severity, format!("{line}  ← {}", reasons(&issues))));

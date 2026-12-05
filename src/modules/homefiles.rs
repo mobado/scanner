@@ -1,7 +1,6 @@
 //! Files in home folders (part of `fs_perms`): what lies in the download folder, scripts in
 //! `~/.local/bin` and program files hidden in dot folders. Nothing is executed or changed.
 
-use crate::verify::Verify;
 use super::common::{analyze_user_command, capped, clip, reasons};
 use super::filemarks::program_kind;
 use super::fs_perms::MODULE;
@@ -9,10 +8,11 @@ use super::persistence::history::judge_command;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::programs;
+use crate::verify::Verify;
+use crate::walk::Entry as DirEntry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use crate::walk::Entry as DirEntry;
 
 /// Most files looked at per folder tree.
 const LIMIT: usize = 300_000;
@@ -25,7 +25,8 @@ const DOCUMENT_LIKE: [&str; 11] = ["pdf", "doc", "docx", "xls", "xlsx", "odt", "
 const RUNNABLE: [&str; 9] = ["desktop", "sh", "run", "bin", "elf", "appimage", "exe", "scr", "bat"];
 
 /// Folders that hold thousands of ordinary program files (games, sandboxes, the wastebasket).
-const SKIPPED: [&str; 8] = ["Trash", "Steam", "flatpak", "containers", "docker", "node_modules", "ms-playwright", ".git"];
+const SKIPPED: [&str; 8] =
+    ["Trash", "Steam", "flatpak", "containers", "docker", "node_modules", "ms-playwright", ".git"];
 
 /// "invoice.pdf.desktop": looks like a document but runs.
 pub fn is_disguised(name: &str) -> bool {
@@ -48,7 +49,10 @@ pub fn download_folders(ctx: &ScanCtx, home: &str) -> BTreeSet<String> {
             }
         }
     }
-    names.into_iter().filter(|d| ctx.sys.symlink_metadata(d).map(|m| m.is_dir()).unwrap_or(false) && ctx.sys.may_read(d)).collect()
+    names
+        .into_iter()
+        .filter(|d| ctx.sys.symlink_metadata(d).map(|m| m.is_dir()).unwrap_or(false) && ctx.sys.may_read(d))
+        .collect()
 }
 
 fn files<'a>(ctx: &'a ScanCtx, folder: &str, depth: usize) -> impl Iterator<Item = DirEntry> + 'a {
@@ -82,16 +86,31 @@ fn suspicious_line(ctx: &ScanCtx, entry: &DirEntry) -> Option<String> {
         // lines that search for or print such text are what security scripts are full of
         .filter(|l| !l.starts_with('#') && !l.contains("grep") && !l.starts_with("echo ") && !l.starts_with("printf "))
         .find_map(|l| match judge_command(ctx, l) {
-            Some((Severity::High | Severity::Critical, why)) if shell || !why.starts_with("uses /dev/tcp") => Some(format!("{}  ← {why}", crate::modules::common::clip_id(l, 200))),
+            Some((Severity::High | Severity::Critical, why)) if shell || !why.starts_with("uses /dev/tcp") => {
+                Some(format!("{}  ← {why}", crate::modules::common::clip_id(l, 200)))
+            }
             _ => None,
         })
 }
 
 /// Does a script that uses `/dev/tcp` also feed what arrives there to a shell?
 pub fn hands_over_a_shell(text: &str) -> bool {
-    ["0>&1", "0<&", ">& /dev/tcp", ">&/dev/tcp", "sh -i", "| sh", "|sh", "| bash", "|bash", "| /bin/sh", "| /bin/bash", "do $"]
-        .iter()
-        .any(|sign| text.contains(sign))
+    [
+        "0>&1",
+        "0<&",
+        ">& /dev/tcp",
+        ">&/dev/tcp",
+        "sh -i",
+        "| sh",
+        "|sh",
+        "| bash",
+        "|bash",
+        "| /bin/sh",
+        "| /bin/bash",
+        "do $",
+    ]
+    .iter()
+    .any(|sign| text.contains(sign))
 }
 
 fn looks_like_script(name: &str, kind: Option<&str>) -> bool {
@@ -141,7 +160,8 @@ fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
         return;
     }
     programs.sort();
-    let about: Vec<String> = programs.iter().map(|p| p.rsplit_once(" (").map_or(p.as_str(), |(path, _)| path).to_string()).collect();
+    let about: Vec<String> =
+        programs.iter().map(|p| p.rsplit_once(" (").map_or(p.as_str(), |(path, _)| path).to_string()).collect();
     let count = programs.len();
     if count > 15 {
         programs.truncate(15);
@@ -168,7 +188,13 @@ fn hidden_program(path: &str, size: u64) -> Finding {
 fn check_hidden(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let mut found: BTreeSet<(String, u64)> = BTreeSet::new();
     // (folder, depth, report every program at the top level)
-    let places = [(home.to_string(), 1, false), (format!("{home}/.cache"), 4, true), (format!("{home}/.config"), 4, true), (format!("{home}/.local/share"), 4, true), (format!("{home}/.local"), 1, true)];
+    let places = [
+        (home.to_string(), 1, false),
+        (format!("{home}/.cache"), 4, true),
+        (format!("{home}/.config"), 4, true),
+        (format!("{home}/.local/share"), 4, true),
+        (format!("{home}/.local"), 1, true),
+    ];
     for (folder, depth, loose_counts) in places {
         for entry in files(ctx, &folder, depth) {
             let hidden = entry.file_name().to_string_lossy().starts_with('.');
@@ -203,7 +229,10 @@ fn check_desktop_folder(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let mut folders: BTreeSet<String> = ["Desktop", "Skrivbord"].iter().map(|d| format!("{home}/{d}")).collect();
     if let Ok(text) = ctx.sys.read_string(format!("{home}/.config/user-dirs.dirs")) {
         let desktop = text.lines().find_map(|l| l.trim().strip_prefix("XDG_DESKTOP_DIR="));
-        if let Some(rest) = desktop.and_then(|v| v.trim_matches('"').trim_end_matches('/').strip_prefix("$HOME/")).filter(|r| !r.is_empty()) {
+        if let Some(rest) = desktop
+            .and_then(|v| v.trim_matches('"').trim_end_matches('/').strip_prefix("$HOME/"))
+            .filter(|r| !r.is_empty())
+        {
             folders.insert(format!("{home}/{rest}"));
         }
     }
@@ -217,7 +246,10 @@ fn check_desktop_folder(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             if name.ends_with(".desktop") {
                 let text = ctx.sys.read_string(&path).unwrap_or_default();
                 let command = text.lines().find_map(|l| l.trim().strip_prefix("Exec=")).unwrap_or("");
-                let worst = analyze_user_command(command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect::<Vec<_>>();
+                let worst = analyze_user_command(command, ctx.cfg)
+                    .into_iter()
+                    .filter(|i| i.severity >= Severity::High)
+                    .collect::<Vec<_>>();
                 if let Some(severity) = worst.iter().map(|i| i.severity).max() {
                     col.push(
                         Finding::new(severity, MODULE, "FS-SCRIPT-SUSPICIOUS", format!("Desktop icon with a suspicious command: {path}"))

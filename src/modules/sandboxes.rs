@@ -2,27 +2,64 @@
 //! programs that pose as installed ones inside a mount namespace, and processes in their own
 //! user, network or mount namespace that no known sandbox explains.
 
-use crate::verify::Verify;
-use super::common::{clip_id, clip, is_steam_path};
+use super::common::{clip, clip_id, is_steam_path};
 use super::proc_audit::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::ProcInfo;
+use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Programs that isolate themselves or others as part of their job (matched as prefixes for
 /// families like `systemd-` and `containerd-`).
 const SANDBOXES: [&str; 40] = [
-    "systemd", "bwrap", "flatpak", "xdg-", "chrome", "chromium", "brave", "firefox", "thunderbird", "msedge", "vivaldi",
-    "opera", "electron", "code", "codium", "slack", "discord", "Discord", "signal-desktop", "spotify", "steam", "pressure-vessel",
-    "docker", "containerd", "podman", "conmon", "runc", "crun", "snap", "lxc", "lxd", "incus", "libvirt", "qemu", "waydroid",
-    "firejail", "evince", "glycin", "tracker", "localsearch",
+    "systemd",
+    "bwrap",
+    "flatpak",
+    "xdg-",
+    "chrome",
+    "chromium",
+    "brave",
+    "firefox",
+    "thunderbird",
+    "msedge",
+    "vivaldi",
+    "opera",
+    "electron",
+    "code",
+    "codium",
+    "slack",
+    "discord",
+    "Discord",
+    "signal-desktop",
+    "spotify",
+    "steam",
+    "pressure-vessel",
+    "docker",
+    "containerd",
+    "podman",
+    "conmon",
+    "runc",
+    "crun",
+    "snap",
+    "lxc",
+    "lxd",
+    "incus",
+    "libvirt",
+    "qemu",
+    "waydroid",
+    "firejail",
+    "evince",
+    "glycin",
+    "tracker",
+    "localsearch",
 ];
 
 fn is_sandbox(p: &ProcInfo) -> bool {
     let exe = p.exe_path().unwrap_or("");
     // a copy in a home or temporary folder is not the sandbox its name claims
-    let installed = ["/usr/", "/opt/", "/snap/", "/app/", "/var/lib/flatpak/", "/lib/"].iter().any(|d| exe.starts_with(d));
+    let installed =
+        ["/usr/", "/opt/", "/snap/", "/app/", "/var/lib/flatpak/", "/lib/"].iter().any(|d| exe.starts_with(d));
     // only the program file's name counts, and never an interpreter's
     installed && p.program_name().is_some_and(|n| SANDBOXES.iter().any(|s| n.starts_with(s)))
 }
@@ -39,7 +76,8 @@ fn earns_exceptions(name: &str) -> bool {
         &super::desktop_session::input::INPUT_READERS,
         &super::desktop_session::session::UINPUT_USERS,
     ];
-    lists.iter().any(|list| list.contains(&name)) || super::wallet::OWNERS.iter().any(|(_, usual)| usual.contains(&name))
+    lists.iter().any(|list| list.contains(&name))
+        || super::wallet::OWNERS.iter().any(|(_, usual)| usual.contains(&name))
 }
 
 /// Is the program one that shows another's path: not the installed file, in a namespace made
@@ -102,9 +140,28 @@ pub(crate) fn check_fake_programs(ctx: &ScanCtx, col: &mut Collector) {
         let lines: Vec<String> = processes
             .iter()
             .take(6)
-            .map(|p| format!("PID {} UID {} exe={} cmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 160)))
+            .map(|p| {
+                format!(
+                    "PID {} UID {} exe={} cmdline=\"{}\"",
+                    p.pid,
+                    p.uid,
+                    p.exe.as_deref().unwrap_or("?"),
+                    clip(&p.cmdline_str(), 160)
+                )
+            })
             .collect();
-        let about: Vec<String> = processes.iter().map(|p| format!("claims to be {claimed}: {}", p.cmdline.first().map_or_else(|| p.subject(ctx), |word| format!("{} {}: as {}]", p.subject(ctx), crate::procinfo::CLAIM, clip_id(word, 200))))).collect();
+        let about: Vec<String> = processes
+            .iter()
+            .map(|p| {
+                format!(
+                    "claims to be {claimed}: {}",
+                    p.cmdline.first().map_or_else(
+                        || p.subject(ctx),
+                        |word| format!("{} {}: as {}]", p.subject(ctx), crate::procinfo::CLAIM, clip_id(word, 200))
+                    )
+                )
+            })
+            .collect();
         col.push(
             Finding::new(severity, MODULE, "PROC-FAKE-PROGRAM", title)
                 .about(about)
@@ -168,11 +225,15 @@ fn from_steam(p: &ProcInfo, by_pid: &HashMap<u32, &ProcInfo>, roots: &BTreeSet<u
 /// Steam's client or its browser, in a Steam folder and started from Steam's main program.
 pub(crate) fn is_steam_client(p: &ProcInfo, processes: &[ProcInfo]) -> bool {
     let by_pid: HashMap<u32, &ProcInfo> = processes.iter().map(|q| (q.pid, q)).collect();
-    p.uid != 0 && p.exe_path().is_some_and(is_steam_path) && p.is_program(&["steam", "steamwebhelper"]) && from_steam(p, &by_pid, &steam_roots(processes))
+    p.uid != 0
+        && p.exe_path().is_some_and(is_steam_path)
+        && p.is_program(&["steam", "steamwebhelper"])
+        && from_steam(p, &by_pid, &steam_roots(processes))
 }
 
 /// Files that lie beside the program in every Chromium, Electron and CEF app.
-const CHROMIUM_FILES: [&str; 5] = ["resources.pak", "chrome_100_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin"];
+const CHROMIUM_FILES: [&str; 5] =
+    ["resources.pak", "chrome_100_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin"];
 
 /// The sandbox of an installed Chromium or Electron app, whatever the app is called: its helper
 /// processes are started with "--type=zygote", "--type=renderer" and the like. Any program can
@@ -180,10 +241,12 @@ const CHROMIUM_FILES: [&str; 5] = ["resources.pak", "chrome_100_percent.pak", "i
 /// elsewhere and names its helper).
 fn is_chromium_sandbox(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     let exe = p.exe_path().unwrap_or("");
-    let installed = ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let installed =
+        ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
     let by_hand = p.candidate_names().iter().any(|n| n == "unshare" || n == "nsenter");
     let folder = exe.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-    let chromium = p.is_program(&["QtWebEngineProcess"]) || p.program_name().is_some() && CHROMIUM_FILES.iter().any(|f| ctx.sys.exists(format!("{folder}/{f}")));
+    let chromium = p.is_program(&["QtWebEngineProcess"])
+        || p.program_name().is_some() && CHROMIUM_FILES.iter().any(|f| ctx.sys.exists(format!("{folder}/{f}")));
     // Chromium rewrites its command line, so the options may be one long word
     installed && !by_hand && chromium && p.cmdline_str().contains(" --type=")
 }
@@ -193,28 +256,42 @@ fn is_chromium_sandbox(ctx: &ScanCtx, p: &ProcInfo) -> bool {
 fn is_started_by_user_systemd(p: &ProcInfo, parent: Option<&ProcInfo>) -> bool {
     let exe = p.exe_path().unwrap_or("");
     let installed = exe.starts_with("/usr/") && !exe.starts_with("/usr/local/");
-    let from_systemd = parent.is_some_and(|q| q.is_program(&["systemd"]) && q.exe_path().is_some_and(|e| e.starts_with("/usr/") || e.starts_with("/lib/")));
+    let from_systemd = parent.is_some_and(|q| {
+        q.is_program(&["systemd"]) && q.exe_path().is_some_and(|e| e.starts_with("/usr/") || e.starts_with("/lib/"))
+    });
     let by_hand = p.candidate_names().iter().any(|n| n == "unshare" || n == "nsenter");
     // an interpreter in a service explains nothing at all
     installed && p.program_name().is_some() && from_systemd && !by_hand
 }
 
 fn is_odd_place(ctx: &ScanCtx, exe: &str) -> bool {
-    (ctx.cfg.is_temp_path(exe) && !exe.starts_with("/tmp/.mount_")) || exe.starts_with("/home/") || exe.starts_with("/root/") || exe.starts_with("/memfd:")
+    (ctx.cfg.is_temp_path(exe) && !exe.starts_with("/tmp/.mount_"))
+        || exe.starts_with("/home/")
+        || exe.starts_with("/root/")
+        || exe.starts_with("/memfd:")
 }
 
 pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
         let exe = p.exe_path().unwrap_or("");
-        let installed = ["/usr/", "/lib/", "/bin/", "/sbin/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let installed = ["/usr/", "/lib/", "/bin/", "/sbin/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d))
+            && !exe.starts_with("/usr/local/");
         if installed || exe.is_empty() {
             continue;
         }
-        let uses = ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).map(|t| t.contains("[io_uring]")).unwrap_or(false));
+        let uses = ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| {
+            ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).map(|t| t.contains("[io_uring]")).unwrap_or(false)
+        });
         if !uses {
             continue;
         }
-        let severity = if ctx.cfg.is_temp_path(exe) || exe.starts_with("/memfd:") { Severity::High } else if exe.starts_with("/opt/") { Severity::Low } else { Severity::Medium };
+        let severity = if ctx.cfg.is_temp_path(exe) || exe.starts_with("/memfd:") {
+            Severity::High
+        } else if exe.starts_with("/opt/") {
+            Severity::Low
+        } else {
+            Severity::Medium
+        };
         col.push(
             Finding::new(severity, MODULE, "PROC-IO-URING", format!("A program outside the system folders uses io_uring: {}", p.display_name()))
                 .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nholds anon_inode:[io_uring]", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
@@ -236,13 +313,17 @@ fn roots_cgroup(cgroup: &str) -> bool {
 
 /// Does root's systemd or a container engine manage this control group?
 pub fn managed_cgroup(cgroup: &str) -> bool {
-    roots_cgroup(cgroup) && ["/system.slice/", "/machine.slice/", "docker", "libpod", "/lxc", "snap.", "kubepods", "/init.scope"].iter().any(|m| cgroup.contains(m))
+    roots_cgroup(cgroup)
+        && ["/system.slice/", "/machine.slice/", "docker", "libpod", "/lxc", "snap.", "kubepods", "/init.scope"]
+            .iter()
+            .any(|m| cgroup.contains(m))
 }
 
 pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
     let space = |who: &str, kind: &str| ctx.sys.read_link(format!("/proc/{who}/ns/{kind}"));
     // the first process shows the host's namespaces; without root, our own do
-    let host: Vec<(&str, String)> = ["user", "net", "mnt"].iter().filter_map(|k| Some((*k, space("1", k).or_else(|| space("self", k))?))).collect();
+    let host: Vec<(&str, String)> =
+        ["user", "net", "mnt"].iter().filter_map(|k| Some((*k, space("1", k).or_else(|| space("self", k))?))).collect();
     if host.is_empty() {
         return;
     }
@@ -302,19 +383,44 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
             // programs that are files of a Flatpak installed for the whole system
             let of_flatpak = processes.iter().all(|p| p.mounts.as_ref().is_some_and(|m| m.system_flatpak));
             let of_services = processes.iter().all(|p| services.contains(&p.pid));
-            let severity = if of_steam || of_flatpak || of_services { Severity::Low } else if strange { Severity::High } else { Severity::Medium };
+            let severity = if of_steam || of_flatpak || of_services {
+                Severity::Low
+            } else if strange {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
             (severity, of_steam, spaces, processes)
         })
         .collect();
     // the worst first: many harmless-looking spaces must not push one out of the list
     judged.sort_by_key(|j| std::cmp::Reverse(j.0));
     if judged.len() > 10 {
-        col.note(format!("Programs in spaces of their own: {} more spaces were found than the 10 listed", judged.len() - 10));
+        col.note(format!(
+            "Programs in spaces of their own: {} more spaces were found than the 10 listed",
+            judged.len() - 10
+        ));
     }
     for (severity, of_steam, spaces, processes) in judged.into_iter().take(10) {
         let first = processes[0];
-        let lines: Vec<String> = processes.iter().take(6).map(|p| format!("PID {} UID {} exe={} cmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 160))).collect();
-        let title = if of_steam { "Steam runs programs in a space of their own" } else { "Programs run in an isolated space of their own" };
+        let lines: Vec<String> = processes
+            .iter()
+            .take(6)
+            .map(|p| {
+                format!(
+                    "PID {} UID {} exe={} cmdline=\"{}\"",
+                    p.pid,
+                    p.uid,
+                    p.exe.as_deref().unwrap_or("?"),
+                    clip(&p.cmdline_str(), 160)
+                )
+            })
+            .collect();
+        let title = if of_steam {
+            "Steam runs programs in a space of their own"
+        } else {
+            "Programs run in an isolated space of their own"
+        };
         col.push(
             Finding::new(severity, MODULE, "PROC-NAMESPACE", format!("{title}: {}", first.display_name()))
                 .evidence(format!("{spaces}\n{}{}", lines.join("\n"), if processes.len() > 6 { format!("\n… and {} more", processes.len() - 6) } else { String::new() }))

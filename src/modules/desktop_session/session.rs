@@ -1,7 +1,6 @@
 //! Getting into a session without a password and reaching into it: automatic login, lingering
 //! users, current login sessions, XWayland exposure and programs that can type for you.
 
-use crate::verify::Verify;
 use super::MODULE;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, risky_home_place};
@@ -10,6 +9,7 @@ use crate::modules::secrets::foreign_note;
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::{verify_paths, Verdict};
 use crate::procinfo::ProcInfo;
+use crate::verify::Verify;
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
@@ -18,9 +18,23 @@ type Homes = [(String, u32, String)];
 
 /// Make a finding. It is about each line of its evidence; where a line holds something that
 /// changes between scans, such as a process number, the caller says what it is about instead.
-fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: String, evidence: String, description: &str, verify: impl Into<crate::verify::Line>) -> &'a mut Finding {
+fn finding<'a>(
+    col: &'a mut Collector,
+    severity: Severity,
+    rule: &str,
+    title: String,
+    evidence: String,
+    description: &str,
+    verify: impl Into<crate::verify::Line>,
+) -> &'a mut Finding {
     let at = col.findings.len();
-    col.push(Finding::new(severity, MODULE, rule, title).about(evidence.lines()).evidence(clip(&evidence, 900)).description(description.to_string()).verify(verify));
+    col.push(
+        Finding::new(severity, MODULE, rule, title)
+            .about(evidence.lines())
+            .evidence(clip(&evidence, 900))
+            .description(description.to_string())
+            .verify(verify),
+    );
     &mut col.findings[at]
 }
 
@@ -30,7 +44,11 @@ fn finding<'a>(col: &'a mut Collector, severity: Severity, rule: &str, title: St
 pub fn automatic_logins(path: &str, text: &str) -> Vec<String> {
     let entries = parse_unit(text);
     let value = |section: &str, key: &str| {
-        entries.iter().filter(|(s, k, _)| (section.is_empty() || s.eq_ignore_ascii_case(section)) && k.eq_ignore_ascii_case(key)).map(|(_, _, v)| v.trim().trim_matches('"').to_string()).next_back()
+        entries
+            .iter()
+            .filter(|(s, k, _)| (section.is_empty() || s.eq_ignore_ascii_case(section)) && k.eq_ignore_ascii_case(key))
+            .map(|(_, _, v)| v.trim().trim_matches('"').to_string())
+            .next_back()
     };
     let on = |v: Option<String>| v.map(|v| v.eq_ignore_ascii_case("true") || v == "1").unwrap_or(false);
     let named = |v: Option<String>| v.filter(|v| !v.is_empty());
@@ -52,8 +70,21 @@ pub fn automatic_logins(path: &str, text: &str) -> Vec<String> {
 }
 
 fn check_autologin(ctx: &ScanCtx, col: &mut Collector) {
-    let mut files: Vec<String> = ["/etc/sddm.conf", "/etc/gdm3/daemon.conf", "/etc/gdm3/custom.conf", "/etc/lightdm/lightdm.conf", "/etc/greetd/config.toml"].map(String::from).to_vec();
-    for dir in ["/usr/lib/sddm/sddm.conf.d", "/etc/sddm.conf.d", "/usr/share/lightdm/lightdm.conf.d", "/etc/lightdm/lightdm.conf.d"] {
+    let mut files: Vec<String> = [
+        "/etc/sddm.conf",
+        "/etc/gdm3/daemon.conf",
+        "/etc/gdm3/custom.conf",
+        "/etc/lightdm/lightdm.conf",
+        "/etc/greetd/config.toml",
+    ]
+    .map(String::from)
+    .to_vec();
+    for dir in [
+        "/usr/lib/sddm/sddm.conf.d",
+        "/etc/sddm.conf.d",
+        "/usr/share/lightdm/lightdm.conf.d",
+        "/etc/lightdm/lightdm.conf.d",
+    ] {
         files.extend(ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")));
     }
     for path in files {
@@ -94,15 +125,37 @@ fn check_sessions(ctx: &ScanCtx, col: &mut Collector) {
         }
         let graphical = ["x11", "wayland", "mir"].contains(&get("TYPE"));
         let remote = get("REMOTE") == "1";
-        let line = format!("session {id}: user {} type {} service {}{}", get("USER"), get("TYPE"), get("SERVICE"), if remote { format!(" from {}", get("REMOTE_HOST")) } else { String::new() });
+        let line = format!(
+            "session {id}: user {} type {} service {}{}",
+            get("USER"),
+            get("TYPE"),
+            get("SERVICE"),
+            if remote { format!(" from {}", get("REMOTE_HOST")) } else { String::new() }
+        );
         // a session's number changes at every login; who, how and from where do not
         let about = vec![line.split_once(": ").map_or(line.as_str(), |(_, who)| who).to_string()];
         if remote && (graphical || get("SERVICE").contains("xrdp")) {
-            finding(col, Severity::Medium, "DESK-SESSION-REMOTE", format!("A graphical session from another computer: {}", get("USER")), line,
-                "Someone is using a desktop on this machine over the network. Check that it is you.", Verify::cmd("loginctl session-status").arg(&id)).subjects = about;
+            finding(
+                col,
+                Severity::Medium,
+                "DESK-SESSION-REMOTE",
+                format!("A graphical session from another computer: {}", get("USER")),
+                line,
+                "Someone is using a desktop on this machine over the network. Check that it is you.",
+                Verify::cmd("loginctl session-status").arg(&id),
+            )
+            .subjects = about;
         } else if remote {
-            finding(col, Severity::Info, "DESK-SESSION-REMOTE", format!("Logged in from another computer right now: {}", get("USER")), line,
-                "A remote login is open at the moment.", Verify::cmd("loginctl session-status").arg(&id)).subjects = about;
+            finding(
+                col,
+                Severity::Info,
+                "DESK-SESSION-REMOTE",
+                format!("Logged in from another computer right now: {}", get("USER")),
+                line,
+                "A remote login is open at the moment.",
+                Verify::cmd("loginctl session-status").arg(&id),
+            )
+            .subjects = about;
         } else if graphical && get("USER") == "root" {
             finding(col, Severity::Medium, "DESK-SESSION-ROOT", "root is logged in to a graphical desktop".into(), line,
                 "A whole desktop running as root gives every program in it full control. Log in as yourself and use sudo.", Verify::cmd("loginctl session-status").arg(&id)).subjects = about;
@@ -118,7 +171,11 @@ fn check_x_servers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let open_network = args.windows(2).any(|w| w[0] == "-listen" && w[1] == "tcp");
         let no_check = args.iter().any(|a| a == "-ac");
         if open_network || no_check {
-            let why = if no_check { "access control is switched off (-ac)" } else { "it accepts connections over the network (-listen tcp)" };
+            let why = if no_check {
+                "access control is switched off (-ac)"
+            } else {
+                "it accepts connections over the network (-listen tcp)"
+            };
             finding(col, Severity::High, "DESK-XSERVER-OPEN", format!("The X display is open to others: {}", p.display_name()),
                 format!("PID {} UID {}\ncmdline=\"{}\"\n{why}", p.pid, p.uid, clip(&p.cmdline_str(), 300)),
                 "Anyone who can reach the X display can read what is typed in X11 programs, take pictures of them and type into them.", "ss -tlnp | grep ':60'")
@@ -128,7 +185,8 @@ fn check_x_servers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     for (_, _, home) in homes {
         let path = format!("{home}/.config/kwinrc");
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let setting = |key: &str| parse_unit(&text).into_iter().find(|(g, k, _)| g == "Xwayland" && k == key).map(|(_, _, v)| v);
+        let setting =
+            |key: &str| parse_unit(&text).into_iter().find(|(g, k, _)| g == "Xwayland" && k == key).map(|(_, _, v)| v);
         let all_keys = setting("XwaylandEavesdrops").as_deref() == Some("All");
         let mouse = setting("XwaylandEavesdropsMouse").as_deref() == Some("true");
         if all_keys || mouse {
@@ -148,8 +206,22 @@ const INJECTORS: [&str; 7] = ["ydotool", "ydotoold", "wtype", "dotool", "dotoold
 
 /// Programs that create virtual input devices as part of their job.
 pub(crate) const UINPUT_USERS: [&str; 16] = [
-    "systemd", "systemd-logind", "systemd-udevd", "keyd", "input-remapper-service", "input-remapper-reader-service", "steam",
-    "kwin_wayland", "gnome-shell", "Xwayland", "solaar", "logid", "sunshine", "bluetoothd", "interception", "udevmon",
+    "systemd",
+    "systemd-logind",
+    "systemd-udevd",
+    "keyd",
+    "input-remapper-service",
+    "input-remapper-reader-service",
+    "steam",
+    "kwin_wayland",
+    "gnome-shell",
+    "Xwayland",
+    "solaar",
+    "logid",
+    "sunshine",
+    "bluetoothd",
+    "interception",
+    "udevmon",
 ];
 
 /// The helpers that let the computer running a virtual machine share its mouse, clipboard and
@@ -175,7 +247,9 @@ fn guest_agent(ctx: &ScanCtx, p: &ProcInfo) -> Option<String> {
         return None;
     }
     match verify_paths(ctx.sys, &[exe.to_string()], SystemTime::UNIX_EPOCH).remove(exe)? {
-        Verdict::Upgraded { package, .. } | Verdict::MatchesButNoUpgrade { package } => packages.contains(&package.split(':').next().unwrap_or("")).then_some(package),
+        Verdict::Upgraded { package, .. } | Verdict::MatchesButNoUpgrade { package } => {
+            packages.contains(&package.split(':').next().unwrap_or("")).then_some(package)
+        }
         _ => None,
     }
 }
@@ -197,7 +271,11 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         let system = ["/usr/", "/opt/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
         let odd = ctx.cfg.is_temp_path(exe) || risky_home_place(exe, ctx.cfg).is_some();
         let typing = INJECTORS.contains(&name.as_str());
-        let uinput = ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some("/dev/uinput"));
+        let uinput = ctx
+            .sys
+            .dir_names(format!("/proc/{}/fd", p.pid))
+            .iter()
+            .any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some("/dev/uinput"));
         let expected = uinput && !typing && system && p.is_clean_program(ctx, &UINPUT_USERS);
         if !typing && !uinput || expected {
             continue;
@@ -214,7 +292,13 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         // nor is one whose code cannot be seen
         let unexcused = (uinput && !typing && system && p.is_program(&UINPUT_USERS)).then(|| p.foreign_code(ctx));
         let tainted = unexcused.as_ref().is_some_and(|code| code.is_some());
-        let severity = if odd || tainted { Severity::High } else if !system || uinput { Severity::Medium } else { Severity::Low };
+        let severity = if odd || tainted {
+            Severity::High
+        } else if !system || uinput {
+            Severity::Medium
+        } else {
+            Severity::Low
+        };
         let foreign = unexcused.as_ref().map(foreign_note).unwrap_or_else(|| p.mount_note());
         finding(col, severity, "DESK-INPUT-INJECT", format!("A program can type and click for you: {name}"),
             format!("PID {} UID {} exe={}\ncmdline=\"{}\"{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), if uinput { "\nholds /dev/uinput (a virtual keyboard)" } else { "" }),
@@ -227,7 +311,16 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         .unwrap_or_default()
         .lines()
         .filter_map(|l| l.strip_prefix("input:"))
-        .flat_map(|rest| rest.rsplit(':').next().unwrap_or("").split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect::<Vec<_>>())
+        .flat_map(|rest| {
+            rest.rsplit(':')
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+                .map(String::from)
+                .collect::<Vec<_>>()
+        })
         .collect();
     if !people.is_empty() {
         finding(col, Severity::Medium, "DESK-INPUT-GROUP", "Users who can read every keyboard".into(), format!("members of the group input: {}", people.join(", ")),
@@ -248,8 +341,15 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if !rules.is_empty() {
-        finding(col, Severity::High, "DESK-INPUT-OPEN", "Everyone may reach the keyboard devices".into(), rules.join("\n"),
-            "Any program of any user can read what is typed or type itself. Remove the rule.", "ls -l /dev/uinput /dev/input");
+        finding(
+            col,
+            Severity::High,
+            "DESK-INPUT-OPEN",
+            "Everyone may reach the keyboard devices".into(),
+            rules.join("\n"),
+            "Any program of any user can read what is typed or type itself. Remove the rule.",
+            "ls -l /dev/uinput /dev/input",
+        );
     }
 }
 

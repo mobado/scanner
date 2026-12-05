@@ -1,17 +1,18 @@
 //! More persistence places: udev rules, queued at jobs, added certificate authorities, TLS and
 //! SSH host keys, and the accounts and privileged groups (for the baseline).
 
-use crate::verify::Verify;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, clip, max_severity, mode_string, reasons, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
 use crate::procinfo::Account;
+use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 
 /// Groups that give (nearly) root power.
-pub const PRIVILEGED_GROUPS: [&str; 10] = ["root", "sudo", "wheel", "adm", "shadow", "disk", "docker", "lxd", "libvirt", "kmem"];
+pub const PRIVILEGED_GROUPS: [&str; 10] =
+    ["root", "sudo", "wheel", "adm", "shadow", "disk", "docker", "lxd", "libvirt", "kmem"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountEntry {
@@ -81,7 +82,8 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                     let command = t[at + key.len()..].split('"').next().unwrap_or("");
                     let issues = analyze_command(command, ctx.cfg);
                     let program = command.split_whitespace().next().unwrap_or("");
-                    let odd = program.starts_with('/') && !["/usr/", "/lib/", "/bin/", "/sbin/", "/etc/udev/"].iter().any(|d| program.starts_with(d));
+                    let odd = program.starts_with('/')
+                        && !["/usr/", "/lib/", "/bin/", "/sbin/", "/etc/udev/"].iter().any(|d| program.starts_with(d));
                     let severity = match max_severity(&issues) {
                         Some(s) if s >= Severity::High => Some(s),
                         _ if odd => Some(Severity::Medium),
@@ -89,15 +91,24 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                     };
                     if let Some(sev) = severity {
                         col.push(
-                            Finding::new(sev, MODULE, "PERS-UDEV", format!("udev rule runs a suspicious command: {name}"))
-                                .evidence(format!("{path}:{}: {}", i + 1, clip(t, 300)))
-                                .about([format!("{path}: {t}")])
-                                .description(format!(
-                                    "udev runs this as root when a device appears (also at every boot).{}",
-                                    if issues.is_empty() { " The program is outside the system folders.".to_string() } else { format!(" Suspicious: {}.", reasons(&issues)) }
-                                ))
-                                .verify(Verify::cmd("cat").arg(&path))
-                                .verify(Verify::cmd("dpkg -S").arg(&path)),
+                            Finding::new(
+                                sev,
+                                MODULE,
+                                "PERS-UDEV",
+                                format!("udev rule runs a suspicious command: {name}"),
+                            )
+                            .evidence(format!("{path}:{}: {}", i + 1, clip(t, 300)))
+                            .about([format!("{path}: {t}")])
+                            .description(format!(
+                                "udev runs this as root when a device appears (also at every boot).{}",
+                                if issues.is_empty() {
+                                    " The program is outside the system folders.".to_string()
+                                } else {
+                                    format!(" Suspicious: {}.", reasons(&issues))
+                                }
+                            ))
+                            .verify(Verify::cmd("cat").arg(&path))
+                            .verify(Verify::cmd("dpkg -S").arg(&path)),
                         );
                     }
                 }
@@ -118,10 +129,14 @@ pub fn check_at_jobs(ctx: &ScanCtx, col: &mut Collector) {
         let mut lines = Vec::new();
         for line in text.lines().map(|l| l.trim()) {
             // the job file starts with the saved environment
-            if line.is_empty() || ["#", "export ", "cd ", "umask ", "}"].iter().any(|p| line.starts_with(p)) || line.contains("; export ") {
+            if line.is_empty()
+                || ["#", "export ", "cd ", "umask ", "}"].iter().any(|p| line.starts_with(p))
+                || line.contains("; export ")
+            {
                 continue;
             }
-            let found: Vec<CmdIssue> = analyze_command(line, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+            let found: Vec<CmdIssue> =
+                analyze_command(line, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
             if !found.is_empty() {
                 lines.push(line.to_string());
             }
@@ -179,10 +194,15 @@ pub fn check_keys_and_certificates(ctx: &ScanCtx, col: &mut Collector) {
         let Ok(m) = ctx.sys.metadata(&path) else { continue };
         if m.is_file() && m.mode() & mask != 0 {
             col.push(
-                Finding::new(Severity::High, MODULE, "PERS-KEY-PERMS", format!("Private key readable by others: {path}"))
-                    .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
-                    .description("Whoever can read a private key can impersonate this server.")
-                    .verify(Verify::cmd("stat").arg(&path)),
+                Finding::new(
+                    Severity::High,
+                    MODULE,
+                    "PERS-KEY-PERMS",
+                    format!("Private key readable by others: {path}"),
+                )
+                .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
+                .description("Whoever can read a private key can impersonate this server.")
+                .verify(Verify::cmd("stat").arg(&path)),
             );
         }
     }

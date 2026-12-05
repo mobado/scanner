@@ -1,12 +1,12 @@
 //! services: web shells in web folders, and risky container setups.
 
-use crate::verify::Verify;
-use crate::sys::LARGE_READ;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip_id, clip, mode_string};
+use crate::modules::common::{clip, clip_id, mode_string};
 use crate::modules::net_proc::{parse_proc_net, Proto};
 use crate::procinfo::status_field;
+use crate::sys::LARGE_READ;
+use crate::verify::Verify;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 
@@ -17,9 +17,23 @@ const MAX_BYTES: u64 = 1024 * 1024;
 
 /// Code that runs whatever a web visitor sends (spaces removed, lower case).
 const SHELL_PATTERNS: [&str; 17] = [
-    "eval($_post", "eval($_get", "eval($_request", "eval($_cookie", "assert($_", "system($_", "exec($_", "passthru($_", "shell_exec($_",
-    "popen($_", "proc_open($_", "eval(base64_decode(", "eval(gzinflate(", "eval(str_rot13(", "eval(gzuncompress(",
-    "runtime.getruntime().exec(request", "preg_replace(\"/.*/e\"",
+    "eval($_post",
+    "eval($_get",
+    "eval($_request",
+    "eval($_cookie",
+    "assert($_",
+    "system($_",
+    "exec($_",
+    "passthru($_",
+    "shell_exec($_",
+    "popen($_",
+    "proc_open($_",
+    "eval(base64_decode(",
+    "eval(gzinflate(",
+    "eval(str_rot13(",
+    "eval(gzuncompress(",
+    "runtime.getruntime().exec(request",
+    "preg_replace(\"/.*/e\"",
 ];
 
 pub fn webshell_pattern(content: &str) -> Option<&'static str> {
@@ -84,7 +98,8 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
-    let mut sockets: Vec<String> = ["/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock"].map(String::from).to_vec();
+    let mut sockets: Vec<String> =
+        ["/run/docker.sock", "/run/podman/podman.sock", "/run/containerd/containerd.sock"].map(String::from).to_vec();
     // rootless Podman and Docker keep a socket for each user
     for user in ctx.sys.dir_names("/run/user") {
         sockets.extend([format!("/run/user/{user}/podman/podman.sock"), format!("/run/user/{user}/docker.sock")]);
@@ -93,10 +108,15 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
         if let Ok(m) = ctx.sys.symlink_metadata(&sock) {
             if m.mode() & 0o002 != 0 {
                 col.push(
-                    Finding::new(Severity::Critical, MODULE, "SVC-CONTAINER-SOCKET", format!("Everyone can control the container engine: {sock}"))
-                        .evidence(format!("{sock} mode {}", mode_string(m.mode())))
-                        .description("Access to this socket is the same as root on the whole machine.")
-                        .verify(Verify::cmd("stat").arg(&sock)),
+                    Finding::new(
+                        Severity::Critical,
+                        MODULE,
+                        "SVC-CONTAINER-SOCKET",
+                        format!("Everyone can control the container engine: {sock}"),
+                    )
+                    .evidence(format!("{sock} mode {}", mode_string(m.mode())))
+                    .description("Access to this socket is the same as root on the whole machine.")
+                    .verify(Verify::cmd("stat").arg(&sock)),
                 );
             }
         }
@@ -118,11 +138,16 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
         for s in parse_proc_net(&text, proto).0 {
             if s.is_listening() && s.local.port() == 2375 && !s.local.ip().is_loopback() {
                 col.push(
-                    Finding::new(Severity::High, MODULE, "SVC-DOCKER-API", "Docker API open on the network without encryption (port 2375)")
-                        .evidence(format!("listening on {}", s.local))
-                        .about([format!("listening on {}", s.local)])
-                        .description("Anyone who reaches this port can start containers as root on this machine.")
-                        .verify("ss -tlnp | grep 2375"),
+                    Finding::new(
+                        Severity::High,
+                        MODULE,
+                        "SVC-DOCKER-API",
+                        "Docker API open on the network without encryption (port 2375)",
+                    )
+                    .evidence(format!("listening on {}", s.local))
+                    .about([format!("listening on {}", s.local)])
+                    .description("Anyone who reaches this port can start containers as root on this machine.")
+                    .verify("ss -tlnp | grep 2375"),
                 );
                 return;
             }
@@ -138,14 +163,18 @@ fn check_containers(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         let Ok(cgroup) = ctx.sys.read_string(format!("/proc/{}/cgroup", p.pid)) else { continue };
-        if !["docker", "libpod", "containerd", "kubepods", "lxc"].iter().any(|m| cgroup.contains(&format!("{m}-")) || cgroup.contains(&format!("/{m}/"))) {
+        if !["docker", "libpod", "containerd", "kubepods", "lxc"]
+            .iter()
+            .any(|m| cgroup.contains(&format!("{m}-")) || cgroup.contains(&format!("/{m}/")))
+        {
             continue;
         }
         let status = ctx.sys.read_string(format!("/proc/{}/status", p.pid)).unwrap_or_default();
         let caps = status_field(&status, "CapEff").and_then(|c| u64::from_str_radix(c, 16).ok()).unwrap_or(0);
         // CAP_SYS_ADMIN (21) and CAP_SYS_MODULE (16)
         if caps & (1 << 21) != 0 && caps & (1 << 16) != 0 {
-            privileged.push((format!("PID {} {} (CapEff {caps:x})", p.pid, clip(&p.cmdline_str(), 120)), p.subject(ctx)));
+            privileged
+                .push((format!("PID {} {} (CapEff {caps:x})", p.pid, clip(&p.cmdline_str(), 120)), p.subject(ctx)));
         }
         if let Ok(mounts) = ctx.sys.read_string(format!("/proc/{}/mountinfo", p.pid)) {
             if mounts.contains("docker.sock") {
@@ -166,5 +195,10 @@ fn check_containers(ctx: &ScanCtx, col: &mut Collector) {
         }
     };
     report("SVC-CONTAINER-PRIVILEGED", "Privileged container processes", privileged, "A privileged container can load kernel modules and reach the host – a compromised program in it can take over the machine.");
-    report("SVC-CONTAINER-SOCKET-MOUNT", "Container with access to the container engine", with_socket, "The engine's socket is mounted into a container, which gives it root on the host.");
+    report(
+        "SVC-CONTAINER-SOCKET-MOUNT",
+        "Container with access to the container engine",
+        with_socket,
+        "The engine's socket is mounted into a container, which gives it root on the host.",
+    );
 }

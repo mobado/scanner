@@ -77,10 +77,22 @@ fn an_older_baseline_gives_one_quiet_line_instead_of_alarms() {
     // a packaged link turned towards a file of no package
     symlink("other.asc", root.join("usr/share/keyrings/turned.gpg")).expect("link");
     write(root, "/etc/kernel/postinst.d/edited", "#!/bin/sh\nchanged\n");
-    write(root, "/var/lib/dpkg/info/keys.list", "/usr/share/keyrings/debian.pgp\n/usr/share/keyrings/debian.gpg\n/usr/share/keyrings/turned.gpg\n");
+    write(
+        root,
+        "/var/lib/dpkg/info/keys.list",
+        "/usr/share/keyrings/debian.pgp\n/usr/share/keyrings/debian.gpg\n/usr/share/keyrings/turned.gpg\n",
+    );
     write(root, "/var/lib/dpkg/info/keys.md5sums", &format!("{}  usr/share/keyrings/debian.pgp\n", md5("key")));
     write(root, "/var/lib/dpkg/info/hooks.list", "/etc/kernel/postinst.d/packaged\n/etc/kernel/postinst.d/edited\n");
-    write(root, "/var/lib/dpkg/info/hooks.md5sums", &format!("{}  etc/kernel/postinst.d/packaged\n{}  etc/kernel/postinst.d/edited\n", md5(hook), md5("#!/bin/sh\nshipped\n")));
+    write(
+        root,
+        "/var/lib/dpkg/info/hooks.md5sums",
+        &format!(
+            "{}  etc/kernel/postinst.d/packaged\n{}  etc/kernel/postinst.d/edited\n",
+            md5(hook),
+            md5("#!/bin/sh\nshipped\n")
+        ),
+    );
     fs::set_permissions(root.join("etc/kernel/postinst.d/packaged"), fs::Permissions::from_mode(0o755)).expect("chmod");
 
     // the old baseline: made now, by an older version, without any of these
@@ -97,7 +109,8 @@ fn an_older_baseline_gives_one_quiet_line_instead_of_alarms() {
     let opts = ScanOptions { modules, baseline_compare: Some(file), ..ScanOptions::default() };
     let report = run_scan(&sys, &Config::default(), &opts, &|_| {});
     let fresh = of(&report, "BASE-PERSIST-NEW");
-    let titles: Vec<(Severity, &str)> = fresh.iter().map(|f| (f.severity, f.title.rsplit('/').next().unwrap_or(""))).collect();
+    let titles: Vec<(Severity, &str)> =
+        fresh.iter().map(|f| (f.severity, f.title.rsplit('/').next().unwrap_or(""))).collect();
     // only the later file, the edited packaged file and nothing louder
     assert_eq!(titles, vec![(Severity::Medium, "edited"), (Severity::Low, "later.desktop")], "{titles:?}");
     let watched = of(&report, "BASE-PERSIST-WATCHED");
@@ -107,8 +120,16 @@ fn an_older_baseline_gives_one_quiet_line_instead_of_alarms() {
         assert!(watched[0].evidence.contains(path), "{path}\n{}", watched[0].evidence);
     }
     assert!(watched[0].evidence.contains("turned.gpg") && !watched[0].evidence.contains("debian.gpg"));
-    assert!(report.upgraded_files.iter().any(|f| f.ends_with("debian.gpg")) && report.upgraded_files.iter().any(|f| f.ends_with("postinst.d/packaged")));
-    let loud: Vec<(&str, &str)> = report.findings.iter().filter(|f| f.severity >= Severity::High).map(|f| (f.rule.as_str(), f.title.as_str())).collect();
+    assert!(
+        report.upgraded_files.iter().any(|f| f.ends_with("debian.gpg"))
+            && report.upgraded_files.iter().any(|f| f.ends_with("postinst.d/packaged"))
+    );
+    let loud: Vec<(&str, &str)> = report
+        .findings
+        .iter()
+        .filter(|f| f.severity >= Severity::High)
+        .map(|f| (f.rule.as_str(), f.title.as_str()))
+        .collect();
     assert!(loud.iter().all(|f| !f.0.starts_with("BASE-")), "{loud:?}");
     assert!(report.findings.iter().all(|f| f.module != "baseline" || f.severity <= Severity::Medium));
 }
@@ -122,7 +143,14 @@ fn leaving_a_module_out_does_not_make_watched_files_look_new() {
         write(root, path, "# x\n");
     }
     let sys = SysRoot::new(root);
-    let run = |modules: &[ModuleId]| run_scan(&sys, &Config::default(), &ScanOptions { modules: modules.to_vec(), ..ScanOptions::default() }, &|_| {});
+    let run = |modules: &[ModuleId]| {
+        run_scan(
+            &sys,
+            &Config::default(),
+            &ScanOptions { modules: modules.to_vec(), ..ScanOptions::default() },
+            &|_| {},
+        )
+    };
     // the window's ordinary scan leaves out the file permissions
     let usual = run(&[ModuleId::NetProc, ModuleId::Persistence, ModuleId::DesktopSession, ModuleId::Kernel]);
     for path in ["/var/lib/dpkg/diversions", "/etc/modprobe.d/own.conf", "/etc/ufw/ufw.conf", "/etc/modules"] {

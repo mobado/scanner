@@ -37,7 +37,11 @@ fn machine(root: &Path) {
 }
 
 fn scan(root: &Path, baseline: Option<PathBuf>) -> Report {
-    let opts = ScanOptions { modules: vec![ModuleId::FsPerms, ModuleId::Persistence], baseline_compare: baseline, ..ScanOptions::default() };
+    let opts = ScanOptions {
+        modules: vec![ModuleId::FsPerms, ModuleId::Persistence],
+        baseline_compare: baseline,
+        ..ScanOptions::default()
+    };
     let mut report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
     // the made-up system files belong to whoever runs the test, not to root
     report.findings.retain(|f| f.rule != "FS-SENSITIVE-PERMS");
@@ -59,13 +63,27 @@ fn ones_own_scripts_in_a_crontab_are_low() {
     let root = dir.path().join("root");
     machine(&root);
     let report = scan(&root, None);
-    assert_eq!(rules(&about_the_crontab(&report)), [("PERS-CRON-USER".to_string(), Severity::Low)], "{:#?}", report.findings);
-    assert!(report.summary.critical == 0 && report.summary.high == 0 && report.summary.medium == 0, "{:#?}", report.findings);
+    assert_eq!(
+        rules(&about_the_crontab(&report)),
+        [("PERS-CRON-USER".to_string(), Severity::Low)],
+        "{:#?}",
+        report.findings
+    );
+    assert!(
+        report.summary.critical == 0 && report.summary.high == 0 && report.summary.medium == 0,
+        "{:#?}",
+        report.findings
+    );
     // and so it stays against a baseline of the same machine
     let baseline = dir.path().join("baseline.json");
     Baseline::from_report(&report).save(&baseline).expect("save");
     let again = scan(&root, Some(baseline));
-    assert_eq!(rules(&about_the_crontab(&again)), [("PERS-CRON-USER".to_string(), Severity::Low)], "{:#?}", again.findings);
+    assert_eq!(
+        rules(&about_the_crontab(&again)),
+        [("PERS-CRON-USER".to_string(), Severity::Low)],
+        "{:#?}",
+        again.findings
+    );
 }
 
 #[test]
@@ -83,7 +101,12 @@ fn a_job_at_every_boot_is_listed_by_itself_and_ones_own_new_script_does_not_rais
     let report = scan(&root, Some(baseline));
     let mut found = rules(&about_the_crontab(&report));
     found.sort();
-    assert_eq!(found, [("PERS-CRON-REBOOT".to_string(), Severity::Medium), ("PERS-CRON-USER".to_string(), Severity::Low)], "{:#?}", report.findings);
+    assert_eq!(
+        found,
+        [("PERS-CRON-REBOOT".to_string(), Severity::Medium), ("PERS-CRON-USER".to_string(), Severity::Low)],
+        "{:#?}",
+        report.findings
+    );
 }
 
 #[test]
@@ -94,7 +117,8 @@ fn roots_own_jobs_are_medium_and_a_program_of_no_package_raises_either() {
     write(root, "/var/spool/cron/crontabs/root", "0 4 * * * /usr/local/sbin/nightly.sh\n", 0o600);
     write(root, "/usr/local/sbin/nightly.sh", "#!/bin/sh\ntrue\n", 0o755);
     let report = scan(root, None);
-    let of_root: Vec<Severity> = report.findings.iter().filter(|f| f.title == "User crontab for root").map(|f| f.severity).collect();
+    let of_root: Vec<Severity> =
+        report.findings.iter().filter(|f| f.title == "User crontab for root").map(|f| f.severity).collect();
     assert_eq!(of_root, [Severity::Medium]);
     // a compiled program that no package installed
     write(root, "/home/anna/bin/agent", b"\x7fELF\x02\x01\x01\x00agent", 0o755);

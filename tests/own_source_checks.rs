@@ -30,14 +30,26 @@ fn installed(root: &Path) {
     write(root, SOURCES, SHIPPED);
     write(root, "/var/lib/dpkg/info/scanner.list", format!("{KEY}\n{SOURCES}\n"));
     write(root, "/var/lib/dpkg/info/scanner.md5sums", format!("{}  {}\n", md5(PUBLIC_KEY), &KEY[1..]));
-    write(root, "/var/lib/dpkg/status", format!("Package: scanner\nStatus: install ok installed\nVersion: 0.27.0-1\nConffiles:\n {SOURCES} {}\n\n", md5(SHIPPED.as_bytes())));
+    write(
+        root,
+        "/var/lib/dpkg/status",
+        format!(
+            "Package: scanner\nStatus: install ok installed\nVersion: 0.27.0-1\nConffiles:\n {SOURCES} {}\n\n",
+            md5(SHIPPED.as_bytes())
+        ),
+    );
 }
 
 /// The titles of the findings about software sources and keys.
 fn about_sources(root: &Path) -> Vec<String> {
     let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
     let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
-    report.findings.iter().filter(|f| f.rule.starts_with("PERS-APT-")).map(|f| format!("{} {}", f.rule, f.title)).collect()
+    report
+        .findings
+        .iter()
+        .filter(|f| f.rule.starts_with("PERS-APT-"))
+        .map(|f| format!("{} {}", f.rule, f.title))
+        .collect()
 }
 
 fn third_party(found: &[String]) -> bool {
@@ -54,7 +66,11 @@ fn the_packages_own_source_and_key_are_no_news() {
     write(root, SOURCES, format!("{SHIPPED}Enabled: no\n"));
     assert_eq!(about_sources(root), Vec::<String>::new());
     fs::remove_file(root.join(&SOURCES[1..])).expect("remove");
-    write(root, "/etc/apt/sources.list.d/scanner.list", format!("deb [arch=amd64 signed-by={KEY}] https://mobado.github.io/scanner/ stable main\n"));
+    write(
+        root,
+        "/etc/apt/sources.list.d/scanner.list",
+        format!("deb [arch=amd64 signed-by={KEY}] https://mobado.github.io/scanner/ stable main\n"),
+    );
     assert_eq!(about_sources(root), Vec::<String>::new());
 }
 
@@ -78,7 +94,11 @@ fn anything_else_on_github_pages_is_still_a_source_outside_debian() {
         assert!(third_party(&about_sources(root)), "{changed}");
     }
     write(root, SOURCES, SHIPPED);
-    write(root, "/etc/apt/sources.list.d/more.list", format!("deb [signed-by={KEY} trusted=yes] https://mobado.github.io/scanner stable main\n"));
+    write(
+        root,
+        "/etc/apt/sources.list.d/more.list",
+        format!("deb [signed-by={KEY} trusted=yes] https://mobado.github.io/scanner stable main\n"),
+    );
     assert!(third_party(&about_sources(root)));
 }
 
@@ -123,9 +143,16 @@ fn scanner_from_its_deb_is_not_called_local_before_apt_has_read_its_source() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     installed(root);
-    write(root, "/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages", "Package: dpkg\nVersion: 1\n\n");
+    write(
+        root,
+        "/var/lib/apt/lists/deb.debian.org_debian_dists_trixie_main_binary-amd64_Packages",
+        "Package: dpkg\nVersion: 1\n\n",
+    );
     let (found, notes) = about_packages(root);
-    assert!(found.is_empty() && notes.iter().any(|n| n.contains("apt has not fetched its package list yet")), "{found:?} {notes:?}");
+    assert!(
+        found.is_empty() && notes.iter().any(|n| n.contains("apt has not fetched its package list yet")),
+        "{found:?} {notes:?}"
+    );
     // once apt has read the source, a version it does not offer is said
     let own = "/var/lib/apt/lists/mobado.github.io_scanner_dists_stable_main_binary-amd64_Packages";
     write(root, own, "Package: something-else\nVersion: 1\n\n");
@@ -141,10 +168,22 @@ fn scanner_from_its_deb_is_not_called_local_before_apt_has_read_its_source() {
 #[test]
 fn a_package_that_apt_is_still_setting_up_is_installed() {
     let status = |state: &str| format!("Package: scanner\nStatus: {state}\nVersion: 1\n\n");
-    for state in ["install ok installed", "install ok half-configured", "install ok unpacked", "install ok triggers-pending", "install ok triggers-awaited", "hold ok installed"] {
+    for state in [
+        "install ok installed",
+        "install ok half-configured",
+        "install ok unpacked",
+        "install ok triggers-pending",
+        "install ok triggers-awaited",
+        "hold ok installed",
+    ] {
         assert_eq!(installed_packages(&status(state)).len(), 1, "{state}");
     }
-    for state in ["deinstall ok config-files", "install reinstreq half-installed", "install ok half-installed", "purge ok not-installed"] {
+    for state in [
+        "deinstall ok config-files",
+        "install reinstreq half-installed",
+        "install ok half-installed",
+        "purge ok not-installed",
+    ] {
         assert!(installed_packages(&status(state)).is_empty(), "{state}");
     }
 }

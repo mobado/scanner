@@ -1,11 +1,14 @@
 //! PAM, shell files, accounts and sudo.
 
-use crate::verify::Verify;
 use super::{check_perms, issue_finding, record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, analyze_user_command,clip, max_severity, mode_string, reasons, split_quoted, writable_by_others, CmdIssue};
+use crate::modules::common::{
+    analyze_command, analyze_user_command, clip, max_severity, mode_string, reasons, split_quoted, writable_by_others,
+    CmdIssue,
+};
 use crate::modules::{Collector, ScanCtx};
 use crate::procinfo::Account;
+use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::os::unix::fs::MetadataExt;
 
@@ -48,15 +51,12 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
     Some((ty, tokens[1].clone(), tokens[2].clone(), tokens[3..].to_vec()))
 }
 
-pub const PAM_DIRS: [&str; 4] = [
-    "/usr/lib/x86_64-linux-gnu/security",
-    "/lib/x86_64-linux-gnu/security",
-    "/usr/lib/security",
-    "/lib/security",
-];
+pub const PAM_DIRS: [&str; 4] =
+    ["/usr/lib/x86_64-linux-gnu/security", "/lib/x86_64-linux-gnu/security", "/usr/lib/security", "/lib/security"];
 
 pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
-    let mut files: Vec<String> = ctx.sys.dir_names("/etc/pam.d").into_iter().map(|n| format!("/etc/pam.d/{n}")).collect();
+    let mut files: Vec<String> =
+        ctx.sys.dir_names("/etc/pam.d").into_iter().map(|n| format!("/etc/pam.d/{n}")).collect();
     files.push("/etc/pam.conf".into());
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
@@ -93,7 +93,12 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 );
             }
             if modname == "pam_exec" {
-                let cmd = args.iter().filter(|a| !a.contains('=') || a.starts_with('/')).cloned().collect::<Vec<_>>().join(" ");
+                let cmd = args
+                    .iter()
+                    .filter(|a| !a.contains('=') || a.starts_with('/'))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 let issues = analyze_command(&cmd, ctx.cfg);
                 let sev = max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium);
                 col.push(
@@ -118,12 +123,19 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 );
             } else if !ctx.cfg.allowed_pam_modules.contains(&modname) {
                 col.push(
-                    Finding::new(Severity::Medium, MODULE, "PERS-PAM-UNKNOWN", format!("Unknown PAM module {modname} in {path}"))
-                        .evidence(ev.clone())
-                        .about(&about)
-                        .description("The module is not in the list of known PAM modules. Check which package it comes from.")
-                        .verify_all(verify.clone())
-                        .verify(Verify::cmd("dpkg -S").arg(format!("{modname}.so"))),
+                    Finding::new(
+                        Severity::Medium,
+                        MODULE,
+                        "PERS-PAM-UNKNOWN",
+                        format!("Unknown PAM module {modname} in {path}"),
+                    )
+                    .evidence(ev.clone())
+                    .about(&about)
+                    .description(
+                        "The module is not in the list of known PAM modules. Check which package it comes from.",
+                    )
+                    .verify_all(verify.clone())
+                    .verify(Verify::cmd("dpkg -S").arg(format!("{modname}.so"))),
                 );
             }
         }
@@ -144,10 +156,15 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
             if let Ok(m) = ctx.sys.metadata(&p) {
                 if writable_by_others(&m) || (ctx.sys.is_live() && m.uid() != 0) {
                     col.push(
-                        Finding::new(Severity::Critical, MODULE, "PERS-PAM-PERMS", format!("PAM module can be changed by others than root: {p}"))
-                            .evidence(format!("{p} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
-                            .description("Whoever can overwrite a PAM module controls every login.")
-                            .verify(Verify::cmd("stat").arg(&p)),
+                        Finding::new(
+                            Severity::Critical,
+                            MODULE,
+                            "PERS-PAM-PERMS",
+                            format!("PAM module can be changed by others than root: {p}"),
+                        )
+                        .evidence(format!("{p} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
+                        .description("Whoever can overwrite a PAM module controls every login.")
+                        .verify(Verify::cmd("stat").arg(&p)),
                     );
                 }
             }
@@ -158,15 +175,24 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
 // ---------------------------------------------------------------- shell files
 
 pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
-    let mut files: Vec<String> = ["/etc/profile", "/etc/bash.bashrc", "/etc/environment", "/etc/zsh/zshrc", "/etc/zsh/zprofile", "/etc/zsh/zshenv"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut files: Vec<String> = [
+        "/etc/profile",
+        "/etc/bash.bashrc",
+        "/etc/environment",
+        "/etc/zsh/zshrc",
+        "/etc/zsh/zprofile",
+        "/etc/zsh/zshenv",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     for n in ctx.sys.dir_names("/etc/profile.d") {
         files.push(format!("/etc/profile.d/{n}"));
     }
     for (_, _, home) in homes {
-        for f in [".bashrc", ".profile", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv"] {
+        for f in
+            [".bashrc", ".profile", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv"]
+        {
             files.push(format!("{home}/{f}"));
         }
     }
@@ -184,7 +210,10 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
             if words.first().map(|w| w == "alias").unwrap_or(false) {
                 let target = words.get(1).map(|s| s.as_str()).unwrap_or("");
                 if ["sudo=", "su=", "ssh=", "passwd="].iter().any(|p| target.starts_with(p)) {
-                    found.push(CmdIssue { severity: Severity::High, reason: format!("alias that replaces {}", target.split('=').next().unwrap_or("")) });
+                    found.push(CmdIssue {
+                        severity: Severity::High,
+                        reason: format!("alias that replaces {}", target.split('=').next().unwrap_or("")),
+                    });
                 }
             }
             if path == "/etc/environment" && line.contains("LD_PRELOAD") {
@@ -199,8 +228,18 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
                 }
             }
         }
-        if let Some(f) = issue_finding("PERS-SHELLRC", format!("Suspicious content in {path}"), &issues, format!("{path}\n{}", clip(&lines.join("\n"), 800)), "The file runs every time a shell or a login starts.") {
-            col.push(f.about(lines.iter().map(|l| format!("{path}: {l}"))).verify(Verify::cmd("cat").arg(&path)).verify(Verify::cmd("dpkg -S").arg(&path).fixed("2>/dev/null || echo 'not from any package'")));
+        if let Some(f) = issue_finding(
+            "PERS-SHELLRC",
+            format!("Suspicious content in {path}"),
+            &issues,
+            format!("{path}\n{}", clip(&lines.join("\n"), 800)),
+            "The file runs every time a shell or a login starts.",
+        ) {
+            col.push(
+                f.about(lines.iter().map(|l| format!("{path}: {l}")))
+                    .verify(Verify::cmd("cat").arg(&path))
+                    .verify(Verify::cmd("dpkg -S").arg(&path).fixed("2>/dev/null || echo 'not from any package'")),
+            );
         }
     }
 }
@@ -220,7 +259,10 @@ pub fn check_duplicate_ids(ctx: &ScanCtx, col: &mut Collector, accounts: &[Accou
         })
         .collect();
     let users: Vec<(String, u32)> = accounts.iter().map(|a| (a.name.clone(), a.uid)).collect();
-    for (list, file, thing, number, severity) in [(users, "/etc/passwd", "account", "UID", Severity::High), (groups, "/etc/group", "group", "GID", Severity::Medium)] {
+    for (list, file, thing, number, severity) in [
+        (users, "/etc/passwd", "account", "UID", Severity::High),
+        (groups, "/etc/group", "group", "GID", Severity::Medium),
+    ] {
         let mut by_id: BTreeMap<u32, Vec<&str>> = BTreeMap::new();
         let mut by_name: BTreeMap<&str, usize> = BTreeMap::new();
         for (name, id) in &list {
@@ -251,7 +293,18 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
     for p in ["/etc/passwd", "/etc/group", "/etc/sudoers"] {
         record(ctx, col, p);
     }
-    let login_shells = ["/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh", "/bin/zsh", "/usr/bin/zsh", "/bin/dash", "/usr/bin/dash", "/bin/ksh", "/usr/bin/fish"];
+    let login_shells = [
+        "/bin/bash",
+        "/usr/bin/bash",
+        "/bin/sh",
+        "/usr/bin/sh",
+        "/bin/zsh",
+        "/usr/bin/zsh",
+        "/bin/dash",
+        "/usr/bin/dash",
+        "/bin/ksh",
+        "/usr/bin/fish",
+    ];
     for a in accounts {
         if a.uid == 0 && a.name != "root" {
             col.push(
@@ -275,10 +328,17 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
             let f: Vec<&str> = line.split(':').collect();
             if f.len() > 1 && f[1].is_empty() {
                 col.push(
-                    Finding::new(Severity::High, MODULE, "PERS-EMPTY-PASSWORD", format!("Account without a password: {}", f[0]))
-                        .evidence(format!("/etc/shadow: {}::…", f[0]))
-                        .description("The account has an empty password field and can in some cases log in without a password.")
-                        .verify(Verify::cmd("passwd -S").arg(f[0])),
+                    Finding::new(
+                        Severity::High,
+                        MODULE,
+                        "PERS-EMPTY-PASSWORD",
+                        format!("Account without a password: {}", f[0]),
+                    )
+                    .evidence(format!("/etc/shadow: {}::…", f[0]))
+                    .description(
+                        "The account has an empty password field and can in some cases log in without a password.",
+                    )
+                    .verify(Verify::cmd("passwd -S").arg(f[0])),
                 );
             }
         }
@@ -293,12 +353,19 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
             if line.contains("NOPASSWD") && seen.insert(line.to_string()) {
                 let all = line.split("NOPASSWD:").nth(1).map(|r| r.trim() == "ALL").unwrap_or(false);
                 col.push(
-                    Finding::new(if all { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SUDO-NOPASSWD", format!("sudo without a password in {path}"))
-                        .evidence(format!("{path}: {line}"))
-                        .about([format!("{path}: {line}")])
-                        .description("The rule gives root privileges without a password. Attackers add such lines to keep root.")
-                        .verify("sudo -l -U <user>")
-                        .verify(Verify::cmd("cat").arg(&path)),
+                    Finding::new(
+                        if all { Severity::Medium } else { Severity::Low },
+                        MODULE,
+                        "PERS-SUDO-NOPASSWD",
+                        format!("sudo without a password in {path}"),
+                    )
+                    .evidence(format!("{path}: {line}"))
+                    .about([format!("{path}: {line}")])
+                    .description(
+                        "The rule gives root privileges without a password. Attackers add such lines to keep root.",
+                    )
+                    .verify("sudo -l -U <user>")
+                    .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
         }

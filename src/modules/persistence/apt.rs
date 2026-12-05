@@ -1,12 +1,12 @@
 //! Software sources (apt): sources that skip signature checks, sources outside Debian, and
 //! commands that apt runs by itself.
 
-use crate::verify::Verify;
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, clip, max_severity, reasons, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::{owned_paths, verify_paths, Verdict};
+use crate::verify::Verify;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
@@ -39,7 +39,8 @@ const OWN_LISTS: &str = "mobado.github.io_scanner_dists_";
 
 /// Is scanner's own source set up, while apt has fetched nothing from it yet?
 pub(crate) fn own_source_not_fetched(ctx: &ScanCtx) -> bool {
-    read_sources(ctx).0.iter().any(|s| is_own_source(ctx, s)) && !ctx.sys.dir_names("/var/lib/apt/lists").iter().any(|n| n.starts_with(OWN_LISTS))
+    read_sources(ctx).0.iter().any(|s| is_own_source(ctx, s))
+        && !ctx.sys.dir_names("/var/lib/apt/lists").iter().any(|n| n.starts_with(OWN_LISTS))
 }
 
 /// Is this the source that scanner's package sets up, trusting exactly the key that the
@@ -71,7 +72,9 @@ pub fn parse_list(path: &str, text: &str) -> Vec<AptSource> {
         let (mut unsigned, mut signed_by, mut plain) = (false, None, true);
         if let Some(options) = rest.strip_prefix('[') {
             let Some((options, tail)) = options.split_once(']') else { continue };
-            unsigned = options.split_whitespace().any(|o| o.split_once('=').map(|(k, v)| (k == "trusted" || k == "allow-insecure") && yes(v)).unwrap_or(false));
+            unsigned = options.split_whitespace().any(|o| {
+                o.split_once('=').map(|(k, v)| (k == "trusted" || k == "allow-insecure") && yes(v)).unwrap_or(false)
+            });
             for option in options.split_whitespace() {
                 match option.split_once('=') {
                     Some(("signed-by", key)) if signed_by.is_none() => signed_by = Some(key.to_string()),
@@ -84,7 +87,14 @@ pub fn parse_list(path: &str, text: &str) -> Vec<AptSource> {
         let mut words = rest.split_whitespace();
         let Some(uri) = words.next() else { continue };
         let suites = words.next().unwrap_or("").to_string();
-        out.push(AptSource { uri: uri.to_string(), suites, unsigned, origin: format!("{path}:{}", i + 1), signed_by, plain });
+        out.push(AptSource {
+            uri: uri.to_string(),
+            suites,
+            unsigned,
+            origin: format!("{path}:{}", i + 1),
+            signed_by,
+            plain,
+        });
     }
     out
 }
@@ -100,15 +110,27 @@ pub fn parse_deb822(path: &str, text: &str) -> Vec<AptSource> {
             continue;
         }
         if line.trim().is_empty() {
-            let enabled = fields.get("enabled").map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "no" | "false" | "0" | "off")).unwrap_or(true);
+            let enabled = fields
+                .get("enabled")
+                .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "no" | "false" | "0" | "off"))
+                .unwrap_or(true);
             if enabled {
-                let unsigned = ["trusted", "allow-insecure"].iter().any(|k| fields.get(*k).map(|v| yes(v)).unwrap_or(false));
-                const PLAIN: [&str; 7] = ["types", "uris", "suites", "components", "architectures", "signed-by", "enabled"];
+                let unsigned =
+                    ["trusted", "allow-insecure"].iter().any(|k| fields.get(*k).map(|v| yes(v)).unwrap_or(false));
+                const PLAIN: [&str; 7] =
+                    ["types", "uris", "suites", "components", "architectures", "signed-by", "enabled"];
                 let plain = fields.keys().all(|k| PLAIN.contains(&k.as_str()));
                 for uri in fields.get("uris").map(|u| u.as_str()).unwrap_or("").split_whitespace() {
                     let suites = fields.get("suites").cloned().unwrap_or_default();
                     let signed_by = fields.get("signed-by").cloned();
-                    out.push(AptSource { uri: uri.to_string(), suites, unsigned, origin: format!("{path}:{}", start + 1), signed_by, plain });
+                    out.push(AptSource {
+                        uri: uri.to_string(),
+                        suites,
+                        unsigned,
+                        origin: format!("{path}:{}", start + 1),
+                        signed_by,
+                        plain,
+                    });
                 }
             }
             fields.clear();
@@ -229,7 +251,11 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
 
 /// apt.conf settings as ("Acquire::http::Proxy", value), from both the flat form and blocks.
 pub fn apt_settings(text: &str) -> Vec<(String, String)> {
-    let text: String = text.lines().filter(|l| !l.trim_start().starts_with('#') && !l.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n");
+    let text: String = text
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#') && !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let mut out = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut name: Option<String> = None;
@@ -268,13 +294,21 @@ pub fn judge_apt_setting(key: &str, value: &str) -> Option<(Severity, &'static s
     let key = key.to_ascii_lowercase();
     let on = yes(value);
     let off = matches!(value.trim().to_ascii_lowercase().as_str(), "false" | "no" | "0" | "off");
-    if ["allowinsecurerepositories", "allowdowngradetoinsecurerepositories", "allowunauthenticated"].iter().any(|k| key.ends_with(k)) && on {
+    if ["allowinsecurerepositories", "allowdowngradetoinsecurerepositories", "allowunauthenticated"]
+        .iter()
+        .any(|k| key.ends_with(k))
+        && on
+    {
         Some((Severity::Medium, "installs without checking signatures"))
     } else if (key.ends_with("verify-peer") || key.ends_with("verify-host")) && off {
         Some((Severity::Medium, "does not check the server's certificate"))
     } else if key.ends_with("check-valid-until") && off {
         Some((Severity::Low, "accepts old, outdated package lists"))
-    } else if key.starts_with("acquire::") && (key.ends_with("::proxy") || key.ends_with("proxy-auto-detect")) && !value.is_empty() && value != "DIRECT" {
+    } else if key.starts_with("acquire::")
+        && (key.ends_with("::proxy") || key.ends_with("proxy-auto-detect"))
+        && !value.is_empty()
+        && value != "DIRECT"
+    {
         Some((Severity::Low, "downloads go through another server"))
     } else {
         None
@@ -292,7 +326,10 @@ fn without_password(value: &str) -> String {
 /// "/etc/apt/sources.list:3 http://host" without the ":3".
 fn without_line_number(line: &str) -> String {
     let (origin, rest) = line.split_once(' ').unwrap_or((line, ""));
-    let origin = origin.rsplit_once(':').filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map_or(origin, |(path, _)| path);
+    let origin = origin
+        .rsplit_once(':')
+        .filter(|(_, n)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        .map_or(origin, |(path, _)| path);
     format!("{origin} {rest}")
 }
 
@@ -303,7 +340,10 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector) {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         let found: Vec<(Severity, String)> = apt_settings(&text)
             .into_iter()
-            .filter_map(|(key, value)| judge_apt_setting(&key, &value).map(|(s, why)| (s, format!("{key} \"{}\"  ← {why}", without_password(&value)))))
+            .filter_map(|(key, value)| {
+                judge_apt_setting(&key, &value)
+                    .map(|(s, why)| (s, format!("{key} \"{}\"  ← {why}", without_password(&value))))
+            })
             .collect();
         let Some(severity) = found.iter().map(|f| f.0).max() else { continue };
         let lines: Vec<String> = found.into_iter().map(|f| f.1).collect();
@@ -319,7 +359,8 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector) {
 
 /// Signing keys that no package installed. Keys in `trusted.gpg.d` vouch for every source.
 fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
-    let list = |dir: &str| -> Vec<String> { ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")).collect() };
+    let list =
+        |dir: &str| -> Vec<String> { ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")).collect() };
     let mut everywhere = list("/etc/apt/trusted.gpg.d");
     everywhere.push("/etc/apt/trusted.gpg".to_string());
     let mut scoped = list("/usr/share/keyrings");
@@ -333,7 +374,10 @@ fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
     let all: Vec<String> = everywhere.iter().chain(scoped.iter()).cloned().collect();
     let owned = owned_paths(ctx.sys, &all);
     let unknown = |paths: Vec<String>| -> Vec<String> {
-        paths.into_iter().filter(|p| !owned.contains(p) && ctx.sys.metadata(p).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)).collect()
+        paths
+            .into_iter()
+            .filter(|p| !owned.contains(p) && ctx.sys.metadata(p).map(|m| m.is_file() && m.len() > 0).unwrap_or(false))
+            .collect()
     };
     for (severity, files, title, text) in [
         (Severity::Medium, unknown(everywhere), "Keys that apt trusts for every source, from no package", "A key here can sign packages that replace any program, whichever source they come from. Move third-party keys to /etc/apt/keyrings and name them with Signed-By in their source."),
@@ -373,7 +417,8 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector) {
                 (Some(a), Some(b)) if b > a => &line[a + 1..b],
                 _ => "",
             };
-            let found: Vec<CmdIssue> = analyze_command(command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+            let found: Vec<CmdIssue> =
+                analyze_command(command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
             if !found.is_empty() {
                 lines.push(line.to_string());
             }
@@ -391,7 +436,10 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector) {
                 Finding::new(severity, MODULE, "PERS-APT-HOOK", format!("apt runs a suspicious command: {path}"))
                     .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                     .about(lines.iter().map(|l| format!("{path}: {l}")))
-                    .description(format!("apt runs this as root on every update or install. Suspicious: {}.", reasons(&issues)))
+                    .description(format!(
+                        "apt runs this as root on every update or install. Suspicious: {}.",
+                        reasons(&issues)
+                    ))
                     .verify(Verify::cmd("cat").arg(&path))
                     .verify(Verify::cmd("dpkg -S").arg(&path)),
             );

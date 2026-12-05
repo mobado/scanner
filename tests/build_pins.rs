@@ -8,7 +8,11 @@ fn read(file: &str) -> String {
 
 /// What follows `before` on the line that starts with it.
 fn value<'a>(text: &'a str, before: &str) -> &'a str {
-    text.lines().find_map(|l| l.trim_start().strip_prefix(before)).unwrap_or_else(|| panic!("no line {before}")).trim().trim_matches('"')
+    text.lines()
+        .find_map(|l| l.trim_start().strip_prefix(before))
+        .unwrap_or_else(|| panic!("no line {before}"))
+        .trim()
+        .trim_matches('"')
 }
 
 fn is_hash(text: &str) -> bool {
@@ -26,7 +30,12 @@ fn the_apt_repository_offers_what_the_package_installs() {
         .skip_while(|l| !l.trim_start().starts_with("cat > scanner.sources <<EOF"))
         .skip(1)
         .take_while(|l| l.trim() != "EOF")
-        .map(|l| format!("{}\n", l.trim().replace("${GITHUB_REPOSITORY_OWNER}", "mobado").replace("${GITHUB_REPOSITORY#*/}", "scanner")))
+        .map(|l| {
+            format!(
+                "{}\n",
+                l.trim().replace("${GITHUB_REPOSITORY_OWNER}", "mobado").replace("${GITHUB_REPOSITORY#*/}", "scanner")
+            )
+        })
         .collect();
     assert_eq!(written, read("packaging/deb/scanner.sources"));
     let fingerprint = value(&workflow, "FPR:");
@@ -36,7 +45,12 @@ fn the_apt_repository_offers_what_the_package_installs() {
     assert!(workflow.contains("APT::FTPArchive::Release::ValidTime=") && workflow.contains("grep -q '^Valid-Until: '"));
     assert_eq!(workflow.matches("run: |").count(), workflow.matches("set -euo pipefail").count());
     let build = read("scripts/build-deb.sh");
-    for part in ["packaging/deb/scanner.sources", "packaging/deb/scanner-archive-keyring.gpg", "DEBIAN/conffiles", "DEBIAN/md5sums"] {
+    for part in [
+        "packaging/deb/scanner.sources",
+        "packaging/deb/scanner-archive-keyring.gpg",
+        "DEBIAN/conffiles",
+        "DEBIAN/md5sums",
+    ] {
         assert!(build.contains(part), "{part}");
     }
 }

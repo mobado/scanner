@@ -38,9 +38,11 @@ pub fn save_picture(
     mut draw: impl FnMut(&mut egui::Ui) -> bool,
 ) -> Result<(), String> {
     let instance = wgpu::Instance::default();
-    let adapter = wait(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).map_err(|e| format!("no graphics adapter: {e}"))?;
+    let adapter = wait(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        .map_err(|e| format!("no graphics adapter: {e}"))?;
     let descriptor = wgpu::DeviceDescriptor { required_limits: adapter.limits(), ..Default::default() };
-    let (device, queue) = wait(adapter.request_device(&descriptor)).map_err(|e| format!("the graphics device could not start: {e}"))?;
+    let (device, queue) =
+        wait(adapter.request_device(&descriptor)).map_err(|e| format!("the graphics device could not start: {e}"))?;
     let mut renderer = Renderer::new(&device, FORMAT, RendererOptions::default());
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32));
@@ -114,7 +116,12 @@ pub fn save_picture(
                     view: &view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: channel(background.r()), g: channel(background.g()), b: channel(background.b()), a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: channel(background.r()),
+                            g: channel(background.g()),
+                            b: channel(background.b()),
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -129,7 +136,10 @@ pub fn save_picture(
     }
     encoder.copy_texture_to_buffer(
         texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: None } },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: None },
+        },
         extent,
     );
     queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
@@ -153,6 +163,14 @@ pub fn save_picture(
 /// Save RGBA pixels as a PNG, written like every other file the scanner saves.
 pub fn save_rgba(path: &std::path::Path, pixels: &[u8], width: u32, height: u32) -> Result<(), String> {
     let mut png = std::io::Cursor::new(Vec::new());
-    image::write_buffer_with_format(&mut png, pixels, width, height, image::ExtendedColorType::Rgba8, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+    image::write_buffer_with_format(
+        &mut png,
+        pixels,
+        width,
+        height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .map_err(|e| e.to_string())?;
     scanner::saving::save(path, png.get_ref()).map_err(|e| e.to_string())
 }

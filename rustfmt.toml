@@ -1,0 +1,5 @@
+# Formatting for `cargo fmt`; CI runs `cargo fmt --check`.
+# Wider than the default 100 columns: much of the code builds long messages.
+edition = "2021"
+max_width = 120
+use_small_heuristics = "Max"

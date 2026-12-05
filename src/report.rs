@@ -152,7 +152,13 @@ impl Report {
         self.findings.retain(|f| f.module == crate::baseline::MODULE);
         let others = before - self.findings.len();
         let against = self.baseline_compared.clone().unwrap_or_default();
-        self.notes.insert(0, format!("Changes only: {} difference(s) from {against}. {others} other finding(s) of this scan are not shown.", self.findings.len()));
+        self.notes.insert(
+            0,
+            format!(
+                "Changes only: {} difference(s) from {against}. {others} other finding(s) of this scan are not shown.",
+                self.findings.len()
+            ),
+        );
         self.finalize();
     }
 
@@ -195,7 +201,9 @@ impl Report {
     /// Is it listed under another finding of this report? Not when that one is gone (hidden,
     /// or left out of a changes-only report): then it stands for itself.
     pub fn is_listed_under_another(&self, f: &Finding) -> bool {
-        f.part_of.as_ref().is_some_and(|title| self.findings.iter().any(|p| p.rule == crate::modules::correlate::SAME_PROGRAM && &p.title == title))
+        f.part_of.as_ref().is_some_and(|title| {
+            self.findings.iter().any(|p| p.rule == crate::modules::correlate::SAME_PROGRAM && &p.title == title)
+        })
     }
 
     pub fn has_rule(&self, rule: &str) -> bool {
@@ -213,7 +221,16 @@ impl Report {
         };
         let s = &self.summary;
         let warnings: String = self.warnings.iter().map(|w| format!(" – {}", crate::display::line(w))).collect();
-        format!("{tag} {}: {} ({} critical, {} high, {} medium, {} low, {} info){warnings}", crate::display::line(&self.hostname), v.headline, s.critical, s.high, s.medium, s.low, s.info)
+        format!(
+            "{tag} {}: {} ({} critical, {} high, {} medium, {} low, {} info){warnings}",
+            crate::display::line(&self.hostname),
+            v.headline,
+            s.critical,
+            s.high,
+            s.medium,
+            s.low,
+            s.info
+        )
     }
 
     /// A plain-language conclusion for people who do not read every finding.
@@ -224,7 +241,10 @@ impl Report {
         } else {
             " This scan did not run as root, so parts of the system could not be checked."
         };
-        let linked = self.findings.iter().any(|f| f.rule == crate::modules::correlate::SAME_PROGRAM && f.severity == Severity::Critical);
+        let linked = self
+            .findings
+            .iter()
+            .any(|f| f.rule == crate::modules::correlate::SAME_PROGRAM && f.severity == Severity::Critical);
         let (level, headline, detail) = if linked {
             (
                 VerdictLevel::Alarm,
@@ -294,7 +314,12 @@ impl Report {
         let _ = writeln!(o, " Host:      {}   Kernel: {}", self.hostname, self.kernel);
         let _ = writeln!(o, " System:    {}", self.os);
         let _ = writeln!(o, " Time:      {}   Duration: {:.1} s", self.generated_at, self.duration_ms as f64 / 1000.0);
-        let _ = writeln!(o, " Root:      {}{}", if self.running_as_root { "yes" } else { "NO – the result is incomplete" }, if self.scan_root != "/" { format!("   Scanned root: {}", self.scan_root) } else { String::new() });
+        let _ = writeln!(
+            o,
+            " Root:      {}{}",
+            if self.running_as_root { "yes" } else { "NO – the result is incomplete" },
+            if self.scan_root != "/" { format!("   Scanned root: {}", self.scan_root) } else { String::new() }
+        );
         let _ = writeln!(o, " Modules:   {}", self.modules.join(", "));
         if !self.tools_run.is_empty() {
             let _ = writeln!(o, " Tools:     {}", self.tools_run.join(", "));
@@ -314,7 +339,10 @@ impl Report {
         );
         let listed_under = self.findings.iter().filter(|f| self.is_listed_under_another(f)).count();
         if listed_under > 0 {
-            let _ = writeln!(o, "          {listed_under} of them are listed under the critical finding that builds on them.");
+            let _ = writeln!(
+                o,
+                "          {listed_under} of them are listed under the critical finding that builds on them."
+            );
         }
         let v = self.verdict();
         let _ = writeln!(o, "{bold} VERDICT:{reset} {}", v.headline);
@@ -322,30 +350,51 @@ impl Report {
         let _ = writeln!(o, "{line}");
 
         for sev in Severity::ALL_DESC {
-            let group: Vec<&Finding> = self.findings.iter().filter(|f| f.severity == sev && !self.is_listed_under_another(f)).collect();
+            let group: Vec<&Finding> =
+                self.findings.iter().filter(|f| f.severity == sev && !self.is_listed_under_another(f)).collect();
             if group.is_empty() {
                 continue;
             }
             let _ = writeln!(o);
-            let tag = if color { format!("{} {} {reset}", sev.ansi(), sev.label().to_uppercase()) } else { format!("[{}]", sev.label().to_uppercase()) };
+            let tag = if color {
+                format!("{} {} {reset}", sev.ansi(), sev.label().to_uppercase())
+            } else {
+                format!("[{}]", sev.label().to_uppercase())
+            };
             let _ = writeln!(o, "{tag} {bold}{} finding(s){reset}", group.len());
             let _ = writeln!(o, "{}", "─".repeat(78));
             // ordinary activity: one line each, so it does not bury the rest
             if sev == Severity::Info {
-                let _ = writeln!(o, "   Ordinary activity, listed for review. The JSON and HTML reports have the details.");
+                let _ =
+                    writeln!(o, "   Ordinary activity, listed for review. The JSON and HTML reports have the details.");
                 for f in &group {
                     let new = match f.approval_mark() {
                         Some(mark) if f.new_since_approval.is_empty() => format!("  [{mark}]"),
-                        Some(mark) => format!("  [{mark}: {}]", crate::modules::common::clip(&f.new_since_approval.join("; "), 200)),
+                        Some(mark) => format!(
+                            "  [{mark}: {}]",
+                            crate::modules::common::clip(&f.new_since_approval.join("; "), 200)
+                        ),
                         None => String::new(),
                     };
-                    let _ = writeln!(o, "  • {}{}  {dim}({}){reset}{new}", if f.user_level { "[user] " } else { "" }, f.title, f.rule);
+                    let _ = writeln!(
+                        o,
+                        "  • {}{}  {dim}({}){reset}{new}",
+                        if f.user_level { "[user] " } else { "" },
+                        f.title,
+                        f.rule
+                    );
                 }
                 continue;
             }
             for (i, f) in group.iter().enumerate() {
                 let _ = writeln!(o, "{bold}{}. {}{reset}", i + 1, f.title);
-                let _ = writeln!(o, "   {dim}module {} · rule {}{}{reset}", f.module, f.rule, if f.user_level { " · user level (your own files): review" } else { "" });
+                let _ = writeln!(
+                    o,
+                    "   {dim}module {} · rule {}{}{reset}",
+                    f.module,
+                    f.rule,
+                    if f.user_level { " · user level (your own files): review" } else { "" }
+                );
                 if let Some(mark) = f.approval_mark() {
                     let colon = if f.new_since_approval.is_empty() { "" } else { ":" };
                     let _ = writeln!(o, "   {bold}{mark}{colon}{reset}");
@@ -370,17 +419,30 @@ impl Report {
                 }
                 let under = self.under(f);
                 if !under.is_empty() {
-                    let _ = writeln!(o, "   {bold}{}{reset}, listed here only (the JSON and HTML reports have their details):", related(under.len()));
+                    let _ = writeln!(
+                        o,
+                        "   {bold}{}{reset}, listed here only (the JSON and HTML reports have their details):",
+                        related(under.len())
+                    );
                     for other in under {
                         let mark = other.approval_mark().map(|mark| format!("  [{mark}]")).unwrap_or_default();
-                        let _ = writeln!(o, "     • [{}] {}  {dim}({}){reset}{mark}", other.severity.label(), other.title, other.rule);
+                        let _ = writeln!(
+                            o,
+                            "     • [{}] {}  {dim}({}){reset}{mark}",
+                            other.severity.label(),
+                            other.title,
+                            other.rule
+                        );
                     }
                 }
                 let _ = writeln!(o);
             }
         }
         if self.findings.is_empty() {
-            let _ = writeln!(o, "\n No findings. That does not guarantee the system is clean – compare against a baseline regularly.\n");
+            let _ = writeln!(
+                o,
+                "\n No findings. That does not guarantee the system is clean – compare against a baseline regularly.\n"
+            );
         }
         if !self.notes.is_empty() {
             let _ = writeln!(o, "{line}");
@@ -390,7 +452,10 @@ impl Report {
             }
         }
         let _ = writeln!(o, "{line}");
-        let _ = writeln!(o, " The scanner changes nothing on the system. Every action is done manually after verification.");
+        let _ = writeln!(
+            o,
+            " The scanner changes nothing on the system. Every action is done manually after verification."
+        );
         o
     }
 }

@@ -28,7 +28,11 @@ fn process(root: &Path, pid: u32, ppid: u32, exe: &str, cmdline: &str, spaces: (
     let name = exe.rsplit('/').next().unwrap_or("p");
     let uid = if pid == 1 { 0 } else { 1000 };
     write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({name}) S {ppid} 1 1 0 -1 4194560 0 0\n"));
-    write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{name}\nPPid:\t{ppid}\nUid:\t{uid} {uid} {uid} {uid}\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/status"),
+        &format!("Name:\t{name}\nPPid:\t{ppid}\nUid:\t{uid} {uid} {uid} {uid}\n"),
+    );
     write(root, &format!("/proc/{pid}/cmdline"), &cmdline.replace(' ', "\0"));
     link(root, &format!("/proc/{pid}/exe"), exe);
     for (kind, id) in [("user", spaces.0), ("net", spaces.1), ("mnt", spaces.2)] {
@@ -55,9 +59,32 @@ fn steam_and_its_runtime_are_not_alarms() {
     let runtime = (11, 2, 12);
     let sandbox = (682, 26, 12);
     process(root, 1, 0, "/usr/lib/systemd/systemd", "init", host);
-    process(root, 3998, 1, &format!("{STEAM}/steamapps/common/SteamLinuxRuntime_sniper/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap"), "srt-bwrap --args 11", host);
-    process(root, 4068, 3998, "/usr/lib/pressure-vessel/from-host/libexec/steam-runtime-tools-0/pv-adverb", "pv-adverb --generate-locales", runtime);
-    process(root, 4109, 4068, &format!("{STEAM}/steamrt64/steam"), &format!("{STEAM}/steamrt64/steam -nominidumps"), runtime);
+    process(
+        root,
+        3998,
+        1,
+        &format!(
+            "{STEAM}/steamapps/common/SteamLinuxRuntime_sniper/pressure-vessel/libexec/steam-runtime-tools-0/srt-bwrap"
+        ),
+        "srt-bwrap --args 11",
+        host,
+    );
+    process(
+        root,
+        4068,
+        3998,
+        "/usr/lib/pressure-vessel/from-host/libexec/steam-runtime-tools-0/pv-adverb",
+        "pv-adverb --generate-locales",
+        runtime,
+    );
+    process(
+        root,
+        4109,
+        4068,
+        &format!("{STEAM}/steamrt64/steam"),
+        &format!("{STEAM}/steamrt64/steam -nominidumps"),
+        runtime,
+    );
     let helper = format!("{STEAM}/steamrt64/steamwebhelper");
     process(root, 4134, 4109, &helper, "./steamwebhelper -nocrashdialog", runtime);
     process(root, 4142, 4134, &helper, &format!("{helper} --type=zygote"), sandbox);
@@ -66,17 +93,33 @@ fn steam_and_its_runtime_are_not_alarms() {
     // Steam listens for Remote Play and talks to a game server
     link(root, "/proc/4109/fd/7", "socket:[801]");
     link(root, "/proc/4109/fd/8", "socket:[802]");
-    let line = |n: u32, local: &str, remote: &str, state: &str, inode: u32| format!("   {n}: {local} {remote} {state} 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1 0 100 0 0 10 0\n");
+    let line = |n: u32, local: &str, remote: &str, state: &str, inode: u32| {
+        format!("   {n}: {local} {remote} {state} 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1 0 100 0 0 10 0\n")
+    };
     // 0.0.0.0:27036 listening, and 192.168.1.20:55467 → 198.51.100.68:27021
-    let tcp = format!("header\n{}{}", line(0, "00000000:699C", "00000000:0000", "0A", 801), line(1, "1401A8C0:D8AB", "446433C6:698D", "01", 802));
+    let tcp = format!(
+        "header\n{}{}",
+        line(0, "00000000:699C", "00000000:0000", "0A", 801),
+        line(1, "1401A8C0:D8AB", "446433C6:698D", "01", 802)
+    );
     write(root, "/proc/net/tcp", &tcp);
     // a game that Steam runs in the container
-    process(root, 4300, 4109, "/home/anna/.steam/debian-installation/steamapps/common/Game/game.x86_64", "game.x86_64", (900, 2, 901));
+    process(
+        root,
+        4300,
+        4109,
+        "/home/anna/.steam/debian-installation/steamapps/common/Game/game.x86_64",
+        "game.x86_64",
+        (900, 2, 901),
+    );
     let report = scan(root, &[ModuleId::NetProc, ModuleId::ProcAudit]);
     assert!(of(&report, "NET-ARGV0-MASK").is_empty(), "{:?}", of(&report, "NET-ARGV0-MASK"));
     // nothing is hidden: Steam's containers and ports are listed quietly
     let spaces = of(&report, "PROC-NAMESPACE");
-    assert!(!spaces.is_empty() && spaces.iter().all(|f| f.severity == Severity::Low && f.title.starts_with("Steam runs")), "{spaces:?}");
+    assert!(
+        !spaces.is_empty() && spaces.iter().all(|f| f.severity == Severity::Low && f.title.starts_with("Steam runs")),
+        "{spaces:?}"
+    );
     for rule in ["NET-LISTEN-UNKNOWN", "NET-OUTBOUND-UNUSUAL"] {
         let found = of(&report, rule);
         assert_eq!(found.iter().map(|f| f.severity).collect::<Vec<_>>(), vec![Severity::Low], "{rule}: {found:?}");
@@ -162,10 +205,18 @@ fn a_settings_file_that_keeps_its_packages_date_is_no_timestomping() {
     let content = "PermitRootLogin prohibit-password\n";
     write(root, "/etc/ssh/sshd_config", content);
     // dated long before it was put here, in whole seconds
-    let old = UNIX_EPOCH + Duration::from_secs(SystemTime::now().duration_since(UNIX_EPOCH).expect("time").as_secs() - 200 * 86_400);
-    let date = |abs: &str| fs::File::options().write(true).open(root.join(abs.trim_start_matches('/'))).and_then(|f| f.set_modified(old)).expect("date");
+    let old = UNIX_EPOCH
+        + Duration::from_secs(SystemTime::now().duration_since(UNIX_EPOCH).expect("time").as_secs() - 200 * 86_400);
+    let date = |abs: &str| {
+        fs::File::options()
+            .write(true)
+            .open(root.join(abs.trim_start_matches('/')))
+            .and_then(|f| f.set_modified(old))
+            .expect("date")
+    };
     date("/etc/ssh/sshd_config");
-    let flagged = || of(&scan(root, &[ModuleId::FsPerms]), "FS-TIMESTAMP").iter().any(|f| f.evidence.contains("sshd_config"));
+    let flagged =
+        || of(&scan(root, &[ModuleId::FsPerms]), "FS-TIMESTAMP").iter().any(|f| f.evidence.contains("sshd_config"));
     assert!(flagged());
     // ucf recorded exactly this content
     use md5::{Digest, Md5};

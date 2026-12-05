@@ -12,21 +12,23 @@
 pub mod apt;
 pub mod editors;
 pub mod extra;
-pub mod packages;
-pub mod python;
-pub mod startup;
 pub mod history;
 pub mod hooks;
 pub mod keys;
+pub mod packages;
+pub mod python;
 pub mod rules;
 pub mod ssh;
+pub mod startup;
 pub mod system;
 
-use crate::verify::Verify;
-use super::common::{analyze_command, analyze_user_command, clip,max_severity, mode_string, reasons, writable_by_others, CmdIssue};
+use super::common::{
+    analyze_command, analyze_user_command, clip, max_severity, mode_string, reasons, writable_by_others, CmdIssue,
+};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::Account;
+use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
@@ -92,7 +94,8 @@ pub(crate) fn home_dirs(ctx: &ScanCtx, accounts: &[Account]) -> Vec<(String, u32
         if a.home.is_empty() || a.home == "/" || a.home == "/nonexistent" {
             continue;
         }
-        let wanted = a.uid == 0 || a.uid >= 1000 || a.home.starts_with("/home/") || ctx.sys.exists(format!("{}/.ssh", a.home));
+        let wanted =
+            a.uid == 0 || a.uid >= 1000 || a.home.starts_with("/home/") || ctx.sys.exists(format!("{}/.ssh", a.home));
         if wanted && ctx.sys.exists(&a.home) && seen.insert(a.home.clone()) {
             out.push((a.name.clone(), a.uid, a.home.clone()));
         }
@@ -117,7 +120,14 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
     for path in ["/var/lib/dpkg/diversions", "/etc/modules", crate::nightly::ALERT_PROGRAM] {
         record(ctx, col, path);
     }
-    for dir in ["/etc/modprobe.d", "/run/modprobe.d", "/etc/modules-load.d", "/etc/firewalld", "/etc/firewalld/zones", "/etc/firewalld/direct"] {
+    for dir in [
+        "/etc/modprobe.d",
+        "/run/modprobe.d",
+        "/etc/modules-load.d",
+        "/etc/firewalld",
+        "/etc/firewalld/zones",
+        "/etc/firewalld/direct",
+    ] {
         for name in ctx.sys.dir_names(dir) {
             record(ctx, col, &format!("{dir}/{name}"));
         }
@@ -155,7 +165,13 @@ pub(crate) fn check_perms(ctx: &ScanCtx, col: &mut Collector, abs: &str, rule: &
     }
 }
 
-pub(crate) fn issue_finding(rule: &str, title: String, issues: &[CmdIssue], evidence: String, base_desc: &str) -> Option<Finding> {
+pub(crate) fn issue_finding(
+    rule: &str,
+    title: String,
+    issues: &[CmdIssue],
+    evidence: String,
+    base_desc: &str,
+) -> Option<Finding> {
     let sev = max_severity(issues)?;
     Some(
         Finding::new(sev, MODULE, rule, title)
@@ -188,9 +204,15 @@ pub fn without_key_installation(script: &str) -> String {
         let tag = tag.trim_start_matches('-').trim().trim_matches(['\'', '"']);
         let Some(length) = lines[start + 1..].iter().position(|l| l.trim() == tag) else { continue };
         let body = &lines[start + 1..start + 1 + length];
-        let text: Vec<&str> = body.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with("-----") && !l.starts_with("Version:")).collect();
+        let text: Vec<&str> = body
+            .iter()
+            .map(|l| l.trim())
+            .filter(|l| !l.is_empty() && !l.starts_with("-----") && !l.starts_with("Version:"))
+            .collect();
         // how a public key begins, in base64
-        let key = text.first().is_some_and(|first| ["mQ", "mD", "xs", "xj"].iter().any(|start| first.starts_with(start))) && text.iter().all(|l| base64(l));
+        let key =
+            text.first().is_some_and(|first| ["mQ", "mD", "xs", "xj"].iter().any(|start| first.starts_with(start)))
+                && text.iter().all(|l| base64(l));
         if key {
             keys.push(name);
             keep[start + 1..start + 1 + length].fill("");
@@ -203,13 +225,17 @@ pub fn without_key_installation(script: &str) -> String {
                 t.strip_prefix(start.as_str())
                     .and_then(|rest| rest.strip_prefix("-d >").or_else(|| rest.strip_prefix("--decode >")))
                     // into one file and nothing more
-                    .is_some_and(|target| !target.contains(['|', ';', '&', '`', '(', '<']) && target.split_whitespace().count() == 1)
+                    .is_some_and(|target| {
+                        !target.contains(['|', ';', '&', '`', '(', '<']) && target.split_whitespace().count() == 1
+                    })
             })
         });
         let asks_apt = t
             .strip_prefix("eval $(")
             .and_then(|rest| rest.strip_suffix(')'))
-            .and_then(|inner| inner.strip_prefix("apt-config shell ").or_else(|| inner.strip_prefix("\"$APT_CONFIG\" shell ")))
+            .and_then(|inner| {
+                inner.strip_prefix("apt-config shell ").or_else(|| inner.strip_prefix("\"$APT_CONFIG\" shell "))
+            })
             .is_some_and(|asked| !asked.contains(['|', ';', '&', '`', '$', '(', ')', '<', '>']));
         if decodes_a_key || asks_apt {
             *line = "";
@@ -251,14 +277,16 @@ pub fn parse_unit(text: &str) -> Vec<(String, String, String)> {
     out
 }
 
-pub const EXEC_KEYS: [&str; 7] = ["ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition"];
+pub const EXEC_KEYS: [&str; 7] =
+    ["ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition"];
 
 fn is_unit_name(n: &str) -> bool {
     [".service", ".timer", ".socket", ".path"].iter().any(|e| n.ends_with(e))
 }
 
 /// The endings of every kind of unit that can be switched on or start something.
-const UNIT_ENDINGS: [&str; 9] = [".service", ".timer", ".socket", ".path", ".mount", ".automount", ".target", ".swap", ".slice"];
+const UNIT_ENDINGS: [&str; 9] =
+    [".service", ".timer", ".socket", ".path", ".mount", ".automount", ".target", ".swap", ".slice"];
 
 /// Is it the name of a unit file?
 pub(super) fn is_any_unit(name: &str) -> bool {
@@ -266,7 +294,14 @@ pub(super) fn is_any_unit(name: &str) -> bool {
 }
 
 const STANDARD_UNIT_DIRS: [&str; 8] = [
-    "/etc/systemd/", "/usr/lib/systemd/", "/lib/systemd/", "/run/systemd/", "/usr/local/lib/systemd/", "/dev/null", "/usr/share/", "/var/lib/systemd/",
+    "/etc/systemd/",
+    "/usr/lib/systemd/",
+    "/lib/systemd/",
+    "/run/systemd/",
+    "/usr/local/lib/systemd/",
+    "/dev/null",
+    "/usr/share/",
+    "/var/lib/systemd/",
 ];
 
 fn active_units(ctx: &ScanCtx, col: &mut Collector) -> Option<HashSet<String>> {
@@ -274,7 +309,15 @@ fn active_units(ctx: &ScanCtx, col: &mut Collector) -> Option<HashSet<String>> {
         return None;
     }
     let bin = crate::external_tools::find_binary("systemctl")?;
-    let args = ["list-units", "--all", "--type=service,timer,socket,path", "--state=active", "--no-legend", "--plain", "--no-pager"];
+    let args = [
+        "list-units",
+        "--all",
+        "--type=service,timer,socket,path",
+        "--state=active",
+        "--no-legend",
+        "--plain",
+        "--no-pager",
+    ];
     match crate::external_tools::run_capture(&bin, &args, 30) {
         Ok(o) => Some(o.stdout.lines().filter_map(|l| l.split_whitespace().next()).map(|s| s.to_string()).collect()),
         Err(e) => {
@@ -341,12 +384,20 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 .and_then(|p| p.file_name())
                 .map(|f| f.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let in_wants = e.depth() == 2 && (parent.ends_with(".wants") || parent.ends_with(".requires") || parent.ends_with(".upholds"));
+            let in_wants = e.depth() == 2
+                && (parent.ends_with(".wants") || parent.ends_with(".requires") || parent.ends_with(".upholds"));
             // what is switched on, for the baseline; /run is empty again after a restart
             if in_wants && !abs.starts_with("/run/") {
                 let target = match ctx.sys.read_link(&abs) {
                     Some(t) => crate::pkgverify::tidy(&ctx.sys.resolve_link_target(&abs, &t)),
-                    None => format!("a file, sha256 {}", ctx.sys.open_entry(&e).ok().and_then(|f| crate::sys::sha256_reader(f, 1024 * 1024)).unwrap_or_else(|| "(content not checked)".into())),
+                    None => format!(
+                        "a file, sha256 {}",
+                        ctx.sys
+                            .open_entry(&e)
+                            .ok()
+                            .and_then(|f| crate::sys::sha256_reader(f, 1024 * 1024))
+                            .unwrap_or_else(|| "(content not checked)".into())
+                    ),
                 };
                 switched_on.insert(abs.clone(), target);
             }
@@ -360,7 +411,11 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                         let target = ctx.sys.resolve_link_target(&abs, &t);
                         let ok_place = STANDARD_UNIT_DIRS.iter().any(|d| target.starts_with(d))
                             || target.starts_with("/etc/xdg/systemd/")
-                            || homes.iter().any(|(_, uid, h)| target.starts_with(&format!("{h}/.config/systemd")) || target.starts_with(&format!("{h}/.local/share/systemd")) || target.starts_with(&format!("/run/user/{uid}/systemd/")));
+                            || homes.iter().any(|(_, uid, h)| {
+                                target.starts_with(&format!("{h}/.config/systemd"))
+                                    || target.starts_with(&format!("{h}/.local/share/systemd"))
+                                    || target.starts_with(&format!("/run/user/{uid}/systemd/"))
+                            });
                         if !ok_place {
                             col.push(
                                 Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Enabled unit points to an unusual location: {name}"))
@@ -398,14 +453,24 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         }
         let Ok(text) = ctx.sys.read_string(&read_from) else { continue };
         let entries = parse_unit(&text);
-        let exec: Vec<String> = entries.iter().filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str())).map(|(_, k, v)| format!("{k}={v}")).collect();
-        let envs: Vec<String> = entries.iter().filter(|(_, k, _)| k == "Environment" || k == "EnvironmentFile").map(|(_, k, v)| format!("{k}={v}")).collect();
-        let timer_info: Vec<String> = entries.iter().filter(|(s, _, _)| s == "Timer").map(|(_, k, v)| format!("{k}={v}")).collect();
+        let exec: Vec<String> = entries
+            .iter()
+            .filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str()))
+            .map(|(_, k, v)| format!("{k}={v}"))
+            .collect();
+        let envs: Vec<String> = entries
+            .iter()
+            .filter(|(_, k, _)| k == "Environment" || k == "EnvironmentFile")
+            .map(|(_, k, v)| format!("{k}={v}"))
+            .collect();
+        let timer_info: Vec<String> =
+            entries.iter().filter(|(s, _, _)| s == "Timer").map(|(_, k, v)| format!("{k}={v}")).collect();
         let is_enabled = enabled.contains(&u.name);
         let is_active = active.as_ref().map(|a| a.contains(&u.name));
         let real_local = u.local && !is_link;
         // folders that are empty after every logout or boot do not go into the baseline
-        let passing = ["/run/user/", "/run/systemd/user/", "/run/systemd/system.control/"].iter().any(|d| u.abs.starts_with(d));
+        let passing =
+            ["/run/user/", "/run/systemd/user/", "/run/systemd/system.control/"].iter().any(|d| u.abs.starts_with(d));
         // a unit linked in until logout ("systemctl --user --runtime link") counts like a file
         let runtime_link = is_link && u.abs.starts_with("/run/user/");
 
@@ -420,8 +485,12 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         // a user's own services naturally point into the home folder
         let own = u.scope == "user" && ["/home/", "/root/", "/run/user/"].iter().any(|d| u.abs.starts_with(d));
         for line in exec.iter().chain(envs.iter()) {
-            let cmd = line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line);
-            merge_issues(&mut issues, if own { analyze_user_command(cmd, ctx.cfg) } else { analyze_command(cmd, ctx.cfg) });
+            let cmd =
+                line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line);
+            merge_issues(
+                &mut issues,
+                if own { analyze_user_command(cmd, ctx.cfg) } else { analyze_command(cmd, ctx.cfg) },
+            );
         }
         if !u.local {
             // Units from packages (/usr/lib/systemd) – changes are caught by debsums; only alert on clear backdoor patterns
@@ -437,8 +506,13 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             }
         );
         // what a path or socket unit waits for
-        let triggers = if u.name.ends_with(".path") || u.name.ends_with(".socket") { hooks::trigger_lines(&text) } else { Vec::new() };
-        let body: Vec<String> = exec.iter().chain(envs.iter()).chain(timer_info.iter()).chain(triggers.iter()).cloned().collect();
+        let triggers = if u.name.ends_with(".path") || u.name.ends_with(".socket") {
+            hooks::trigger_lines(&text)
+        } else {
+            Vec::new()
+        };
+        let body: Vec<String> =
+            exec.iter().chain(envs.iter()).chain(timer_info.iter()).chain(triggers.iter()).cloned().collect();
         let evidence = format!(
             "{}{} ({}, {state})\n{}",
             u.abs,
@@ -448,7 +522,8 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         );
         // the unit, and each thing it says it runs or waits for
         let from = if read_from != u.abs { format!("{} -> {read_from}", u.abs) } else { u.abs.clone() };
-        let about: Vec<String> = std::iter::once(from).chain(body.iter().map(|line| format!("{}: {line}", u.abs))).collect();
+        let about: Vec<String> =
+            std::iter::once(from).chain(body.iter().map(|line| format!("{}: {line}", u.abs))).collect();
         let kind = match u.name.rsplit('.').next() {
             Some("timer") => "timer",
             Some("path") => "path trigger",
@@ -474,7 +549,15 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             );
         } else if real_local && u.scope == "system" && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
             // timers and file triggers run things later; a socket lets the network start them
-            let sev = if is_enabled && (kind == "timer" || kind == "path trigger" || kind == "socket" && hooks::listens_to_network(&triggers)) { Severity::Medium } else { Severity::Low };
+            let sev = if is_enabled
+                && (kind == "timer"
+                    || kind == "path trigger"
+                    || kind == "socket" && hooks::listens_to_network(&triggers))
+            {
+                Severity::Medium
+            } else {
+                Severity::Low
+            };
             col.push(
                 Finding::new(sev, MODULE, "PERS-SYSTEMD-LOCAL", format!("Locally created systemd {kind}: {}", u.name))
                     .evidence(evidence.clone())
@@ -484,7 +567,11 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                     .verify(Verify::cmd("dpkg -S").arg(&u.abs))
                     .verify("systemctl list-timers --all"),
             );
-        } else if (real_local || runtime_link) && u.scope == "user" && !u.abs.starts_with("/etc/") && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
+        } else if (real_local || runtime_link)
+            && u.scope == "user"
+            && !u.abs.starts_with("/etc/")
+            && !ctx.cfg.allowed_systemd_units.contains(&u.name)
+        {
             let place = if u.abs.starts_with("/run/user/") {
                 "systemd user unit that lasts until logout"
             } else if own {
@@ -577,13 +664,17 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         record(ctx, col, &path);
         check_perms(ctx, col, &path, "PERS-CRON-PERMS", "Cron file");
         let fname = path.rsplit('/').next().unwrap_or("").to_string();
-        let allowed = ctx.cfg.allowed_cron_files.iter().any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")));
+        let allowed = ctx
+            .cfg
+            .allowed_cron_files
+            .iter()
+            .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")));
         let mut entries = Vec::new();
         for line in text.lines() {
             let Some((sched, user, cmd)) = parse_cron_line(line, has_user) else { continue };
             entries.push(line.trim().to_string());
             let issues = if system { analyze_command(&cmd, ctx.cfg) } else { analyze_user_command(&cmd, ctx.cfg) };
-            let who =user.clone().unwrap_or_else(|| fname.clone());
+            let who = user.clone().unwrap_or_else(|| fname.clone());
             if let Some(f) = issue_finding(
                 "PERS-CRON-CMD",
                 format!("Suspicious cron job in {path}"),
@@ -591,14 +682,25 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 format!("{path}: {}\n(runs as {who}, schedule {sched})", line.trim()),
                 "The cron job looks like it starts a backdoor or a downloaded script.",
             ) {
-                col.push(f.about([format!("{path}: {}", line.trim())]).verify(Verify::cmd("cat").arg(&path)).verify(Verify::cmd("crontab -l -u").arg(&who)));
+                col.push(
+                    f.about([format!("{path}: {}", line.trim())])
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("crontab -l -u").arg(&who)),
+                );
             } else if sched == "@reboot" && !allowed {
                 col.push(
-                    Finding::new(Severity::Medium, MODULE, "PERS-CRON-REBOOT", format!("Cron job that runs at every boot ({path})"))
-                        .evidence(format!("{path}: {}", line.trim()))
-                        .about([format!("{path}: {}", line.trim())])
-                        .description("@reboot jobs start automatically at every reboot and are an easy way to keep a foothold.")
-                        .verify(Verify::cmd("cat").arg(&path)),
+                    Finding::new(
+                        Severity::Medium,
+                        MODULE,
+                        "PERS-CRON-REBOOT",
+                        format!("Cron job that runs at every boot ({path})"),
+                    )
+                    .evidence(format!("{path}: {}", line.trim()))
+                    .about([format!("{path}: {}", line.trim())])
+                    .description(
+                        "@reboot jobs start automatically at every reboot and are an easy way to keep a foothold.",
+                    )
+                    .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
         }
@@ -615,13 +717,18 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             );
         } else if system && path != "/etc/crontab" && !allowed {
             col.push(
-                Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown file in /etc/cron.d: {fname}"))
-                    .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
-                    .about([&path])
-                    .about(&about)
-                    .description("The file is not among the known Debian default files. Check which package it belongs to.")
-                    .verify(Verify::cmd("dpkg -S").arg(&path))
-                    .verify(Verify::cmd("cat").arg(&path)),
+                Finding::new(
+                    Severity::Low,
+                    MODULE,
+                    "PERS-CRON-UNKNOWN",
+                    format!("Unknown file in /etc/cron.d: {fname}"),
+                )
+                .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
+                .about([&path])
+                .about(&about)
+                .description("The file is not among the known Debian default files. Check which package it belongs to.")
+                .verify(Verify::cmd("dpkg -S").arg(&path))
+                .verify(Verify::cmd("cat").arg(&path)),
             );
         }
     }
@@ -648,8 +755,18 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             if known {
                 issues.retain(|i| i.severity >= Severity::High);
             }
-            if let Some(f) = issue_finding("PERS-CRON-CMD", format!("Suspicious content in cron script: {path}"), &issues, format!("{path}\n{}", clip(&lines.join("\n"), 800)), "The script runs automatically from cron/anacron.") {
-                col.push(f.about(lines.iter().map(|l| format!("{path}: {l}"))).verify(Verify::cmd("cat").arg(&path)).verify(Verify::cmd("dpkg -S").arg(&path)));
+            if let Some(f) = issue_finding(
+                "PERS-CRON-CMD",
+                format!("Suspicious content in cron script: {path}"),
+                &issues,
+                format!("{path}\n{}", clip(&lines.join("\n"), 800)),
+                "The script runs automatically from cron/anacron.",
+            ) {
+                col.push(
+                    f.about(lines.iter().map(|l| format!("{path}: {l}")))
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("dpkg -S").arg(&path)),
+                );
             } else if !known {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown cron script: {path}"))
@@ -663,7 +780,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
 
-    let jobs: Vec<String> = ctx.sys.dir_names("/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).collect();
+    let jobs: Vec<String> =
+        ctx.sys.dir_names("/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).collect();
     let at_jobs = jobs.len();
     if at_jobs > 0 {
         col.push(
@@ -683,11 +801,8 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
     let path = "/etc/rc.local";
     let Ok(text) = ctx.sys.read_string(path) else { return };
     record(ctx, col, path);
-    let active: Vec<&str> = text
-        .lines()
-        .map(|l| l.trim())
-        .filter(|l| !l.is_empty() && !l.starts_with('#') && *l != "exit 0")
-        .collect();
+    let active: Vec<&str> =
+        text.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#') && *l != "exit 0").collect();
     if active.is_empty() {
         return;
     }
@@ -755,9 +870,11 @@ fn check_ld_preload(ctx: &ScanCtx, col: &mut Collector) {
     let about: Vec<String> = libs
         .iter()
         .flat_map(|line| line.split([' ', '\t', ':']).filter(|l| !l.is_empty()))
-        .map(|lib| match lib.starts_with('/').then(|| ctx.sys.sha256_real(&ctx.sys.path(lib), 64 * 1024 * 1024)).flatten() {
-            Some(hash) => format!("{lib} (sha256 {hash})"),
-            None => format!("{lib} (content not checked)"),
+        .map(|lib| {
+            match lib.starts_with('/').then(|| ctx.sys.sha256_real(&ctx.sys.path(lib), 64 * 1024 * 1024)).flatten() {
+                Some(hash) => format!("{lib} (sha256 {hash})"),
+                None => format!("{lib} (content not checked)"),
+            }
         })
         .collect();
     col.push(

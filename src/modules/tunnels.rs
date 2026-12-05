@@ -1,18 +1,20 @@
 //! Ways around the firewall (part of `net_proc`): tunnel interfaces and WireGuard peers that
 //! no configuration declares, tunnelling programs and reverse SSH tunnels.
 
-use crate::verify::Verify;
 use super::common::clip;
 use super::net_proc::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::procinfo::ProcInfo;
+use crate::verify::Verify;
 
 /// Interfaces the kernel creates by itself.
-const KERNEL_DEFAULT: [&str; 9] = ["tunl0", "gre0", "gretap0", "erspan0", "sit0", "ip6tnl0", "ip6gre0", "ip_vti0", "ip6_vti0"];
+const KERNEL_DEFAULT: [&str; 9] =
+    ["tunl0", "gre0", "gretap0", "erspan0", "sit0", "ip6tnl0", "ip6gre0", "ip_vti0", "ip6_vti0"];
 
 /// Interfaces of well-known software that configures them itself.
-const MANAGED: [&str; 11] = ["tailscale", "virbr", "vnet", "docker", "br-", "veth", "zt", "nordlynx", "proton", "mullvad", "CloudflareWARP"];
+const MANAGED: [&str; 11] =
+    ["tailscale", "virbr", "vnet", "docker", "br-", "veth", "zt", "nordlynx", "proton", "mullvad", "CloudflareWARP"];
 
 fn tunnel_kind(ctx: &ScanCtx, name: &str) -> Option<&'static str> {
     let base = format!("/sys/class/net/{name}");
@@ -34,8 +36,15 @@ fn tunnel_kind(ctx: &ScanCtx, name: &str) -> Option<&'static str> {
 fn network_config(ctx: &ScanCtx) -> Vec<(String, String)> {
     let mut paths = vec!["/etc/network/interfaces".to_string()];
     for dir in [
-        "/etc/network/interfaces.d", "/etc/wireguard", "/etc/NetworkManager/system-connections", "/run/NetworkManager/system-connections",
-        "/etc/systemd/network", "/run/systemd/network", "/etc/openvpn", "/etc/openvpn/client", "/etc/openvpn/server",
+        "/etc/network/interfaces.d",
+        "/etc/wireguard",
+        "/etc/NetworkManager/system-connections",
+        "/run/NetworkManager/system-connections",
+        "/etc/systemd/network",
+        "/run/systemd/network",
+        "/etc/openvpn",
+        "/etc/openvpn/client",
+        "/etc/openvpn/server",
     ] {
         paths.extend(ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")));
     }
@@ -54,7 +63,9 @@ pub fn is_declared(name: &str, kind: &str, configs: &[(String, String)], openvpn
         wireguard_file
             || numbered
             || text.lines().map(str::trim).filter(|l| !l.starts_with('#')).any(|l| {
-                l == format!("interface-name={name}") || l == format!("Name={name}") || l == format!("dev {name}")
+                l == format!("interface-name={name}")
+                    || l == format!("Name={name}")
+                    || l == format!("dev {name}")
                     || (path.starts_with("/etc/network/") && l.split_whitespace().any(|w| w == name))
             })
     })
@@ -75,7 +86,10 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
     let configs = network_config(ctx);
     // a running OpenVPN explains its tunnel: the installed program, or (when its file cannot be
     // read) a process of root's, which only root can start
-    let openvpn = ctx.processes.iter().any(|p| p.is_program(&["openvpn"]) && p.exe_path().is_some_and(|e| e.starts_with("/usr/")) || p.uid == 0 && p.comm == "openvpn");
+    let openvpn = ctx.processes.iter().any(|p| {
+        p.is_program(&["openvpn"]) && p.exe_path().is_some_and(|e| e.starts_with("/usr/"))
+            || p.uid == 0 && p.comm == "openvpn"
+    });
     for name in ctx.sys.dir_names("/sys/class/net") {
         if KERNEL_DEFAULT.contains(&name.as_str()) || MANAGED.iter().any(|m| name.starts_with(m)) {
             continue;
@@ -84,7 +98,11 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
         if is_declared(&name, kind, &configs, openvpn) {
             continue;
         }
-        let (severity, note) = if ctx.privileged { (Severity::Medium, "") } else { (Severity::Low, "\nsome configuration files can only be read as root") };
+        let (severity, note) = if ctx.privileged {
+            (Severity::Medium, "")
+        } else {
+            (Severity::Low, "\nsome configuration files can only be read as root")
+        };
         col.push(
             Finding::new(severity, MODULE, "NET-TUNNEL-IFACE", format!("Tunnel interface that no configuration declares: {name}"))
                 .evidence(format!("/sys/class/net/{name}: {kind}{note}"))
@@ -126,7 +144,13 @@ pub fn is_reverse_ssh(args: &[String]) -> bool {
 }
 
 fn describe(p: &ProcInfo) -> String {
-    format!("PID {} UID {} exe={}\ncmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300))
+    format!(
+        "PID {} UID {} exe={}\ncmdline=\"{}\"",
+        p.pid,
+        p.uid,
+        p.exe.as_deref().unwrap_or("?"),
+        clip(&p.cmdline_str(), 300)
+    )
 }
 
 fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
@@ -156,12 +180,16 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     let mut configs = vec!["/etc/ssh/ssh_config".to_string()];
-    configs.extend(ctx.sys.dir_names("/etc/ssh/ssh_config.d").into_iter().map(|n| format!("/etc/ssh/ssh_config.d/{n}")));
-    configs.extend(super::persistence::home_dirs(ctx, &ctx.accounts).into_iter().map(|(_, _, h)| format!("{h}/.ssh/config")));
+    configs
+        .extend(ctx.sys.dir_names("/etc/ssh/ssh_config.d").into_iter().map(|n| format!("/etc/ssh/ssh_config.d/{n}")));
+    configs.extend(
+        super::persistence::home_dirs(ctx, &ctx.accounts).into_iter().map(|(_, _, h)| format!("{h}/.ssh/config")),
+    );
     for path in configs {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         check_agent_forwarding(col, &path, &text);
-        let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| l.to_lowercase().starts_with("remoteforward")).collect();
+        let lines: Vec<&str> =
+            text.lines().map(str::trim).filter(|l| l.to_lowercase().starts_with("remoteforward")).collect();
         if !lines.is_empty() {
             col.push(
                 Finding::new(Severity::Low, MODULE, "NET-SSH-REVERSE", format!("SSH settings open reverse tunnels: {path}"))

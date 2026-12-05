@@ -81,21 +81,20 @@ impl ProcInfo {
     /// cannot say what it is? (A process that is ending has no program file any more.)
     pub fn name_erased(&self) -> bool {
         let blank = |text: &str| text.chars().all(|c| c.is_whitespace() || c.is_control());
-        self.state != 'Z' && !self.is_kernel_thread() && self.exe.is_some() && blank(&self.comm) && self.cmdline.iter().all(|a| blank(a))
+        self.state != 'Z'
+            && !self.is_kernel_thread()
+            && self.exe.is_some()
+            && blank(&self.comm)
+            && self.cmdline.iter().all(|a| blank(a))
     }
 
     pub fn exe_deleted(&self) -> bool {
-        self.exe
-            .as_deref()
-            .map(|e| e.ends_with(" (deleted)"))
-            .unwrap_or(false)
+        self.exe.as_deref().map(|e| e.ends_with(" (deleted)")).unwrap_or(false)
     }
 
     /// The path without " (deleted)".
     pub fn exe_path(&self) -> Option<&str> {
-        self.exe
-            .as_deref()
-            .map(|e| e.strip_suffix(" (deleted)").unwrap_or(e))
+        self.exe.as_deref().map(|e| e.strip_suffix(" (deleted)").unwrap_or(e))
     }
 
     pub fn exe_basename(&self) -> Option<&str> {
@@ -127,8 +126,15 @@ impl ProcInfo {
     /// [`CLAIM`], and approving it never hides a High or Critical finding
     /// ([`crate::config::Config::judge`]).
     pub fn subject(&self, ctx: &ScanCtx) -> String {
-        let program = self.exe_path().map(str::to_string).unwrap_or_else(|| format!("{} (program file unknown) {UNKNOWN}", self.display_name()));
-        let acting = self.euid.filter(|euid| *euid != self.uid).map(|euid| format!(" (acting as uid {euid})")).unwrap_or_default();
+        let program = self
+            .exe_path()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{} (program file unknown) {UNKNOWN}", self.display_name()));
+        let acting = self
+            .euid
+            .filter(|euid| *euid != self.uid)
+            .map(|euid| format!(" (acting as uid {euid})"))
+            .unwrap_or_default();
         let who = format!("uid {}{acting}: {program}", self.uid);
         match self.task(ctx) {
             Some(task) => format!("{who} {task}"),
@@ -150,7 +156,13 @@ impl ProcInfo {
             let loads = if parts.is_empty() { String::new() } else { format!("; {}", parts.join(" ")) };
             Some(format!("{CLAIM} names no script: {}{loads}]", self.input(ctx, 0)))
         };
-        let named = |list: &[&str]| names.iter().any(|n| list.iter().any(|w| n == w || n.strip_prefix(w).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))));
+        let named = |list: &[&str]| {
+            names.iter().any(|n| {
+                list.iter().any(|w| {
+                    n == w || n.strip_prefix(w).is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+                })
+            })
+        };
         // for these every argument says what is done: where to connect, what to hand over
         if named(&["nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat", "telnet", "openssl"]) {
             let all = self.cmdline.iter().skip(1).cloned().collect::<Vec<_>>().join(" ");
@@ -168,11 +180,21 @@ impl ProcInfo {
         let mut subcommand = false;
         while let Some(word) = words.next() {
             // "-" and "sh -s": the program comes from the input; what follows is for it
-            if word == "-" || shell && word.starts_with('-') && !word.starts_with("--") && word.contains('s') && !word.contains('c') {
+            if word == "-"
+                || shell
+                    && word.starts_with('-')
+                    && !word.starts_with("--")
+                    && word.contains('s')
+                    && !word.contains('c')
+            {
                 break;
             }
             // "sh -c", "bash -lc"; "-e" is code for perl, node, ruby and lua, not for a shell
-            let code = if shell { word.starts_with('-') && !word.starts_with("--") && word.ends_with('c') } else { ["-c", "-e", "--eval"].contains(&word) };
+            let code = if shell {
+                word.starts_with('-') && !word.starts_with("--") && word.ends_with('c')
+            } else {
+                ["-c", "-e", "--eval"].contains(&word)
+            };
             if code {
                 parts.push(format!("{word} {}", clip_id(words.next().unwrap_or(""), 200)));
                 return said(parts.join(" "));
@@ -182,7 +204,12 @@ impl ProcInfo {
                 parts.push(format!("-m {}", clip_id(module, 100)));
                 // Python looks in the working folder first
                 let inside = module.replace('.', "/");
-                parts.extend([format!("{inside}.py"), format!("{inside}/__main__.py")].iter().filter_map(|file| self.script(ctx, file, false)).filter(|found| !found.contains("(file not found)")));
+                parts.extend(
+                    [format!("{inside}.py"), format!("{inside}/__main__.py")]
+                        .iter()
+                        .filter_map(|file| self.script(ctx, file, false))
+                        .filter(|found| !found.contains("(file not found)")),
+                );
                 return said(parts.join(" "));
             }
             if word == "-jar" || awk && word == "-f" {
@@ -190,9 +217,16 @@ impl ProcInfo {
                 parts.push(format!("{word} {}", self.script(ctx, file, true).unwrap_or_default()));
                 return said(parts.join(" "));
             }
-            let loads = if LOADS.contains(&word) { words.next().map(|value| (word, value)) } else { word.split_once('=').filter(|(option, _)| LOADS.contains(option)) };
+            let loads = if LOADS.contains(&word) {
+                words.next().map(|value| (word, value))
+            } else {
+                word.split_once('=').filter(|(option, _)| LOADS.contains(option))
+            };
             if let Some((option, value)) = loads {
-                parts.push(format!("{option} {}", self.script(ctx, value, false).unwrap_or_else(|| clip_id(value, 100))));
+                parts.push(format!(
+                    "{option} {}",
+                    self.script(ctx, value, false).unwrap_or_else(|| clip_id(value, 100))
+                ));
                 continue;
             }
             if TAKES_VALUE.contains(&word) {
@@ -224,7 +258,9 @@ impl ProcInfo {
     /// What an open descriptor of the process (0 is its input) gives it to run.
     fn input(&self, ctx: &ScanCtx, fd: u32) -> String {
         // what came through a pipe or a socket is gone, whoever wrote it
-        let Some(link) = ctx.sys.read_link(format!("/proc/{}/fd/{fd}", self.pid)) else { return format!("its input could not be seen {UNKNOWN}") };
+        let Some(link) = ctx.sys.read_link(format!("/proc/{}/fd/{fd}", self.pid)) else {
+            return format!("its input could not be seen {UNKNOWN}");
+        };
         let piped = || {
             let writers = self.writers(ctx, &link);
             let by = if writers.is_empty() { "a program that was not found".to_string() } else { writers.join(", ") };
@@ -243,7 +279,10 @@ impl ProcInfo {
             return format!("its input is empty (/dev/null) {UNKNOWN}");
         }
         let path = link.strip_suffix(" (deleted)").unwrap_or(&link);
-        if !path.starts_with('/') || ["/dev/null", "/proc/", "/sys/"].iter().any(|d| path.starts_with(d)) || path.starts_with("/dev/") && !path.starts_with("/dev/shm/") {
+        if !path.starts_with('/')
+            || ["/dev/null", "/proc/", "/sys/"].iter().any(|d| path.starts_with(d))
+            || path.starts_with("/dev/") && !path.starts_with("/dev/shm/")
+        {
             return format!("reads from {} {UNKNOWN}", crate::modules::common::clip_id(&link, 200));
         }
         let shown = format!("reads its program from {}", crate::modules::common::clip_id(&link, 200));
@@ -252,14 +291,17 @@ impl ProcInfo {
             return format!("{shown} (content not checked)");
         }
         // on the running system the very file the process holds open, also one since removed
-        let opened = if ctx.sys.is_live() { ctx.sys.open_descriptor(self.pid, fd) } else { self.open_script(ctx.sys, path) };
+        let opened =
+            if ctx.sys.is_live() { ctx.sys.open_descriptor(self.pid, fd) } else { self.open_script(ctx.sys, path) };
         match opened {
             Ok(file) => match file.metadata() {
                 Ok(m) if m.is_file() => format!("{shown} {}", self.fingerprint(ctx, file, &[])),
                 _ => format!("{shown} (content not checked)"),
             },
             // a named pipe is no plain file
-            Err(_) if ctx.sys.metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())) => piped(),
+            Err(_) if ctx.sys.metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())) => {
+                piped()
+            }
             Err(_) => format!("{shown} (content not checked)"),
         }
     }
@@ -270,13 +312,20 @@ impl ProcInfo {
         let writes = |pid: u32, fd: &str| {
             let info = ctx.sys.read_string(format!("/proc/{pid}/fdinfo/{fd}")).unwrap_or_default();
             // the open flags, in octal: 1 and 2 allow writing
-            info.lines().find_map(|l| l.strip_prefix("flags:")).and_then(|v| u32::from_str_radix(v.trim(), 8).ok()).is_some_and(|flags| flags & 3 != 0)
+            info.lines()
+                .find_map(|l| l.strip_prefix("flags:"))
+                .and_then(|v| u32::from_str_radix(v.trim(), 8).ok())
+                .is_some_and(|flags| flags & 3 != 0)
         };
         let mut found: Vec<String> = ctx
             .processes
             .iter()
             .filter(|p| p.pid != self.pid)
-            .filter(|p| ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some(pipe) && writes(p.pid, fd)))
+            .filter(|p| {
+                ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| {
+                    ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some(pipe) && writes(p.pid, fd)
+                })
+            })
             .map(|p| format!("uid {}: {}", p.uid, p.exe_path().unwrap_or("a program file that is unknown")))
             .collect();
         found.sort();
@@ -289,14 +338,20 @@ impl ProcInfo {
     /// it. A word that looks like a file's (or `must` be one) and cannot be read says so;
     /// `None` for any other word.
     fn script(&self, ctx: &ScanCtx, word: &str, must: bool) -> Option<String> {
-        const ENDINGS: [&str; 13] = [".py", ".pl", ".rb", ".sh", ".js", ".mjs", ".cjs", ".ts", ".php", ".lua", ".jar", ".tcl", ".awk"];
+        const ENDINGS: [&str; 13] =
+            [".py", ".pl", ".rb", ".sh", ".js", ".mjs", ".cjs", ".ts", ".php", ".lua", ".jar", ".tcl", ".awk"];
         let looks = must || word.contains('/') || ENDINGS.iter().any(|e| word.ends_with(e));
         let path = if word.starts_with('/') {
             word.to_string()
         } else {
             match &self.cwd {
-                Some(cwd) if cwd.starts_with('/') => format!("{}/{}", cwd.trim_end_matches('/'), word.trim_start_matches("./")),
-                _ => return looks.then(|| format!("{} (content not checked)", crate::modules::common::clip_id(word, 200))),
+                Some(cwd) if cwd.starts_with('/') => {
+                    format!("{}/{}", cwd.trim_end_matches('/'), word.trim_start_matches("./"))
+                }
+                _ => {
+                    return looks
+                        .then(|| format!("{} (content not checked)", crate::modules::common::clip_id(word, 200)))
+                }
             }
         };
         let shown = crate::modules::common::clip_id(&path, 200);
@@ -305,7 +360,12 @@ impl ProcInfo {
                 // the links on the way: one that was turned elsewhere and back is new as well
                 let links: Vec<String> = match self.mounts {
                     Some(_) => Vec::new(),
-                    None => path.match_indices('/').map(|(at, _)| path[..at].to_string()).chain([path.clone()]).filter(|p| !p.is_empty()).collect(),
+                    None => path
+                        .match_indices('/')
+                        .map(|(at, _)| path[..at].to_string())
+                        .chain([path.clone()])
+                        .filter(|p| !p.is_empty())
+                        .collect(),
                 };
                 Some(format!("{shown} {}", self.fingerprint(ctx, file, &links)))
             }
@@ -324,12 +384,17 @@ impl ProcInfo {
         let Ok(m) = file.metadata() else { return "(content not checked)".into() };
         let changed = self.started_ns(ctx.sys).is_some_and(|start| {
             let later = |m: &std::fs::Metadata| nanos(m) > start + START_SLACK_NS;
-            later(&m) || way.iter().any(|p| ctx.sys.symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink() && later(&m)))
+            later(&m)
+                || way
+                    .iter()
+                    .any(|p| ctx.sys.symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink() && later(&m)))
         });
         let changed = if changed { " (changed after the process started)" } else { "" };
         match ctx.sys.sha256_once(file, SCRIPT_BYTES) {
             Some((hash, true)) => format!("(sha256 {hash}){changed}"),
-            Some((hash, false)) => format!("(sha256 {hash} of its first {} MiB, {} bytes in all){changed}", SCRIPT_BYTES >> 20, m.len()),
+            Some((hash, false)) => {
+                format!("(sha256 {hash} of its first {} MiB, {} bytes in all){changed}", SCRIPT_BYTES >> 20, m.len())
+            }
             None => format!("(content not checked){changed}"),
         }
     }
@@ -363,7 +428,8 @@ impl ProcInfo {
         if mounts.in_fuse(path) || sys.in_user_fuse(path) {
             return Err(unread());
         }
-        let found = mounts::find_in_process_root(sys, self.pid, path).ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
+        let found = mounts::find_in_process_root(sys, self.pid, path)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
         let m = found.metadata()?;
         if !m.is_file() || !(m.mode() & 0o004 != 0 || m.uid() == reader && m.mode() & 0o400 != 0) {
             return Err(unread());
@@ -404,8 +470,10 @@ impl ProcInfo {
         let (mut code, maps) = self.code_from_writable_places(ctx.sys)?;
         // the name of a memory file is chosen by whoever makes it, so only a few installed
         // programs that compile QML may run memory files with Qt's name
-        let installed = self.claimed().is_none() && self.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"));
-        let compiles_qml = installed && self.is_program(&QML_PROGRAMS) && crate::modules::persistence::keys::loads_qml(&maps);
+        let installed = self.claimed().is_none()
+            && self.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"));
+        let compiles_qml =
+            installed && self.is_program(&QML_PROGRAMS) && crate::modules::persistence::keys::loads_qml(&maps);
         let draws_gl = installed && crate::modules::persistence::keys::loads_gl_driver(&maps);
         let module = browser_module_of(self, &ctx.accounts);
         code.retain(|path| {
@@ -429,9 +497,14 @@ impl ProcInfo {
         let maps = sys.read_whole(format!("/proc/{}/maps", self.pid), 64 * 1024 * 1024).ok()?;
         let maps = Some(String::from_utf8_lossy(&maps).into_owned()).filter(|m| !m.trim().is_empty())?;
         let exe = self.exe_path();
-        let own_mount = exe.and_then(|e| e.strip_prefix("/tmp/.mount_")?.split_once('/')).map(|(name, _)| format!("/tmp/.mount_{name}/"));
+        let own_mount = exe
+            .and_then(|e| e.strip_prefix("/tmp/.mount_")?.split_once('/'))
+            .map(|(name, _)| format!("/tmp/.mount_{name}/"));
         let mut code = crate::modules::persistence::keys::odd_libraries(&maps);
-        code.retain(|path| Some(path.strip_suffix(" (deleted)").unwrap_or(path)) != exe && !own_mount.as_deref().is_some_and(|m| path.starts_with(m)));
+        code.retain(|path| {
+            Some(path.strip_suffix(" (deleted)").unwrap_or(path)) != exe
+                && !own_mount.as_deref().is_some_and(|m| path.starts_with(m))
+        });
         // an installed program in a namespace somebody made: each file it runs has to be the one
         // its path names. (A program that is not the installed one gets no exceptions anyway.)
         if let Some(mounts) = self.mounts.as_ref().filter(|m| m.user_made && m.claimed.is_none()) {
@@ -472,9 +545,7 @@ impl ProcInfo {
     }
 
     pub fn display_name(&self) -> String {
-        self.exe_basename()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| self.comm.clone())
+        self.exe_basename().map(|s| s.to_string()).unwrap_or_else(|| self.comm.clone())
     }
 }
 
@@ -488,9 +559,22 @@ const GL_DRIVER_MEMFD: &str = "/memfd:/.glXXXXXX (deleted)";
 
 /// Installed programs whose QML is compiled to machine code in memory files while they run.
 const QML_PROGRAMS: [&str; 17] = [
-    "plasmashell", "kwin_wayland", "kwin_x11", "systemsettings", "krunner", "kscreenlocker_greet",
-    "ksmserver-logout-greeter", "ksplashqml", "plasma-discover", "plasma-systemmonitor", "kinfocenter",
-    "plasmawindowed", "spectacle", "sddm-greeter", "sddm-greeter-qt6", "xdg-desktop-portal-kde",
+    "plasmashell",
+    "kwin_wayland",
+    "kwin_x11",
+    "systemsettings",
+    "krunner",
+    "kscreenlocker_greet",
+    "ksmserver-logout-greeter",
+    "ksplashqml",
+    "plasma-discover",
+    "plasma-systemmonitor",
+    "kinfocenter",
+    "plasmawindowed",
+    "spectacle",
+    "sddm-greeter",
+    "sddm-greeter-qt6",
+    "xdg-desktop-portal-kde",
     "polkit-kde-authentication-agent-1",
 ];
 
@@ -546,7 +630,9 @@ const ANY_CODE: [&str; 33] = [
 /// loader (`ld-linux …`) runs any program.
 pub fn runs_any_code(name: &str) -> bool {
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    ANY_CODE.contains(&name) || ANY_CODE.contains(&stem) || ["ld-linux", "ld.so", "ld-musl"].iter().any(|loader| name.starts_with(loader))
+    ANY_CODE.contains(&name)
+        || ANY_CODE.contains(&stem)
+        || ["ld-linux", "ld.so", "ld-musl"].iter().any(|loader| name.starts_with(loader))
 }
 
 /// Is the program file at `exe` one of these? Never for interpreters, whatever the list says.
@@ -557,11 +643,7 @@ pub fn is_program_path<S: AsRef<str>>(exe: &str, names: &[S]) -> bool {
 
 /// All numeric directories in /proc (visible PIDs).
 pub fn list_pids(sys: &SysRoot) -> Vec<u32> {
-    let mut pids: Vec<u32> = sys
-        .dir_names("/proc")
-        .into_iter()
-        .filter_map(|n| n.parse::<u32>().ok())
-        .collect();
+    let mut pids: Vec<u32> = sys.dir_names("/proc").into_iter().filter_map(|n| n.parse::<u32>().ok()).collect();
     pids.sort_unstable();
     pids
 }
@@ -607,12 +689,7 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
         return None;
     }
 
-    let mut info = ProcInfo {
-        pid,
-        tgid: pid,
-        state: '?',
-        ..Default::default()
-    };
+    let mut info = ProcInfo { pid, tgid: pid, state: '?', ..Default::default() };
 
     // field 22; the name in parentheses may contain spaces
     info.start_ticks = stat.as_deref().and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok());
@@ -641,18 +718,12 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
         }
     }
     if info.comm.is_empty() {
-        info.comm = sys
-            .read_string(format!("{base}/comm"))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
+        info.comm = sys.read_string(format!("{base}/comm")).map(|s| s.trim().to_string()).unwrap_or_default();
     }
 
     if let Ok(raw) = sys.read_bytes(format!("{base}/cmdline")) {
-        info.cmdline = raw
-            .split(|b| *b == 0)
-            .filter(|p| !p.is_empty())
-            .map(|p| String::from_utf8_lossy(p).into_owned())
-            .collect();
+        info.cmdline =
+            raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
     }
     info.exe = sys.read_link(format!("{base}/exe"));
     info.mounts = info.exe.as_deref().and_then(|exe| mounts::examine(sys, pid, exe));
@@ -701,11 +772,7 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
 
 /// "socket:[12345]" → 12345
 pub fn parse_socket_link(target: &str) -> Option<u64> {
-    target
-        .strip_prefix("socket:[")?
-        .strip_suffix(']')?
-        .parse()
-        .ok()
+    target.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
 }
 
 /// The scanner's own executable on the live system – its own processes
@@ -719,10 +786,7 @@ pub fn own_exe(sys: &SysRoot) -> Option<String> {
 
 /// All visible processes (not threads).
 pub fn snapshot(sys: &SysRoot) -> Vec<ProcInfo> {
-    list_pids(sys)
-        .into_iter()
-        .filter_map(|pid| read_proc(sys, pid))
-        .collect()
+    list_pids(sys).into_iter().filter_map(|pid| read_proc(sys, pid)).collect()
 }
 
 /// Account from /etc/passwd: (name, uid, gid, home, shell).
@@ -759,9 +823,5 @@ pub fn read_accounts(sys: &SysRoot) -> Vec<Account> {
 }
 
 pub fn user_name(accounts: &[Account], uid: u32) -> String {
-    accounts
-        .iter()
-        .find(|a| a.uid == uid)
-        .map(|a| a.name.clone())
-        .unwrap_or_else(|| uid.to_string())
+    accounts.iter().find(|a| a.uid == uid).map(|a| a.name.clone()).unwrap_or_else(|| uid.to_string())
 }

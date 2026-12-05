@@ -1,6 +1,5 @@
 //! proc_audit: running processes and suspicious run paths.
 
-use crate::verify::Verify;
 use super::common::{clip, is_appimage_mount, risky_home_place};
 use super::persistence::keys::in_writable_place;
 use super::{Collector, ScanCtx};
@@ -8,6 +7,7 @@ use crate::config::Config;
 use crate::finding::{Finding, Severity};
 use crate::procinfo::ProcInfo;
 use crate::programs::{self, Facts};
+use crate::verify::Verify;
 use std::collections::BTreeMap;
 
 pub const MODULE: &str = "proc_audit";
@@ -28,20 +28,25 @@ fn verify(p: &ProcInfo) -> Vec<Verify> {
     vec![
         Verify::cmd("ls -l").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/proc/{}/cwd", p.pid)),
         Verify::cmd("tr '\\0' ' ' <").arg(format!("/proc/{}/cmdline", p.pid)).then(Verify::cmd("echo")),
-        Verify::cmd("cat").arg(format!("/proc/{}/maps", p.pid)).pipe(Verify::cmd("awk '{print $6}'")).pipe(Verify::cmd("sort -u")),
+        Verify::cmd("cat")
+            .arg(format!("/proc/{}/maps", p.pid))
+            .pipe(Verify::cmd("awk '{print $6}'"))
+            .pipe(Verify::cmd("sort -u")),
         Verify::cmd("pstree -asp").arg(p.pid),
         Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", p.pid)),
     ]
 }
 
-const STANDARD_PREFIXES: [&str; 8] = ["/usr/", "/opt/", "/snap/", "/lib/", "/bin/", "/sbin/", "/nix/", "/var/lib/flatpak/"];
+const STANDARD_PREFIXES: [&str; 8] =
+    ["/usr/", "/opt/", "/snap/", "/lib/", "/bin/", "/sbin/", "/nix/", "/var/lib/flatpak/"];
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let cfg = ctx.cfg;
     col.inventory.process_count = ctx.processes.len();
     let own = crate::procinfo::own_exe(ctx.sys);
     let first_finding = col.findings.len();
-    let uptime: Option<f64> = ctx.sys.read_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok()));
+    let uptime: Option<f64> =
+        ctx.sys.read_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok()));
     // library path entry → processes that use it
     let mut library_paths: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
     // program file (with "(deleted)") → processes, for those in places users can write to
@@ -54,16 +59,18 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
 
         // Known malware names
         let names = p.candidate_names();
-        if let Some(bad) = names
-            .iter()
-            .find(|n| cfg.known_malware_names.iter().any(|m| m.eq_ignore_ascii_case(n)))
-        {
+        if let Some(bad) = names.iter().find(|n| cfg.known_malware_names.iter().any(|m| m.eq_ignore_ascii_case(n))) {
             col.push(
-                Finding::new(Severity::Critical, MODULE, "PROC-MALWARE-NAME", format!("Process with a known malware name: {bad}"))
-                    .evidence(evidence(p))
-                    .about([format!("{} {}: goes by {bad}]", p.subject(ctx), crate::procinfo::CLAIM)])
-                    .description("The name matches known malware (e.g. crypto miners such as xmrig or kinsing).")
-                    .verify_all(verify(p)),
+                Finding::new(
+                    Severity::Critical,
+                    MODULE,
+                    "PROC-MALWARE-NAME",
+                    format!("Process with a known malware name: {bad}"),
+                )
+                .evidence(evidence(p))
+                .about([format!("{} {}: goes by {bad}]", p.subject(ctx), crate::procinfo::CLAIM)])
+                .description("The name matches known malware (e.g. crypto miners such as xmrig or kinsing).")
+                .verify_all(verify(p)),
             );
         }
 
@@ -79,7 +86,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
 
         if let Some((percent, alive)) = uptime.and_then(|up| average_cpu(ctx, p.pid, up)) {
             // compilers installed by rustup live in the home folder but are installed programs
-            let system = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d)) || exe.contains("/.rustup/toolchains/") || is_appimage_mount(ctx.sys, exe);
+            let system = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d))
+                || exe.contains("/.rustup/toolchains/")
+                || is_appimage_mount(ctx.sys, exe);
             // browsers, compilers, players and indexers are busy by nature (only the installed ones)
             let heavy = system && p.is_program(&cfg.cpu_heavy_programs);
             // an installed program has to stay busy much longer than an unknown one
@@ -141,7 +150,13 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             // an application that updated itself: the next version lies beside the old one
             let updated = !pkg_dir && super::correlate::updated_away(ctx, exe);
             // a program in a temporary folder that also removed itself is the clearest sign there is
-            let sev = if pkg_dir || updated { Severity::Low } else if cfg.is_temp_path(exe) { Severity::Critical } else { Severity::High };
+            let sev = if pkg_dir || updated {
+                Severity::Low
+            } else if cfg.is_temp_path(exe) {
+                Severity::Critical
+            } else {
+                Severity::High
+            };
             col.push(
                 Finding::new(sev, MODULE, "PROC-DELETED", format!("The process binary has been deleted: {exe}"))
                     .evidence(evidence(p))
@@ -165,8 +180,15 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         });
         if let Some(pre) = preload {
             let libs: Vec<&str> = pre.split([':', ' ']).filter(|l| !l.is_empty()).collect();
-            let risky = libs.iter().any(|l| cfg.is_temp_path(l) || l.starts_with("/home/") || l.starts_with("/dev/shm"));
-            let sev = if risky { Severity::Critical } else if p.uid == 0 { Severity::High } else { Severity::Medium };
+            let risky =
+                libs.iter().any(|l| cfg.is_temp_path(l) || l.starts_with("/home/") || l.starts_with("/dev/shm"));
+            let sev = if risky {
+                Severity::Critical
+            } else if p.uid == 0 {
+                Severity::High
+            } else {
+                Severity::Medium
+            };
             col.push(
                 Finding::new(sev, MODULE, "PROC-LD-PRELOAD", format!("Process runs with LD_PRELOAD: {}", p.display_name()))
                     .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), pre))
@@ -180,17 +202,23 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if let Some(cwd) = &p.cwd {
             if cwd.starts_with("/dev/shm") {
                 col.push(
-                    Finding::new(Severity::Medium, MODULE, "PROC-SHM-CWD", format!("Process working in /dev/shm: {}", p.display_name()))
-                        .evidence(evidence(p))
-                        .about([p.subject(ctx)])
-                        .description("The working directory is in shared memory, which is unusual for normal programs.")
-                        .verify_all(verify(p)),
+                    Finding::new(
+                        Severity::Medium,
+                        MODULE,
+                        "PROC-SHM-CWD",
+                        format!("Process working in /dev/shm: {}", p.display_name()),
+                    )
+                    .evidence(evidence(p))
+                    .about([p.subject(ctx)])
+                    .description("The working directory is in shared memory, which is unusual for normal programs.")
+                    .verify_all(verify(p)),
                 );
             }
         }
 
         if p.uid == 0 && !cfg.is_temp_path(exe) && !STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d)) {
-            let sev = if exe.starts_with("/home/") || exe.starts_with("/root/") { Severity::Medium } else { Severity::Low };
+            let sev =
+                if exe.starts_with("/home/") || exe.starts_with("/root/") { Severity::Medium } else { Severity::Low };
             col.push(
                 Finding::new(sev, MODULE, "PROC-ROOT-ODD-PATH", format!("Root process from an unusual path: {exe}"))
                     .evidence(evidence(p))
@@ -242,7 +270,8 @@ fn one_for_each_program(col: &mut Collector, from: usize) {
             col.findings.push(f);
             continue;
         }
-        let pid = f.evidence.strip_prefix("PID ").and_then(|rest| rest.split_whitespace().next()).unwrap_or("?").to_string();
+        let pid =
+            f.evidence.strip_prefix("PID ").and_then(|rest| rest.split_whitespace().next()).unwrap_or("?").to_string();
         match known.get_mut(&(f.rule.clone(), f.title.clone())) {
             Some((at, pids)) => {
                 let kept = &mut col.findings[*at];
@@ -258,7 +287,11 @@ fn one_for_each_program(col: &mut Collector, from: usize) {
     }
     for (at, pids) in known.into_values().filter(|(_, pids)| pids.len() > 1) {
         let others: Vec<&str> = pids.iter().skip(1).take(20).map(String::as_str).collect();
-        col.findings[at].evidence.push_str(&format!("\n{} processes run it, also PID {}", pids.len(), others.join(", ")));
+        col.findings[at].evidence.push_str(&format!(
+            "\n{} processes run it, also PID {}",
+            pids.len(),
+            others.join(", ")
+        ));
     }
 }
 
@@ -293,12 +326,20 @@ fn check_writable_programs(ctx: &ScanCtx, col: &mut Collector, programs_run: &BT
         let mut shown = evidence(first);
         if processes.len() > 1 {
             let others: Vec<String> = processes.iter().skip(1).take(10).map(|p| p.pid.to_string()).collect();
-            shown.push_str(&format!("
-{} processes run it, also PID {}", processes.len(), others.join(", ")));
+            shown.push_str(&format!(
+                "
+{} processes run it, also PID {}",
+                processes.len(),
+                others.join(", ")
+            ));
         }
-        shown.push_str(&format!("
-the program: {}", facts.as_ref().map(Facts::line).unwrap_or_else(|| "(content not checked)".into())));
-        let subject = format!("{exe} {}", facts.as_ref().map(Facts::hash).unwrap_or_else(|| "(content not checked)".into()));
+        shown.push_str(&format!(
+            "
+the program: {}",
+            facts.as_ref().map(Facts::line).unwrap_or_else(|| "(content not checked)".into())
+        ));
+        let subject =
+            format!("{exe} {}", facts.as_ref().map(Facts::hash).unwrap_or_else(|| "(content not checked)".into()));
         if let Some((severity, place)) = home {
             col.push(
                 Finding::new(severity, MODULE, "PROC-HOME-EXE", format!("Process running from {place}: {exe}"))
@@ -340,21 +381,21 @@ fn average_cpu(ctx: &ScanCtx, pid: u32, uptime: f64) -> Option<(f64, f64)> {
 /// package directories) become one finding that says what to restart.
 fn group_restart_needed(col: &mut Collector, from: usize) {
     let tail: Vec<Finding> = col.findings.split_off(from);
-    let (stale, mut keep): (Vec<Finding>, Vec<Finding>) = tail.into_iter().partition(|f| f.rule == "PROC-DELETED" && f.severity == Severity::Low);
+    let (stale, mut keep): (Vec<Finding>, Vec<Finding>) =
+        tail.into_iter().partition(|f| f.rule == "PROC-DELETED" && f.severity == Severity::Low);
     if stale.len() < 2 {
         keep.extend(stale);
         col.findings.extend(keep);
         return;
     }
-    let mut names: Vec<String> = stale
-        .iter()
-        .map(|f| f.title.rsplit('/').next().unwrap_or("?").trim().to_string())
-        .collect();
+    let mut names: Vec<String> =
+        stale.iter().map(|f| f.title.rsplit('/').next().unwrap_or("?").trim().to_string()).collect();
     names.sort();
     names.dedup();
     let evidence: Vec<String> = stale.iter().map(|f| f.evidence.lines().next().unwrap_or("").to_string()).collect();
     // each program, from "…: /usr/bin/name"
-    let programs: Vec<String> = stale.iter().filter_map(|f| f.title.split_once(": ").map(|(_, exe)| exe.to_string())).collect();
+    let programs: Vec<String> =
+        stale.iter().filter_map(|f| f.title.split_once(": ").map(|(_, exe)| exe.to_string())).collect();
     keep.push(
         Finding::new(
             Severity::Low,

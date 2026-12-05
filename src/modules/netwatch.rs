@@ -1,23 +1,32 @@
 //! More network checks (part of net_proc): unusual outgoing connections, DNS resolvers and
 //! direct DNS traffic, /etc/hosts overrides, ARP spoofing, default routes and sniffing.
 
-use crate::verify::Verify;
 use super::net_proc::{Connection, MODULE};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{clip, is_steam_port};
 use crate::modules::correlate::removed_itself;
 use crate::modules::persistence::keys::in_writable_place;
-use crate::procinfo::ProcInfo;
 use crate::modules::sandboxes::is_steam_client;
+use crate::procinfo::ProcInfo;
+use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::os::unix::fs::MetadataExt;
 
 /// Programs that are expected to talk DNS directly.
 const RESOLVERS: [&str; 11] = [
-    "systemd-resolved", "dnsmasq", "unbound", "named", "NetworkManager", "tailscaled", "avahi-daemon",
-    "dnscrypt-proxy", "kresd", "pdns_recursor", "connmand",
+    "systemd-resolved",
+    "dnsmasq",
+    "unbound",
+    "named",
+    "NetworkManager",
+    "tailscaled",
+    "avahi-daemon",
+    "dnscrypt-proxy",
+    "kresd",
+    "pdns_recursor",
+    "connmand",
 ];
 
 /// Is this an address on the internet (not this machine, the local network or a VPN range)?
@@ -25,7 +34,12 @@ pub fn is_public(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();
-            !(v.is_loopback() || v.is_private() || v.is_link_local() || v.is_unspecified() || v.is_multicast() || v.is_broadcast()
+            !(v.is_loopback()
+                || v.is_private()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || v.is_broadcast()
                 || (o[0] == 100 && (64..128).contains(&o[1])))
         }
         IpAddr::V6(v) => {
@@ -33,7 +47,11 @@ pub fn is_public(ip: &IpAddr) -> bool {
                 return is_public(&IpAddr::V4(m));
             }
             let s = v.segments()[0];
-            !(v.is_loopback() || v.is_unspecified() || v.is_multicast() || (s & 0xffc0) == 0xfe80 || (s & 0xfe00) == 0xfc00)
+            !(v.is_loopback()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || (s & 0xffc0) == 0xfe80
+                || (s & 0xfe00) == 0xfc00)
         }
     }
 }
@@ -59,8 +77,20 @@ fn check_name_broadcasts(col: &mut Collector) {
         .inventory
         .connections
         .iter()
-        .filter(|c| c.listening && c.proto.starts_with("udp") && (c.local_port == 5355 || c.local_port == 5353 && c.process.as_deref() == Some("systemd-resolve")))
-        .map(|c| format!("{} port {} ({}) {}", c.proto, c.local_port, if c.local_port == 5355 { "LLMNR" } else { "mDNS" }, c.process.as_deref().unwrap_or("")))
+        .filter(|c| {
+            c.listening
+                && c.proto.starts_with("udp")
+                && (c.local_port == 5355 || c.local_port == 5353 && c.process.as_deref() == Some("systemd-resolve"))
+        })
+        .map(|c| {
+            format!(
+                "{} port {} ({}) {}",
+                c.proto,
+                c.local_port,
+                if c.local_port == 5355 { "LLMNR" } else { "mDNS" },
+                c.process.as_deref().unwrap_or("")
+            )
+        })
         .collect();
     lines.sort();
     lines.dedup();
@@ -78,12 +108,16 @@ fn check_name_broadcasts(col: &mut Collector) {
 /// Routes outside the ordinary tables, from `ip -j route show table all`: (expected, other).
 /// Tailscale's and wg-quick's own tables are expected.
 pub fn separate_routes(json: &str) -> (Vec<String>, Vec<String>) {
-    let Ok(serde_json::Value::Array(routes)) = serde_json::from_str::<serde_json::Value>(json) else { return (Vec::new(), Vec::new()) };
+    let Ok(serde_json::Value::Array(routes)) = serde_json::from_str::<serde_json::Value>(json) else {
+        return (Vec::new(), Vec::new());
+    };
     let mut tables: BTreeMap<(String, String), (usize, bool)> = BTreeMap::new();
     for r in &routes {
         let get = |k: &str| r.get(k).and_then(|v| v.as_str()).unwrap_or("");
         let table = get("table");
-        if ["", "main", "local", "default", "254", "255", "253"].contains(&table) || ["local", "broadcast", "unreachable", "anycast"].contains(&get("type")) {
+        if ["", "main", "local", "default", "254", "255", "253"].contains(&table)
+            || ["local", "broadcast", "unreachable", "anycast"].contains(&get("type"))
+        {
             continue;
         }
         let entry = tables.entry((table.to_string(), get("dev").to_string())).or_default();
@@ -92,7 +126,10 @@ pub fn separate_routes(json: &str) -> (Vec<String>, Vec<String>) {
     }
     let (mut expected, mut other) = (Vec::new(), Vec::new());
     for ((table, device), (count, everything)) in tables {
-        let line = format!("table {table} through {device}: {count} route(s){}", if everything { ", including all traffic" } else { "" });
+        let line = format!(
+            "table {table} through {device}: {count} route(s){}",
+            if everything { ", including all traffic" } else { "" }
+        );
         let tailscale = table == "52" && device.starts_with("tailscale");
         let wireguard = table == "51820" && !device.is_empty();
         if tailscale || wireguard {
@@ -171,7 +208,8 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
     for (file, v6) in [("/proc/net/raw", false), ("/proc/net/raw6", true)] {
         let Ok(text) = ctx.sys.read_string(file) else { continue };
         for (protocol, address, uid, inode) in raw_sockets(&text, v6) {
-            let owners: Vec<&ProcInfo> = ctx.processes.iter().filter(|p| p.socket_fds.iter().any(|(_, i)| *i == inode)).collect();
+            let owners: Vec<&ProcInfo> =
+                ctx.processes.iter().filter(|p| p.socket_fds.iter().any(|(_, i)| *i == inode)).collect();
             let first = owners.first().copied();
             col.inventory.connections.push(Connection {
                 proto: if v6 { "raw6".into() } else { "raw".into() },
@@ -237,7 +275,11 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
         );
     }
     if !unowned.is_empty() {
-        let (severity, why) = if ctx.privileged { (Severity::High, "no process owns them, although the scan runs as root") } else { (Severity::Low, "their owners can only be seen as root") };
+        let (severity, why) = if ctx.privileged {
+            (Severity::High, "no process owns them, although the scan runs as root")
+        } else {
+            (Severity::Low, "their owners can only be seen as root")
+        };
         let names: BTreeSet<String> = unowned.iter().map(|(p, _)| protocol_name(*p)).collect();
         col.push(
             Finding::new(severity, MODULE, "NET-RAW-SOCKET", "Something sends network packets it builds itself")
@@ -252,8 +294,17 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
 
 /// Programs that open raw packet sockets to run the network itself.
 const NETWORK_SERVICES: [&str; 11] = [
-    "NetworkManager", "wpa_supplicant", "iwd", "dhclient", "dhcpcd", "systemd-networkd", "dnsmasq", "lldpd", "hostapd",
-    "avahi-autoipd", "ModemManager",
+    "NetworkManager",
+    "wpa_supplicant",
+    "iwd",
+    "dhclient",
+    "dhcpcd",
+    "systemd-networkd",
+    "dnsmasq",
+    "lldpd",
+    "hostapd",
+    "avahi-autoipd",
+    "ModemManager",
 ];
 
 /// (protocol, inode) of the sockets in /proc/net/packet that listen to raw network frames.
@@ -300,7 +351,11 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if unowned > 0 {
-        let (severity, why) = if ctx.privileged { (Severity::High, "no process owns it, although the scan runs as root") } else { (Severity::Low, "its owner can only be seen as root") };
+        let (severity, why) = if ctx.privileged {
+            (Severity::High, "no process owns it, although the scan runs as root")
+        } else {
+            (Severity::Low, "its owner can only be seen as root")
+        };
         col.push(
             Finding::new(severity, MODULE, "NET-SNIFFER", "Something reads all network traffic")
                 .evidence(format!("{unowned} raw packet socket(s) for all protocols; {why}"))
@@ -327,7 +382,8 @@ pub fn nat_redirects(ruleset: &str) -> Vec<String> {
         } else if !managed(&table) && !managed(&chain) {
             let words: Vec<&str> = line.split_whitespace().collect();
             // "dnat to …", "dnat ip to …" or "redirect to :port" (not "icmp type redirect")
-            let redirect = words.iter().position(|w| *w == "redirect").map(|i| i == 0 || words[i - 1] != "type").unwrap_or(false);
+            let redirect =
+                words.iter().position(|w| *w == "redirect").map(|i| i == 0 || words[i - 1] != "type").unwrap_or(false);
             if (words.contains(&"dnat") || redirect) && !line.starts_with("type ") {
                 out.push(format!("table {table}, chain {chain}: {line}"));
             }
@@ -342,7 +398,9 @@ pub fn iptables_redirects(saved: &str) -> Vec<String> {
         .lines()
         .map(str::trim)
         .filter(|l| l.starts_with("-A ") && (l.contains("-j DNAT") || l.contains("-j REDIRECT")))
-        .filter(|l| !l.split_whitespace().nth(1).map(|c| c.starts_with("DOCKER") || c.starts_with("LIBVIRT")).unwrap_or(false))
+        .filter(|l| {
+            !l.split_whitespace().nth(1).map(|c| c.starts_with("DOCKER") || c.starts_with("LIBVIRT")).unwrap_or(false)
+        })
         .map(|l| format!("iptables-legacy: {l}"))
         .collect()
 }
@@ -356,7 +414,10 @@ fn without_counters(rule: &str) -> String {
             // "counter packets 3 bytes 180"
             "packets" | "bytes" => drop(words.next()),
             // "[3:180]"
-            w if w.starts_with('[') && w.ends_with(']') && w.contains(':') && w.trim_matches(['[', ']']).chars().all(|c| c.is_ascii_digit() || c == ':') => {}
+            w if w.starts_with('[')
+                && w.ends_with(']')
+                && w.contains(':')
+                && w.trim_matches(['[', ']']).chars().all(|c| c.is_ascii_digit() || c == ':') => {}
             w => kept.push(w),
         }
     }
@@ -456,7 +517,10 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         let Ok(remote) = c.remote_addr.parse::<IpAddr>() else { continue };
         let name = c.process.clone().unwrap_or_else(|| "unknown".into());
         if c.remote_port == 53 {
-            let resolver = c.exe.as_deref().is_some_and(|e| ["/usr/", "/opt/", "/snap/"].iter().any(|d| e.starts_with(d)) && crate::procinfo::is_program_path(e, &RESOLVERS));
+            let resolver = c.exe.as_deref().is_some_and(|e| {
+                ["/usr/", "/opt/", "/snap/"].iter().any(|d| e.starts_with(d))
+                    && crate::procinfo::is_program_path(e, &RESOLVERS)
+            });
             if !resolver && !resolvers.contains(&c.remote_addr) && !remote.is_loopback() {
                 dns.entry(name).or_default().push(c);
             }
@@ -466,7 +530,8 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
             continue;
         }
         // a trusted name says nothing about a program of no package that root runs
-        if ctx.cfg.is_listen_process_allowed(&name, c.exe.as_deref()) && !of_root_and_no_package(ctx, c, of_no_package) {
+        if ctx.cfg.is_listen_process_allowed(&name, c.exe.as_deref()) && !of_root_and_no_package(ctx, c, of_no_package)
+        {
             continue;
         }
         unusual.entry(name).or_default().push(c);
@@ -476,13 +541,23 @@ fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<Strin
         let root = list.iter().any(|c| c.uid == 0);
         let ports: BTreeSet<u16> = list.iter().map(|c| c.remote_port).collect();
         // the Steam client talking to Steam's game ports; its folder is the user's, so Low
-        let steam = list.iter().all(|c| is_steam_port(c.remote_port) && c.pid.is_some_and(|pid| ctx.processes.iter().any(|p| p.pid == pid && is_steam_client(p, ctx.processes))));
+        let steam = list.iter().all(|c| {
+            is_steam_port(c.remote_port)
+                && c.pid
+                    .is_some_and(|pid| ctx.processes.iter().any(|p| p.pid == pid && is_steam_client(p, ctx.processes)))
+        });
         let root_unpackaged = list.iter().any(|c| of_root_and_no_package(ctx, c, of_no_package));
         // the program removed its own file (from a place users can write to), or never had one
         let no_file = list.iter().filter_map(|c| ctx.processes.iter().find(|p| Some(p.pid) == c.pid)).any(|p| {
             p.exe_path().is_some_and(|e| in_writable_place(e) || e.starts_with("/memfd:")) && removed_itself(ctx, p)
         });
-        let severity = if root_unpackaged || no_file { Severity::High } else if !steam && (odd_place || root) { Severity::Medium } else { Severity::Low };
+        let severity = if root_unpackaged || no_file {
+            Severity::High
+        } else if !steam && (odd_place || root) {
+            Severity::Medium
+        } else {
+            Severity::Low
+        };
         let ports: Vec<String> = ports.iter().take(8).map(|p| p.to_string()).collect();
         col.push(
             Finding::new(severity, MODULE, "NET-OUTBOUND-UNUSUAL", format!("Outgoing connections to unusual ports: {name}"))
@@ -545,7 +620,9 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
     }
     let unknown: Vec<&String> = servers
         .iter()
-        .filter(|s| s.parse::<IpAddr>().map(|ip| is_public(&ip)).unwrap_or(false) && !ctx.cfg.trusted_resolvers.contains(s))
+        .filter(|s| {
+            s.parse::<IpAddr>().map(|ip| is_public(&ip)).unwrap_or(false) && !ctx.cfg.trusted_resolvers.contains(s)
+        })
         .collect();
     if !unknown.is_empty() {
         col.push(
@@ -561,7 +638,15 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
 
 /// Names whose redirection would let an attacker feed fake updates or hide.
 const PROTECTED_DOMAINS: [&str; 9] = [
-    "debian.org", "github.com", "githubusercontent.com", "kernel.org", "letsencrypt.org", "virustotal.com", "clamav.net", "pypi.org", "docker.io",
+    "debian.org",
+    "github.com",
+    "githubusercontent.com",
+    "kernel.org",
+    "letsencrypt.org",
+    "virustotal.com",
+    "clamav.net",
+    "pypi.org",
+    "docker.io",
 ];
 
 /// Is this one of the names, or below one of them, that no hosts file should send elsewhere?
@@ -574,9 +659,7 @@ fn check_hosts(ctx: &ScanCtx, col: &mut Collector) {
     let hits: Vec<String> = text
         .lines()
         .map(|l| l.split('#').next().unwrap_or("").trim())
-        .filter(|l| {
-            l.split_whitespace().skip(1).any(|n| is_protected(&n.to_lowercase()))
-        })
+        .filter(|l| l.split_whitespace().skip(1).any(|n| is_protected(&n.to_lowercase())))
         .map(|l| l.to_string())
         .collect();
     if !hits.is_empty() {
@@ -585,7 +668,10 @@ fn check_hosts(ctx: &ScanCtx, col: &mut Collector) {
             .flat_map(|line| {
                 let mut words = line.split_whitespace();
                 let address = words.next().unwrap_or("");
-                words.map(|name| name.to_lowercase()).filter(|n| is_protected(n)).map(move |name| format!("{name} -> {address}"))
+                words
+                    .map(|name| name.to_lowercase())
+                    .filter(|n| is_protected(n))
+                    .map(move |name| format!("{name} -> {address}"))
             })
             .collect();
         col.push(

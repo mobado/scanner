@@ -64,7 +64,14 @@ fn an_entry_for_the_user_by_name_wins_over_their_groups() {
 
 #[test]
 fn the_mask_limits_named_entries_and_groups_but_not_the_owner() {
-    let acl = Acl::Entries(vec![(OWNER, 6, 0), (USER, 7, 1000), (OWNING_GROUP, 7, 0), (GROUP, 7, 60), (MASK, 0, 0), (OTHER, 4, 0)]);
+    let acl = Acl::Entries(vec![
+        (OWNER, 6, 0),
+        (USER, 7, 1000),
+        (OWNING_GROUP, 7, 0),
+        (GROUP, 7, 60),
+        (MASK, 0, 0),
+        (OTHER, 4, 0),
+    ]);
     assert!(!permits(0, 50, 0o604, &acl, 1000, &groups(&[]), 0o4), "named user, masked");
     assert!(!permits(0, 50, 0o604, &acl, 1001, &groups(&[50]), 0o4), "owning group, masked");
     assert!(!permits(0, 50, 0o604, &acl, 1001, &groups(&[60]), 0o4), "named group, masked: not others' rights");
@@ -99,7 +106,8 @@ fn the_access_list_of_a_real_file_is_read() {
     let handle = scanner::sys::find_file(&file).expect("find");
     assert_eq!(access_list(&handle), Acl::Plain);
     // version 2, then (tag, rights, id) per entry
-    let entries: [(u16, u16, u32); 5] = [(OWNER, 6, u32::MAX), (USER, 0, 4242), (OWNING_GROUP, 4, u32::MAX), (MASK, 4, u32::MAX), (OTHER, 4, u32::MAX)];
+    let entries: [(u16, u16, u32); 5] =
+        [(OWNER, 6, u32::MAX), (USER, 0, 4242), (OWNING_GROUP, 4, u32::MAX), (MASK, 4, u32::MAX), (OTHER, 4, u32::MAX)];
     let mut value = 2u32.to_le_bytes().to_vec();
     for (tag, rights, id) in entries {
         value.extend(tag.to_le_bytes());
@@ -146,7 +154,8 @@ fn dot_dot_never_leads_above_the_root() {
     // through the kernel's own links, which only lie outside the root
     symlink("../../../../../../../proc/self/root/etc/hostname", root.join("a/proc")).expect("link");
     let sys = SysRoot::new(&root);
-    for path in ["/a/b/up", "/abs-up", "/../outside/secret", "/a/../../outside/secret", "/a/b/../../../outside/secret"] {
+    for path in ["/a/b/up", "/abs-up", "/../outside/secret", "/a/../../outside/secret", "/a/b/../../../outside/secret"]
+    {
         assert!(sys.read_string(path).is_err(), "{path}");
         assert!(sys.metadata(path).is_err(), "{path}");
     }
@@ -200,7 +209,8 @@ fn a_folder_swapped_for_a_link_while_a_walk_goes_through_is_not_walked() {
         }
         true
     });
-    let seen: Vec<Result<String, String>> = walk.map(|e| e.map(|e| sys.display(e.path())).map_err(|e| e.to_string())).collect();
+    let seen: Vec<Result<String, String>> =
+        walk.map(|e| e.map(|e| sys.display(e.path())).map_err(|e| e.to_string())).collect();
     assert!(swapped.get());
     assert!(seen.iter().all(|e| !e.as_ref().is_ok_and(|p| p.contains("secret"))), "{seen:?}");
     // the walk goes on in the folder it listed, wherever that was moved, by its handle
@@ -236,7 +246,8 @@ fn a_walk_never_follows_a_link_below_its_start() {
     symlink(dir.path().join("outside"), root.join("t/out")).expect("link");
     symlink("real", root.join("t/same")).expect("link");
     let sys = SysRoot::new(&root);
-    let mut seen: Vec<String> = sys.walk(&root.join("t")).filter_map(|e| e.ok()).map(|e| sys.display(e.path())).collect();
+    let mut seen: Vec<String> =
+        sys.walk(&root.join("t")).filter_map(|e| e.ok()).map(|e| sys.display(e.path())).collect();
     seen.sort();
     assert_eq!(seen, ["/t", "/t/out", "/t/real", "/t/real/file", "/t/same"]);
 }
@@ -286,7 +297,8 @@ fn a_walk_opens_nothing_for_a_person_who_may_not_read_it() {
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
     write(root, "/home/anna/open", "open");
     write(root, "/home/anna/closed", "closed");
-    fs::set_permissions(root.join("home/anna/closed"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).expect("mode");
+    fs::set_permissions(root.join("home/anna/closed"), std::os::unix::fs::PermissionsExt::from_mode(0o000))
+        .expect("mode");
     let sys = SysRoot::new(root);
     let home = root.join("home/anna");
     assert_eq!(read_all(sys.open_entry(&entry_of(&sys, &home, "open")).expect("open")), "open");

@@ -41,13 +41,18 @@ fn a_failed_apt_check_is_tried_again() {
 fn journal_leftovers_are_low() {
     let leftover = "FAIL: /var/log/journal/ec94/system@00065c-1d50.journal~ (Bad message)";
     assert_eq!(journal_finding(&[leftover]).severity, Severity::Low);
-    assert_eq!(journal_finding(&[leftover, "FAIL: /var/log/journal/ec94/system.journal (Bad message)"]).severity, Severity::Medium);
+    assert_eq!(
+        journal_finding(&[leftover, "FAIL: /var/log/journal/ec94/system.journal (Bad message)"]).severity,
+        Severity::Medium
+    );
 }
 
 #[test]
 fn the_password_box_closing_after_a_fingerprint_is_not_a_failed_login() {
-    let line = |time: &str, pid: u32, text: &str| format!("2026-11-26T{time}+01:00 Laptop kscreenlocker_greet[{pid}]: {text}");
-    let failure = "pam_unix(kde:auth): authentication failure; logname=anna uid=1000 euid=1000 tty= ruser= rhost=  user=anna";
+    let line =
+        |time: &str, pid: u32, text: &str| format!("2026-11-26T{time}+01:00 Laptop kscreenlocker_greet[{pid}]: {text}");
+    let failure =
+        "pam_unix(kde:auth): authentication failure; logname=anna uid=1000 euid=1000 tty= ruser= rhost=  user=anna";
     let lines = vec![
         line("02:09:46", 10, "pam_kwallet5(kde-fingerprint:setcred): pam_kwallet5: pam_sm_setcred"),
         line("02:09:46", 10, failure),
@@ -67,16 +72,31 @@ fn the_password_box_closing_after_a_fingerprint_is_not_a_failed_login() {
 #[test]
 fn systemds_own_filter_and_profiles_shipped_in_complain_mode() {
     assert_eq!(complain_profiles("profile sbuild /usr/bin/sbuild flags=(complain,attach_disconnected) {\n  profile child flags=(complain) {\n"), vec!["sbuild", "child"]);
-    assert!(complain_profiles("/usr/bin/man {\n# profile x flags=(complain) {\nprofile y flags=(attach_disconnected) {\n").is_empty());
+    assert!(complain_profiles(
+        "/usr/bin/man {\n# profile x flags=(complain) {\nprofile y flags=(attach_disconnected) {\n"
+    )
+    .is_empty());
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     let shipped = "profile plasmashell /usr/bin/plasmashell flags=(complain) {\n}\n";
     write(root, "/etc/apparmor.d/plasmashell", shipped);
     write(root, "/etc/apparmor.d/usr.bin.thing", "/usr/bin/thing flags=(complain) {\n}\n");
-    write(root, "/var/lib/dpkg/status", &format!("Package: apparmor\nConffiles:\n /etc/apparmor.d/plasmashell {}\n /etc/apparmor.d/usr.bin.thing {}\n\n", md5(shipped), md5("the shipped version")));
+    write(
+        root,
+        "/var/lib/dpkg/status",
+        &format!(
+            "Package: apparmor\nConffiles:\n /etc/apparmor.d/plasmashell {}\n /etc/apparmor.d/usr.bin.thing {}\n\n",
+            md5(shipped),
+            md5("the shipped version")
+        ),
+    );
     write(root, "/sys/module/apparmor/parameters/enabled", "Y\n");
-    write(root, "/sys/kernel/security/apparmor/profiles", "a (enforce)\nplasmashell (complain)\nplasmashell//QtWebEngineProcess (complain)\n/usr/bin/thing (complain)\n");
+    write(
+        root,
+        "/sys/kernel/security/apparmor/profiles",
+        "a (enforce)\nplasmashell (complain)\nplasmashell//QtWebEngineProcess (complain)\n/usr/bin/thing (complain)\n",
+    );
     write(root, "/proc/1/stat", "1 (systemd) S 0 1 1 0 -1 4194560 0 0\n");
     write(root, "/proc/1/status", "Name:\tsystemd\nUid:\t0 0 0 0\n");
     symlink("/usr/lib/systemd/systemd", root.join("proc/1/exe")).expect("link");

@@ -28,7 +28,11 @@ fn link(root: &Path, path: &str, target: &str) {
 /// and `argv[0]` alike.
 fn impostor(root: &Path, pid: u32, exe: &str, claims: &str, args: &str) {
     write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({claims}) S 1 1 1 0 -1 4194560 0 0\n"));
-    write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{claims}\nPPid:\t1\nUid:\t1000 1000 1000 1000\nCapEff:\t0000000000080000\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/status"),
+        &format!("Name:\t{claims}\nPPid:\t1\nUid:\t1000 1000 1000 1000\nCapEff:\t0000000000080000\n"),
+    );
     write(root, &format!("/proc/{pid}/cmdline"), &format!("{claims}\0{args}"));
     write(root, &format!("/proc/{pid}/maps"), &map("r-xp", "/usr/lib/x86_64-linux-gnu/libc.so.6"));
     link(root, &format!("/proc/{pid}/exe"), exe);
@@ -41,13 +45,30 @@ fn scan(root: &Path, modules: &[ModuleId]) -> Report {
 
 #[test]
 fn only_the_program_file_names_a_program() {
-    let named = ProcInfo { exe: Some("/usr/bin/sqlite3".into()), comm: "firefox".into(), cmdline: vec!["firefox".into()], ..ProcInfo::default() };
+    let named = ProcInfo {
+        exe: Some("/usr/bin/sqlite3".into()),
+        comm: "firefox".into(),
+        cmdline: vec!["firefox".into()],
+        ..ProcInfo::default()
+    };
     assert!(!named.is_program(&["firefox"]));
     assert!(named.is_program(&["sqlite3"]));
     assert!(!ProcInfo { comm: "firefox".into(), ..ProcInfo::default() }.is_program(&["firefox"]), "no file, no name");
     assert!(is_program_path("/usr/lib/firefox-esr/firefox-esr (deleted)", &["firefox-esr"]), "upgraded while running");
     // interpreters and the loader run anything: never, whatever the list says
-    for name in ["python3", "python3.13", "perl5.40.1", "ruby3.3", "node", "bash", "sh", "dash", "lua5.4", "tclsh8.6", "ld-linux-x86-64.so.2"] {
+    for name in [
+        "python3",
+        "python3.13",
+        "perl5.40.1",
+        "ruby3.3",
+        "node",
+        "bash",
+        "sh",
+        "dash",
+        "lua5.4",
+        "tclsh8.6",
+        "ld-linux-x86-64.so.2",
+    ] {
         assert!(runs_any_code(name), "{name}");
         assert!(!is_program_path(&format!("/usr/bin/{name}"), &[name]), "{name}");
     }
@@ -74,7 +95,8 @@ fn stealing_cookies_under_a_browsers_name_is_seen() {
     impostor(root, 42, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr", "");
     link(root, "/proc/42/fd/3", cookies);
     let report = scan(root, &[ModuleId::ProcAudit]);
-    let found: Vec<&str> = report.findings.iter().filter(|f| f.rule == "PROC-SECRET-ACCESS").map(|f| f.evidence.as_str()).collect();
+    let found: Vec<&str> =
+        report.findings.iter().filter(|f| f.rule == "PROC-SECRET-ACCESS").map(|f| f.evidence.as_str()).collect();
     assert_eq!(found.len(), 2, "{found:?}");
     assert!(found.iter().all(|e| e.contains("sqlite3") || e.contains("python3")));
 }
@@ -100,14 +122,25 @@ fn every_executable_mapping_from_a_writable_place_counts() {
         map("r-xp", ""),
     ]
     .concat();
-    assert_eq!(odd_libraries(&maps), ["/dev/shm/a b.so (deleted)", "/home/anna/.cache/data.bin", "/memfd:stage2 (deleted)", "/run/user/1000/x.so"]);
+    assert_eq!(
+        odd_libraries(&maps),
+        ["/dev/shm/a b.so (deleted)", "/home/anna/.cache/data.bin", "/memfd:stage2 (deleted)", "/run/user/1000/x.so"]
+    );
     // the list itself makes no exceptions
     assert_eq!(odd_libraries(&map("r-xp", "/memfd:JITCode:QtQml (deleted)")).len(), 1);
 }
 
 /// A context over a made-up root, for asking about single processes.
 fn context<'a>(sys: &'a SysRoot, cfg: &'a Config) -> ScanCtx<'a> {
-    ScanCtx { sys, cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes: &[], accounts: scanner::procinfo::read_accounts(sys) }
+    ScanCtx {
+        sys,
+        cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: scanner::procinfo::read_accounts(sys),
+    }
 }
 
 #[test]
@@ -131,7 +164,9 @@ fn qt_compiler_memory_is_accepted_only_where_qml_is_compiled() {
     assert_eq!(code(1, "/usr/bin/plasmashell"), (0, 1));
     assert_eq!(code(1, "/usr/bin/kwin_wayland"), (0, 1));
     // any other Qt program, a copy in a home folder, key programs and wallets
-    for exe in ["/usr/bin/some-qt-app", "/home/anna/plasmashell", "/usr/bin/ksecretd", "/usr/bin/kwalletd6", "/usr/bin/ssh"] {
+    for exe in
+        ["/usr/bin/some-qt-app", "/home/anna/plasmashell", "/usr/bin/ksecretd", "/usr/bin/kwalletd6", "/usr/bin/ssh"]
+    {
         assert_eq!(code(1, exe), (1, 1), "{exe}");
     }
     assert_eq!(code(2, "/usr/bin/plasmashell"), (1, 1));
@@ -153,7 +188,11 @@ fn the_graphics_drivers_memory_is_accepted_only_where_gl_is_loaded() {
     write(root, "/proc/4/maps", &(map("r-xp", "/memfd:stage2 (deleted)") + &gl + &dispatch));
     write(root, "/proc/5/maps", &(map("r-xp", "/memfd:/.glA1b2C3 (deleted)") + &dispatch));
     // NVIDIA's own EGL core library
-    write(root, "/proc/6/maps", &(gl.clone() + &map("r-xp", "/usr/lib/x86_64-linux-gnu/libnvidia-eglcore.so.550.163.01")));
+    write(
+        root,
+        "/proc/6/maps",
+        &(gl.clone() + &map("r-xp", "/usr/lib/x86_64-linux-gnu/libnvidia-eglcore.so.550.163.01")),
+    );
     let (cfg, sys) = (Config::default(), SysRoot::new(root));
     let ctx = context(&sys, &cfg);
     let code = |pid: u32, exe: &str| {
@@ -179,7 +218,8 @@ fn the_browser_with_the_graphics_drivers_memory_is_not_critical() {
     let root = dir.path();
     let cookies = "/home/anna/.mozilla/firefox/x.default/cookies.sqlite";
     impostor(root, 90, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr", "");
-    let maps = map("r-xs", "/memfd:/.glXXXXXX (deleted)") + &map("r-xp", "/usr/lib/x86_64-linux-gnu/libGLdispatch.so.0.0.0");
+    let maps =
+        map("r-xs", "/memfd:/.glXXXXXX (deleted)") + &map("r-xp", "/usr/lib/x86_64-linux-gnu/libGLdispatch.so.0.0.0");
     write(root, "/proc/90/maps", &maps);
     link(root, "/proc/90/fd/3", cookies);
     // the same memory file without a GL library loaded is foreign code
@@ -188,7 +228,12 @@ fn the_browser_with_the_graphics_drivers_memory_is_not_critical() {
     link(root, "/proc/91/fd/3", cookies);
     let report = scan(root, &[ModuleId::ProcAudit]);
     let worst = |pid: &str| {
-        report.findings.iter().filter(|f| f.rule == "PROC-SECRET-ACCESS" && f.evidence.contains(pid)).map(|f| f.severity).max()
+        report
+            .findings
+            .iter()
+            .filter(|f| f.rule == "PROC-SECRET-ACCESS" && f.evidence.contains(pid))
+            .map(|f| f.severity)
+            .max()
     };
     assert!(worst("PID 90").is_none_or(|s| s < Severity::High), "{:?}", worst("PID 90"));
     assert_eq!(worst("PID 91"), Some(Severity::Critical));
@@ -216,7 +261,8 @@ fn what_cannot_be_seen_does_not_count_as_clean() {
     fs::remove_file(root.join("proc/90/maps")).expect("remove");
     link(root, "/proc/90/fd/3", cookies);
     let report = scan(root, &[ModuleId::ProcAudit]);
-    let found: Vec<Severity> = report.findings.iter().filter(|f| f.rule == "PROC-SECRET-ACCESS").map(|f| f.severity).collect();
+    let found: Vec<Severity> =
+        report.findings.iter().filter(|f| f.rule == "PROC-SECRET-ACCESS").map(|f| f.severity).collect();
     assert_eq!(found, [Severity::High]);
 }
 
@@ -226,7 +272,8 @@ fn chromes_video_module_is_accepted_only_where_chrome_puts_it() {
     let root = dir.path();
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\nbo:x:1001:1001::/home/bo:/bin/bash\n");
     let cookies = "/home/anna/.config/google-chrome/Default/Cookies";
-    let module = "/home/anna/.config/google-chrome/WidevineCdm/4.10.2891.0/_platform_specific/linux_x64/libwidevinecdm.so";
+    let module =
+        "/home/anna/.config/google-chrome/WidevineCdm/4.10.2891.0/_platform_specific/linux_x64/libwidevinecdm.so";
     write(root, module, "widevine");
     let libc = map("r-xp", "/usr/lib/x86_64-linux-gnu/libc.so.6");
     let process = |pid: u32, exe: &str, library: &str| {
@@ -239,7 +286,12 @@ fn chromes_video_module_is_accepted_only_where_chrome_puts_it() {
             fs::create_dir_all(held.parent().expect("parent")).expect("mkdir");
             fs::hard_link(root.join(module.trim_start_matches('/')), held).expect("hard link");
             let m = fs::metadata(root.join(module.trim_start_matches('/'))).expect("metadata");
-            line = format!("7f0000000000-7f0000001000 r-xp 00000000 {:02x}:{:02x} {} {library}\n", rustix::fs::major(m.dev()), rustix::fs::minor(m.dev()), m.ino());
+            line = format!(
+                "7f0000000000-7f0000001000 r-xp 00000000 {:02x}:{:02x} {} {library}\n",
+                rustix::fs::major(m.dev()),
+                rustix::fs::minor(m.dev()),
+                m.ino()
+            );
         }
         write(root, &format!("/proc/{pid}/maps"), &(libc.clone() + &line));
     };
@@ -257,7 +309,12 @@ fn chromes_video_module_is_accepted_only_where_chrome_puts_it() {
     process(25, chrome, &module.replace("google-chrome/", "chromium/"));
     process(26, "/usr/lib/firefox-esr/firefox-esr", module);
     let report = scan(root, &[ModuleId::ProcAudit]);
-    let mut reported: Vec<u32> = report.findings.iter().filter(|f| f.rule == "PROC-SECRET-ACCESS").map(|f| f.evidence[4..6].parse().expect("pid")).collect();
+    let mut reported: Vec<u32> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "PROC-SECRET-ACCESS")
+        .map(|f| f.evidence[4..6].parse().expect("pid"))
+        .collect();
     reported.sort();
     assert_eq!(reported, [20, 21, 22, 23, 24, 25, 26]);
     // and the accepted module is shown
@@ -290,14 +347,23 @@ fn an_installed_program_running_foreign_code_loses_its_exception() {
     process(76, "/usr/bin/keyd", "keyd", "/dev/uinput", libc + &evil);
     let report = scan(root, &[ModuleId::ProcAudit, ModuleId::DesktopSession]);
     let pids = |rule: &str| {
-        let mut found: Vec<(u32, Severity)> = report.findings.iter().filter(|f| f.rule == rule).map(|f| (f.evidence[4..6].parse().expect("pid"), f.severity)).collect();
+        let mut found: Vec<(u32, Severity)> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule == rule)
+            .map(|f| (f.evidence[4..6].parse().expect("pid"), f.severity))
+            .collect();
         found.sort();
         found
     };
     assert_eq!(pids("PROC-SECRET-ACCESS"), [(71, Severity::Critical), (72, Severity::Critical)]);
     assert_eq!(pids("PROC-INPUT-READER"), [(74, Severity::High)]);
     assert_eq!(pids("DESK-INPUT-INJECT"), [(76, Severity::High)]);
-    assert!(report.findings.iter().filter(|f| f.rule == "PROC-INPUT-READER").all(|f| f.evidence.contains("/home/anna/.cache/x/hook.so")));
+    assert!(report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "PROC-INPUT-READER")
+        .all(|f| f.evidence.contains("/home/anna/.cache/x/hook.so")));
 }
 
 #[test]
@@ -307,7 +373,15 @@ fn a_wallet_running_foreign_code_is_reported() {
     write(root, "/proc/80/maps", &map("r-xp", "/usr/lib/x86_64-linux-gnu/libc.so.6"));
     write(root, "/proc/81/maps", &map("r-xp", "/run/user/1000/hook.so"));
     let (cfg, sys) = (Config::default(), SysRoot::new(root));
-    let ctx = ScanCtx { sys: &sys, cfg: &cfg, deep_pid_scan: false, wallet_watch_secs: 0, privileged: true, processes: &[], accounts: scanner::procinfo::read_accounts(&sys) };
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: scanner::procinfo::read_accounts(&sys),
+    };
     let wallet = |pid: u32| ProcInfo { pid, exe: Some("/usr/bin/ksecretd".into()), ..ProcInfo::default() };
     assert!(judge_holder(&ctx, 1000, "org.freedesktop.secrets", &wallet(80)).is_none());
     let found = judge_holder(&ctx, 1000, "org.freedesktop.secrets", &wallet(81)).expect("reported");
@@ -321,10 +395,21 @@ fn programs_that_may_attach_to_each_other_are_pointed_out() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write(root, "/proc/sys/kernel/yama/ptrace_scope", "0\n");
-    let found = |report: Report| report.findings.into_iter().filter(|f| f.rule == "KERN-PTRACE-SCOPE").map(|f| (f.severity, f.description)).collect::<Vec<_>>();
+    let found = |report: Report| {
+        report
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == "KERN-PTRACE-SCOPE")
+            .map(|f| (f.severity, f.description))
+            .collect::<Vec<_>>()
+    };
     let open = found(scan(root, &[ModuleId::Kernel]));
     assert_eq!(open.len(), 1);
-    assert!(open[0].0 == Severity::Low && open[0].1.contains("kernel.yama.ptrace_scope = 1") && open[0].1.contains("/etc/sysctl.d/"));
+    assert!(
+        open[0].0 == Severity::Low
+            && open[0].1.contains("kernel.yama.ptrace_scope = 1")
+            && open[0].1.contains("/etc/sysctl.d/")
+    );
     write(root, "/proc/sys/kernel/yama/ptrace_scope", "1\n");
     assert!(found(scan(root, &[ModuleId::Kernel])).is_empty());
 }
@@ -349,8 +434,14 @@ fn borrowed_names_explain_nothing() {
     // a program calling itself a service that may hold rights
     impostor(root, 52, "/usr/bin/sleep", "dumpcap", "100");
     let report = scan(root, &[ModuleId::ProcAudit]);
-    let evidence = |rule: &str| report.findings.iter().filter(|f| f.rule == rule).map(|f| f.evidence.clone()).collect::<Vec<_>>().join("\n");
-    assert!(evidence("PROC-NAMESPACE").contains("python3.13") && evidence("PROC-NAMESPACE").contains("/usr/bin/yes"), "{}", evidence("PROC-NAMESPACE"));
+    let evidence = |rule: &str| {
+        report.findings.iter().filter(|f| f.rule == rule).map(|f| f.evidence.clone()).collect::<Vec<_>>().join("\n")
+    };
+    assert!(
+        evidence("PROC-NAMESPACE").contains("python3.13") && evidence("PROC-NAMESPACE").contains("/usr/bin/yes"),
+        "{}",
+        evidence("PROC-NAMESPACE")
+    );
     assert!(evidence("PROC-CAPABILITIES").contains("PID 52 "), "{}", evidence("PROC-CAPABILITIES"));
 }
 
@@ -380,7 +471,11 @@ fn a_disguised_program_from_the_download_folder_weighs_more() {
     impostor(root, 62, "/home/anna/Downloads/Tool.AppImage", "sshd", "");
     let report = scan(root, &[ModuleId::NetProc]);
     let level = |pid: u32| {
-        report.findings.iter().find(|f| f.rule == "NET-ARGV0-MASK" && f.evidence.starts_with(&format!("PID {pid} "))).map(|f| f.severity)
+        report
+            .findings
+            .iter()
+            .find(|f| f.rule == "NET-ARGV0-MASK" && f.evidence.starts_with(&format!("PID {pid} ")))
+            .map(|f| f.severity)
     };
     assert_eq!(level(60), Some(Severity::High));
     assert_eq!(level(61), Some(Severity::Medium));

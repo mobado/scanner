@@ -141,7 +141,11 @@ fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool)
 fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Finding {
     let then = if during { "as the nightly scan read or wrote it" } else { "after the last nightly scan" };
     let evidence = format!("{}\nSHA-256 {then}: {recorded}\nSHA-256 now: {now}", w.baseline.display());
-    let title = if during { "The automatic baseline was changed while the nightly scan ran" } else { "The automatic baseline was changed outside the nightly scan" };
+    let title = if during {
+        "The automatic baseline was changed while the nightly scan ran"
+    } else {
+        "The automatic baseline was changed outside the nightly scan"
+    };
     Finding::new(Severity::High, MODULE, BASELINE_CHANGED, title.to_string())
         .about([format!("{} {now}", w.baseline.display())])
         .evidence(evidence)

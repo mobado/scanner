@@ -26,7 +26,11 @@ fn mode(root: &Path, abs: &str, mode: u32) {
 fn process(root: &Path, pid: u32, exe: &str) {
     let base = format!("/proc/{pid}");
     let name: String = exe.rsplit('/').next().expect("name").chars().take(15).collect();
-    write(root, &format!("{base}/stat"), format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"));
+    write(
+        root,
+        &format!("{base}/stat"),
+        format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n"),
+    );
     write(root, &format!("{base}/status"), format!("Name:\t{name}\nPPid:\t1\nUid:\t1000 1000 1000 1000\n"));
     write(root, &format!("{base}/cmdline"), format!("{exe}\0"));
     fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
@@ -41,15 +45,27 @@ fn hostile_machine(root: &Path) {
         mode(root, &file, 0o4755);
         write(root, &format!("/etc/cron.d/{name}"), format!("* * * * * root /tmp/{name}\n"));
         write(root, &format!("/etc/systemd/system/{name}.service"), format!("[Service]\nExecStart=/tmp/{name}\n"));
-        write(root, &format!("/home/anna/.config/autostart/{name}.desktop"), format!("[Desktop Entry]\nType=Application\nExec=/tmp/{name}\n"));
+        write(
+            root,
+            &format!("/home/anna/.config/autostart/{name}.desktop"),
+            format!("[Desktop Entry]\nType=Application\nExec=/tmp/{name}\n"),
+        );
         process(root, 4000 + n as u32, &file);
         if !name.contains('\n') {
             passwd.push_str(&format!("{}:x:0:0::/root:/bin/bash\n", name.replace(':', "")));
         }
     }
     write(root, "/etc/passwd", passwd);
-    write(root, "/etc/ld.so.preload", NAMES.iter().filter(|n| !n.contains('\n')).map(|n| format!("/tmp/{n}.so\n")).collect::<String>());
-    write(root, "/root/.ssh/authorized_keys", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl x';id;'\n");
+    write(
+        root,
+        "/etc/ld.so.preload",
+        NAMES.iter().filter(|n| !n.contains('\n')).map(|n| format!("/tmp/{n}.so\n")).collect::<String>(),
+    );
+    write(
+        root,
+        "/root/.ssh/authorized_keys",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl x';id;'\n",
+    );
     process(root, 1, "/usr/lib/systemd/systemd");
 }
 
@@ -65,7 +81,8 @@ fn every_command_reads_as_built_and_every_name_stays_one_word() {
         for line in &finding.verify {
             lines += 1;
             let read = words(line).unwrap_or_else(|| panic!("{}: a shell cannot read {line:?}", finding.rule));
-            let meant = line.intended_words().unwrap_or_else(|| panic!("{}: {line:?} was not built from parts", finding.rule));
+            let meant =
+                line.intended_words().unwrap_or_else(|| panic!("{}: {line:?} was not built from parts", finding.rule));
             assert_eq!(read, meant, "{}: {line:?}", finding.rule);
             assert!(!line.contains('\n'), "{}: a new line in {line:?}", finding.rule);
             // a hostile name inside a word is the whole name, never cut at its special characters
@@ -75,7 +92,11 @@ fn every_command_reads_as_built_and_every_name_stays_one_word() {
                 }
                 for piece in ["id;", "$(id)", "p|q", "s;t"] {
                     if name.contains(piece) {
-                        assert!(!read.iter().any(|w| w == "id" || w == "u"), "{}: a name became a command in {line:?}", finding.rule);
+                        assert!(
+                            !read.iter().any(|w| w == "id" || w == "u"),
+                            "{}: a name became a command in {line:?}",
+                            finding.rule
+                        );
                     }
                 }
             }

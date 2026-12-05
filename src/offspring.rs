@@ -5,9 +5,11 @@
 //! through a pidfd, which stays with one process: a process number can be given to another as
 //! soon as its owner has ended, and the scanner runs as root.
 
-use rustix::process::{getpgrp, getpid, pidfd_open, pidfd_send_signal, set_child_subreaper, waitpid, Pid, PidfdFlags, Signal, WaitOptions};
-use std::os::fd::OwnedFd;
+use rustix::process::{
+    getpgrp, getpid, pidfd_open, pidfd_send_signal, set_child_subreaper, waitpid, Pid, PidfdFlags, Signal, WaitOptions,
+};
 use std::collections::BTreeSet;
+use std::os::fd::OwnedFd;
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, Once};
@@ -91,7 +93,9 @@ fn descends(mut pid: u32) -> bool {
 
 fn mark_of(pid: u32) -> Option<String> {
     let environment = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
-    environment.split(|b| *b == 0).find_map(|v| String::from_utf8_lossy(v).strip_prefix(RUN_MARK)?.strip_prefix('=').map(str::to_string))
+    environment
+        .split(|b| *b == 0)
+        .find_map(|v| String::from_utf8_lossy(v).strip_prefix(RUN_MARK)?.strip_prefix('=').map(str::to_string))
 }
 
 /// Is `p` an orphan the scanner took in? Its own children share its process group (a tool,
@@ -124,7 +128,11 @@ impl Run {
             .map(|p| p.pid)
             .collect();
         loop {
-            let more: Vec<u32> = all.iter().filter(|p| p.pid != me && found.contains(&p.parent) && !found.contains(&p.pid)).map(|p| p.pid).collect();
+            let more: Vec<u32> = all
+                .iter()
+                .filter(|p| p.pid != me && found.contains(&p.parent) && !found.contains(&p.pid))
+                .map(|p| p.pid)
+                .collect();
             if more.is_empty() {
                 break;
             }

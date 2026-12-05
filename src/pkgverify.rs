@@ -11,14 +11,14 @@
 //! Only a file that passes all three is accepted as "changed by an upgrade". Everything else is
 //! still reported, with the reason.
 
-use crate::verify::Verify;
-use crate::sys::{Unproven, LARGE_READ};
 use crate::baseline::{FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REPLACED, UNIT_ENABLED};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::debianfs;
 use crate::modules::persistence::packages::{explained_by_apt, written_during_apt};
 use crate::sys::SysRoot;
+use crate::sys::{Unproven, LARGE_READ};
+use crate::verify::Verify;
 use md5::{Digest, Md5};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -172,7 +172,10 @@ fn packaged_links(sys: &SysRoot, paths: &[String]) -> HashMap<String, String> {
         .collect();
     let all: Vec<String> = links.iter().flat_map(|(a, b)| [a.clone(), b.clone()]).collect();
     let owners = packages_of(sys, &all);
-    links.into_iter().filter(|(link, file)| owners.get(link).is_some_and(|p| owners.get(file).is_some_and(|q| bare(p) == bare(q)))).collect()
+    links
+        .into_iter()
+        .filter(|(link, file)| owners.get(link).is_some_and(|p| owners.get(file).is_some_and(|q| bare(p) == bare(q))))
+        .collect()
 }
 
 /// Check one set of paths against dpkg's records.
@@ -181,7 +184,10 @@ pub fn verify_paths(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) 
     if !links.is_empty() {
         let files: Vec<String> = paths.iter().map(|p| links.get(p).unwrap_or(p).clone()).collect();
         let verdicts = verify_files(sys, &files, baseline_time);
-        return paths.iter().filter_map(|p| Some((p.clone(), verdicts.get(links.get(p).unwrap_or(p))?.clone()))).collect();
+        return paths
+            .iter()
+            .filter_map(|p| Some((p.clone(), verdicts.get(links.get(p).unwrap_or(p))?.clone())))
+            .collect();
     }
     verify_files(sys, paths, baseline_time)
 }
@@ -201,14 +207,18 @@ fn verify_files(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) -> H
                         None => Verdict::Differs { package: list[0].0.clone() },
                         Some((pkg, _)) => {
                             let list_file = sys.path(format!("/var/lib/dpkg/info/{pkg}.list"));
-                            let rewritten = sys.metadata_real(&list_file)
+                            let rewritten = sys
+                                .metadata_real(&list_file)
                                 .and_then(|m| m.modified())
                                 .map(|m| m > baseline_time)
                                 .unwrap_or(false);
                             if let Some(op) = ops.get(bare(pkg)) {
                                 Verdict::Upgraded { package: pkg.clone(), how: op.clone() }
                             } else if rewritten {
-                                Verdict::Upgraded { package: pkg.clone(), how: format!("{pkg} was (re)installed after the baseline") }
+                                Verdict::Upgraded {
+                                    package: pkg.clone(),
+                                    how: format!("{pkg} was (re)installed after the baseline"),
+                                }
                             } else {
                                 Verdict::MatchesButNoUpgrade { package: pkg.clone() }
                             }
@@ -231,7 +241,18 @@ pub enum Check {
 }
 
 /// Where code and settings lie. A file here counts as a package's only with its checksum.
-const CHECKED_PLACES: [&str; 10] = ["/etc/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/lib/", "/usr/lib64/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
+const CHECKED_PLACES: [&str; 10] = [
+    "/etc/",
+    "/usr/bin/",
+    "/usr/sbin/",
+    "/usr/libexec/",
+    "/usr/lib/",
+    "/usr/lib64/",
+    "/bin/",
+    "/sbin/",
+    "/lib/",
+    "/lib64/",
+];
 
 /// Names of systemd units, which start things although they are not programs.
 const UNITS: [&str; 4] = [".service", ".timer", ".socket", ".path"];
@@ -264,7 +285,10 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
     for p in paths {
         // a diverted file lies under another name than its package knows
         let names = dpkg_names(p);
-        let known = diverted.iter().filter(|(_, to, _)| dpkg_names(to).iter().any(|n| names.contains(n))).map(|(from, _, _)| from.as_str());
+        let known = diverted
+            .iter()
+            .filter(|(_, to, _)| dpkg_names(to).iter().any(|n| names.contains(n)))
+            .map(|(from, _, _)| from.as_str());
         for name in names.iter().cloned().chain(known.flat_map(dpkg_names)) {
             let entry = wanted.entry(name).or_default();
             if !entry.contains(&p) {
@@ -311,7 +335,9 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
         }
     }
     for (path, package) in unknown.into_iter().filter(|(path, _)| !listed.contains_key(path)) {
-        if sys.symlink_metadata(path).is_ok_and(|m| !m.is_dir() && (CHECKED_PLACES.iter().any(|d| path.starts_with(d)) || is_code(sys, path, m.mode()))) {
+        if sys.symlink_metadata(path).is_ok_and(|m| {
+            !m.is_dir() && (CHECKED_PLACES.iter().any(|d| path.starts_with(d)) || is_code(sys, path, m.mode()))
+        }) {
             sys.note_false_listing(path, bare(&package), Unproven::NoSuchPackage);
         }
     }
@@ -326,7 +352,10 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
             continue;
         };
         if meta.file_type().is_symlink() {
-            let runs = |to: &String| sys.symlink_metadata(to).is_ok_and(|m| m.is_file() && (is_code(sys, to, m.mode()) || UNITS.iter().any(|u| to.ends_with(u))));
+            let runs = |to: &String| {
+                sys.symlink_metadata(to)
+                    .is_ok_and(|m| m.is_file() && (is_code(sys, to, m.mode()) || UNITS.iter().any(|u| to.ends_with(u))))
+            };
             match leads_to(sys, path).filter(runs) {
                 Some(target) => links.push((path.clone(), target, first)),
                 None => drop(out.insert(path.clone(), first)),
@@ -337,7 +366,10 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
             out.insert(path.clone(), first);
             continue;
         }
-        if let Some(package) = by.iter().find(|p| settings.contains(&(bare(p).to_string(), path.clone())) || !with_sums.contains(p.as_str())) {
+        if let Some(package) = by
+            .iter()
+            .find(|p| settings.contains(&(bare(p).to_string(), path.clone())) || !with_sums.contains(p.as_str()))
+        {
             out.insert(path.clone(), package.clone());
             continue;
         }
@@ -436,13 +468,23 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
             Unproven::LinksTo(target) => target,
             _ => &path,
         };
-        let content = crate::programs::at(sys, read).map(|f| f.line()).unwrap_or_else(|| "(content not checked)".into());
+        let content =
+            crate::programs::at(sys, read).map(|f| f.line()).unwrap_or_else(|| "(content not checked)".into());
         let (title, what) = match &why {
-            Unproven::NoChecksum => (format!("{package} has no checksum for it"), format!("{package} has no checksum for it")),
-            Unproven::LinksTo(target) => ("links to a program of no package".into(), format!("it links to {target}, which is no package's")),
-            Unproven::NoSuchPackage => (format!("no package {package} is installed"), format!("dpkg knows no package {package}")),
+            Unproven::NoChecksum => {
+                (format!("{package} has no checksum for it"), format!("{package} has no checksum for it"))
+            }
+            Unproven::LinksTo(target) => {
+                ("links to a program of no package".into(), format!("it links to {target}, which is no package's"))
+            }
+            Unproven::NoSuchPackage => {
+                (format!("no package {package} is installed"), format!("dpkg knows no package {package}"))
+            }
         };
-        let (title, what) = (format!("Listed as part of {package}, but {title}: {path}"), format!("listed as part of {package}, but {what}"));
+        let (title, what) = (
+            format!("Listed as part of {package}, but {title}: {path}"),
+            format!("listed as part of {package}, but {what}"),
+        );
         findings.push(
             Finding::new(Severity::High, crate::modules::persistence::MODULE, FALSE_LISTING, title)
                 .evidence(format!("{path}\n{what}\n{content}"))
@@ -455,11 +497,22 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
     }
     if let Some((first, _)) = rest.first() {
         findings.push(
-            Finding::new(Severity::High, crate::modules::persistence::MODULE, FALSE_LISTING, "More files that packages list without a checksum for them")
-                .evidence(rest.iter().take(30).map(|(path, (package, _))| format!("{path} (listed by {package})")).collect::<Vec<_>>().join("\n"))
-                .about(rest.iter().map(|(path, (package, _))| format!("{path} listed by {package}")))
-                .description("Many files that packages list have no checksum. Check a few of them.")
-                .verify(Verify::cmd("sha256sum").arg(first)),
+            Finding::new(
+                Severity::High,
+                crate::modules::persistence::MODULE,
+                FALSE_LISTING,
+                "More files that packages list without a checksum for them",
+            )
+            .evidence(
+                rest.iter()
+                    .take(30)
+                    .map(|(path, (package, _))| format!("{path} (listed by {package})"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+            .about(rest.iter().map(|(path, (package, _))| format!("{path} listed by {package}")))
+            .description("Many files that packages list have no checksum. Check a few of them.")
+            .verify(Verify::cmd("sha256sum").arg(first)),
         );
     }
 }
@@ -502,7 +555,12 @@ fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemT
         let now = change.split_once("now: ").map(|(_, v)| v.split(" (new files").next().unwrap_or(v)).unwrap_or("");
         now.split(", ").map(String::from).collect::<Vec<_>>()
     };
-    let wanted: Vec<(String, String)> = changed.iter().map(parts).filter(|p| p.2).flat_map(|(name, change, _)| versions(&change).into_iter().map(move |v| (name.clone(), v))).collect();
+    let wanted: Vec<(String, String)> = changed
+        .iter()
+        .map(parts)
+        .filter(|p| p.2)
+        .flat_map(|(name, change, _)| versions(&change).into_iter().map(move |v| (name.clone(), v)))
+        .collect();
     let explained = explained_by_apt(sys, created, &wanted);
     let mut open = Vec::new();
     for finding in &changed {
@@ -568,7 +626,8 @@ fn explain_boot_files(sys: &SysRoot, findings: &mut [Finding], created: SystemTi
         };
         if let Some((_, how)) = ops.iter().find(|(package, _)| writers.iter().any(|w| package.starts_with(w))) {
             f.severity = Severity::Info;
-            f.description = format!("Checked: dpkg.log shows an update after the baseline that writes this file again ({how}).");
+            f.description =
+                format!("Checked: dpkg.log shows an update after the baseline that writes this file again ({how}).");
             applied.rewritten.push(path);
         }
     }
@@ -582,7 +641,8 @@ fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: Sy
         let mut lines = f.evidence.lines();
         Some((lines.next()?.to_string(), lines.next()?.strip_prefix("-> ")?.to_string()))
     };
-    let targets: Vec<String> = findings.iter().filter(|f| f.rule == UNIT_ENABLED).filter_map(|f| Some(parts(f)?.1)).collect();
+    let targets: Vec<String> =
+        findings.iter().filter(|f| f.rule == UNIT_ENABLED).filter_map(|f| Some(parts(f)?.1)).collect();
     if targets.is_empty() {
         return;
     }
@@ -602,7 +662,10 @@ fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: Sy
 /// Drop the changes of a list alone that were written while apt was installing.
 fn explain_file_lists(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
     // evidence: the key dpkg names the package's files by, ..., ONLY_THE_LIST
-    let key = |f: &Finding| (f.rule == PACKAGE_REPLACED && f.evidence.contains(ONLY_THE_LIST)).then(|| f.evidence.lines().next().unwrap_or("").to_string());
+    let key = |f: &Finding| {
+        (f.rule == PACKAGE_REPLACED && f.evidence.contains(ONLY_THE_LIST))
+            .then(|| f.evidence.lines().next().unwrap_or("").to_string())
+    };
     let keys: Vec<String> = findings.iter().filter_map(key).collect();
     if keys.is_empty() {
         return;
@@ -627,7 +690,8 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     explain_packages(sys, findings, created, &mut applied);
     explain_enabled_units(sys, findings, created, &mut applied);
     explain_file_lists(sys, findings, created, &mut applied);
-    let paths: Vec<String> = findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(path_of).collect();
+    let paths: Vec<String> =
+        findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(path_of).collect();
     if paths.is_empty() {
         return applied;
     }
@@ -658,11 +722,16 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
                     kept.push(f);
                 }
             }
-            Some(Verdict::MatchesButNoUpgrade { package }) if new_kind => applied.matching.push((path.clone(), package.clone())),
+            Some(Verdict::MatchesButNoUpgrade { package }) if new_kind => {
+                applied.matching.push((path.clone(), package.clone()))
+            }
             Some(Verdict::MatchesButNoUpgrade { package }) => {
                 if f.rule == "BASE-PERSIST-NEW" {
                     f.severity = Severity::Low;
-                    f.description = format!("Checked: the file is new to the baseline, but its content is exactly what package {} ships.", bare(package));
+                    f.description = format!(
+                        "Checked: the file is new to the baseline, but its content is exactly what package {} ships.",
+                        bare(package)
+                    );
                 } else if f.rule == "BASE-SUID-NEW" {
                     f.description = format!("Checked: the content matches package {}, but apt did not install or upgrade it after the baseline – so the SUID/SGID bit was most likely set by hand (chmod). Treat this as serious.", bare(package));
                 } else {
@@ -690,7 +759,8 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
                     f.severity = Severity::High;
                     f.description = "A unit file appeared among the packages' units after the baseline.".into();
                 }
-                f.description.push_str(" Checked: no installed package owns this file, so an apt upgrade does not explain it.");
+                f.description
+                    .push_str(" Checked: no installed package owns this file, so an apt upgrade does not explain it.");
                 kept.push(f);
             }
         }
