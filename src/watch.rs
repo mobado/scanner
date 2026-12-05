@@ -1,21 +1,21 @@
-//! What the nightly scan keeps an eye on between two of its runs: the system whitelist and the
-//! automatic baseline. Both decide what the scanner shows; a program that can change them can
-//! make its own traces "known". So each change is a High finding that nothing in the whitelist
-//! can hide (see [`crate::rules::UNHIDEABLE`]):
+//! What the nightly scan watches between its runs: the system whitelist and the automatic
+//! baseline. Both decide what the scanner reports, so a program that can change them can make
+//! its own traces look known. Each change is therefore a High finding that the whitelist cannot
+//! hide (see [`crate::rules::UNHIDEABLE`]):
 //!
-//! * `CFG-WHITELIST-CHANGED`: the whitelist is not the one the last nightly run saw. The finding
-//!   lists what it hides now that it did not hide before (and what it shows again).
-//! * `CFG-BASELINE-CHANGED`: the automatic baseline is not the one the last nightly run left.
-//!   Only the nightly run itself saves it; anything else changing it is worth a look.
+//! * `CFG-WHITELIST-CHANGED`: the whitelist differs from the one the last nightly run saw. The
+//!   finding lists what it hides now that it did not hide before (and what it shows again).
+//! * `CFG-BASELINE-CHANGED`: the automatic baseline differs from the one the last nightly run
+//!   left. Only the nightly run saves it, so any other change is worth a look.
 //!
 //! [`check`] reads both once, before the scan, and compares them with what the last nightly run
-//! kept. A scan can take half an hour, and anything could change them meanwhile (malware can see
-//! when `scanner-diff.service` runs). So after the scan [`while_running`] compares them again with
-//! that same reading, and with what the run itself wrote to the baseline; and [`record`] keeps
-//! that reading (and what the run wrote), never the files as they are after the run. A change
-//! while the run went on is reported at once, and again the next night.
+//! recorded. A scan can take half an hour, and either file could change meanwhile (malware can
+//! see when `scanner-diff.service` runs). So after the scan, [`while_running`] compares them again
+//! with that same reading and with what the run itself wrote to the baseline, and [`record`]
+//! stores that reading (and what the run wrote), never the files as they are after the run. A
+//! change during the run is reported at once, and again the next night.
 //!
-//! The first run has nothing to compare with and finds nothing.
+//! The first run has nothing to compare with and reports nothing.
 
 use crate::config::Config;
 use crate::finding::Finding;
@@ -28,17 +28,17 @@ use std::path::{Path, PathBuf};
 pub const MODULE: &str = "integrity";
 pub const WHITELIST_CHANGED: &str = "CFG-WHITELIST-CHANGED";
 pub const BASELINE_CHANGED: &str = "CFG-BASELINE-CHANGED";
-/// What a baseline record says when there was no baseline.
+/// The baseline record when there was no baseline.
 const NONE: &str = "none";
 
-/// The files watched, and where the last nightly run's view of them is kept.
+/// The watched files, and where the last nightly run's view of them is stored.
 #[derive(Debug, Clone)]
 pub struct Watched {
     pub whitelist: PathBuf,
-    /// The copy of the whitelist as the last nightly run saw it.
+    /// Copy of the whitelist as the last nightly run saw it.
     pub whitelist_copy: PathBuf,
     pub baseline: PathBuf,
-    /// The SHA-256 of the baseline as the last nightly run left it (or "none").
+    /// SHA-256 of the baseline as the last nightly run left it (or "none").
     pub baseline_record: PathBuf,
 }
 
@@ -64,22 +64,22 @@ fn digest(path: &Path) -> String {
     }
 }
 
-/// The whitelist and the baseline as one nightly run read them, before its scan.
+/// The whitelist and baseline as one nightly run read them, before its scan.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Snapshot {
-    /// The whitelist's text; None when there was none.
+    /// The whitelist text; `None` when there was none.
     pub whitelist: Option<String>,
-    /// The baseline's SHA-256, or "none".
+    /// SHA-256 of the baseline, or "none".
     pub baseline: String,
 }
 
-/// Read both once, before the scan, which may save the automatic baseline itself, and give the
-/// findings for what changed since the last nightly run.
+/// Read both files once, before the scan (which may save the automatic baseline itself), and
+/// report what changed since the last nightly run.
 pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
     let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline) };
     let mut out = Vec::new();
     if let Some(before) = read(&w.whitelist_copy) {
-        // a whitelist that is not there is kept as an empty copy
+        // a missing whitelist is stored as an empty copy
         if snapshot.whitelist.as_deref().unwrap_or("") != before {
             out.push(whitelist_finding(w, &before, snapshot.whitelist.as_deref(), false));
         }
@@ -92,8 +92,8 @@ pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
     (out, snapshot)
 }
 
-/// After the scan: did either change while it ran? `written` is the SHA-256 of what this run
-/// wrote to the baseline itself (none when it did not write it).
+/// After the scan: did either file change while it ran? `written` is the SHA-256 of what this run
+/// wrote to the baseline (`None` when it wrote nothing).
 pub fn while_running(w: &Watched, snapshot: &Snapshot, written: Option<&str>) -> Vec<Finding> {
     let mut out = Vec::new();
     let now = read(&w.whitelist);
@@ -159,10 +159,10 @@ fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Fin
         .verify(Verify::cmd("journalctl -t scanner-helper --since=-2days"))
 }
 
-/// After a nightly run: keep the whitelist as it was read before the scan, and the baseline's
-/// SHA-256 as the run read it or, if it wrote the baseline, as it wrote it. Never the files as
-/// they are now: a change made while the run went on is then still a change the next night.
-/// Written whole and readable by root alone.
+/// After a nightly run: store the whitelist as read before the scan, and the baseline's SHA-256 as
+/// the run read it, or as it wrote it if it wrote the baseline. Never the files as they are now:
+/// a change made during the run is then still reported the next night. Written atomically and
+/// readable by root only.
 pub fn record(w: &Watched, snapshot: &Snapshot, written: Option<&str>) -> io::Result<()> {
     write(&w.whitelist_copy, snapshot.whitelist.as_deref().unwrap_or(""))?;
     write(&w.baseline_record, &format!("{}\n", written.unwrap_or(&snapshot.baseline)))

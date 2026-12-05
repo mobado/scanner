@@ -1,7 +1,7 @@
-//! What the scanner runs with root rights, or obeys as root, must be something only root can
-//! change: `sudo` itself, the program that is started through it and the whitelist. Otherwise any
-//! program of the user could put its own code in their place and get root the next time the
-//! scanner asks for it. The same test decides who writes a file (see [`crate::saving`]).
+//! What the scanner runs with root rights, or obeys as root, must be changeable only by root:
+//! `sudo` itself, the program started through it, and the whitelist. Otherwise any program of the
+//! user could replace them with its own code and get root the next time the scanner asks for it.
+//! The same test decides who writes a file (see [`crate::saving`]).
 
 use crate::modules::persistence::python::{parse_acl, AclEntry};
 use std::collections::VecDeque;
@@ -9,8 +9,8 @@ use std::ffi::OsString;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-/// Does a group have anyone besides root: a listed member, an account with it as main group, or
-/// this process? A group that isn't in `/etc/group` counts as having others. Debian lets the
+/// Does a group have members besides root: a listed member, an account with it as primary group,
+/// or this process? A group missing from `/etc/group` counts as having others. Debian lets the
 /// `staff` group write in `/usr/local`, and nobody is in it unless the administrator adds them.
 pub fn group_has_others(gid: u32, group: &str, passwd: &str, own_groups: &[u32]) -> bool {
     if gid == 0 {
@@ -36,8 +36,8 @@ fn own_groups() -> Vec<u32> {
         .collect()
 }
 
-/// Why someone other than root can change one file or folder, from its owner, mode, access list
-/// and whether its group has anyone in it (`others_in_group`).
+/// Why someone other than root can change one file or folder, judged by its owner, mode, access
+/// list and whether its group has other members (`others_in_group`).
 pub fn judge(place: &str, uid: u32, gid: u32, mode: u32, acl: &[AclEntry], others_in_group: bool) -> Option<String> {
     const USER: u16 = 0x02;
     const GROUP: u16 = 0x08;
@@ -60,7 +60,7 @@ pub fn judge(place: &str, uid: u32, gid: u32, mode: u32, acl: &[AclEntry], other
         .next()
 }
 
-/// The names in a path, with `..` kept.
+/// The components of a path, with `..` kept.
 fn parts(path: &Path) -> impl DoubleEndedIterator<Item = OsString> + '_ {
     let kept: Vec<OsString> = path
         .components()
@@ -70,10 +70,10 @@ fn parts(path: &Path) -> impl DoubleEndedIterator<Item = OsString> + '_ {
     kept.into_iter()
 }
 
-/// Follows `path` the way the kernel does, through every link, and judges `/`, each folder and
-/// the file it ends in. `Ok(true)`: all of it exists and only root can change it. `Ok(false)`:
-/// the same up to a part that does not exist yet, which therefore only root can create.
-/// `Err`: why someone else can change where the path leads or what is there.
+/// Follow `path` as the kernel does, through every link, and judge `/`, each folder and the final
+/// file. `Ok(true)`: everything exists and only root can change it. `Ok(false)`: the same up to a
+/// part that does not exist yet, which therefore only root can create. `Err`: why someone else can
+/// change where the path leads or what is there.
 pub fn follow(path: &Path) -> Result<bool, String> {
     let shown = path.display();
     if !path.is_absolute() {
@@ -104,8 +104,8 @@ pub fn follow(path: &Path) -> Result<bool, String> {
         }
         let next = here.join(&part);
         match std::fs::symlink_metadata(&next) {
-            // a link is as safe as the folder it lies in, which has been judged; where it leads
-            // is followed
+            // a link is as safe as the folder it is in, which has been judged; its target is
+            // followed next
             Ok(meta) if meta.file_type().is_symlink() => {
                 links += 1;
                 let target = std::fs::read_link(&next)
@@ -135,8 +135,8 @@ pub fn follow(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The first reason why someone other than root could change `path`: the file itself or any
-/// folder above it, also along the links it goes through.
+/// The first reason why someone other than root could change `path`: the file itself or any folder
+/// above it, including along links.
 pub fn changeable_by_others(path: &Path) -> Option<String> {
     match follow(path) {
         Ok(true) => None,
@@ -145,7 +145,7 @@ pub fn changeable_by_others(path: &Path) -> Option<String> {
     }
 }
 
-/// Why this `sudo` must not be used: it has to be root's own set-uid program.
+/// Why this `sudo` must not be used: it must be root's own set-uid program.
 pub fn sudo_problem(sudo: &Path) -> Option<String> {
     if let Some(why) = changeable_by_others(sudo) {
         return Some(why);

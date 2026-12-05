@@ -2,10 +2,10 @@
 //!
 //! In a folder that someone else can change, any name may be a link: root writing a report to
 //! `~/scanner-report.json` would overwrite whatever it points to, such as `/etc/passwd`, and
-//! `fs.protected_symlinks` only covers shared folders like `/tmp`. So root writes only where root
-//! alone can change the whole path. Everything else is written by a child process that has given
-//! up root first (`setgroups`, `setgid`, `setuid`), so the kernel's ordinary permissions apply
-//! and nothing has to be given away afterwards with `chown`.
+//! `fs.protected_symlinks` only protects shared folders like `/tmp`. So root writes only where
+//! root alone can change the whole path. Everything else is written by a child process that has
+//! dropped root first (`setgroups`, `setgid`, `setuid`), so the kernel's normal permissions apply
+//! and nothing needs a `chown` afterwards.
 
 use std::io::{self, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
@@ -13,7 +13,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The group of nobody, for a writer whose folder belongs to the root group.
+/// The nogroup group id, for a writer whose folder belongs to the root group.
 const NOGROUP: u32 = 65534;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,14 +22,14 @@ pub struct User {
     pub gid: u32,
 }
 
-/// Who started the scanner through sudo, from `SUDO_UID` and `SUDO_GID`. Never root.
+/// The user who started the scanner through sudo, from `SUDO_UID` and `SUDO_GID`. Never root.
 pub fn invoking_user(uid: Option<&str>, gid: Option<&str>) -> Option<User> {
     let user = User { uid: uid?.parse().ok()?, gid: gid?.parse().ok()? };
     (user.uid != 0).then_some(user)
 }
 
-/// Whose the place is: the owner of the first folder or file on the way that is not root's. Used
-/// when root was not entered through sudo.
+/// The owner of a place: the owner of the first folder or file on the path that is not root's.
+/// Used when root was not entered through sudo.
 pub fn owner_of(path: &Path) -> Option<User> {
     let places: Vec<&Path> = path.ancestors().collect();
     places.iter().rev().find_map(|place| {
@@ -38,14 +38,14 @@ pub fn owner_of(path: &Path) -> Option<User> {
     })
 }
 
-/// Who has to write `path` instead of this process. `None`: this process may, because it is not
+/// Who must write `path` instead of this process. `None`: this process may, because it is not
 /// root, or because only root can change the place.
 pub fn writer(path: &Path) -> io::Result<Option<User>> {
     if !crate::sys::is_root() {
         return Ok(None);
     }
     let full = std::path::absolute(path)?;
-    // a device such as /dev/null, lying directly in /dev, which only root can change
+    // a device such as /dev/null directly in /dev, which only root can change
     if full.parent() == Some(Path::new("/dev"))
         && std::fs::symlink_metadata(&full).is_ok_and(|m| m.file_type().is_char_device())
     {
@@ -59,7 +59,7 @@ pub fn writer(path: &Path) -> io::Result<Option<User>> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, format!("not written as root, because {why}; choose a folder only root can change, such as /var/log/scanner")))
 }
 
-/// Write a file (and make the folders it needs) as whoever may write there.
+/// Write a file (creating its folders) as whoever is allowed to write there.
 pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
     // "--output /dev/stdout" is a link to wherever our own output goes
     if matches!(path.to_str(), Some("/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1")) {
@@ -78,7 +78,7 @@ pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Make the folders and write the file in child processes that run as `user`: the privileges are
+/// Create the folders and write the file in child processes that run as `user`; privileges are
 /// dropped before `mkdir` and `tee` start.
 pub fn save_as(user: User, path: &Path, data: &[u8]) -> io::Result<()> {
     let full = std::path::absolute(path)?;
@@ -93,7 +93,7 @@ fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option
         .args(options)
         .arg("--")
         .arg(path)
-        // the standard library also drops root's other groups (setgroups) before setuid
+        // the standard library also drops root's supplementary groups (setgroups) before setuid
         .gid(user.gid)
         .uid(user.uid)
         .current_dir("/")
@@ -103,7 +103,7 @@ fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    // the pipe is closed when it goes out of scope, which ends the input
+    // the pipe closes when it goes out of scope, which ends the input
     let sent = match (data, child.stdin.take()) {
         (Some(data), Some(mut input)) => input.write_all(data),
         _ => Ok(()),

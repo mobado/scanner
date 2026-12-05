@@ -1,42 +1,42 @@
-//! The root helper: the window runs as the logged-in user, and only this narrow helper runs as
-//! root (see docs/privilege-separation.md).
+//! The root helper. The window runs as the logged-in user; only this narrow helper runs as root
+//! (see docs/privilege-separation.md).
 //!
-//! It has two modes, each started by its own wrapper and allowed by its own polkit action, and
-//! each asks for an administrator's password every time (`auth_admin`, nothing kept):
+//! It has two modes. Each is started by its own wrapper, allowed by its own polkit action, and
+//! asks for an administrator password every time (`auth_admin`, nothing is cached):
 //!
 //! * **read** (`/usr/libexec/scanner/scan-helper-read`, `org.scanner.helper.scan`): `scan` and
 //!   `nightly-report`. They change nothing.
 //! * **change** (`/usr/libexec/scanner/scan-helper-change`, `org.scanner.helper.change`): one
-//!   small change to the whitelist at a time. It changes what the scanner hides, also in the
-//!   nightly check. Baselines are not saved here: the nightly scan keeps the automatic one, and
-//!   a saved one is made as root in a terminal (`--baseline-save`). A root function nobody calls
-//!   only adds to what a compromised window could make it do.
+//!   small change to the whitelist at a time. This changes what the scanner hides, also in the
+//!   nightly scan. Baselines are not saved here: the nightly scan maintains the automatic one, and
+//!   other baselines are saved as root in a terminal (`--baseline-save`). A root function that
+//!   nothing calls only adds to what a compromised window could make the helper do.
 //!
-//! The window may be compromised: Debian lets a program of the user attach to the user's other
-//! processes (`kernel.yama.ptrace_scope = 0`), so malware of the user's can change what the
-//! window sends. So a request never carries the whole whitelist: the helper reads the whitelist
+//! The window may be compromised: Debian lets a program attach to the same user's other processes
+//! (`kernel.yama.ptrace_scope = 0`), so malware running as the user can change what the window
+//! sends. Therefore a request never contains the whole whitelist: the helper reads the whitelist
 //! itself, makes the one change the request names, and writes it. One password typed for one
-//! change can then hide one thing, never silence every rule at once. Whoever wants to edit the
-//! file freely does it as root in a terminal.
+//! change can hide one thing, never silence every rule at once. To edit the file freely, edit it
+//! as root in a terminal.
 //!
-//! A wrapper runs `/usr/bin/scanner --scan-helper=read` (or `=change`), whatever arguments the
-//! caller gave. The helper reads one request as JSON on stdin, refuses it unless it belongs to
-//! its mode, checks it, does that one thing, logs it to the journal (identifier
-//! `scanner-helper`, with the caller's user id as pkexec gives it), writes one reply as JSON on
-//! stdout and exits. It opens no window and reads nothing else of the caller's environment.
+//! A wrapper runs `/usr/bin/scanner --scan-helper=read` (or `=change`), ignoring the caller's
+//! arguments. The helper reads one JSON request from stdin, refuses it unless it belongs to its
+//! mode, validates it, carries it out, logs it to the journal (identifier `scanner-helper`, with
+//! the caller's user id from pkexec), writes one JSON reply to stdout and exits. It opens no
+//! window and reads nothing else from the caller's environment.
 //!
-//! The requests, each checked before anything runs; anything else is refused:
+//! The requests, each validated before anything runs; anything else is refused:
 //!
 //! * `scan`: modules and tools from the fixed lists, the deep process scan on or off, and a
-//!   baseline to compare with by name: `baseline` for the automatic one, any other name from the
-//!   saved ones in `/var/lib/scanner/saved/`;
+//!   baseline to compare with by name: `baseline` for the automatic one, any other name for a
+//!   saved one in `/var/lib/scanner/saved/`;
 //! * `nightly-report`: the newest nightly report;
-//! * `approve-finding` (a rule, title, severity and subjects) and `unapprove-finding` (rule and
-//!   title); `hide-rule` and `show-rule` (a rule id that `docs/CHECKS.md` lists; hiding a rule
-//!   that can be High or Critical there needs `confirm_rule_id` equal to it);
-//!   `trust-listen-process` and `untrust-listen-process` (a program name); `show-finding` (a
-//!   finding hidden by name) and `show-everything` (everything hidden shown again). Each changes
-//!   `/etc/scanner/whitelist.toml` by that one thing, written whole, the old file kept as `.bak`.
+//! * `approve-finding` (rule, title, severity and subjects) and `unapprove-finding` (rule and
+//!   title); `hide-rule` and `show-rule` (a rule id listed in `docs/CHECKS.md`; hiding a rule
+//!   that can be High or Critical needs `confirm_rule_id` equal to it); `trust-listen-process`
+//!   and `untrust-listen-process` (a program name); `show-finding` (a finding hidden by key) and
+//!   `show-everything` (show everything hidden again). Each makes that one change to
+//!   `/etc/scanner/whitelist.toml`, writes the whole file, and keeps the old file as `.bak`.
 
 use crate::config::Config;
 use crate::report::Report;
@@ -47,23 +47,23 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// pkexec as Debian installs it. Never looked up in PATH.
+/// pkexec at Debian's fixed path. Never looked up in PATH.
 pub const PKEXEC: &str = "/usr/bin/pkexec";
-/// The largest request read.
+/// The maximum request size.
 pub const MOST_REQUEST: usize = 2 * 1024 * 1024;
-/// The largest reply the window reads.
+/// The maximum reply size the window reads.
 pub const MOST_REPLY: usize = 128 * 1024 * 1024;
 /// How long the window waits for a reply (a full scan with every tool can take a while).
 pub const TIME_LIMIT: Duration = Duration::from_secs(45 * 60);
-/// The name that stands for the automatic baseline in a scan request.
+/// The name of the automatic baseline in a scan request.
 pub const AUTOMATIC: &str = "baseline";
-/// The journal's identifier for what the helper did.
+/// The journal identifier of the helper's log lines.
 pub const JOURNAL_ID: &str = "scanner-helper";
 
 /// What a helper started by one wrapper may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Look, change nothing: `scan`, `nightly-report`.
+    /// Read only, change nothing: `scan`, `nightly-report`.
     Read,
     /// Change what the scanner hides: one change to the whitelist at a time.
     Change,
@@ -86,7 +86,7 @@ impl Mode {
         }
     }
 
-    /// The wrapper pkexec starts for this mode.
+    /// The wrapper that pkexec starts for this mode.
     pub fn wrapper(self) -> &'static str {
         match self {
             Mode::Read => "/usr/libexec/scanner/scan-helper-read",
@@ -94,7 +94,7 @@ impl Mode {
         }
     }
 
-    /// The polkit action that allows it.
+    /// The polkit action that allows this mode.
     pub fn action(self) -> &'static str {
         match self {
             Mode::Read => "org.scanner.helper.scan",
@@ -103,25 +103,25 @@ impl Mode {
     }
 }
 
-/// One thing the window asks the helper to do.
+/// One request from the window to the helper.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Request {
     Scan {
-        /// Module ids (`net_proc`, `persistence` …); empty is refused.
+        /// Module ids (`net_proc`, `persistence`...); an empty list is refused.
         modules: Vec<String>,
         /// External tools (`debsums`, `lynis`).
         #[serde(default)]
         tools: Vec<String>,
         #[serde(default)]
         deep_pid_scan: bool,
-        /// `baseline` for the automatic one, or a saved one by name; none: the automatic one,
-        /// as the nightly scan uses it.
+        /// `baseline` for the automatic baseline, or a saved one by name. When absent, the automatic
+        /// one, as the nightly scan uses.
         #[serde(default)]
         baseline: Option<String>,
     },
     NightlyReport {},
-    /// Approve one finding as it is now (`Hide this finding`).
+    /// Approve one finding as it is now ("Hide this finding").
     ApproveFinding {
         rule: String,
         title: String,
@@ -129,13 +129,13 @@ pub enum Request {
         #[serde(default)]
         subjects: Vec<String>,
     },
-    /// Take back the approvals of one finding.
+    /// Remove the approvals of one finding.
     UnapproveFinding {
         rule: String,
         title: String,
     },
-    /// Hide every finding of one rule. A rule that can be High or Critical (docs/CHECKS.md)
-    /// needs `confirm_rule_id` equal to it: the id the person typed in the window.
+    /// Hide every finding of one rule. A rule that can be High or Critical (docs/CHECKS.md) needs
+    /// `confirm_rule_id` equal to it: the id the user typed in the window.
     HideRule {
         rule: String,
         #[serde(default)]
@@ -152,16 +152,16 @@ pub enum Request {
     UntrustListenProcess {
         name: String,
     },
-    /// Show a finding hidden by its name ("RULE|title") again.
+    /// Show a finding hidden by key ("RULE|title") again.
     ShowFinding {
         key: String,
     },
-    /// Show everything you hid again; the defaults stay.
+    /// Show everything the user hid again; the defaults stay.
     ShowEverything {},
 }
 
 impl Request {
-    /// The mode whose helper may do it.
+    /// The mode of the helper that may carry it out.
     pub fn mode(&self) -> Mode {
         match self {
             Request::Scan { .. } | Request::NightlyReport {} => Mode::Read,
@@ -169,7 +169,7 @@ impl Request {
         }
     }
 
-    /// Its name, as in the request (`hide-rule`).
+    /// Its name in the request (`hide-rule`).
     pub fn name(&self) -> &'static str {
         match self {
             Request::Scan { .. } => "scan",
@@ -186,7 +186,7 @@ impl Request {
     }
 }
 
-/// The helper's answer.
+/// The helper's reply.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Reply {
     pub ok: bool,
@@ -194,10 +194,10 @@ pub struct Reply {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<Box<Report>>,
-    /// Where a file was saved.
+    /// Path of a saved file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saved: Option<String>,
-    /// What was written to the journal about it (also kept here for tests).
+    /// The line written to the journal (also kept here for tests).
     #[serde(skip)]
     pub logged: Option<String>,
 }
@@ -208,15 +208,15 @@ impl Reply {
     }
 }
 
-/// Where the helper reads and writes. The real places as root; a temporary folder in tests.
+/// Where the helper reads and writes: the real paths as root, a temporary folder in tests.
 #[derive(Debug, Clone)]
 pub struct Places {
     pub root: SysRoot,
     pub whitelist: PathBuf,
-    /// /var/lib/scanner: the automatic baseline is `baseline.json` in it.
+    /// /var/lib/scanner; the automatic baseline is `baseline.json` in it.
     pub baselines: PathBuf,
     pub reports: PathBuf,
-    /// Send the log line to the journal (off in tests).
+    /// Send log lines to the journal (off in tests).
     pub journal: bool,
 }
 
@@ -236,7 +236,7 @@ impl Places {
         self.baselines.join("baseline.json")
     }
 
-    /// The folder of the baselines saved from the window.
+    /// The folder of saved baselines.
     pub fn saved(&self) -> PathBuf {
         self.baselines.join("saved")
     }
@@ -246,12 +246,12 @@ impl Places {
     }
 }
 
-/// A baseline's name: `[a-z0-9-]{1,40}`, so it can never be a path.
+/// A baseline name: `[a-z0-9-]{1,40}`, so it can never be a path.
 pub fn valid_name(name: &str) -> bool {
     (1..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// Read a request: one JSON object, nothing more, of a size to be expected.
+/// Parse a request: exactly one JSON object, of a reasonable size.
 pub fn parse_request(bytes: &[u8]) -> Result<Request, String> {
     if bytes.len() > MOST_REQUEST {
         return Err("the request is too large".into());
@@ -261,7 +261,7 @@ pub fn parse_request(bytes: &[u8]) -> Result<Request, String> {
     Ok(request)
 }
 
-/// Check every value of a request before anything is done.
+/// Validate every value of a request before anything is done.
 pub fn check(request: &Request) -> Result<(), String> {
     let bad_name = "a baseline is named with a-z, 0-9 and - (at most 40), never a path";
     match request {
@@ -321,10 +321,10 @@ pub fn check(request: &Request) -> Result<(), String> {
     }
 }
 
-/// The most subjects an approval may hold.
+/// The maximum number of subjects in one approval.
 pub const MOST_SUBJECTS: usize = 200;
 
-/// Text of at most `most` characters without control characters.
+/// Text of at most `most` characters, without control characters.
 fn plain_text(what: &str, text: &str, most: usize) -> Result<(), String> {
     if text.is_empty() || text.chars().count() > most || text.chars().any(char::is_control) {
         Err(format!("{what} must be 1 to {most} characters without control characters"))
@@ -333,7 +333,7 @@ fn plain_text(what: &str, text: &str, most: usize) -> Result<(), String> {
     }
 }
 
-/// Something shaped like a rule id: `PERS-CRON-CMD`.
+/// Something shaped like a rule id, such as `PERS-CRON-CMD`.
 fn rule_shaped(rule: &str) -> Result<(), String> {
     let ok = (3..=60).contains(&rule.len())
         && rule.contains('-')
@@ -347,7 +347,7 @@ fn rule_shaped(rule: &str) -> Result<(), String> {
     }
 }
 
-/// A rule docs/CHECKS.md lists, that the whitelist may hide.
+/// A rule listed in docs/CHECKS.md that the whitelist may hide.
 fn hideable_rule(rule: &str) -> Result<(), String> {
     rule_shaped(rule)?;
     if !crate::rules::known(rule) {
@@ -359,8 +359,8 @@ fn hideable_rule(rule: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Do what a request asks, if it belongs to `mode` and passes its checks. `caller` is the user
-/// id pkexec gives (PKEXEC_UID), for the log only.
+/// Carry out a request if it belongs to `mode` and passes validation. `caller` is the user id from
+/// pkexec (`PKEXEC_UID`), used for the log only.
 pub fn handle(request: &Request, mode: Mode, caller: Option<u32>, places: &Places) -> Reply {
     let mut reply = if request.mode() != mode {
         Reply::refused(format!(
@@ -403,7 +403,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
             let compare = match baseline.as_deref() {
                 Some(AUTOMATIC) => Some(places.automatic_baseline()),
                 Some(name) => Some(places.saved_baseline(name)),
-                // none named: the automatic one when there is one, as the nightly scan compares
+                // none named: the automatic baseline if there is one, as the nightly scan compares
                 None => Some(places.automatic_baseline()).filter(|p| p.is_file()),
             };
             if let Some(path) = &compare {
@@ -419,7 +419,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 baseline_compare: compare,
                 min_severity: Severity::Info,
             };
-            // never saves the automatic baseline: that is the nightly scan's
+            // never saves the automatic baseline; only the nightly scan does
             let report = crate::scan::run_scan_auto(&places.root, &cfg, &opts, crate::scan::Upkeep::Off, &|_| {});
             Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() }
         }
@@ -428,7 +428,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
             Err(why) => Reply::refused(why),
         },
         change => {
-            // the whitelist as it is, read here, never sent by the window
+            // the whitelist as it is on disk, read here, never sent by the window
             let before = match load_whitelist(places) {
                 Ok(cfg) => cfg,
                 Err(why) => return Reply::refused(why),
@@ -458,7 +458,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
     }
 }
 
-/// The one change a request names, made to `cfg` (also by the window, for a whitelist of its own).
+/// Make the one change a request names to `cfg` (also used by the window for a personal whitelist).
 pub fn apply(request: &Request, cfg: &mut Config) {
     match request {
         Request::ApproveFinding { rule, title, severity, subjects } => {
@@ -493,7 +493,7 @@ pub fn apply(request: &Request, cfg: &mut Config) {
     }
 }
 
-/// One line to the journal, as `scanner-helper`.
+/// Write one line to the journal as `scanner-helper`.
 fn journal(line: &str) {
     let _ = Command::new("/usr/bin/logger")
         .args(["--id", "-t", JOURNAL_ID, "-p", "authpriv.notice", "--"])
@@ -513,7 +513,7 @@ fn load_whitelist(places: &Places) -> Result<Config, String> {
     crate::config::load_whitelist(&places.whitelist).map_err(|e| e.to_string())
 }
 
-/// Write the whitelist whole: a temporary file beside it, then a rename; the old one stays as
+/// Write the whole whitelist: a temporary file next to it, then a rename; the old file is kept as
 /// `.bak`. Refused when others could change the folder.
 fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -522,7 +522,7 @@ fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
     let path = &places.whitelist;
     let folder = path.parent().ok_or("the whitelist has no folder")?;
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    // as root, only where root alone can change the folders on the way
+    // as root, only where root alone can change every folder on the path
     if let Some(user) = crate::saving::writer(path).map_err(|e| e.to_string())? {
         return Err(format!("{} was not written: user id {} can change the folder it is in", path.display(), user.uid));
     }
@@ -536,19 +536,19 @@ fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
         std::fs::copy(path, path.with_extension("toml.bak")).map_err(|e| e.to_string())?;
     }
     std::fs::rename(&new, path).map_err(|e| e.to_string())?;
-    // the record of the defaults it holds, as the window and --update-config keep it
+    // the record of offered defaults, as the window and --update-config maintain it
     crate::config_update::write_record(path).map_err(|e| e.to_string())?;
     Ok(path.clone())
 }
 
-/// The caller's user id as pkexec sets it (PKEXEC_UID): pkexec's own variable, the only one the
-/// helper reads, and only for the log.
+/// The caller's user id from pkexec (`PKEXEC_UID`): pkexec's own variable, the only one the helper
+/// reads, and only for the log.
 fn caller() -> Option<u32> {
     std::env::var("PKEXEC_UID").ok().filter(|v| (1..=10).contains(&v.len())).and_then(|v| v.parse().ok())
 }
 
-/// `scanner --scan-helper=read|change`: only as root (pkexec), with the request on a pipe, never
-/// typed in a terminal. Returns the exit code.
+/// `scanner --scan-helper=read|change`: only as root (through pkexec), with the request on a pipe,
+/// never typed in a terminal. Returns the exit code.
 pub fn serve_stdio(mode: Mode) -> u8 {
     let mut out = std::io::stdout();
     let reply = if !rustix::process::getuid().is_root() {
@@ -585,15 +585,15 @@ pub fn serve_stdio(mode: Mode) -> u8 {
     }
 }
 
-/// Is the helper there: pkexec and both wrappers, all of them files only root can change?
+/// Is the helper installed: pkexec and both wrappers, all files that only root can change?
 pub fn available() -> bool {
     [PKEXEC, Mode::Read.wrapper(), Mode::Change.wrapper()]
         .iter()
         .all(|p| Path::new(p).is_file() && crate::trust::changeable_by_others(Path::new(p)).is_none())
 }
 
-/// Ask the helper of the request's mode, through pkexec: the desktop's polkit agent asks for the
-/// password. Blocks until the helper answers (at most [`TIME_LIMIT`]).
+/// Send a request to the helper of its mode through pkexec; the desktop's polkit agent asks for the
+/// password. Blocks until the helper replies (at most [`TIME_LIMIT`]).
 pub fn call(request: &Request) -> Result<Reply, String> {
     check(request)?;
     if !available() {
@@ -638,7 +638,7 @@ pub fn call(request: &Request) -> Result<Reply, String> {
     let bytes = reader.join().unwrap_or_default();
     let said = errors.join().unwrap_or_default();
     match status.code() {
-        // pkexec's own: not allowed, or the dialog was closed
+        // pkexec's own exit codes: not allowed, or the dialog was closed
         Some(126) => {
             return Err(
                 "not allowed: the administrator password was not given, or this account is not an administrator".into(),
