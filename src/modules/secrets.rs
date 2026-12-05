@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::finding::{Finding, Severity};
 use crate::mounts::{executable_mappings, find_in_process_root, is_the_mapped_file, Mapping};
 use crate::procinfo::{browser_module_of, is_program_path, ProcInfo};
-use crate::sys::{find_file, read_found, sha256_reader};
+use crate::sys::{read_found, sha256_reader};
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::MetadataExt;
 
@@ -75,7 +75,7 @@ fn loaded_hash(ctx: &ScanCtx, p: &ProcInfo, m: &Mapping) -> Option<String> {
         return None;
     }
     // root may ask for the mapped file itself
-    let mapped = find_file(&ctx.sys.path(format!("/proc/{pid}/map_files/{}", m.range))).ok();
+    let mapped = ctx.sys.find(format!("/proc/{pid}/map_files/{}", m.range)).ok();
     let found = mapped.filter(|f| f.metadata().is_ok_and(|f| f.ino() == m.inode)).or_else(|| find_in_process_root(ctx.sys, pid, m.path).filter(|f| is_the_mapped_file(f, m)))?;
     sha256_reader(read_found(&found).ok()?, 128 * 1024 * 1024)
 }

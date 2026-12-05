@@ -2,6 +2,18 @@
 //!
 //! On a real system the root is `/`. In tests and the self-test the root points to
 //! a temporary directory with made-up `/proc`, `/etc` and systemd files.
+//!
+//! Another root is treated as `chroot` would treat it, also when its files were made by somebody
+//! who wants the scanner to read elsewhere:
+//!
+//! * every path is followed inside it: `..` at the root stays at the root, and a path the caller
+//!   gives that lies outside it is refused;
+//! * an absolute link target (`/etc/shadow`) means that path under the root, never the path on
+//!   the computer the scanner runs on ([`SysRoot::resolve_link_target`] says the same in text);
+//! * a link of the kernel's own (`/proc/self/root`, a process's open files) is not followed: it
+//!   leads wherever the kernel says, which is outside any other root;
+//! * what a path leads to is checked to lie under the root once it is found, so a folder moved
+//!   away while it was followed does not take the scanner out of it.
 
 use crate::error::{Result, ScanError};
 use crate::walk::Walk;
@@ -54,6 +66,8 @@ struct Shared {
     root_runs: OnceLock<bool>,
     /// The FUSE file systems people have mounted, as last read.
     fuse: Mutex<Option<(Instant, Arc<UserMounts>)>>,
+    /// The root with every link in its own path resolved, as the kernel names what lies in it.
+    canonical_root: OnceLock<PathBuf>,
     /// Hashes made by [`SysRoot::sha256_once`], by what tells one state of a file from another.
     hashes: Mutex<BTreeMap<FileState, String>>,
     /// The same for [`SysRoot::md5_once`], the checksum dpkg records.
@@ -140,7 +154,7 @@ impl SysRoot {
         if self.is_live() {
             return real.display().to_string();
         }
-        match real.strip_prefix(&self.root) {
+        match real.strip_prefix(&self.root).or_else(|_| real.strip_prefix(self.canonical_root())) {
             Ok(rel) => format!("/{}", rel.display()),
             Err(_) => real.display().to_string(),
         }
@@ -229,13 +243,13 @@ impl SysRoot {
     /// is no reason to report on a file.
     pub fn open_named_by(&self, abs: impl AsRef<Path>, user: u32) -> io::Result<fs::File> {
         let way = self.walk_to(&self.path(abs), true)?;
-        let target = way.found.metadata()?;
+        let target = Held::of(&way.found)?;
         let restricted = !self.is_live() || *self.shared.root_runs.get_or_init(is_root);
         // whoever chose what lies there, as find_for_reading counts them, and the process
         let choosers = way.choosers.iter().copied().filter(|&u| way.through_link || (u >= 1000 && u != 65534));
         for person in choosers.chain([user]).filter(|&u| u != 0 && restricted) {
             let (_, groups) = self.person(person);
-            if !(way.folders.iter().all(|f| permits(f, person, &groups, 0o1)) && permits(&target, person, &groups, 0o4)) {
+            if !(way.folders.iter().all(|f| f.permits(person, &groups, 0o1)) && target.permits(person, &groups, 0o4)) {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the process's user may not read this"));
             }
         }
@@ -249,7 +263,40 @@ impl SysRoot {
     /// Open the plain file a process holds as one of its descriptors, on the running system:
     /// the kernel's way to exactly that file, also one that has been removed.
     pub fn open_descriptor(&self, pid: u32, fd: u32) -> io::Result<fs::File> {
-        read_found(&find_file(&self.path(format!("/proc/{pid}/fd/{fd}")))?)
+        read_found(&self.find(format!("/proc/{pid}/fd/{fd}"))?)
+    }
+
+    /// A handle on what a system path leads to, for looking at it (`O_PATH`), with no check of who
+    /// may read it: on the running system the kernel follows every link, the kernel's own ones
+    /// too (a process's open files, `/proc/<pid>/map_files`); under another root the path is
+    /// followed inside it (see the module's documentation).
+    pub fn find(&self, abs: impl AsRef<Path>) -> io::Result<fs::File> {
+        self.find_raw(&self.path(abs))
+    }
+
+    /// [`Self::find`] for a path as it lies under the root, without the FUSE check, for the
+    /// tables the FUSE check itself reads.
+    fn find_raw(&self, real: &Path) -> io::Result<fs::File> {
+        match self.confined() {
+            None => find_file(real),
+            Some(root) => Ok(follow(Some(root), self.inside(real)?, self.own_folders(), true, &|_| false)?.found),
+        }
+    }
+
+    /// The root, if it is not the computer's own `/`: then every path is followed inside it.
+    fn confined(&self) -> Option<&Path> {
+        (!self.is_live()).then(|| self.canonical_root())
+    }
+
+    fn canonical_root(&self) -> &Path {
+        self.shared.canonical_root.get_or_init(|| fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone()))
+    }
+
+    /// The part of `real` below another root: a path outside it is refused.
+    fn inside<'p>(&self, real: &'p Path) -> io::Result<&'p Path> {
+        real.strip_prefix(&self.root)
+            .or_else(|_| real.strip_prefix(self.canonical_root()))
+            .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "outside the root the scanner was given"))
     }
 
     /// The SHA-256 of an opened file, hashed once however often it is asked about while it stays
@@ -345,12 +392,12 @@ impl SysRoot {
         // people's user ids start at 1000; 65534 is "nobody"
         let choosers: Vec<u32> = way.choosers.iter().copied().filter(|&user| way.through_link || (user >= 1000 && user != 65534)).collect();
         if !choosers.is_empty() && (!self.is_live() || *self.shared.root_runs.get_or_init(is_root)) {
-            let target = way.found.metadata()?;
+            let target = Held::of(&way.found)?;
             // a folder has to be listed and passed through
-            let rights = if target.is_dir() { 0o5 } else { 0o4 };
+            let rights = if target.meta.is_dir() { 0o5 } else { 0o4 };
             for &user in &choosers {
                 let (name, groups) = self.person(user);
-                let may = way.folders.iter().all(|f| permits(f, user, &groups, 0o1)) && (is_dev_null(&target) || permits(&target, user, &groups, rights));
+                let may = way.folders.iter().all(|f| f.permits(user, &groups, 0o1)) && (is_dev_null(&target.meta) || target.permits(user, &groups, rights));
                 if !may {
                     self.log().refused.insert(self.display(real), Refusal { user: name, through_link: way.through_link });
                     return Err(io::Error::other("whoever chose this path may not read what it leads to"));
@@ -362,7 +409,7 @@ impl SysRoot {
 
     fn own_folders(&self) -> &[(u64, u64)] {
         self.shared.own_folders.get_or_init(|| {
-            let root = fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+            let root = self.canonical_root().to_path_buf();
             root.ancestors().filter_map(|a| fs::metadata(a).ok()).map(|m| (m.dev(), m.ino())).collect()
         })
     }
@@ -372,7 +419,7 @@ impl SysRoot {
         let people = self.shared.people.get_or_init(|| {
             let text = |path: &str| {
                 let mut text = String::new();
-                if let Ok(file) = find_file(&self.path(path)).and_then(|f| read_found(&f)) {
+                if let Ok(file) = self.find(path).and_then(|f| read_found(&f)) {
                     let _ = file.take(READ_LIMIT).read_to_string(&mut text);
                 }
                 text
@@ -385,7 +432,11 @@ impl SysRoot {
     /// [`follow`], keeping out of the FUSE file systems people mounted.
     fn walk_to(&self, real: &Path, follow_last: bool) -> io::Result<Way> {
         let fuse = self.user_fuse();
-        follow(real, self.own_folders(), follow_last, &|path| self.leave_alone(&fuse, path))
+        let keep_out = |path: &Path| self.leave_alone(&fuse, path);
+        match self.confined() {
+            None => follow(None, real, self.own_folders(), follow_last, &keep_out),
+            Some(root) => follow(Some(root), self.inside(real)?, self.own_folders(), follow_last, &keep_out),
+        }
     }
 
     // A FUSE file system is a program: it decides what each question about it answers, and when.
@@ -401,7 +452,7 @@ impl SysRoot {
             Some((when, mounts)) if when.elapsed() < Duration::from_secs(1) => mounts.clone(),
             _ => {
                 let mut table = String::new();
-                if let Ok(file) = find_file(&self.path("/proc/self/mountinfo")).and_then(|f| read_found(&f)) {
+                if let Ok(file) = self.find_raw(&self.path("/proc/self/mountinfo")).and_then(|f| read_found(&f)) {
                     let _ = file.take(LARGE_READ).read_to_string(&mut table);
                 }
                 let mounts: Arc<UserMounts> = Arc::new(user_fuse_mounts(&table).into_iter().map(|(point, user)| (self.path(point), user)).collect());
@@ -426,11 +477,17 @@ impl SysRoot {
         let start = top.to_path_buf();
         // where the folder really is, so that links on the way to it hide nothing
         let real_start = (!fuse.is_empty()).then(|| self.canonicalize_real(&start).ok());
-        Walk::new(top, move |path: &Path| match &real_start {
+        let keep_out = move |path: &Path| match &real_start {
             None => false,
             Some(None) => true,
             Some(Some(real)) => self.leave_alone(&fuse, &path.strip_prefix(&start).map(|below| real.join(below)).unwrap_or_else(|_| path.to_path_buf())),
-        })
+        };
+        // the start may be a link (followed inside the root); below it, nothing is
+        let open_start = move |path: &Path| -> io::Result<(fs::File, fs::Metadata)> {
+            let own = self.walk_to(path, false)?.found.metadata()?;
+            Ok((self.walk_to(path, true)?.found, own))
+        };
+        Walk::new(top, keep_out, open_start)
     }
 
     /// `fs::metadata` of a system path, without asking a person's file system.
@@ -440,7 +497,7 @@ impl SysRoot {
 
     /// [`Self::metadata`] for a path as it lies under the root.
     pub fn metadata_real(&self, real: &Path) -> io::Result<fs::Metadata> {
-        if self.user_fuse().is_empty() {
+        if self.is_live() && self.user_fuse().is_empty() {
             return fs::metadata(real);
         }
         self.walk_to(real, true)?.found.metadata()
@@ -449,7 +506,7 @@ impl SysRoot {
     /// `fs::symlink_metadata` of a system path, without asking a person's file system.
     pub fn symlink_metadata(&self, abs: impl AsRef<Path>) -> io::Result<fs::Metadata> {
         let real = self.path(abs);
-        if self.user_fuse().is_empty() {
+        if self.is_live() && self.user_fuse().is_empty() {
             return fs::symlink_metadata(real);
         }
         self.walk_to(&real, false)?.found.metadata()
@@ -458,7 +515,7 @@ impl SysRoot {
     /// `fs::canonicalize` of a path as it lies under the root, without asking a person's file
     /// system.
     pub fn canonicalize_real(&self, real: &Path) -> io::Result<PathBuf> {
-        if self.user_fuse().is_empty() {
+        if self.is_live() && self.user_fuse().is_empty() {
             return fs::canonicalize(real);
         }
         let found = self.walk_to(real, true)?.found;
@@ -468,7 +525,7 @@ impl SysRoot {
     /// Read a symbolic link target as text (e.g. `/proc/<pid>/exe`).
     pub fn read_link(&self, abs: impl AsRef<Path>) -> Option<String> {
         let real = self.path(abs);
-        let target = if self.user_fuse().is_empty() {
+        let target = if self.is_live() && self.user_fuse().is_empty() {
             fs::read_link(real).ok()?
         } else {
             let found = self.walk_to(&real, false).ok()?.found;
@@ -505,7 +562,9 @@ impl SysRoot {
         names
     }
 
-    /// Follow a symbolic link inside the root: absolute targets are relative to the root.
+    /// The system path a link at `link_abs` names with `target`, as text: an absolute target is
+    /// that path under the root (as every reading of it is), a relative one is taken from the
+    /// link's folder. `..` is left for the reading to follow, which never leads above the root.
     pub fn resolve_link_target(&self, link_abs: &str, target: &str) -> String {
         if target.starts_with('/') {
             target.to_string()
@@ -547,7 +606,7 @@ struct Way {
     /// A handle on what the path leads to (`O_PATH`).
     found: fs::File,
     /// The folders passed through.
-    folders: Vec<fs::Metadata>,
+    folders: Vec<Held>,
     /// The users other than root who own a folder or link on the way, and so could change it.
     choosers: BTreeSet<u32>,
     /// A link on the way is one of theirs, or lies in a folder of theirs.
@@ -558,20 +617,42 @@ struct Way {
 /// there. Folders in `system` (the root's own and those above it) are nobody's choice, and
 /// neither is anything the kernel itself shows in `/proc` and `/sys`. A last link is only
 /// followed with `follow_last`. Nothing `keep_out` names is opened or asked about.
-fn follow(path: &Path, system: &[(u64, u64)], follow_last: bool, keep_out: &dyn Fn(&Path) -> bool) -> io::Result<Way> {
+///
+/// With `root` (another root, with every link in its own path resolved), `path` is taken below
+/// it and followed as inside a `chroot`: see the module's documentation.
+fn follow(root: Option<&Path>, path: &Path, system: &[(u64, u64)], follow_last: bool, keep_out: &dyn Fn(&Path) -> bool) -> io::Result<Way> {
     use rustix::fs::{openat, readlinkat, Mode, OFlags, CWD};
     let step = OFlags::PATH | OFlags::CLOEXEC;
-    let start = |absolute: bool| -> io::Result<fs::File> { Ok(fs::File::from(openat(CWD, if absolute { "/" } else { "." }, step | OFlags::DIRECTORY, Mode::empty())?)) };
+    let open_dir = |path: &Path| -> io::Result<fs::File> { Ok(fs::File::from(openat(CWD, path, step | OFlags::DIRECTORY, Mode::empty())?)) };
+    // the folder an absolute path starts at, and its name
+    let top = root.unwrap_or(Path::new("/"));
+    let top_dir = open_dir(top)?;
+    let top_id = {
+        let m = top_dir.metadata()?;
+        (m.dev(), m.ino())
+    };
+    let start = |absolute: bool| -> io::Result<fs::File> {
+        if absolute || root.is_some() {
+            Ok(top_dir.try_clone()?)
+        } else {
+            open_dir(Path::new("."))
+        }
+    };
     let names_of = |path: &Path| path.components().filter(|c| !matches!(c, Component::RootDir | Component::CurDir)).map(|c| c.as_os_str().to_os_string()).collect::<Vec<OsString>>();
     // the kernel's own folders: PROC_SUPER_MAGIC and SYSFS_MAGIC
     let kernels = |file: &fs::File| rustix::fs::fstatfs(file).is_ok_and(|s| [0x9fa0, 0x6265_6572].contains(&(s.f_type as u32)));
     let mut names: VecDeque<OsString> = names_of(path).into();
-    let mut at = start(path.is_absolute())?;
+    let absolute = path.is_absolute() || root.is_some();
+    let mut at = start(absolute)?;
     // where `at` is, by name
-    let mut here = PathBuf::from(if path.is_absolute() { "/" } else { "" });
+    let mut here = if absolute { top.to_path_buf() } else { PathBuf::new() };
     let kept_out = || io::Error::other("in a FUSE file system that somebody mounted");
     let (mut folders, mut choosers, mut links, mut through_link) = (Vec::new(), BTreeSet::new(), 0, false);
     while let Some(name) = names.pop_front() {
+        // `..` never leads above another root (the kernel keeps `/` where it is by itself)
+        if name == ".." && root.is_some() && at.metadata().is_ok_and(|m| (m.dev(), m.ino()) == top_id) {
+            continue;
+        }
         let mut there = here.clone();
         if name == ".." {
             there.pop();
@@ -589,7 +670,11 @@ fn follow(path: &Path, system: &[(u64, u64)], follow_last: bool, keep_out: &dyn 
                 return Err(rustix::io::Errno::LOOP.into());
             }
             if kernels(&next) {
-                // "/proc/self", or a process's open files: only the kernel can follow these
+                // "/proc/self", or a process's open files: only the kernel can follow these, and
+                // it follows them on the computer's own root, never inside another one
+                if root.is_some() {
+                    return Err(io::Error::new(io::ErrorKind::PermissionDenied, "a link of the kernel's leads outside the root"));
+                }
                 next = fs::File::from(openat(&at, &name, step, Mode::empty())?);
                 // where it led, learnt without asking the file system there
                 there = fs::read_link(format!("/proc/self/fd/{}", next.as_raw_fd()))?;
@@ -604,9 +689,10 @@ fn follow(path: &Path, system: &[(u64, u64)], follow_last: bool, keep_out: &dyn 
                 through_link |= !choosers.is_empty();
                 let target = readlinkat(&next, "", Vec::new())?;
                 let target = Path::new(OsStr::from_bytes(target.as_bytes()));
+                // an absolute target starts again at the root (another root's, not the computer's)
                 if target.is_absolute() {
                     at = start(true)?;
-                    here = PathBuf::from("/");
+                    here = top.to_path_buf();
                 }
                 for name in names_of(target).into_iter().rev() {
                     names.push_front(name);
@@ -615,17 +701,69 @@ fn follow(path: &Path, system: &[(u64, u64)], follow_last: bool, keep_out: &dyn 
             }
         }
         if names.is_empty() {
-            return Ok(Way { found: next, folders, choosers, through_link });
+            return within(root, Way { found: next, folders, choosers, through_link });
         }
         if meta.uid() != 0 && !system.contains(&(meta.dev(), meta.ino())) && !kernels(&next) {
             choosers.insert(meta.uid());
         }
-        folders.push(meta);
+        folders.push(Held { file: next.try_clone()?, meta });
         at = next;
         here = there;
     }
     // the path, or a link on it, ends at the folder reached
-    Ok(Way { found: at, folders, choosers, through_link })
+    within(root, Way { found: at, folders, choosers, through_link })
+}
+
+/// The way, if what it found lies under `root`: a folder on it may have been moved elsewhere
+/// while it was followed, and `..` from there goes wherever it now is.
+fn within(root: Option<&Path>, way: Way) -> io::Result<Way> {
+    let Some(root) = root else { return Ok(way) };
+    let place = fs::read_link(format!("/proc/self/fd/{}", way.found.as_raw_fd()))?;
+    if place.starts_with(root) {
+        Ok(way)
+    } else {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "what the path leads to is no longer under the root"))
+    }
+}
+
+/// A file or folder found on the way, with what says who may use it.
+struct Held {
+    /// A handle on it (`O_PATH`).
+    file: fs::File,
+    meta: fs::Metadata,
+}
+
+impl Held {
+    fn of(file: &fs::File) -> io::Result<Held> {
+        Ok(Held { file: file.try_clone()?, meta: file.metadata()? })
+    }
+
+    /// May this user do `rights` with it, by owner, group, rights and its access list?
+    fn permits(&self, user: u32, groups: &BTreeSet<u32>, rights: u32) -> bool {
+        permits(self.meta.uid(), self.meta.gid(), self.meta.mode(), &access_list(&self.file), user, groups, rights)
+    }
+}
+
+/// A file's POSIX access list (`setfacl`), as far as the scanner can tell.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Acl {
+    /// It has none: owner, group and rights say it all.
+    Plain,
+    /// Its entries: (tag, rights, id).
+    Entries(Vec<(u16, u16, u32)>),
+    /// It has one that could not be read: nobody is let through on its account.
+    Unknown,
+}
+
+/// The access list of what `file` (a handle from [`find_file`] or the like) is on.
+pub fn access_list(file: &fs::File) -> Acl {
+    let mut value = [0u8; 4096];
+    // the attribute is asked of the file the handle is on, through the kernel's own way to it
+    match rustix::fs::getxattr(format!("/proc/self/fd/{}", file.as_raw_fd()), "system.posix_acl_access", &mut value[..]) {
+        Ok(length) => value.get(..length).and_then(crate::modules::persistence::python::parse_acl).map_or(Acl::Unknown, Acl::Entries),
+        Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Acl::Plain,
+        Err(_) => Acl::Unknown,
+    }
 }
 
 /// The FUSE mounts of a `/proc/self/mountinfo` table that somebody other than root made:
@@ -654,16 +792,36 @@ fn unescape_mount(point: &str) -> String {
     point.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
 }
 
-/// Do owner, group and rights let this user do `rights` (4 read, 1 pass) with the file?
-fn permits(file: &fs::Metadata, user: u32, groups: &BTreeSet<u32>, rights: u32) -> bool {
-    let shift = if file.uid() == user {
-        6
-    } else if groups.contains(&file.gid()) {
-        3
-    } else {
-        0
+/// Do owner, group, rights and access list let this user do `rights` (4 read, 1 pass) with a
+/// file of `owner` and `group`? As the kernel decides (POSIX.1e): the owner goes by the owner's
+/// rights; then an entry for the user by name, limited by the mask; then every group of the
+/// user's that has an entry (the file's own group too), limited by the mask, and any one of them
+/// is enough; only somebody in none of these goes by the rights for others. A group entry that
+/// says no is not passed over for the rights of others.
+pub fn permits(owner: u32, group: u32, mode: u32, acl: &Acl, user: u32, groups: &BTreeSet<u32>, rights: u32) -> bool {
+    const USER: u16 = 0x02;
+    const OWNING_GROUP: u16 = 0x04;
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    let by_mode = |shift: u32| (mode >> shift) & rights == rights;
+    if owner == user {
+        return by_mode(6);
+    }
+    let entries = match acl {
+        Acl::Plain => return by_mode(if groups.contains(&group) { 3 } else { 0 }),
+        Acl::Unknown => return false,
+        Acl::Entries(entries) => entries,
     };
-    (file.mode() >> shift) & rights == rights
+    let wanted = rights as u16;
+    let mask = entries.iter().find(|e| e.0 == MASK).map_or(7, |e| e.1);
+    if let Some(named) = entries.iter().find(|e| e.0 == USER && e.2 == user) {
+        return named.1 & mask & wanted == wanted;
+    }
+    let mut matched = entries.iter().filter(|e| (e.0 == OWNING_GROUP && groups.contains(&group)) || (e.0 == GROUP && groups.contains(&e.2))).peekable();
+    if matched.peek().is_some() {
+        return matched.any(|e| e.1 & mask & wanted == wanted);
+    }
+    by_mode(0)
 }
 
 /// User id → (name, group ids) from the text of passwd and group.

@@ -90,10 +90,15 @@ fn nothing_is_read_for_a_person_who_may_not_read_it() {
     write(root, "/etc/shared", "for everyone\n");
     write(root, "/home/anna/own", "my own\n");
     fs::set_permissions(root.join("home/anna/own"), fs::Permissions::from_mode(0o600)).expect("mode");
-    // the real /etc/shadow and /root, which the one running the tests may not read
+    // a shadow file and root's folder that nobody but root may read (absolute targets are paths
+    // under the root)
+    write(root, "/etc/shadow", "root:secret\n");
+    fs::set_permissions(root.join("etc/shadow"), fs::Permissions::from_mode(0o000)).expect("mode");
+    fs::create_dir_all(root.join("root")).expect("mkdir");
+    fs::set_permissions(root.join("root"), fs::Permissions::from_mode(0o000)).expect("mode");
     link(root, "/home/anna/.bash_history", "/etc/shadow");
     link(root, "/home/anna/.config/autostart", "/root");
-    link(root, "/home/anna/.bashrc", root.join("etc/shared").to_str().expect("path"));
+    link(root, "/home/anna/.bashrc", "/etc/shared");
     // a file the person has closed to themselves
     write(root, "/home/anna/closed", "closed");
     fs::set_permissions(root.join("home/anna/closed"), fs::Permissions::from_mode(0o000)).expect("mode");
@@ -113,4 +118,5 @@ fn nothing_is_read_for_a_person_who_may_not_read_it() {
     assert!(report.notes.iter().any(|n| n.contains("/home/anna/.bash_history leads to a file that user")), "{:?}", report.notes);
     let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "FS-LINK-UNREADABLE").collect();
     assert!(found.len() == 1 && found[0].evidence.contains("/home/anna/.bash_history"), "{found:?}");
+    fs::set_permissions(root.join("root"), fs::Permissions::from_mode(0o755)).expect("mode");
 }

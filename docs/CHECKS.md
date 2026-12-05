@@ -119,11 +119,25 @@ padding. Memory maps too long to read whole count as not seen.
 
 **Reading for others.** Running as root, the scanner does not read on a person's behalf what
 they cannot read themselves: wherever a person owns a folder on the way (their home, `/tmp`
-folders, `/run/user`), they must be able to reach and read the file, going by owner, group and
-rights; where such a path leads on through a link, so must the service accounts on the way.
-Otherwise it is skipped with a note, and a link to such a file is a finding
-(`FS-LINK-UNREADABLE`). Links to files everyone may read work as before. Access granted only by
-ACLs or by groups that are not in `/etc/group` is not seen, so such a file is skipped too.
+folders, `/run/user`), they must be able to reach and read the file, going by owner, group,
+rights and the POSIX access list (`setfacl`), as the kernel decides; where such a path leads on
+through a link, so must the service accounts on the way. Otherwise it is skipped with a note, and
+a link to such a file is a finding (`FS-LINK-UNREADABLE`). Links to files everyone may read work
+as before. An access list entry that keeps a person out counts, also when their group or the
+rights for others would let them in; one that cannot be read lets nobody but the owner through.
+Access granted by groups that are not in `/etc/group` is not seen, so such a file is skipped.
+
+**Folders that change while they are walked.** Whoever owns a folder can swap what is in it
+while the scanner goes through it. Below the folder a walk starts at, nothing is looked up by its
+path: each folder is opened from the folder that listed it, never through a link, and what is
+said of a file is asked of that folder. A folder that is swapped for a link to somewhere else in
+the moment between is reported as an error and not walked.
+
+**Another root** (`--root /mnt/disk`). Every path is followed inside it, as `chroot` would: an
+absolute link (`/etc/shadow`) means that path on the disk, never the computer the scanner runs
+on; `..` at the root stays there; the kernel's own links (`/proc/self/root`, a process's open
+files) are not followed, since they lead outside it; and what a path leads to must still lie
+under the root once it is found.
 
 **FUSE file systems.** A FUSE file system is a program, which decides what every question about
 it answers, and when. Root is turned away at once from one a person mounted, unless

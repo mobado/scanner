@@ -198,7 +198,8 @@ fn a_walk_asks_before_it_opens_and_goes_as_deep_as_told() {
     for path in ["/t/a/b/c/file", "/t/skip/file", "/t/z"] {
         write(root, path, "x");
     }
-    symlink(root.join("t/a"), root.join("t/link")).expect("link");
+    // a link inside the root (an absolute target would be read as a path under it)
+    symlink("a", root.join("t/link")).expect("link");
     // a folder that cannot be opened: only an error if the walk tries
     write(root, "/t/closed/file", "x");
     use std::os::unix::fs::PermissionsExt;

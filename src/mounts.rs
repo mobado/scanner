@@ -68,7 +68,13 @@ impl From<std::fs::Metadata> for FileId {
 pub fn find_in_process_root(sys: &SysRoot, pid: u32, path: &str) -> Option<File> {
     use rustix::fs::{Mode, OFlags};
     let step = OFlags::PATH | OFlags::CLOEXEC;
-    let mut at = rustix::fs::open(sys.path(format!("/proc/{pid}/root")), step | OFlags::DIRECTORY, Mode::empty()).ok()?;
+    // the kernel's link to the process's root, followed on the running system; under another
+    // root, inside it
+    let root = sys.find(format!("/proc/{pid}/root")).ok()?;
+    if !root.metadata().is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let mut at: rustix::fd::OwnedFd = root.into();
     let mut names = Path::new(path).strip_prefix("/").ok()?.components().peekable();
     while let Some(component) = names.next() {
         let Component::Normal(name) = component else { return None };

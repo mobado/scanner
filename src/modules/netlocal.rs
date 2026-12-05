@@ -29,7 +29,9 @@ pub fn is_bluetooth_keyboard(info: &str) -> bool {
 
 fn check_bluetooth(ctx: &ScanCtx, col: &mut Collector) {
     let base = "/var/lib/bluetooth";
-    if std::fs::read_dir(ctx.sys.path(base)).is_err() {
+    // listed through the folder found inside the root, as reading it later will be
+    let listable = ctx.sys.find(base).and_then(|f| std::fs::read_dir(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f))));
+    if listable.is_err() {
         if ctx.sys.exists(base) {
             col.note("Bluetooth: the paired devices can only be read as root");
         }
