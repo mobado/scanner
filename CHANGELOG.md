@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.38.1
+* **The administrator helper no longer saves baselines.** The window stopped asking for it in
+  0.36.3, but the helper still took the request. A root function nobody calls only adds to what
+  could go wrong, so it is gone, and the password dialog for changes now says "Change what the
+  scanner hides, also in the nightly check". A baseline to compare with is saved as root in a
+  terminal with `scanner --cli --baseline-save /var/lib/scanner/saved/NAME.json`.
+* **Easier to work on, no change in behaviour.** The code is formatted with rustfmt (checked in
+  CI), the window is split into parts by what they do, what the program knows about its rules is
+  in one registry (`src/rules.rs`), and its built-in exceptions are gathered in one place
+  (`src/exceptions.rs`).
+
 ## 0.38.0
 * **Root reads nothing for a person that an access list keeps from them.** The check of what a
   person may read went by owner, group and rights only, so an access list entry such as
