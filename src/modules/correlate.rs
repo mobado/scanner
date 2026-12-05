@@ -512,8 +512,11 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             && group.iter().any(|p| p.claimed().is_none() && removed_itself(ctx, p))
             && (in_writable_place(program) || program.starts_with("/memfd:"))
             && !updated_away(ctx, program);
-        // what a program that removed itself dropped and started does the talking for it
-        let dropped = (!network.is_empty() && sign(ctx, program, false).is_some())
+        // what a program that removed itself dropped and started does the talking for it; one
+        // packed with UPX needs no network to tell (Prometei, seen in the offline lab before it
+        // reached the network)
+        let packed = || group.iter().find_map(|p| programs::of_process(ctx.sys, p)).is_some_and(|f| f.upx);
+        let dropped = ((!network.is_empty() || packed()) && sign(ctx, program, false).is_some())
             .then(|| group.iter().find_map(|p| Some((p.pid, removed_starter(ctx, p)?))))
             .flatten()
             .filter(|(_, starter)| starter.exe_path() != Some(program.as_str()));
@@ -611,6 +614,8 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
                     "This program belongs to no package, runs from a place users can write to, and has copied itself to a hidden place in a home or temporary folder (the lines starting \"linked\"). Malware does this so that it lives on when the file it arrived as is removed, and starts again from the copy. Disconnect the computer from the network if it is connected. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
                 } else if borrowed.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
                     "This program belongs to no package, runs from a place users can write to, is on the network, and calls itself a program of the system, so that a process list looks ordinary. Malware such as Tsunami does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
+                } else if network.is_empty() && dropped.is_some() && loose_root.is_none() && !vanished {
+                    "This program belongs to no package, is packed with UPX so that its contents cannot be read, lies loose in a home, temporary or download folder, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, starts it and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar."
                 } else if loose_root.is_none() && !vanished {
                     "This program belongs to no package, is on the network, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, lets that one do the talking and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar. If you know both programs, approve this finding."
                 } else if loose_root.is_none() {

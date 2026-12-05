@@ -218,6 +218,11 @@ the path, or another version beside what is gone: beside a versioned file name
 A whole folder that is just gone counts: a program can remove its own. A port that only this computer reaches does not count as the network, but the
 finding shows it: such a port often keeps a second copy from starting.
 
+**Dropped by a program that removed itself** — it lies loose in a home, temporary or download
+folder, and a program that deleted its own file started it (perhaps through a shell). It must be
+on the network, or packed with UPX: then nothing needs to be on the network. Found by the lab: a
+Prometei sample that had not yet reached the network was High only.
+
 **Without anything that starts it** — all four at once, which hardly ever happens except after
 a break-in (Mirai and much else lives only until a restart):
 

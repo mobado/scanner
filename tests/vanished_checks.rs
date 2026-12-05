@@ -178,6 +178,47 @@ fn what_a_program_that_removed_itself_dropped_and_started_is_linked() {
     }
 }
 
+/// As seen of a real sample (Prometei) in the offline lab before it reached the network: what it
+/// dropped is packed with UPX, and that is enough without a connection.
+#[test]
+fn a_packed_program_dropped_by_one_that_removed_itself_needs_no_network() {
+    let dropped = "/home/anna/crashed.dump";
+    let packed = |upx: bool| {
+        let mut bytes = b"\x7fELF".to_vec();
+        bytes.resize(20_000, 7);
+        if upx {
+            bytes[236..240].copy_from_slice(b"UPX!");
+        }
+        bytes
+    };
+    for (upx, starter_removed, program, expected) in [
+        (true, true, dropped, 1),
+        // not packed, a starter still on the disk, and installed into a folder of its own
+        (false, true, dropped, 0),
+        (true, false, dropped, 0),
+        (true, true, "/home/anna/.local/share/tool/bin/tool", 0),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        machine(root);
+        write(root, program, packed(upx));
+        if starter_removed {
+            child(root, 100, 1, &format!("{PROGRAM} (deleted)"), &[]);
+        } else {
+            write(root, PROGRAM, "\x7fELF starter");
+            child(root, 100, 1, PROGRAM, &[]);
+        }
+        child(root, 102, 100, program, &[]);
+        let report = scan_with(root, None);
+        let linked = about(&report, "CORR-SAME-PROGRAM");
+        assert_eq!(linked.len(), expected, "{upx} {starter_removed} {program}: {:#?}", report.findings);
+        let Some(linked) = linked.first() else { continue };
+        assert_eq!(linked.severity, Severity::Critical);
+        assert!(linked.evidence.contains("linked: PID 102 was started by PID 100, which removed the file it was started from"), "{}", linked.evidence);
+        assert!(linked.description.contains("packed with UPX") && !linked.description.contains("is on the network"), "{}", linked.description);
+    }
+}
+
 /// As seen of a real sample (Gafgyt): it stays where it was started from, but wipes its name
 /// and command line before it calls home.
 #[test]
