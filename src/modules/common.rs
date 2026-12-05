@@ -9,7 +9,6 @@ use jiff::SignedDuration;
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
 
 thread_local! {
     /// Searches in the running scan that stopped at their limit.
@@ -349,12 +348,6 @@ pub fn writable_by_others(meta: &std::fs::Metadata) -> bool {
 
 pub fn mode_string(mode: u32) -> String {
     format!("{:04o}", mode & 0o7777)
-}
-
-/// Short description of owner and permissions.
-pub fn perm_summary(path: &Path) -> Option<String> {
-    let m = std::fs::symlink_metadata(path).ok()?;
-    Some(format!("mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
 }
 
 /// Small standard base64 decoder (to read the length of SSH keys).

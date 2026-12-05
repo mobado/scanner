@@ -35,8 +35,10 @@ pub struct FileId {
 }
 
 impl FileId {
-    pub fn of(path: &Path) -> Option<FileId> {
-        std::fs::metadata(path).ok().map(FileId::from)
+    /// The file a system path leads to, found as every other lookup finds it: inside another root,
+    /// and never in a user's FUSE file system.
+    pub fn of(sys: &SysRoot, abs: &str) -> Option<FileId> {
+        sys.metadata(abs).ok().map(FileId::from)
     }
 
     pub fn same(self, other: FileId) -> bool {
@@ -167,7 +169,7 @@ pub fn judge_program(sys: &SysRoot, pid: u32, exe: &str, mounts: &mut Mounts) {
         None => (exe, false),
     };
     // a file in a user's FUSE file system is not queried, so nothing is known about it
-    let real = (!mounts.in_fuse(path)).then(|| FileId::of(&sys.path(format!("/proc/{pid}/exe")))).flatten();
+    let real = (!mounts.in_fuse(path)).then(|| FileId::of(sys, &format!("/proc/{pid}/exe"))).flatten();
     let here = here_at(sys, path);
     mounts.installed_here = here.is_some();
     if real.zip(here).is_some_and(|(a, b)| a.same(b)) {
@@ -242,7 +244,7 @@ impl Mounts {
             return false;
         }
         // root can open the mapped file itself
-        if let Some(mapped) = FileId::of(&sys.path(format!("/proc/{pid}/map_files/{}", m.range))) {
+        if let Some(mapped) = FileId::of(sys, &format!("/proc/{pid}/map_files/{}", m.range)) {
             return self.rightly_at(sys, path, mapped, deleted);
         }
         if deleted {

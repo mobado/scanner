@@ -695,16 +695,20 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
     }
     info.cwd = sys.read_link(format!("{base}/cwd"));
 
-    let fd_dir = sys.path(format!("{base}/fd"));
-    if let Ok(rd) = std::fs::read_dir(&fd_dir) {
+    // found as every other lookup finds it (inside another root, never in a user's FUSE mount),
+    // then exactly that folder is listed
+    let listing = sys
+        .find(format!("{base}/fd"))
+        .and_then(|found| std::fs::read_dir(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&found))));
+    if let Ok(rd) = listing {
         info.fds_readable = true;
         for entry in rd.filter_map(|e| e.ok()) {
             let fd: u32 = match entry.file_name().to_string_lossy().parse() {
                 Ok(n) => n,
                 Err(_) => continue,
             };
-            if let Ok(target) = std::fs::read_link(entry.path()) {
-                if let Some(inode) = parse_socket_link(&target.to_string_lossy()) {
+            if let Some(target) = sys.read_link(format!("{base}/fd/{fd}")) {
+                if let Some(inode) = parse_socket_link(&target) {
                     info.socket_fds.push((fd, inode));
                 }
             }
