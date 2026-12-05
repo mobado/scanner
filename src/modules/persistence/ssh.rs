@@ -18,7 +18,7 @@ pub struct SshdSetting {
     pub in_match: bool,
 }
 
-/// Read sshd_config with Include in the right order. sshd uses the first value.
+/// Read sshd_config, following Include in the right order. sshd uses the first value of each setting.
 pub fn read_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<SshdSetting> {
     let mut out = Vec::new();
     let mut visited = HashSet::new();
@@ -93,7 +93,7 @@ pub fn sshd_effective<'a>(settings: &'a [SshdSetting], key: &str) -> Option<&'a 
     settings.iter().find(|s| s.key == key && !s.in_match)
 }
 
-/// Reviews sshd_config and returns the AuthorizedKeysFile patterns.
+/// Review sshd_config and return the AuthorizedKeysFile patterns.
 pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
     let settings = read_sshd_config(ctx, col);
     check_perms(ctx, col, "/etc/ssh/sshd_config", "PERS-SSHD-PERMS", "sshd_config");
@@ -117,7 +117,7 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
             .verify("sshd -T | grep -Ei 'permitrootlogin|authorizedkeys|passwordauth|permitempty|subsystem'")
             .verify(Verify::cmd("grep -n -i").arg(&s.key).arg(&s.file))
     };
-    // sshd uses the first occurrence – only report the effective one (or Match blocks)
+    // sshd uses the first occurrence: report only the effective one (or Match blocks)
     let mut seen_keys = HashSet::new();
     for s in &settings {
         if !s.in_match && !seen_keys.insert(s.key.clone()) {
@@ -252,7 +252,7 @@ impl AuthKey {
         self.options.iter().any(|o| o.split('=').next().map(|k| k.eq_ignore_ascii_case(name)).unwrap_or(false))
     }
 
-    /// Size in bits for RSA keys (reads the modulus from the key blob).
+    /// Size in bits of an RSA key (read from the modulus in the key blob).
     pub fn rsa_bits(&self) -> Option<u32> {
         if self.key_type != "ssh-rsa" {
             return None;
@@ -271,7 +271,7 @@ impl AuthKey {
         Some((n.len() as u32 - 1) * 8 + (8 - first.leading_zeros()))
     }
 
-    /// OpenSSH fingerprint (SHA256:...), same as `ssh-keygen -lf`.
+    /// The OpenSSH fingerprint (SHA256:...), the same as `ssh-keygen -lf`.
     pub fn fingerprint(&self) -> Option<String> {
         use sha2::{Digest, Sha256};
         let blob = base64_decode(&self.key_b64)?;
@@ -387,7 +387,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     if k.options.is_empty() { String::new() } else { format!(" [{}]", k.options.join(",")) }
                 ));
                 let ev = format!("{path}:{} ({user})\n{}", lineno + 1, clip(line.trim(), 400));
-                // the key by its fingerprint, with what it may do
+                // the key by its fingerprint, with its options
                 let about = [format!(
                     "{path}: {} {fp}{}",
                     k.key_type,

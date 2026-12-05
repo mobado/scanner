@@ -1,4 +1,4 @@
-//! Machine-wide hooks that matter on servers too: network and sleep scripts, and polkit rules.
+//! Machine-wide hooks that also matter on servers: network and sleep scripts, and polkit rules.
 //! The script helpers are shared with the desktop_session module.
 
 use super::{check_perms, record, MODULE};
@@ -8,7 +8,7 @@ use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
 
-/// Folders with scripts that the system runs at network changes and at sleep.
+/// Folders with scripts that the system runs on network changes and on sleep.
 const MACHINE_DIRS: [&str; 3] =
     ["/etc/NetworkManager/dispatcher.d", "/etc/systemd/system-sleep", "/usr/lib/systemd/system-sleep"];
 
@@ -57,7 +57,7 @@ pub(crate) fn session_finding(
         .verify(Verify::cmd("dpkg -S").arg(path))
 }
 
-/// Scripts in system folders that run by themselves: suspicious ones, and ones from no package.
+/// Scripts in system folders that run automatically: suspicious ones, and ones from no package.
 pub(crate) fn check_system_scripts(ctx: &ScanCtx, col: &mut Collector, places: &[&str], has_dpkg: bool) {
     let system: Vec<String> = places.iter().flat_map(|d| files_at(ctx, d)).collect();
     let owned = owned_paths(ctx.sys, &system);
@@ -96,9 +96,9 @@ pub(crate) fn check_system_scripts(ctx: &ScanCtx, col: &mut Collector, places: &
     }
 }
 
-/// What a polkit rule does that is worth knowing: (severity, why). `None` for harmless rules.
+/// What a polkit rule does that is worth knowing: (severity, reason). `None` for harmless rules.
 pub fn judge_polkit_rule(text: &str) -> Option<(Severity, &'static str)> {
-    // drop comments so an explanation does not count as code
+    // remove comments so that an explanation does not count as code
     let mut code = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("/*") {

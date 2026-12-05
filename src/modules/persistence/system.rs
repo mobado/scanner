@@ -78,7 +78,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
             }
             let modname = crate::procinfo::basename(&module).trim_end_matches(".so").to_string();
             let ev = format!("{path}:{}: {}", lineno + 1, line.trim());
-            // the line itself, wherever in the file it stands
+            // the line itself, wherever it is in the file
             let about = [format!("{path}: {}", line.trim())];
             let verify = vec![Verify::cmd("cat").arg(&path), Verify::cmd("dpkg -V libpam-modules libpam-runtime")];
             let ctl = control.to_lowercase();
@@ -140,7 +140,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
             }
         }
     }
-    // The module files themselves are hashed into the baseline so replaced modules are detected
+    // the module files themselves are hashed into the baseline, so replaced modules are detected
     let mut seen = HashSet::new();
     for dir in PAM_DIRS {
         let Ok(canon) = ctx.sys.canonicalize_real(&ctx.sys.path(dir)) else { continue };
@@ -246,7 +246,7 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
 
 // ---------------------------------------------------------------- accounts and sudo
 
-/// Two accounts or groups with the same number or name share their files and rights.
+/// Two accounts or groups with the same id or name share their files and rights.
 pub fn check_duplicate_ids(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) {
     let groups: Vec<(String, u32)> = ctx
         .sys
@@ -269,7 +269,7 @@ pub fn check_duplicate_ids(ctx: &ScanCtx, col: &mut Collector, accounts: &[Accou
             by_id.entry(*id).or_default().push(name);
             *by_name.entry(name).or_default() += 1;
         }
-        // extra UID 0 accounts have their own, more serious finding
+        // extra accounts with UID 0 have their own, more serious finding
         for (id, names) in by_id.iter().filter(|(id, n)| n.len() > 1 && !(thing == "account" && **id == 0)) {
             col.push(
                 Finding::new(severity, MODULE, "PERS-DUP-ID", format!("Several {thing}s share {number} {id}: {}", names.join(", ")))

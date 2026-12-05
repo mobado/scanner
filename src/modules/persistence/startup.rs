@@ -1,6 +1,6 @@
-//! More things that run or reroute by themselves: login message scripts, log rotation
-//! scripts, proxy settings of command line tools, proxy auto-config files, and programs and
-//! units in system folders that no package installed.
+//! More things that run or redirect automatically: login message scripts, log rotation scripts,
+//! proxy settings of command line tools, proxy auto-config files, and programs and units in
+//! system folders that no package installed.
 
 use super::hooks::serious_lines;
 use super::{is_any_unit, parse_unit, record, EXEC_KEYS, MODULE};
@@ -65,7 +65,7 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
 
 // ---------------------------------------------------------------- log rotation
 
-/// The command lines between "postrotate" (or "prerotate" …) and "endscript".
+/// The command lines between "postrotate" (or "prerotate"...) and "endscript".
 pub fn logrotate_scripts(text: &str) -> Vec<String> {
     let mut inside = false;
     let mut out = Vec::new();
@@ -98,7 +98,7 @@ fn check_logrotate(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         let severity = match max_severity(&issues) {
             Some(s) => s,
             None if !has_dpkg => continue,
-            // an edited configuration of an installed package
+            // an edited configuration file of an installed package
             None if package.is_some() => Severity::Low,
             None => Severity::Medium,
         };
@@ -170,7 +170,7 @@ fn check_proxy_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
 }
 
-/// Proxy auto-config files, which decide for browsers which server their traffic takes.
+/// Proxy auto-config files, which tell browsers which server their traffic goes through.
 fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let walk = ctx
         .sys
@@ -212,7 +212,7 @@ fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 // ---------------------------------------------------------------- files of no package
 
-/// "/lib/x" and "/usr/lib/x" are the same file on a merged system, as are /bin and /sbin.
+/// "/lib/x" and "/usr/lib/x" are the same file on a merged-/usr system, as are /bin and /sbin.
 fn merged(path: &str) -> String {
     if ["/lib/", "/bin/", "/sbin/"].iter().any(|d| path.starts_with(d)) {
         format!("/usr{path}")
@@ -221,16 +221,16 @@ fn merged(path: &str) -> String {
     }
 }
 
-/// The folders of programs that belong to packages: what no package put there does not.
+/// The program folders that belong to packages: anything no package put there does not belong.
 const PROGRAM_FOLDERS: [&str; 3] = ["/usr/bin", "/usr/sbin", "/usr/libexec"];
 
-/// The folders where only packages put units.
+/// The folders where only packages install units.
 const PACKAGE_UNITS: [&str; 2] = ["/usr/lib/systemd/system", "/usr/lib/systemd/user"];
 
-/// Where an administrator puts programs by hand.
+/// Where administrators install programs by hand.
 const LOCAL_FOLDERS: [&str; 2] = ["/usr/local/bin", "/usr/local/sbin"];
 
-/// Every path in the packages' file lists that lies in the swept folders.
+/// Every path in the packages' file lists that is in the checked folders.
 fn listed_paths(ctx: &ScanCtx) -> HashSet<String> {
     let mut owned = HashSet::new();
     for file in ctx.sys.dir_names("/var/lib/dpkg/info").into_iter().filter(|n| n.ends_with(".list")) {
@@ -242,7 +242,7 @@ fn listed_paths(ctx: &ScanCtx) -> HashSet<String> {
                 .map(merged),
         );
     }
-    // a diverted file lives under its new name
+    // a diverted file is under its new name
     if let Ok(text) = ctx.sys.read_string("/var/lib/dpkg/diversions") {
         owned.extend(debianfs::diversions(&text).into_iter().map(|d| merged(&d.1)));
     }
@@ -255,13 +255,13 @@ fn checksum(ctx: &ScanCtx, path: &str) -> Option<String> {
     Some(Md5::digest(&data).iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Leaves out copies and hard links of files that a package ships (some packages make them
-/// when they are installed).
+/// Leave out copies and hard links of files a package ships (some packages create them when they are
+/// installed).
 fn without_copies(ctx: &ScanCtx, candidates: Vec<String>) -> Vec<String> {
     if candidates.is_empty() {
         return candidates;
     }
-    // several candidates may hold the same content (two links to one file)
+    // several candidates may have the same content (two links to one file)
     let sums: HashMap<String, String> =
         candidates.iter().filter_map(|p| Some((p.clone(), checksum(ctx, p)?))).collect();
     let wanted: HashSet<&str> = sums.values().map(String::as_str).collect();
@@ -287,14 +287,14 @@ fn is_program(ctx: &ScanCtx, path: &str, mode: u32) -> bool {
         || ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x7fELF"
 }
 
-/// Notes the files here that a package lists but records no checksum for: the list is all that
-/// says they are the package's, and anyone with root can write to it.
+/// Note the files here that a package lists without a checksum: the list is the only evidence that
+/// they belong to the package, and anyone with root can write to it.
 fn note_false_listings(ctx: &ScanCtx, listed: Vec<String>) {
     owners(ctx.sys, &listed, Check::Recorded);
 }
 
-/// Programs of no package in /usr/bin, /usr/sbin and /usr/libexec. Links (those of
-/// update-alternatives among them) and copies of packaged files are left out.
+/// Programs of no package in /usr/bin, /usr/sbin and /usr/libexec. Links (including those of
+/// update-alternatives) and copies of packaged files are left out.
 fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<String>) {
     let (mut candidates, mut listed) = (Vec::new(), Vec::new());
     for dir in PROGRAM_FOLDERS {
@@ -333,16 +333,15 @@ fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<St
     each.report(ctx, col, found);
 }
 
-/// Most programs of no package that get a finding of their own; the others share one.
+/// The maximum number of programs of no package that get a finding each; the rest share one.
 const ONE_BY_ONE: usize = 20;
 
-/// How to report programs of no package that are serious one by one, so that each is named in
-/// its title.
+/// How to report serious programs of no package one by one, so that each is named in its title.
 struct EachProgram {
     rule: &'static str,
     /// Followed by ": " and the program's path.
     title: &'static str,
-    /// The title of the finding about those beyond [`ONE_BY_ONE`].
+    /// The title of the finding for those beyond [`ONE_BY_ONE`].
     rest: &'static str,
     description: &'static str,
 }
@@ -393,8 +392,8 @@ impl EachProgram {
     }
 }
 
-/// Units of no package where only packages put units. A unit there looks like part of the
-/// system.
+/// Units of no package in the folders where only packages install units. A unit there looks like
+/// part of the system.
 fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<String>) {
     let units: Vec<String> = PACKAGE_UNITS
         .iter()
@@ -404,7 +403,7 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
         .collect();
     let listed: Vec<String> = units.iter().filter(|u| owned.contains(*u)).cloned().collect();
     let packaged = owners(ctx.sys, &listed, Check::Content);
-    // a unit that only a list calls a package's is watched like one that nothing does
+    // a unit that only a file list claims is treated like one that nothing claims
     for path in listed.iter().filter(|u| !packaged.contains_key(*u)) {
         record(ctx, col, path);
     }
@@ -420,7 +419,7 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
                 else {
                     continue;
                 };
-                // a masked unit, or another name for a package's unit
+                // a masked unit, or an alias for a package's unit
                 if target == "/dev/null"
                     || owned.contains(&merged(&target))
                         && !owners(ctx.sys, std::slice::from_ref(&target), Check::Content).is_empty()
@@ -472,7 +471,7 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
     }
 }
 
-/// Note what lies in /usr/local/bin and /usr/local/sbin, so that the baseline shows new files.
+/// Record the contents of /usr/local/bin and /usr/local/sbin, so that the baseline shows new files.
 fn record_local_programs(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = BTreeMap::new();
     for dir in LOCAL_FOLDERS {
@@ -553,7 +552,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         col.push(
             Finding::new(Severity::Medium, MODULE, "PERS-UNOWNED-LIB", "Programs and libraries in /usr/lib that no package installed")
                 .evidence(lines.join("\n"))
-                // all of them, also those the evidence only counts
+                // all of them, including those the evidence only counts
                 .about(others)
                 .description("apt did not put these files in the system's library folder, and apt never checks or updates them. Software installed by hand does this; so does a planted program.")
                 .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&first))
@@ -567,7 +566,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         description: NOT_FROM_APT,
     };
     each.report(ctx, col, serious);
-    // other files an administrator, or someone else, added to systemd's folders
+    // other files that an administrator, or someone else, added to systemd's folders
     let mut added = Vec::new();
     for dir in ["/etc/systemd/system", "/etc/systemd/user"] {
         let walk = ctx.sys.walk(&ctx.sys.path(dir)).max_depth(3).filter_map(|e| e.ok());

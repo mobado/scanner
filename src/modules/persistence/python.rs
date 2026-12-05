@@ -1,6 +1,6 @@
-//! Code that Python runs at every start: `.pth` files (lines starting with `import` are
-//! executed) and `sitecustomize.py` / `usercustomize.py`. Looked for in the system folders,
-//! `/usr/local`, each user's own packages and virtual environments in home folders.
+//! Code that Python runs at every start: `.pth` files (lines starting with `import` are executed)
+//! and `sitecustomize.py` / `usercustomize.py`. Searched for in the system folders, `/usr/local`,
+//! each user's own packages, and virtual environments in home folders.
 
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
@@ -14,8 +14,8 @@ use std::time::SystemTime;
 
 type Homes = [(String, u32, String)];
 
-/// Things startup code has no business doing: running text as code, starting programs or
-/// talking to the network.
+/// Things startup code has no reason to do: executing text as code, starting programs, or using the
+/// network.
 const DANGEROUS: [(&str, &str); 14] = [
     ("exec(", "runs text as code"),
     ("eval(", "runs text as code"),
@@ -65,7 +65,7 @@ fn editable_line(line: &str) -> bool {
 }
 
 /// The line setuptools writes for a namespace package. The package name and its folder are taken
-/// from the line, which must then equal what setuptools writes for them, character for character.
+/// from the line, which must then equal exactly what setuptools writes for them.
 fn namespace_line(line: &str) -> bool {
     let Some((root, rest)) = line.split_once("p = os.path.join(").and_then(|(_, r)| r.split_once(", *(")) else {
         return false;
@@ -100,7 +100,7 @@ fn namespace_line(line: &str) -> bool {
         }
         _ => String::new(),
     };
-    // since setuptools 70 and before (with the check for Python 3.5)
+    // since setuptools 70, and before (with the check for Python 3.5)
     [("", "", ""), ("has_mfs = sys.version_info > (3, 5);", "has_mfs and ", "has_mfs and ")].iter().any(|(has, importlib, found)| {
         line == format!(
             "import sys, types, os;{has}p = os.path.join({root}, *{tuple});importlib = {importlib}__import__('importlib.util');{importlib}__import__('importlib.machinery');m = {found}sys.modules.setdefault('{pkg}', importlib.util.module_from_spec(importlib.machinery.PathFinder.find_spec('{pkg}', [os.path.dirname(p)])));m = m or sys.modules.setdefault('{pkg}', types.ModuleType('{pkg}'));mp = (m or []) and m.__dict__.setdefault('__path__',[]);(p not in mp) and mp.append(p){parent}"
@@ -108,8 +108,8 @@ fn namespace_line(line: &str) -> bool {
     })
 }
 
-/// A `.pth` line that is exactly what setuptools, editable installs, namespace packages,
-/// virtualenv or coverage write themselves. Anything added to it makes it unusual.
+/// A `.pth` line that is exactly what setuptools, editable installs, namespace packages, virtualenv
+/// or coverage write. Anything added to it makes it unusual.
 pub fn usual_pth_line(line: &str) -> bool {
     let line = line.trim_end();
     TOOL_LINES.contains(&line) || editable_line(line) || namespace_line(line)
@@ -136,7 +136,7 @@ fn python_folders(ctx: &ScanCtx, homes: &Homes) -> BTreeSet<String> {
     folders
 }
 
-/// The files of a folder that Python imports by itself at every start, as source, package or
+/// The files in a folder that Python imports automatically at every start, as source, package or
 /// compiled module.
 fn customize_files(ctx: &ScanCtx, folder: &str) -> Vec<String> {
     let names = ctx.sys.dir_names(folder);
@@ -182,7 +182,7 @@ pub fn pth_folders(folder: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The user whose home folder holds a path. Homes of system accounts don't count.
+/// The user whose home folder contains a path. Homes of system accounts do not count.
 fn home_of<'a>(homes: &'a Homes, path: &str) -> Option<&'a (String, u32, String)> {
     homes
         .iter()
@@ -199,7 +199,7 @@ fn home_of<'a>(homes: &'a Homes, path: &str) -> Option<&'a (String, u32, String)
 #[derive(Default)]
 struct Accounts {
     users: HashMap<u32, String>,
-    /// Group id → name and the user ids of its members (listed, or as their main group).
+    /// Group id -> name and the user ids of its members (listed, or with it as primary group).
     groups: HashMap<u32, (String, BTreeSet<u32>)>,
 }
 
@@ -232,7 +232,7 @@ fn accounts(ctx: &ScanCtx) -> Accounts {
     found
 }
 
-/// Follow every link in a path, folder by folder, inside the scanned system.
+/// Resolve every link in a path, one folder at a time, inside the scanned system.
 fn real_path(ctx: &ScanCtx, path: &str) -> String {
     let mut rest: VecDeque<String> = path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
     let mut done = String::new();
@@ -266,14 +266,14 @@ fn real_path(ctx: &ScanCtx, path: &str) -> String {
     }
 }
 
-/// One entry of a POSIX access list: (kind, rights, user or group id).
+/// One entry of a POSIX access list: (tag, rights, user or group id).
 pub type AclEntry = (u16, u16, u32);
 const ACL_USER: u16 = 0x02;
 const ACL_OWNING_GROUP: u16 = 0x04;
 const ACL_GROUP: u16 = 0x08;
 const ACL_MASK: u16 = 0x10;
 
-/// Read the value of the `system.posix_acl_access` attribute: a version, then 8 bytes per entry.
+/// Parse the value of the `system.posix_acl_access` attribute: a version, then 8 bytes per entry.
 pub fn parse_acl(data: &[u8]) -> Option<Vec<AclEntry>> {
     let (version, entries) = data.split_first_chunk::<4>()?;
     if u32::from_le_bytes(*version) != 2 || entries.len() % 8 != 0 {
@@ -302,8 +302,8 @@ fn access_list(ctx: &ScanCtx, path: &str) -> Option<Vec<AclEntry>> {
     parse_acl(value.get(..length)?)
 }
 
-/// Can someone other than root and the `trusted` users change this folder or file, through its
-/// own rights or those of a folder above it? The check stops at a link (followed apart).
+/// Can someone other than root and the `trusted` users change this folder or file, through its own
+/// permissions or those of a folder above it? The check stops at a link (which is followed separately).
 fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path: &str) -> Option<String> {
     let mut prefixes = vec!["/".to_string()];
     let mut at = String::new();
@@ -318,7 +318,7 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
             _ => break,
         }
     }
-    // what does not exist yet can be made by whoever may write to the last folder that does
+    // what does not exist yet can be created by anyone who may write to the last existing folder
     let last = found.len().checked_sub(1)?;
     let user = |uid: u32| accounts.users.get(&uid).cloned().unwrap_or_else(|| format!("user id {uid}"));
     // the members of a group who are neither root nor trusted
@@ -329,12 +329,12 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
         (!others.is_empty()).then(|| (name.clone(), others.join(", ")))
     };
     for (i, (place, meta)) in found.iter().enumerate() {
-        // in a sticky folder others can add files but not replace those of someone else
+        // in a sticky folder, others can add files but not replace someone else's
         let counts = !meta.is_dir() || meta.mode() & 0o1000 == 0 || i == last;
         if meta.mode() & 0o002 != 0 && counts {
             return Some(format!("everyone can write to {place}"));
         }
-        // with an access list, the group bits of the mode show its mask, not the group's rights
+        // with an access list, the mode's group bits show the mask, not the group's rights
         let list = access_list(ctx, place);
         let mask = list.iter().flatten().find(|e| e.0 == ACL_MASK).map(|e| e.1).unwrap_or(7);
         let writes = |rights: u16| rights & mask & 2 != 0;
@@ -362,19 +362,19 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
     None
 }
 
-/// In a copy of a system (not the running one), whoever owns its top folder stands for root: a
-/// copy unpacked by an ordinary user belongs to that user throughout.
+/// In a copy of a system (not the running one), the owner of its top folder stands in for root: a
+/// copy unpacked by a normal user belongs to that user throughout.
 fn copy_owner(ctx: &ScanCtx) -> Option<u32> {
     (!ctx.sys.is_live()).then(|| ctx.sys.metadata("/").ok().map(|m| m.uid())).flatten()
 }
 
-/// Python's own folders and startup files that others can change: whoever writes there decides
-/// what every Python program runs.
+/// Python's own folders and startup files that others can change: whoever writes there decides what
+/// every Python program runs.
 fn check_writable(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &Accounts, places: &[String]) {
-    // reason → the places it applies to
+    // reason -> the places it applies to
     let mut found: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for place in places {
-        // the owner of the home a folder lies in may change it
+        // the owner of the home a folder is in may change it
         let trusted: BTreeSet<u32> = homes
             .iter()
             .filter(|(_, _, h)| h != "/" && place.starts_with(&format!("{h}/")))
@@ -392,7 +392,7 @@ fn check_writable(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &
         return;
     }
     let first = found.values().flatten().next().map(|p| p.to_string()).unwrap_or_default();
-    // what lies outside every home is loaded by the system's own Python programs
+    // anything outside every home folder is loaded by the system's own Python programs
     let system = found
         .values()
         .flatten()
@@ -410,7 +410,7 @@ fn check_writable(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &
             format!("{why}\n  affects {}{rest}", places.iter().take(3).copied().collect::<Vec<_>>().join(", "))
         })
         .collect();
-    // every place, also those the evidence only counts
+    // every place, including those the evidence only counts
     let about: Vec<String> =
         found.iter().flat_map(|(why, places)| places.iter().map(move |place| format!("{place}: {why}"))).collect();
     col.push(
@@ -423,8 +423,8 @@ fn check_writable(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, accounts: &
     );
 }
 
-/// Why Python should not load code from a folder that the file `pth` adds, if it should not.
-/// Links on the way are followed.
+/// Why Python should not load code from a folder that the file `pth` adds, if so. Links on the
+/// way are followed.
 fn odd_folder(ctx: &ScanCtx, homes: &Homes, accounts: &Accounts, pth: &str, folder: &str) -> Option<String> {
     let target = real_path(ctx, folder);
     let why = |place: &str| {
@@ -437,7 +437,7 @@ fn odd_folder(ctx: &ScanCtx, homes: &Homes, accounts: &Accounts, pth: &str, fold
         (home_of(homes, pth) != Some(owner))
             .then(|| format!("in the home folder of {}, who can change what runs", owner.0))
     };
-    // whoever owns the path file, or the home it lies in, can already change what runs
+    // whoever owns the .pth file, or the home it is in, can already change what runs
     let mut trusted: BTreeSet<u32> = home_of(homes, pth).map(|h| h.1).into_iter().collect();
     trusted.extend(ctx.sys.symlink_metadata(pth).map(|m| m.uid()));
     trusted.extend(copy_owner(ctx));
@@ -447,8 +447,8 @@ fn odd_folder(ctx: &ScanCtx, homes: &Homes, accounts: &Accounts, pth: &str, fold
         .or_else(|| writable_by(ctx, accounts, &trusted, folder))
 }
 
-/// Look at the folders `.pth` files add: Python searches them for `sitecustomize` and
-/// `usercustomize` too. Returns those files, each with whether its folder is an odd one.
+/// Check the folders that `.pth` files add: Python also searches them for `sitecustomize` and
+/// `usercustomize`. Returns those files, each with whether its folder is unusual.
 fn added_folders(
     ctx: &ScanCtx,
     col: &mut Collector,
@@ -458,7 +458,7 @@ fn added_folders(
 ) -> HashMap<String, (String, bool)> {
     let mut reached = HashMap::new();
     for pth in files.iter().filter(|f| f.ends_with(".pth")) {
-        // every path file goes into the baseline, also one that only names folders
+        // every .pth file is recorded in the baseline, also one that only names folders
         record(ctx, col, pth);
         let Ok(bytes) = ctx.sys.read_bytes(pth) else { continue };
         let folder = pth.rsplit_once('/').map(|(f, _)| f).unwrap_or("");
@@ -526,7 +526,7 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             continue;
         }
         record(ctx, col, &path);
-        // an ordinary .pth line from a tool, in a file of no package
+        // an ordinary .pth line written by a tool, in a file of no package
         if pth && packaged.is_none() && code.iter().all(|l| usual_pth_line(l)) {
             continue;
         }
@@ -534,7 +534,7 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let odd = through.is_some_and(|t| t.1);
         let dangers: Vec<String> =
             code.iter().filter_map(|l| python_danger(l).map(|why| format!("{}  ← {why}", clip_id(l, 220)))).collect();
-        // the lines that matter and all the file holds: a compiled one can only be compared whole
+        // the relevant lines and the whole file: a compiled file can only be compared as a whole
         let about: Vec<String> = dangers
             .iter()
             .map(|d| format!("{path}: {d}"))
