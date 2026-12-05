@@ -1,22 +1,23 @@
-//! Walks through folders that ask before they open: a folder the walk is told to leave alone (a
-//! file system somebody mounted, a part that is skipped) is never opened or looked up. Links are
-//! not followed, except that the folder the walk starts at may be one.
+//! Directory walks that check before they open anything: a folder the walk must skip (a file
+//! system mounted by a user, a filtered part) is never opened or queried. Links are not followed,
+//! except that the start of the walk may be one.
 //!
-//! Whoever owns a folder can swap what is in it while the walk goes through it: put a link to
-//! another folder where a folder was, move the folder away, or put another file where a file was.
-//! So below the start nothing is looked up by its path:
+//! The owner of a folder can change its contents during the walk: replace a folder with a link to
+//! another folder, move the folder away, or replace a file with another one. So nothing below the
+//! start is looked up by path:
 //!
-//! * each entry is found by its name in the folder that listed it (`openat`, `O_PATH`,
-//!   `O_NOFOLLOW`), and keeps that handle and the facts it had then ([`Entry::metadata`]);
-//! * a folder is walked through that same handle, its list read from it, never from its path;
-//! * [`crate::sys::SysRoot::open_entry`] opens exactly the file the walk found, with the way to it
-//!   (who owns the folders on it, their rights and access lists) to decide who may read it.
+//! * each entry is opened by name in the folder that listed it (`openat`, `O_PATH`, `O_NOFOLLOW`)
+//!   and keeps that handle and its metadata from that moment ([`Entry::metadata`]);
+//! * a folder is walked through that same handle, and its listing is read from the handle, never
+//!   from its path;
+//! * [`crate::sys::SysRoot::open_entry`] opens exactly the file the walk found, and decides who may
+//!   read it from the path the walk took (the owners, modes and access lists of its folders).
 //!
-//! At most [`OPEN`] folders are held open. When a deeper folder needs a place, the rest of the
-//! list of the highest one held is read into memory and its handle closed; when the walk comes
-//! back to it, it is found again by name from the nearest folder above that is still open, and each
-//! folder on the way must be the very one it was (device and inode), or it is not walked further.
-//! Paths are kept only to name what was found.
+//! At most [`OPEN`] folders are held open. When a deeper folder needs a slot, the remaining listing
+//! of the highest open folder is read into memory and its handle closed. When the walk returns to
+//! it, it is opened again by name from the nearest open folder above, and every folder on the way
+//! must still be the same one (device and inode); otherwise it is not walked further. Paths are
+//! kept only to name what was found.
 
 use crate::sys::{SysRoot, Trail};
 use std::cmp::Ordering;
@@ -28,18 +29,18 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The most folders a walk holds open (the one it started at always is).
+/// The maximum number of folders a walk holds open (the start folder is always one of them).
 pub const OPEN: usize = 10;
 
-/// One file or folder a walk came to: the very one, by a handle on it.
+/// One file or folder found by a walk, identified by a handle on exactly that object.
 #[derive(Debug)]
 pub struct Entry {
     path: PathBuf,
     depth: usize,
     meta: fs::Metadata,
-    /// A handle (`O_PATH`) on it; on a link, on the link itself.
+    /// An `O_PATH` handle on it; for a link, on the link itself.
     found: fs::File,
-    /// The way to the folder it lies in.
+    /// The path to the folder that contains it.
     trail: Arc<Trail>,
 }
 
@@ -65,8 +66,8 @@ impl Entry {
         self.meta.file_type().is_symlink()
     }
 
-    /// The entry's own facts as the walk found them: a link is not followed, and nothing put at
-    /// its path since answers for it.
+    /// The entry's metadata as the walk found it: links are not followed, and nothing placed at
+    /// its path since then affects it.
     pub fn metadata(&self) -> io::Result<fs::Metadata> {
         Ok(self.meta.clone())
     }
@@ -80,7 +81,7 @@ impl Entry {
     }
 }
 
-/// A handle (`O_PATH`) on `name` in `folder`, never through a link; `dir`: it must be a folder.
+/// An `O_PATH` handle on `name` in `folder`, never through a link; with `dir`, it must be a folder.
 fn look_in(folder: &fs::File, name: &OsStr, dir: bool) -> io::Result<fs::File> {
     use rustix::fs::{openat, Mode, OFlags};
     let flags =
@@ -88,30 +89,30 @@ fn look_in(folder: &fs::File, name: &OsStr, dir: bool) -> io::Result<fs::File> {
     Ok(fs::File::from(openat(folder, name, flags, Mode::empty())?))
 }
 
-/// What is left of one folder's list.
+/// The remaining listing of one folder.
 enum Level {
-    /// Read from the folder as the walk goes.
+    /// Read from the folder while the walk proceeds.
     Open(fs::ReadDir),
-    /// The names, read already (sorted, or the folder's handle was closed).
+    /// The names, already read (because they were sorted, or the folder's handle was closed).
     Names(std::vec::IntoIter<io::Result<OsString>>),
 }
 
 /// A folder being walked.
 struct Folder {
-    /// The depth of what is in it.
+    /// The depth of its contents.
     depth: usize,
     path: PathBuf,
-    /// Its name in the folder above, and what it is (device, inode), to find it again.
+    /// Its name in the parent folder, and its identity (device, inode), to open it again.
     name: OsString,
     id: (u64, u64),
-    /// Closed when deeper folders need the place.
+    /// Closed when deeper folders need the slot.
     handle: Option<Arc<fs::File>>,
-    /// The way to what is in it, this folder included.
+    /// The path to its contents, including this folder.
     trail: Arc<Trail>,
     level: Level,
 }
 
-/// A folder to go into once the walk goes on.
+/// A folder to enter when the walk continues.
 struct Next {
     path: PathBuf,
     depth: usize,
@@ -124,13 +125,13 @@ type NameOrder<'a> = Box<dyn FnMut(&OsStr, &OsStr) -> Ordering + 'a>;
 type Test<'a> = Box<dyn Fn(&Path) -> bool + 'a>;
 type Wanted<'a> = Box<dyn FnMut(&Entry) -> bool + 'a>;
 
-/// A walk, depth first, each folder before what is in it. Made by [`crate::sys::SysRoot::walk`].
+/// A depth-first walk that yields each folder before its contents. Made by [`crate::sys::SysRoot::walk`].
 pub struct Walk<'a> {
     sys: &'a SysRoot,
     start: Option<PathBuf>,
     /// Paths that must not be touched at all.
     keep_out: Test<'a>,
-    /// All have to say yes for an entry to be given, and a folder to be opened.
+    /// Every filter must accept an entry for it to be yielded and, for a folder, entered.
     wanted: Vec<Wanted<'a>>,
     order: Option<NameOrder<'a>>,
     max_depth: usize,
@@ -158,19 +159,19 @@ impl<'a> Walk<'a> {
         self
     }
 
-    /// Give only the entries `wanted` accepts, and open only such folders.
+    /// Yield only entries `wanted` accepts, and enter only such folders.
     pub fn filter_entry(mut self, wanted: impl FnMut(&Entry) -> bool + 'a) -> Self {
         self.wanted.push(Box::new(wanted));
         self
     }
 
-    /// Give each folder's entries in this order of their names.
+    /// Yield each folder's entries in this order of their names.
     pub fn sort_by_name(mut self, order: impl FnMut(&OsStr, &OsStr) -> Ordering + 'a) -> Self {
         self.order = Some(Box::new(order));
         self
     }
 
-    /// Do not go into the folder that was just given.
+    /// Do not enter the folder that was just yielded.
     pub fn skip_current_dir(&mut self) {
         self.next_folder = None;
     }
@@ -179,7 +180,7 @@ impl<'a> Walk<'a> {
         self.wanted.iter_mut().all(|wanted| wanted(entry))
     }
 
-    /// Close folders above until at most `OPEN - 1` are held besides the newest (and the start).
+    /// Close handles of higher folders until fewer than `OPEN` are open (the start always stays open).
     fn make_room(&mut self) {
         while self.levels.iter().filter(|f| f.handle.is_some()).count() >= OPEN {
             let Some(folder) = self.levels.iter_mut().skip(1).find(|f| f.handle.is_some()) else { return };
@@ -196,7 +197,7 @@ impl<'a> Walk<'a> {
             let m = next.handle.metadata()?;
             (m.dev(), m.ino())
         };
-        // the list of exactly the folder the handle is on
+        // the listing of exactly the folder the handle refers to
         let list = fs::read_dir(format!("/proc/self/fd/{}", next.handle.as_raw_fd()))?;
         let level = match &mut self.order {
             Some(order) => {
@@ -223,8 +224,8 @@ impl<'a> Walk<'a> {
         Ok(())
     }
 
-    /// The handle on the deepest folder, found again if it was closed: by name from the nearest
-    /// open folder above, each folder on the way the very one it was.
+    /// The handle on the deepest folder, opened again if it was closed: by name from the nearest open
+    /// folder above, with every folder on the way checked to be the same one as before.
     fn deepest_handle(&mut self) -> io::Result<Arc<fs::File>> {
         let last = self.levels.len() - 1;
         if let Some(handle) = &self.levels[last].handle {
@@ -297,7 +298,7 @@ impl Iterator for Walk<'_> {
                 Some(Ok(name)) => name,
             };
             let (path, depth, trail) = (top.path.join(&name), top.depth, top.trail.clone());
-            // before anything asks about it
+            // checked before anything is asked about it
             if (self.keep_out)(&path) {
                 continue;
             }
