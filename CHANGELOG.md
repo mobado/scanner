@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.38.2
+* **Clearer comments, no change in behaviour.** The comments in the source code and the tests are
+  rewritten in plain technical English, so the code is easier to read and review. Nothing the
+  scanner does has changed.
+
 ## 0.38.1
 * **The administrator helper no longer saves baselines.** The window stopped asking for it in
   0.36.3, but the helper still took the request. A root function nobody calls only adds to what
