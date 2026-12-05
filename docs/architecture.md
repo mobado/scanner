@@ -84,6 +84,8 @@ packaging/              systemd service + timer, example whitelist, deb/ (contro
 scripts/                static build, .deb build, publish to GitHub, tests (reproducible build,
                         disposable VM, ...)
 docs/CHECKS.md         every rule and what it means
+docs/module-map.md     how the modules depend on each other, what needs root or the running
+                        system, how sure each kind of rule is, known false alarms and bypasses
 .github/workflows/     CI: build, tests, static binary, reproducible .deb and releases
 ```
 
