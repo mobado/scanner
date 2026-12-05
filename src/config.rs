@@ -1,7 +1,7 @@
-//! Configurable whitelist (TOML or JSON) with known Debian 13 defaults.
+//! The whitelist (TOML or JSON), with defaults for Debian 13.
 //!
-//! `scanner --print-config > /etc/scanner/whitelist.toml` prints the defaults as a
-//! starting point; then load it with `--config /etc/scanner/whitelist.toml`.
+//! `scanner --print-config > /etc/scanner/whitelist.toml` writes the defaults as a starting
+//! point; load the file with `--config /etc/scanner/whitelist.toml`.
 
 use crate::error::ScanError;
 use crate::finding::Severity;
@@ -13,13 +13,13 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    /// Add default entries that newer versions bring (see `config_update`). Set to false to
-    /// use exactly the lists in this file.
+    /// Add default entries that newer versions bring (see `config_update`). Set to false to use
+    /// exactly the lists in this file.
     pub add_new_defaults: bool,
-    /// Expected listening ports, like "tcp/22", "udp/68" or a range "udp/1714-1764".
+    /// Expected listening ports, such as "tcp/22", "udp/68" or a range "udp/1714-1764".
     pub allowed_listen_ports: Vec<String>,
-    /// Programs (exe name) whose listening ports are trusted, as long as the program
-    /// is installed under /usr (a copy elsewhere with the same name is still reported).
+    /// Programs (file name) whose listening ports are trusted, as long as the program is installed
+    /// under /usr (a copy elsewhere with the same name is still reported).
     pub allowed_listen_processes: Vec<String>,
     /// Also report listening ports bound only to loopback (127.0.0.1/::1).
     pub report_loopback_listeners: bool,
@@ -32,7 +32,7 @@ pub struct Config {
     pub script_interpreters: Vec<String>,
     /// Known malware names (e.g. crypto miners).
     pub known_malware_names: Vec<String>,
-    /// Process names that legitimately rewrite their argv[0] (sshd: user@pts/0 etc.).
+    /// Programs that legitimately rewrite their argv[0] (such as "sshd: user@pts/0").
     pub allowed_argv0_mismatch: Vec<String>,
     /// Known kernel thread name prefixes.
     pub kernel_thread_prefixes: Vec<String>,
@@ -46,18 +46,18 @@ pub struct Config {
     pub allowed_systemd_units: Vec<String>,
     /// Known cron files (file names in /etc/cron.d and /etc/cron.*), or "crontabs/<user>".
     pub allowed_cron_files: Vec<String>,
-    /// Known SSH key comments. Empty list = report all keys as information.
+    /// Known SSH key comments. An empty list reports every key as information.
     pub allowed_ssh_key_comments: Vec<String>,
     /// Known PAM modules (without .so).
     pub allowed_pam_modules: Vec<String>,
-    /// Known harmless LD_PRELOAD libraries (substring of the path), e.g. Firefox sandbox and Flatpak.
+    /// Known harmless LD_PRELOAD libraries (part of the path), such as Firefox's sandbox and Flatpak.
     pub allowed_ld_preload: Vec<String>,
     /// Programs that may have file capabilities (full path; '*' matches one path segment).
     pub allowed_capability_files: Vec<String>,
     /// Software source hosts that are not reported ("*.debian.org" covers every mirror).
     pub trusted_apt_hosts: Vec<String>,
-    /// Report processes that used this much CPU on average since they started (0 = off).
-    /// Programs outside the system folders after 10 minutes, installed ones after
+    /// Report processes whose average CPU use since they started is at least this (0 = off):
+    /// programs outside the system folders after 10 minutes, installed ones after
     /// `high_cpu_minutes`.
     pub high_cpu_percent: u32,
     pub high_cpu_minutes: u32,
@@ -69,9 +69,9 @@ pub struct Config {
     pub tunnel_programs: Vec<String>,
     /// Programs that let someone elsewhere see or control the screen.
     pub remote_desktop_programs: Vec<String>,
-    /// Remote ports that normal outgoing connections use (others are listed per program).
+    /// Remote ports used by ordinary outgoing connections (others are listed per program).
     pub common_remote_ports: Vec<u16>,
-    /// Public DNS servers that are fine to find in /etc/resolv.conf.
+    /// Public DNS servers that are expected in /etc/resolv.conf.
     pub trusted_resolvers: Vec<String>,
     /// Module name prefixes that may be built outside the kernel (drivers).
     pub allowed_out_of_tree_modules: Vec<String>,
@@ -79,39 +79,38 @@ pub struct Config {
     pub known_rootkit_modules: Vec<String>,
     /// Folders searched for web shells.
     pub web_roots: Vec<String>,
-    /// Time limit in seconds for verifying the journal in the full scan (0 = never).
+    /// Time limit in seconds for verifying the journal in a full scan (0 = never).
     pub journal_verify_secs: u64,
-    /// Seconds the full scan listens for programs asking the password wallet (0 = never).
+    /// Seconds a full scan watches for programs asking the password wallet (0 = never).
     pub wallet_watch_secs: u64,
-    /// How far back the log checks look, in days (28 = four weeks).
+    /// How many days back the log checks look (28 = four weeks).
     pub log_days: u32,
-    /// Failed logins from one address (or by one user) that raise a finding to Medium.
+    /// Failed logins from one address (or for one user) that raise a finding to Medium.
     pub login_fail_threshold: usize,
     /// Timeout in seconds for external tools.
     pub external_tool_timeout_secs: u64,
-    /// Ignore findings with these rule ids entirely.
+    /// Hide every finding of these rule ids.
     pub ignore_rules: Vec<String>,
-    /// Ignore findings whose evidence contains any of these snippets.
+    /// Hide findings whose evidence contains any of these strings.
     pub ignore_evidence_containing: Vec<String>,
-    /// Single findings hidden by their name ("RULE|title"), whatever they come to hold. The
-    /// window does this for findings that list nothing; for others it writes
-    /// `approved_findings`.
+    /// Single findings hidden by key ("RULE|title"), whatever they contain later. The window uses
+    /// this for findings without subjects; for the others it writes `approved_findings`.
     pub ignore_findings: Vec<String>,
-    /// Findings you approved with "Hide this finding", with what they were about then. One that
-    /// gains something shows again. (A list of tables, so it comes last.)
+    /// Findings approved with "Hide this finding", with their subjects at the time. A finding that
+    /// gains a subject is shown again. (A list of tables, so it must come last in TOML.)
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub approved_findings: Vec<Approval>,
 }
 
-/// What one whitelist hides that another did not, and the other way round: every entry of every
-/// list in it (`ignore_rules: PERS-X`, `approved_findings: RULE · title`, `allowed_suid: /usr/bin/x`).
+/// What one whitelist hides that another did not, and the reverse: every entry of every list
+/// (`ignore_rules: PERS-X`, `approved_findings: RULE · title`, `allowed_suid: /usr/bin/x`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct WhitelistChanges {
-    /// In `new`, not in `old`: hidden or allowed now.
+    /// In `new` but not in `old`: hidden or allowed now.
     pub hidden_now: Vec<String>,
-    /// In `old`, not in `new`: shown again.
+    /// In `old` but not in `new`: shown again.
     pub shown_again: Vec<String>,
-    /// A setting that is not a list changed (`report_loopback_listeners: false → true`).
+    /// A setting that is not a list changed (`report_loopback_listeners: false -> true`).
     pub settings: Vec<String>,
 }
 
@@ -157,39 +156,39 @@ pub fn whitelist_changes(old: &Config, new: &Config) -> WhitelistChanges {
     out
 }
 
-/// A finding you approved.
+/// An approved finding.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Approval {
     pub rule: String,
     pub title: String,
-    /// How serious it was when you approved it: the same things in a more serious finding show
-    /// again. Without it (0.21.0 wrote none) they are approved however serious they become.
+    /// Severity when it was approved: the same subjects in a more severe finding are shown again.
+    /// Without it (0.21.0 wrote none), they stay approved at any severity.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub severity: Option<Severity>,
-    /// What it was about then: fingerprints ("sha256:…", as the window writes them, so that the
-    /// whitelist, which everyone may read, does not repeat what only root may), or the subjects
-    /// written out as a JSON report shows them.
+    /// Its subjects at the time: fingerprints ("sha256:...", as the window writes them, so that the
+    /// whitelist, which everyone can read, does not reveal what only root can read), or the
+    /// subjects as a JSON report shows them.
     pub subjects: Vec<String>,
 }
 
-/// What your approvals leave of a finding that they are about.
+/// What the approvals leave of a finding they cover.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Unapproved {
     /// Subjects never approved.
     pub new: Vec<String>,
-    /// Approved before, but only as this, which is less serious than it is now.
+    /// Approved before, but at this lower severity than it has now.
     pub approved_as: Option<Severity>,
 }
 
 impl Unapproved {
-    /// Nothing is left: the finding is approved as it is.
+    /// Nothing is left: the finding is fully approved.
     pub fn nothing(&self) -> bool {
         self.new.is_empty() && self.approved_as.is_none()
     }
 }
 
-/// How the whitelist notes a subject.
+/// How the whitelist records a subject.
 pub fn approval_mark(subject: &str) -> String {
     format!("sha256:{}", crate::finding::fingerprint(subject))
 }
@@ -678,7 +677,7 @@ impl Default for Config {
                 "/usr/bin/ping",
                 "/usr/bin/fping",
                 "/usr/bin/xiterm+thai",
-                // the password check of xscreensaver, which LXQt's installation brings
+                // the password check of xscreensaver, which the LXQt installation brings
                 "/usr/libexec/xscreensaver/xscreensaver-auth",
                 // Electron/Chromium apps ship their own SUID sandbox ('*' matches one directory level)
                 "/usr/lib/*/chrome-sandbox",
@@ -1101,8 +1100,7 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Load from a file. `.json` is read as JSON, everything else as TOML.
-    /// Fields missing from the file get their default value.
+    /// Load from a file: `.json` as JSON, anything else as TOML. Missing fields get their default.
     pub fn load(path: &Path) -> Result<Self, ScanError> {
         let text = std::fs::read_to_string(path).map_err(|e| ScanError::io(path, e))?;
         let is_json = path.extension().map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false);
@@ -1112,7 +1110,7 @@ impl Config {
             toml::from_str(&text).map_err(|e| e.to_string())
         };
         let mut cfg = parsed.map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?;
-        // Defaults that came with a newer version apply even before the file is rewritten.
+        // defaults added by a newer version apply even before the file is rewritten
         crate::config_update::merge(&mut cfg, &crate::config_update::read_record(path));
         Ok(cfg)
     }
@@ -1121,17 +1119,17 @@ impl Config {
         toml::to_string_pretty(self).map_err(|e| ScanError::Config(e.to_string()))
     }
 
-    /// Is the path in allowed_suid? '*' matches a name (not '/').
+    /// Is the path in `allowed_suid`? '*' matches one path segment (not '/').
     pub fn is_suid_allowed(&self, path: &str) -> bool {
         self.allowed_suid.iter().any(|p| glob_match(p, path))
     }
 
-    /// Is the path in allowed_capability_files?
+    /// Is the path in `allowed_capability_files`?
     pub fn is_capability_allowed(&self, path: &str) -> bool {
         self.allowed_capability_files.iter().any(|p| glob_match(p, path))
     }
 
-    /// Should the path be skipped during the file system walk? Supports '*' like is_suid_allowed.
+    /// Is the path skipped by the file system walk? Supports '*' like `is_suid_allowed`.
     pub fn is_fs_excluded(&self, path: &str) -> bool {
         self.fs_exclude_paths
             .iter()
@@ -1154,19 +1152,19 @@ impl Config {
         })
     }
 
-    /// Is this a trusted program for listening ports? Only when its exe is under /usr.
+    /// Is this a trusted program for listening ports? Only when its program file is under /usr.
     pub fn is_listen_process_allowed(&self, name: &str, exe: Option<&str>) -> bool {
-        // the name has to be the installed program file's own
+        // the name must be the installed program file's own name
         exe.is_some_and(|e| e.starts_with("/usr/") && crate::procinfo::is_program_path(e, &[name]))
             && self.allowed_listen_processes.iter().any(|p| p == name)
     }
 
-    /// The key used to hide one finding ("RULE|title").
+    /// The key that hides one finding ("RULE|title").
     pub fn finding_key(f: &crate::finding::Finding) -> String {
         format!("{}|{}", f.rule, f.title)
     }
 
-    /// The key a desktop finding had before it got its [label], so hidden findings stay hidden.
+    /// The key a desktop finding had before titles got a [label], so hidden findings stay hidden.
     fn unlabelled_key(f: &crate::finding::Finding) -> Option<String> {
         let rest = f.title.strip_prefix('[')?.split_once("] ")?.1;
         (f.module == crate::modules::desktop_session::MODULE).then(|| format!("{}|{rest}", f.rule))
@@ -1180,7 +1178,7 @@ impl Config {
         self.shell_names.iter().any(|s| s == name)
     }
 
-    /// Script interpreter: exact name or name with a version suffix (python3.13, perl5.40).
+    /// Is this a script interpreter? The exact name, or the name with a version (python3.13, perl5.40).
     pub fn is_interpreter(&self, name: &str) -> bool {
         self.script_interpreters.iter().any(|s| {
             name == s
@@ -1188,16 +1186,16 @@ impl Config {
         })
     }
 
-    /// What the whitelist makes of a finding: `false` when it is hidden. One that is shown is
-    /// marked with what has changed since you approved it. One you approved that is High or
-    /// Critical and rests on what a process says about itself is not hidden: it is listed as
-    /// Low, since another program can say the same.
+    /// Apply the whitelist to a finding: `false` when it is hidden. A shown finding is marked with
+    /// what changed since it was approved. An approved High or Critical finding that depends on
+    /// what a process says about itself is not hidden but listed as Low, since another program
+    /// can say the same.
     pub fn judge(&self, f: &mut crate::finding::Finding) -> bool {
-        // judged as it is, also when this has been done before
+        // judge the finding as it is, also when this was done before
         if let Some(was) = f.lowered_from.take() {
             f.severity = was;
         }
-        // what tells of a change to the whitelist or the baseline cannot be silenced by them
+        // findings about changes to the whitelist or baseline cannot be hidden by them
         if !can_be_hidden(&f.rule) {
             f.new_since_approval.clear();
             f.approved_as = None;
@@ -1217,9 +1215,9 @@ impl Config {
         true
     }
 
-    /// Is the finding hidden by the whitelist? Switching off a whole rule, or everything with
-    /// some text in its evidence, hides it; an approval of the single finding (also one by name)
-    /// never hides one that is about something that cannot be identified.
+    /// Is the finding hidden by the whitelist? Turning off a whole rule, or everything with some
+    /// text in its evidence, hides it; an approval of the single finding (also by key) never hides
+    /// a finding with a subject that cannot be identified.
     pub fn suppresses(&self, f: &crate::finding::Finding) -> bool {
         can_be_hidden(&f.rule) && self.suppresses_any(f)
     }
@@ -1236,17 +1234,17 @@ impl Config {
                         && !(f.severity >= Severity::High && f.rests_on_claim()))
     }
 
-    /// Is it hidden by its name alone, with `ignore_findings`?
+    /// Is it hidden by key alone (`ignore_findings`)?
     pub fn ignores_by_name(&self, f: &crate::finding::Finding) -> bool {
         self.ignore_findings
             .iter()
             .any(|k| *k == Config::finding_key(f) || Config::unlabelled_key(f).as_ref() == Some(k))
     }
 
-    /// For a finding you have approved, or approved a part of: what is left of it. `None` when
-    /// no approval is about it. Approvals are those of the same rule; one with the same title
-    /// belongs to the finding even when nothing in it is the same any more. A finding without
-    /// subjects is approved by its title.
+    /// For a finding that is fully or partly approved: what is left of it. `None` when no approval
+    /// covers it. Approvals of the same rule apply; one with the same title belongs to the finding
+    /// even when none of its subjects match any more. A finding without subjects is approved by
+    /// its title.
     pub fn unapproved(&self, f: &crate::finding::Finding) -> Option<Unapproved> {
         let same_rule: Vec<&Approval> = self.approved_findings.iter().filter(|a| a.rule == f.rule).collect();
         let covers = |a: &Approval| a.severity.is_none_or(|approved| approved >= f.severity);
@@ -1265,7 +1263,7 @@ impl Config {
             let mark = approval_mark(subject);
             let held: Vec<&&Approval> =
                 same_rule.iter().filter(|a| a.subjects.iter().any(|s| s == subject || *s == mark)).collect();
-            // what cannot be identified is never approved, whatever the whitelist says
+            // a subject that cannot be identified is never approved, whatever the whitelist says
             if held.is_empty() || crate::finding::is_unidentified(subject) {
                 left.new.push(subject.clone());
             } else if !held.iter().any(|a| covers(a)) {
@@ -1275,7 +1273,7 @@ impl Config {
         (left.new.len() < f.subjects.len() || same_rule.iter().any(|a| a.title == f.title)).then_some(left)
     }
 
-    /// Is it hidden by approvals of which one says nothing of severity?
+    /// Is it hidden by approvals of which at least one has no severity?
     pub fn approved_without_severity(&self, f: &crate::finding::Finding) -> bool {
         let unsaid = || self.approved_findings.iter().filter(|a| a.rule == f.rule && a.severity.is_none());
         self.unapproved(f).is_some_and(|left| left.nothing())
@@ -1288,13 +1286,13 @@ impl Config {
             }
     }
 
-    /// Note on a finding that is shown what has changed since you approved it.
+    /// Mark a shown finding with what changed since it was approved.
     pub fn mark_approval(&self, f: &mut crate::finding::Finding) {
         let left = self.unapproved(f).unwrap_or_default();
         (f.new_since_approval, f.approved_as) = (left.new, left.approved_as);
     }
 
-    /// Show every finding of a rule again (take it out of ignore_rules). False when it was not
+    /// Show every finding of a rule again (remove it from `ignore_rules`). False when it was not
     /// hidden.
     pub fn show_rule_again(&mut self, rule: &str) -> bool {
         let before = self.ignore_rules.len();
@@ -1302,26 +1300,26 @@ impl Config {
         self.ignore_rules.len() != before
     }
 
-    /// Take back one approval, by its place in approved_findings.
+    /// Remove one approval, by its index in `approved_findings`.
     pub fn remove_approval(&mut self, index: usize) -> Option<Approval> {
         (index < self.approved_findings.len()).then(|| self.approved_findings.remove(index))
     }
 
-    /// Show a finding hidden by its name ("RULE|title") again.
+    /// Show a finding hidden by key ("RULE|title") again.
     pub fn show_finding_again(&mut self, key: &str) -> bool {
         let before = self.ignore_findings.len();
         self.ignore_findings.retain(|k| k != key);
         self.ignore_findings.len() != before
     }
 
-    /// The programs whose listening ports you trusted yourself: those not trusted by default.
+    /// The programs whose listening ports the user trusted: those not trusted by default.
     pub fn trusted_by_you(&self) -> Vec<String> {
         let default = Config::default().allowed_listen_processes;
         self.allowed_listen_processes.iter().filter(|p| !default.contains(p)).cloned().collect()
     }
 
-    /// Stop trusting a program's listening ports that you trusted yourself. One trusted by
-    /// default stays.
+    /// Stop trusting a program's listening ports that the user trusted. A program trusted by
+    /// default stays trusted.
     pub fn untrust_process(&mut self, name: &str) -> bool {
         if !self.trusted_by_you().iter().any(|p| p == name) {
             return false;
@@ -1330,8 +1328,8 @@ impl Config {
         true
     }
 
-    /// Show everything you hid again: rules, single findings, approvals and the programs you
-    /// trusted. The defaults stay.
+    /// Show everything the user hid again: rules, single findings, approvals and trusted programs.
+    /// The defaults stay.
     pub fn show_everything_again(&mut self) {
         self.ignore_rules.clear();
         self.ignore_findings.clear();
@@ -1341,17 +1339,17 @@ impl Config {
         }
     }
 
-    /// Approve a finding as it is now: what it is about, and how serious it is. It shows again
-    /// when it gains a subject or grows more serious.
+    /// Approve a finding as it is now: its subjects and its severity. It is shown again when it
+    /// gains a subject or becomes more severe.
     pub fn approve(&mut self, f: &crate::finding::Finding) {
         if f.cannot_be_approved() || !can_be_hidden(&f.rule) {
             return;
         }
-        // an entry by name would go on hiding whatever comes
+        // an entry by key would keep hiding whatever the finding contains later
         let (key, unlabelled) = (Config::finding_key(f), Config::unlabelled_key(f));
         self.ignore_findings.retain(|k| *k != key && Some(k) != unlabelled.as_ref());
         let marks: Vec<String> = f.subjects.iter().map(|s| approval_mark(s)).collect();
-        // what this approval takes over: the same things, approved as no more than this
+        // approvals this one replaces: the same subjects, approved at no higher severity
         self.approved_findings.retain_mut(|a| {
             let replaced = a.rule == f.rule && a.severity.is_none_or(|s| s < f.severity);
             if !replaced {
@@ -1383,7 +1381,7 @@ impl Config {
                 self.approved_findings.len() - 1
             });
         let entry = &mut self.approved_findings[at];
-        // what was approved before stays approved, should it come back
+        // previously approved subjects stay approved, in case they come back
         entry.subjects.extend(marks);
         entry.subjects.sort();
         entry.subjects.dedup();
@@ -1402,11 +1400,11 @@ pub fn glob_match(pattern: &str, text: &str) -> bool {
     rec(pattern.as_bytes(), text.as_bytes())
 }
 
-/// The system-wide whitelist, used by the systemd timer as well.
+/// The system-wide whitelist, also used by the nightly timer.
 pub const SYSTEM_WHITELIST: &str = "/etc/scanner/whitelist.toml";
 
-/// The personal whitelist: `~/.config/scanner/whitelist.toml` of the person who started
-/// the program (also when it runs through sudo, via SUDO_USER).
+/// The personal whitelist: `~/.config/scanner/whitelist.toml` of the user who started the program
+/// (also through sudo, found via `SUDO_USER`).
 pub fn user_whitelist_path() -> Option<std::path::PathBuf> {
     let home = std::env::var("SUDO_USER")
         .ok()
@@ -1420,8 +1418,8 @@ pub fn user_whitelist_path() -> Option<std::path::PathBuf> {
     Some(std::path::Path::new(&home).join(".config/scanner/whitelist.toml"))
 }
 
-/// Why someone other than root can change what a whitelist file says, so that root must not
-/// obey it: it says which findings to keep quiet about.
+/// Why someone other than root can change a whitelist file. Root must not use such a file: it
+/// decides which findings are hidden.
 pub fn untrusted(path: &Path) -> Option<String> {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let why = crate::trust::follow(&full).err()?;
@@ -1439,7 +1437,7 @@ pub fn untrusted(path: &Path) -> Option<String> {
     ))
 }
 
-/// Why this process must not use a whitelist: only as root does it matter who can change it.
+/// Why this process must not use a whitelist. Who can change it only matters when running as root.
 pub fn distrust(path: &Path) -> Option<String> {
     if crate::sys::is_root() {
         untrusted(path)
@@ -1448,7 +1446,7 @@ pub fn distrust(path: &Path) -> Option<String> {
     }
 }
 
-/// Load a whitelist for a scan: as root only one that nobody but root can change.
+/// Load a whitelist for a scan; as root, only one that nobody but root can change.
 pub fn load_whitelist(path: &Path) -> Result<Config, ScanError> {
     match distrust(path) {
         Some(why) => Err(ScanError::Config(why)),
@@ -1456,12 +1454,12 @@ pub fn load_whitelist(path: &Path) -> Result<Config, ScanError> {
     }
 }
 
-/// Find the whitelist to use when none is given: the system one, else the personal one.
+/// The whitelist to use when none is given: the system one, otherwise the personal one.
 pub fn default_whitelist_path() -> Option<std::path::PathBuf> {
     let sys = std::path::PathBuf::from(SYSTEM_WHITELIST);
     if sys.exists() {
         return Some(sys);
     }
-    // asked without touching a file system the person mounted over their folder
+    // checked without touching a file system the user mounted over their folder
     user_whitelist_path().filter(|p| crate::sys::SysRoot::live().exists(p))
 }

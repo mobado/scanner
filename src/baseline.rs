@@ -1,6 +1,6 @@
-//! Baseline: a JSON snapshot of SUID/SGID files, listening ports and
-//! persistence files. A later scan is compared against it and new
-//! SUID/SGID files are flagged as `Critical`.
+//! Baselines: a JSON snapshot of the machine (SUID/SGID files, listening ports, persistence files,
+//! packages, accounts, boot state and more). A later scan is compared against it, and what is new
+//! or changed is reported.
 
 use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
@@ -29,11 +29,11 @@ pub struct ListenerKey {
     pub exe: String,
 }
 
-/// A program's path as it stays from one start to the next: an AppImage is mounted in a folder
-/// with a new name each time, and an upgraded program that still runs is marked "(deleted)".
+/// A program path that stays the same between starts: an AppImage is mounted in a folder with a
+/// new name each time, and an upgraded program that still runs is marked "(deleted)".
 fn program_path(exe: &str) -> String {
     let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
-    // a path seen through a process's own namespace carries its process id, which changes
+    // a path seen through a process's own namespace contains its process id, which changes
     if let Some((pid, inside)) = exe.strip_prefix("/proc/").and_then(|rest| rest.split_once("/root/")) {
         if !pid.is_empty() && pid.chars().all(|c| c.is_ascii_digit()) {
             return format!("/proc/*/root/{inside}");
@@ -53,7 +53,7 @@ pub struct Baseline {
     pub kernel: String,
     pub os: String,
     pub scanner_version: String,
-    /// Modules that ran when the baseline was created.
+    /// Modules that ran when the baseline was made.
     pub modules: Vec<String>,
     pub suid: Vec<SuidEntry>,
     pub listeners: Vec<ListenerKey>,
@@ -93,11 +93,11 @@ pub struct Baseline {
     pub shell_addons: Option<Vec<String>>,
 }
 
-/// The parts of a recorded key that identify it: the file and the fingerprint.
+/// The parts of a recorded SSH key that identify it: the file and the fingerprint.
 fn key_identity(entry: &str) -> (String, String) {
     let words: Vec<&str> = entry.split_whitespace().collect();
     let at = words.iter().position(|w| w.starts_with("SHA256:")).unwrap_or(0);
-    // the file name may contain spaces; the key type stands before the fingerprint
+    // the file name may contain spaces; the key type comes just before the fingerprint
     (words[..at.saturating_sub(1)].join(" "), words.get(at).unwrap_or(&"").to_string())
 }
 
@@ -162,7 +162,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
         let known: BTreeSet<String> = old.iter().map(|p| name(p)).collect();
         for entry in new.iter().filter(|p| !known.contains(&name(p))) {
             let package = name(entry);
-            // installed in this very version when the baseline was made: only its source is gone
+            // installed at this exact version when the baseline was made: only its source is gone
             let installed_then =
                 base.installed_packages.as_ref().zip(inv.installed_packages.as_ref()).is_some_and(|(then, now)| {
                     now.iter().filter(|p| p.split(' ').next() == Some(package.as_str())).any(|p| then.contains(p))
@@ -170,7 +170,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             if installed_then {
                 continue;
             }
-            // apt cannot install what no source offers, so a new package that looks retired is news
+            // apt cannot install a package no source offers, so a new package that looks retired is suspicious
             let claims = if entry.ends_with(RETIRED) {
                 " It looks like an old Debian package, but it was not installed like this when the baseline was made."
             } else {
@@ -208,7 +208,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             (true, Severity::Medium, "New firewall rule(s) that let traffic in since the baseline"),
             (false, Severity::Low, "New firewall rule(s) that accept forwarded or other traffic since the baseline"),
         ] {
-            // one line for rules that only differ in a container's address
+            // one line for rules that differ only in a container's address
             let mut shown = BTreeSet::new();
             let fresh: Vec<&str> = new
                 .iter()
@@ -232,7 +232,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             );
         }
     }
-    // boot files built on this machine have no package copy; the baseline remembers them
+    // boot files built on this machine have no package copy; the baseline records them
     if both("integrity") {
         for (key, hash) in inv.boot.iter().filter(|(k, _)| k.starts_with("efi_file ")) {
             if let Some(before) = base.boot.get(key).filter(|b| *b != hash) {
@@ -271,19 +271,19 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
     }
 }
 
-/// The rule for packages whose records changed although their version did not.
+/// Rule id for packages whose records changed while their version did not.
 pub const PACKAGE_REPLACED: &str = "BASE-PACKAGE-REPLACED";
 
-/// How the evidence of such a finding says that only the list of the package's files changed.
+/// Evidence text of such a finding when only the package's file list changed.
 pub const ONLY_THE_LIST: &str = "only the list of its files changed";
 
-/// Packages whose checksums or scripts changed although their version did not: apt only does that
+/// Packages whose checksums or scripts changed while their version did not. apt only does that
 /// when a source rebuilds a package under the same version. High for packages no source offers.
 fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
     let (Some(old), Some(new)) = (&base.package_sums, &inv.package_sums) else { return };
     let (Some(then), Some(now)) = (&base.installed_packages, &inv.installed_packages) else { return };
     let then: BTreeSet<&String> = then.iter().collect();
-    // the packages that are installed in the same version as when the baseline was made
+    // packages installed at the same version as when the baseline was made
     let same: BTreeSet<&str> = now.iter().filter(|p| then.contains(p)).filter_map(|p| p.split(' ').next()).collect();
     let local: BTreeSet<&str> =
         inv.local_packages.iter().flatten().map(|p| p.strip_suffix(RETIRED).unwrap_or(p)).collect();
@@ -309,11 +309,11 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
     }
 }
 
-/// Most new or changed programs in home folders listed one by one.
+/// The maximum number of new or changed home folder programs listed one by one.
 const HOME_PROGRAMS_SHOWN: usize = 30;
 
-/// Programs that came to a home folder, its download folders or `~/.local/bin` since the
-/// baseline, and compiled ones that changed. Packed ones are High, and are listed first.
+/// Programs added to a home folder, its download folders or `~/.local/bin` since the baseline,
+/// and compiled programs that changed. Packed programs are High and listed first.
 fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
     let (Some(old), Some(new)) = (&base.home_programs, &inv.home_programs) else { return };
     let packed = |what: &str| what.contains("packed with UPX");
@@ -349,7 +349,7 @@ fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
     }
 }
 
-/// A unit switched on since the baseline (pkgverify drops those that came with an apt install
+/// Rule id for a unit enabled since the baseline (pkgverify drops those enabled by an apt install
 /// or upgrade).
 pub const UNIT_ENABLED: &str = "BASE-UNIT-ENABLED";
 
@@ -415,15 +415,15 @@ fn compare_local_programs(
     }
 }
 
-/// The rule for packages that are not installed as the baseline recorded them. Comparing makes
-/// one finding per package; those that apt explains are then dropped (see `pkgverify`).
+/// Rule id for packages not installed as the baseline recorded them. The comparison reports one
+/// finding per package; `pkgverify` then drops those that apt explains.
 pub const PACKAGE_CHANGED: &str = "BASE-PACKAGE-CHANGED";
 
-/// How the evidence of such a finding says whether a source carries the package.
+/// Evidence text of such a finding that says whether a source offers the package.
 pub const FROM_A_SOURCE: &str = "a source offers this package: yes";
 
-/// Packages installed in another version than the baseline knows, newly installed, or with a
-/// new architecture.
+/// Packages installed at a different version than the baseline recorded, newly installed, or with
+/// a new architecture.
 fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
     let (Some(then), Some(now)) = (&base.installed_packages, &inv.installed_packages) else { return };
     let by_name = |list: &[String]| {
@@ -449,7 +449,7 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
         if before == Some(versions) && new_keys.is_none() {
             continue;
         }
-        // a new package no source offers has its own finding (BASE-LOCAL-PACKAGE)
+        // a new package that no source offers has its own finding (BASE-LOCAL-PACKAGE)
         if local.contains(name) && known.as_ref().is_some_and(|k| !k.contains(name)) {
             continue;
         }
@@ -476,27 +476,27 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
     }
 }
 
-/// Is this a kind of file that some earlier version did not record yet?
+/// Is this a kind of file that an earlier version did not record yet?
 pub fn newly_tracked(path: &str) -> bool {
-    // entries starting "/." are folders inside any home folder
+    // entries starting with "/." are folders inside any home folder
     NEWLY_TRACKED.iter().any(|p| if p.starts_with("/.") { path.contains(p) } else { path.starts_with(p) })
-        // folders and files that live under different parents
+        // folders and files that can be under different parents
         || ["/pkcs11/modules/", "/p11-kit/modules/", "/pipewire/", "/wireplumber/", "/systemd/linger/", "/EFI/Linux/", "/containers/systemd/", "/kwin/effects/"].iter().any(|p| path.contains(p))
-        // watched since 0.30: file managers' menus and extensions, MATE, LXQt, shell add-ons
+        // recorded since 0.30: file manager menus and extensions, MATE, LXQt, shell add-ons
         || ["/kio/servicemenus/", "/kservices5/ServiceMenus/", "/share/nautilus/", "/nautilus-python/", "/share/nemo/", "/nemo-python/", "/.config/caja/", "/caja-python/", "/.config/Thunar/", "/file-manager/actions/", "/.config/mate/", "/lxqt/", "/share/gnome-shell/extensions/", "/share/cinnamon/"].iter().any(|p| path.contains(p))
         || path.ends_with("/pkcs11.txt")
-        // watched since 0.13: Python startup files, editors, handlers, login and rotation
+        // recorded since 0.13: Python startup files, editors, file handlers, login and log rotation
         // scripts, firewall and proxy settings
         || [".pth", "customize.py", "/.vimrc", "/.gvimrc", "/.exrc", "mimeapps.list", "/.curlrc", "/.wgetrc", "/etc/curlrc", "/etc/wgetrc", ".pac", "/wpad.dat", "/etc/vim/vimrc.local"].iter().any(|e| path.ends_with(e))
         || ["/.vim/", "/.config/nvim/", "/etc/xdg/nvim/"].iter().any(|p| path.contains(p))
         || ["/etc/update-motd.d/", "/etc/logrotate", "/etc/ufw/", "/etc/firewalld/"].iter().any(|p| path.starts_with(p))
-        // other files in systemd's folders; units and drop-ins were watched before
+        // other files in systemd's folders; units and drop-ins were recorded before
         || path.starts_with("/etc/systemd/") && ![".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e))
-        // window manager files that live in /etc
+        // window manager files in /etc
         ||["/etc/xdg/openbox/", "/etc/xdg/lxsession/", "/etc/sway/", "/usr/local/share/autostart/"].iter().any(|p| path.starts_with(p))
         || path.contains("-generators/")
         || path.contains("/.git/hooks/")
-        // project tasks and a user's own VS Code tasks
+        // project tasks and the user's own VS Code tasks
         || path.ends_with("/tasks.json")
         // Python startup files as packages or compiled
         || ["customize/__init__.py", "customize.pyc"].iter().any(|e| path.ends_with(e))
@@ -507,8 +507,8 @@ pub fn newly_tracked(path: &str) -> bool {
         || (path.contains("/systemd/") && path.contains(".d/") && path.ends_with(".conf"))
 }
 
-/// Kinds of files that later versions started to track: in a baseline made by an older
-/// version they are new to the baseline, not suspicious.
+/// Kinds of files that later versions started to record. In a baseline made by an older version
+/// they are new to the baseline, not suspicious.
 pub const NEWLY_TRACKED: [&str; 83] = [
     "/usr/lib/systemd/system/",
     "/usr/lib/systemd/user/",
@@ -642,8 +642,8 @@ impl Baseline {
         }
     }
 
-    /// Save it; returns the SHA-256 of the bytes written, so the nightly scan knows what it
-    /// wrote itself (see [`crate::watch`]).
+    /// Save the baseline. Returns the SHA-256 of the written bytes, so that the nightly scan can
+    /// recognise its own write (see [`crate::watch`]).
     pub fn save(&self, path: &Path) -> Result<String, ScanError> {
         use sha2::{Digest, Sha256};
         let json =
@@ -666,8 +666,8 @@ impl Baseline {
     }
 }
 
-/// Why someone other than root can change a baseline, so that root must not compare against it:
-/// whatever it lists counts as having been there all along.
+/// Why someone other than root can change a baseline. Root must not compare against such a file:
+/// anything it lists would count as having been there all along.
 pub fn untrusted(path: &Path) -> Option<String> {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let why = crate::trust::follow(&full).err()?;
@@ -676,7 +676,7 @@ pub fn untrusted(path: &Path) -> Option<String> {
     let advice = if full.starts_with(own) {
         format!("Check it, then give it back to root: sudo chown root:root {0} && sudo chmod 0600 {0}", quoted(&full))
     } else {
-        // a name of its own, so that the automatic baseline is never overwritten
+        // a separate name, so that the automatic baseline is never overwritten
         let name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "baseline.json".into());
         let copy = own.join(if name.starts_with("saved-") { name } else { format!("saved-{name}") });
         format!(
@@ -691,8 +691,8 @@ pub fn untrusted(path: &Path) -> Option<String> {
     ))
 }
 
-/// Why this process must not compare against a baseline: only as root does it matter who can
-/// change it.
+/// Why this process must not compare against a baseline. Who can change the file only matters
+/// when the scanner runs as root.
 pub fn distrust(path: &Path) -> Option<String> {
     if crate::sys::is_root() {
         untrusted(path)
@@ -701,14 +701,14 @@ pub fn distrust(path: &Path) -> Option<String> {
     }
 }
 
-/// Compare the current inventory against the baseline. Only categories scanned
-/// both then and now are compared; the others give a note.
+/// Compare the current inventory against the baseline. Only categories scanned both then and now
+/// are compared; the others get a note.
 pub fn compare(base: &Baseline, inv: &Inventory, modules_now: &[String]) -> (Vec<Finding>, Vec<String>) {
     compare_with(base, inv, modules_now, &|_, _| false)
 }
 
-/// [`compare`], leaving out new listening ports of the programs `trusted(name, program file)`
-/// accepts.
+/// [`compare`], leaving out new listening ports of programs accepted by
+/// `trusted(name, program file)`.
 pub fn compare_with(
     base: &Baseline,
     inv: &Inventory,
@@ -786,13 +786,13 @@ pub fn compare_with(
     if both("net_proc") {
         let old: BTreeSet<(String, u16)> = base.listeners.iter().map(|l| (l.proto.clone(), l.port)).collect();
         // Programs such as KDE Connect, Tailscale or the NFS client pick a random (ephemeral)
-        // port at every start. A random port of a program that already listened at baseline
-        // time is not news; any other new port is, grouped per program. The program is known by
-        // its full path: anyone can name a program after another one.
+        // port at every start. A random port of a program that already listened when the baseline
+        // was made is not new; any other new port is reported, grouped per program. Programs are
+        // identified by their full path, since anyone can name a program after another one.
         let known: BTreeSet<(&str, &str)> =
             base.listeners.iter().filter(|l| !l.exe.is_empty()).map(|l| (l.proto.as_str(), l.exe.as_str())).collect();
-        // sockets without a readable path, and every entry of an older baseline, only have a
-        // name: that is believed for installed programs (and where there is no path now either)
+        // sockets without a readable path, and all entries of older baselines, only have a name:
+        // the name is trusted for installed programs (and where there is no path now either)
         let named: BTreeSet<(&str, &str)> = base
             .listeners
             .iter()
@@ -814,13 +814,13 @@ pub fn compare_with(
             fresh.entry((l.process.clone(), l.exe.clone())).or_default().push(l);
         }
         for ((process, exe), list) in fresh {
-            // new ports of a program the person trusts (its name and program file) are not news
+            // new ports of a program the user trusts (by name and program file) are not reported
             if trusted(&process, &exe) {
                 continue;
             }
             let fixed = list.iter().any(|l| l.port < 32768);
-            // a port only this computer reaches (a development server, a program's own helper) is
-            // news to look at, not a way in (found with the offline lab's false-alarm test)
+            // a port reachable only from this computer (a development server, a program's own
+            // helper) is worth a look but is not a way in (found by the lab's false-alarm test)
             let only_here = list.iter().all(|l| {
                 let mut seen = inv
                     .connections
@@ -839,8 +839,8 @@ pub fn compare_with(
                     format!("New listening port(s) since the baseline: {} ({process})", ports.join(", ")),
                 )
                 .about(list.iter().map(|l| {
-                    // who runs it, and who can reach it, as the scan saw the port
-                    // (a name alone is whatever the program chose)
+                    // who runs the program and who can reach the port, as the scan saw it
+                    // (a process name alone is whatever the program chose)
                     let program = if exe.is_empty() { format!("{process} {}", crate::finding::UNKNOWN) } else { exe.clone() };
                     let seen: BTreeSet<String> = inv
                         .connections
@@ -862,7 +862,7 @@ pub fn compare_with(
                         "A program that did not listen at baseline time now listens on random ports. Check that you know it."
                     }
                 ))
-                // the program chose its name itself, so it is quoted
+                // the program chose its own name, so it is quoted
                 .verify(Verify::cmd("ss -tulpn").pipe(Verify::cmd("grep -F --").arg(&process))),
             );
         }
@@ -875,7 +875,7 @@ pub fn compare_with(
         );
     }
 
-    // Desktop files are recorded by desktop_session (by persistence in older versions).
+    // desktop files are recorded by desktop_session (by persistence in older versions)
     let now = |m: &str| modules_now.iter().any(|x| x == m);
     let desktop = now("desktop_session") && base.modules.iter().any(|m| m == "desktop_session" || m == "persistence");
     let covered = |path: &str| if is_desktop_path(path) { desktop } else { both("persistence") };
@@ -927,7 +927,7 @@ pub fn compare_with(
         compare_accounts(&base.accounts, &inv.accounts, &src, &mut out);
     }
 
-    // a user's own desktop settings change in daily use; system files and everything else do not
+    // a user's own desktop settings change in daily use; system files and other files do not
     for f in out.iter_mut().filter(|f| f.rule == "BASE-PERSIST-NEW" || f.rule == "BASE-PERSIST-CHANGED") {
         let path = f.evidence.lines().next().unwrap_or("").split(" sha256 ").next().unwrap_or("");
         let own = path.starts_with("/home/") || path.starts_with("/root/");
@@ -950,7 +950,7 @@ pub fn compare_with(
             f.severity = Severity::Medium;
             f.description = "A Python path file in your home folder is new or changed. Installing or removing a Python package does this; check the folders and lines it names.".into();
         } else if path.ends_with("/pkcs11.txt") && own {
-            // browsers and mail programs write these themselves; PERS-KEY-MODULE judges the libraries
+            // browsers and mail clients write these themselves; PERS-KEY-MODULE judges the libraries
             f.severity = Severity::Medium;
             f.description = "The list of key libraries of a browser or mail program is new or changed. The program writes it itself; check that the library= lines name nothing you do not know.".into();
         }
@@ -964,11 +964,11 @@ pub fn compare_with(
         compare_boot(&base.boot, &inv.boot, &src, &mut out);
     }
 
-    // A baseline made by an older version did not track every kind of file yet (the library
-    // path files /etc/ld.so.conf* were added later). Those are "newly tracked", not suspicious.
+    // a baseline made by an older version did not record every kind of file yet (the library path
+    // files /etc/ld.so.conf* were added later); those are "newly tracked", not suspicious
     if base.scanner_version != env!("CARGO_PKG_VERSION") {
         for f in out.iter_mut() {
-            // the evidence of a new file starts "<path> sha256 <hash>"
+            // the evidence of a new file starts with "<path> sha256 <hash>"
             let first = f.evidence.lines().next().unwrap_or("");
             let path = first.rsplit_once(" sha256 ").map(|(p, _)| p).unwrap_or(first);
             if f.rule == "BASE-PERSIST-NEW" && newly_tracked(path) {
@@ -980,7 +980,7 @@ pub fn compare_with(
     (out, notes)
 }
 
-/// A graphical desktop on a machine that had none, or a new program that shows the screen to
+/// A graphical desktop on a machine that had none, or a new program that shares the screen with
 /// others.
 fn compare_desktop(old: Option<&[String]>, new: Option<&[String]>, src: &str, out: &mut Vec<Finding>) {
     let (Some(old), Some(new)) = (old, new) else { return };
@@ -1007,7 +1007,7 @@ fn compare_desktop(old: Option<&[String]>, new: Option<&[String]>, src: &str, ou
     );
 }
 
-/// Secure Boot, lockdown and the firmware's boot entries.
+/// Secure Boot, kernel lockdown and the firmware's boot entries.
 fn compare_boot(old: &BTreeMap<String, String>, new: &BTreeMap<String, String>, src: &str, out: &mut Vec<Finding>) {
     let mut push = |severity: Severity, rule: &str, title: String, evidence: String| {
         out.push(
@@ -1094,7 +1094,7 @@ fn describe_account(a: &AccountEntry) -> String {
     )
 }
 
-/// New, removed and changed accounts since the baseline.
+/// Accounts added, removed and changed since the baseline.
 fn compare_accounts(old: &[AccountEntry], new: &[AccountEntry], src: &str, out: &mut Vec<Finding>) {
     let finding = |sev, rule: &str, title: String, evidence: String, text: &str, name: &str| {
         Finding::new(sev, MODULE, rule, title)
