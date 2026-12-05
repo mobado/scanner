@@ -156,7 +156,11 @@ every run and update `as-scanlab.sh` checks that
   `/opt/scanner-lab/images.sha256`; before every run and update they are counted again. And
   `prepare` uses a `base.qcow2` that is there only when it has the recorded checksum
   (`--base-known`) or the pinned one (`--base-sha512`); any other is renamed
-  `base.qcow2.rejected-<time>` and a new image is fetched.
+  `base.qcow2.rejected-<time>` and a new image is fetched. A preparation removes the old
+  `golden.qcow2` first, so one that fails would leave it missing: while it runs, the images it
+  builds are named in `/opt/scanner-lab/preparing`, they are no ALARM while they are named there,
+  and the next run or update prepares them again before anything runs. `base.qcow2` and the other
+  images are checked all the same.
 
 If anything is found the script writes **ALARM** to stderr with what it found (without control
 characters, at most 30 lines of each), exits with **3** and runs nothing. It stops and removes
@@ -167,6 +171,22 @@ nothing: the processes, files and images are evidence. Then:
    (`setup-scanlab.sh`): `scanlab` could read the old one.
 3. Restart the computer before the lab is used again, and consider removing `scanlab` and its
    home folder once you have kept what you want to look at.
+
+**Only the images, and you know why?** Versions before this check left the record behind when
+a preparation failed (for instance two updates in a row, after a commit and after a build): the
+next run then said `missing golden.qcow2`. The log of the update says so just before
+(`lab: the preparation failed`, in `target/scanlab-update.log`). When nothing else was found and
+you are sure that is what happened, build the machine again from scratch:
+
+```sh
+sh scripts/offline-lab/as-scanlab.sh rebuild
+```
+
+It looks at `scanlab` first (anything else that is found is still an ALARM and nothing is
+touched), shows the images against the record, keeps the record as
+`images.sha256.before-rebuild-<time>`, and prepares the machine from a newly fetched and checked
+Debian image; the one that was there is kept as `base.qcow2.rejected-<time>`. Nothing of the old
+machine is used again.
 
 Setting `kernel.yama.ptrace_scope = 1` on this computer (a file in `/etc/sysctl.d/`, then
 `sudo sysctl --system`) is recommended: a process can then only attach to its own children.

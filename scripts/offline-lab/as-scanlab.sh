@@ -13,6 +13,9 @@
 #                                                       the test of the scanner's pkexec helper:
 #                                                       the window as an administrator and as not one
 #   sh scripts/offline-lab/as-scanlab.sh update         only bring the lab up to date
+#   sh scripts/offline-lab/as-scanlab.sh rebuild        after an ALARM about the test machine's
+#                                                       images that you have looked into: build it
+#                                                       again from a newly fetched Debian image
 #   sh scripts/offline-lab/as-scanlab.sh status         what each run is doing now, waiting and done
 #                                                       (also while another runs: it waits for nothing)
 #
@@ -58,6 +61,7 @@ again=
 only=
 case "${1:-}" in
 update) mode=update ;;
+rebuild) mode=rebuild ;;
 status) mode=status ;;
 helper)
     mode=helper
@@ -119,6 +123,7 @@ clean) what="false-alarm test${only:+ ($only)}" ;;
 desktop) what="desktop false-alarm test: $desktops" ;;
 helper) what="helper test: $desktops" ;;
 update) what="bringing the lab up to date" ;;
+rebuild) what="building the test machine again from a new Debian image" ;;
 *) what=$mode ;;
 esac
 tell_status() {
@@ -288,6 +293,40 @@ $changed"
     [ -z "$found" ] || alarm "$found"
 }
 
+# The images a preparation is building, named in a file of yours while it runs. A preparation
+# removes the old image first, so one that fails leaves it missing or half made: that is no
+# ALARM then, and they are prepared again before anything runs. The Debian image and every other
+# image are still checked; an image that goes missing without one is an ALARM as before.
+preparing=$install/preparing
+
+preparing_add() {
+    { cat "$preparing" 2>/dev/null || true; printf '%s\n' "$@"; } | sort -u >"$install/.preparing.new"
+    mv -f "$install/.preparing.new" "$preparing"
+}
+
+preparing_done() {
+    [ -f "$preparing" ] || return 0
+    printf '%s\n' "$@" >"$install/.preparing.done"
+    grep -vxF -f "$install/.preparing.done" "$preparing" >"$install/.preparing.new" || true
+    rm -f "$install/.preparing.done"
+    if [ -s "$install/.preparing.new" ]; then
+        mv -f "$install/.preparing.new" "$preparing"
+    else
+        rm -f "$install/.preparing.new" "$preparing"
+    fi
+}
+
+is_preparing() { grep -qsxF "$1" "$preparing"; }
+
+# The lines of a list of images, without those of images being prepared.
+settled() {
+    if [ -f "$preparing" ]; then
+        awk 'NR == FNR { skip[$0] = 1; next } !($NF in skip)' "$preparing" -
+    else
+        cat
+    fi
+}
+
 # The test machine's images as they are now: what they were when built is kept in a folder
 # scanlab cannot write to. A sample that got out could change them and leave; every later run
 # would then use a machine of its making.
@@ -309,7 +348,7 @@ check_images() {
     # from a newly fetched Debian image (scanlab cannot remove the record: the folder is yours)
     [ -f "$images_record" ] || return 0
     now=$(image_sums)
-    if [ "$now" != "$(cat "$images_record")" ]; then
+    if [ "$(printf '%s\n' "$now" | settled)" != "$(settled <"$images_record")" ]; then
         alarm "the test machine's images have changed since they were built:
 $(printf '%s\n' "$now" | diff "$images_record" - | head -n 30 || true)"
     fi
@@ -343,7 +382,8 @@ update_lab() {
     if [ -f "$install/made-from" ] && [ -n "$(find "$install/made-from" -mmin +20160)" ]; then
         aged=yes
     fi
-    if [ "$stored" != "$made" ] || [ -n "$aged" ] || [ ! -f "$images_record" ] || ! as_lab test -f "$work/images/golden.qcow2"; then
+    if [ "$stored" != "$made" ] || [ -n "$aged" ] || [ ! -f "$images_record" ] || ! as_lab test -f "$work/images/golden.qcow2" || is_preparing golden.qcow2; then
+        preparing_add golden.qcow2 desktop ${aged:+base.qcow2}
         # the Debian image is used again only if it is the one recorded at the last build
         known=
         if [ -n "$aged" ]; then
@@ -362,6 +402,7 @@ update_lab() {
         fi
         image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
         printf '%s\n' "$made" >"$install/.made-from.new" && mv -f "$install/.made-from.new" "$install/made-from"
+        preparing_done golden.qcow2 desktop base.qcow2
     fi
 }
 
@@ -372,13 +413,15 @@ prepare_desktop() {
     base_sum=$(sed -n 's/^\([0-9a-f]\{64\}\)  base\.qcow2$/\1/p' "$images_record")
     [ -n "$base_sum" ] || fail "the record of the test machine's images names no Debian image"
     want="$made $base_sum"
-    if [ "$(cat "$install/made-from-$1" 2>/dev/null)" != "$want" ] || ! as_lab test -f "$work/images/desktop-$1/golden.qcow2"; then
+    if [ "$(cat "$install/made-from-$1" 2>/dev/null)" != "$want" ] || ! as_lab test -f "$work/images/desktop-$1/golden.qcow2" || is_preparing "desktop-$1/golden.qcow2"; then
+        preparing_add "desktop-$1/golden.qcow2" "desktop-$1/desktop"
         echo "» Preparing the $1 test machine (it can take an hour)"
         tell_status running "preparing the $1 test machine (it can take an hour)"
         as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop "$1" --folder "desktop-$1" --hold-upgrades \
             --deb "$install/$deb_name" --base-known "$base_sum"
         image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
         printf '%s\n' "$want" >"$install/.made-from-$1.new" && mv -f "$install/.made-from-$1.new" "$install/made-from-$1"
+        preparing_done "desktop-$1/golden.qcow2" "desktop-$1/desktop"
     fi
 }
 
@@ -449,11 +492,26 @@ END
 }
 
 check_lab_user
-check_images
+if [ "$mode" = rebuild ]; then
+    # yours to start, once you have looked into an ALARM about the images: nothing of the old
+    # machine is trusted. The record is kept beside, the Debian image there is set aside by the
+    # preparation (kept as evidence) and a new one fetched and checked.
+    if [ -f "$images_record" ]; then
+        echo "» The images as they are now, against the record:"
+        image_sums | diff "$images_record" - || true
+        kept=$images_record.before-rebuild-$(date +%Y%m%d-%H%M%S)
+        mv -f "$images_record" "$kept"
+        echo "» The record of the images is kept as $kept"
+    fi
+    rm -f "$preparing"
+else
+    check_images
+fi
 tell_status running "bringing the lab up to date"
 update_lab
-if [ "$mode" = update ]; then
+if [ "$mode" = update ] || [ "$mode" = rebuild ]; then
     check_lab_user
+    check_images
     echo "» The lab is up to date"
     exit 0
 fi

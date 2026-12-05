@@ -52,6 +52,9 @@ python3)
             [ "$previous" != --folder ] || folder=$word
             previous=$word
         done
+        # a preparation removes the old machine first, and may then fail
+        rm -f "$LAB_HOME/lab/images/$folder/golden.qcow2"
+        [ ! -e "$STAND_IN_PREPARE_FAILS" ] || exit 1
         mkdir -p "$LAB_HOME/lab/images/$folder" && : >"$LAB_HOME/lab/images/$folder/golden.qcow2" && : >"$LAB_HOME/lab/images/base.qcow2"
         [ -z "$folder" ] || echo "${folder#desktop-}" >"$LAB_HOME/lab/images/$folder/desktop" ;;
     *" helper-test "*)
@@ -184,6 +187,7 @@ class Scripts(unittest.TestCase):
             "STAND_IN_PS": str(self.root / "ps"), "STAND_IN_LINGER": str(self.root / "linger-says"), "STAND_IN_CRONTAB": str(self.root / "crontab"),
             "STAND_IN_LEAVES": str(self.root / "leaves"), "STAND_IN_RESULT": str(self.root / "fixture"), "STAND_IN_DESKTOP": str(self.root / "desktop-fixture"), "STAND_IN_HELPER": str(self.root / "helper-fixture"),
             "STAND_IN_SECRET": str(self.root / "secret"), "STAND_IN_SECRET_DIR": str(self.root / "secret-dir"),
+            "STAND_IN_PREPARE_FAILS": str(self.root / "prepare-fails"),
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
         })
         self.user = pwd.getpwuid(os.getuid()).pw_name
@@ -503,6 +507,60 @@ class Looking(Scripts):
         # the whole path to type, quoted, so it works from any folder (and with spaces in it)
         self.assertIn(f"run this again, in your own terminal:  sh '{self.scripts / 'setup-scanlab.sh'}'", done.stderr)
         self.assertNotIn("ALARM", done.stderr)
+
+    def test_a_preparation_that_failed_is_prepared_again_and_is_no_alarm(self):
+        self.set_up()
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+        images = self.root / "labhome" / "lab" / "images"
+        # the scanner changed, and the new preparation fails half way: the old machine is gone
+        (self.app / "dist" / "scanner_1.0-1_amd64.deb").write_text("a newer build of it")
+        (self.root / "prepare-fails").write_text("")
+        done, _ = self.run_script("as-scanlab.sh", "update")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("ALARM", done.stderr)
+        self.assertFalse((images / "golden.qcow2").exists())
+        self.assertEqual((self.install / "preparing").read_text(), "desktop\ngolden.qcow2\n")
+        # the next run is no alarm: it prepares the machine again before anything runs
+        (self.root / "prepare-fails").unlink()
+        done, asked = self.run_script("as-scanlab.sh", "update")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(asked.count(" prepare "), 1)
+        self.assertFalse((self.install / "preparing").exists())
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[1].count(" prepare "), 0)
+        # while a preparation is unfinished, a changed Debian image is still an alarm
+        (self.root / "prepare-fails").write_text("")
+        (self.app / "dist" / "scanner_1.0-1_amd64.deb").write_text("yet another build")
+        self.run_script("as-scanlab.sh", "update")
+        (self.root / "prepare-fails").unlink()
+        original = (images / "base.qcow2").read_bytes()
+        (images / "base.qcow2").write_bytes(b"a planted image")
+        self.assertAlarm(mode=["update"], found="the test machine's images have changed")
+        (images / "base.qcow2").write_bytes(original)
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+
+    def test_rebuild_builds_the_machine_again_from_a_new_debian_image_and_keeps_the_record(self):
+        self.set_up()
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+        images = self.root / "labhome" / "lab" / "images"
+        # an image gone without a preparation: an alarm, which rebuild is for once you looked
+        (images / "golden.qcow2").unlink()
+        self.assertAlarm(mode=["update"], found="the test machine's images have changed")
+        record = (self.install / "images.sha256").read_text()
+        done, asked = self.run_script("as-scanlab.sh", "rebuild")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(asked.count(" prepare "), 1)
+        self.assertNotIn("--base-known", asked)
+        kept = list(self.install.glob("images.sha256.before-rebuild-*"))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(kept[0].read_text(), record)
+        self.assertIn("missing golden.qcow2", done.stdout)
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+        # it still looks at scanlab first: something left behind stops it before anything changes
+        (self.root / "crontab").write_text("* * * * * /tmp/x\n")
+        done, asked = self.run_script("as-scanlab.sh", "rebuild")
+        self.assertEqual(done.returncode, 3)
+        self.assertNotIn(" prepare ", asked)
+        self.assertEqual(len(list(self.install.glob("images.sha256.before-rebuild-*"))), 1)
 
     def test_a_changed_or_planted_image_of_the_test_machine_is_an_alarm_before_anything_runs(self):
         self.set_up()
