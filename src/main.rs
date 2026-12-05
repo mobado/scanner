@@ -1,8 +1,7 @@
-//! scanner – command line (clap) and, with the `gui` feature, a window.
+//! `scanner`: the command line (clap) and, with the `gui` feature, the window.
 //!
-//! Without flags the window opens when a screen is available, otherwise a
-//! terminal scan runs. Flags such as --json, --output and --baseline-* always give
-//! terminal mode.
+//! Without flags, the window opens when a display is available; otherwise a terminal scan runs.
+//! Flags such as --json, --output and --baseline-* always select terminal mode.
 
 mod elevate;
 #[cfg(feature = "gui")]
@@ -167,12 +166,12 @@ struct Cli {
 }
 
 fn main() -> ExitCode {
-    // Everything the scanner starts comes from the system folders, also what those programs
-    // start by name. Set first, before any thread exists.
+    // everything the scanner starts comes from the system folders, also what those programs start
+    // by name; set first, before any thread exists
     std::env::set_var("PATH", external_tools::system_path());
-    // The root helper (see scanner::helper): started by pkexec through one of the two wrappers,
-    // with --scan-helper=read or --scan-helper=change and nothing else. Any other word on the
-    // line is refused before anything is read.
+    // the root helper (see scanner::helper), started by pkexec through one of the two wrappers with
+    // --scan-helper=read or --scan-helper=change and nothing else; any other argument is refused
+    // before anything is read
     let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if words.iter().any(|w| w.to_string_lossy().starts_with("--scan-helper")) {
         let mode = match words.as_slice() {
@@ -191,7 +190,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    // sudo runs the program as its password prompt (SUDO_ASKPASS) with the prompt as the only argument.
+    // sudo runs the program as its password prompt (SUDO_ASKPASS), with the prompt as the only argument
     if std::env::var_os(elevate::ASKPASS_ENV).is_some() && !scanner::sys::is_root() {
         #[cfg(feature = "gui")]
         {
@@ -205,14 +204,14 @@ fn main() -> ExitCode {
     match real_main(cli) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
-            // errors may name files, whose names may hide characters that fool a terminal
+            // errors may contain file names, which may contain characters that fool a terminal
             eprintln!("scanner: error: {}", shown(&format!("{e:#}")));
             ExitCode::from(3)
         }
     }
 }
 
-/// Text for the terminal, with hidden characters written out.
+/// Text for the terminal, with hidden characters escaped.
 fn shown(text: &str) -> String {
     scanner::display::text(text)
 }
@@ -245,10 +244,10 @@ fn has_display() -> bool {
     std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
 }
 
-/// Load the whitelist: --config, else /etc/scanner/whitelist.toml, else
+/// Load the whitelist: --config, otherwise /etc/scanner/whitelist.toml, otherwise
 /// ~/.config/scanner/whitelist.toml. Returns the path that was read, if any, and a warning when
-/// root left a whitelist alone because others can change it (one given with --config is an error
-/// then, since the scan was asked to use it).
+/// root ignored a whitelist that others can change (for a file given with --config this is an
+/// error instead, since the scan was asked to use it).
 fn load_config(path: &Option<PathBuf>) -> Result<(Config, Option<PathBuf>, Option<String>)> {
     if path.is_none() {
         if let Some(why) = scanner::config::default_whitelist_path().and_then(|p| scanner::config::distrust(&p)) {
@@ -274,8 +273,8 @@ fn real_main(cli: Cli) -> Result<u8> {
     }
     if let Some(path) = &cli.update_config {
         use scanner::config_update::{update_file, Update};
-        // A whitelist where someone else can change the folder is updated as that user, so that
-        // root neither reads nor writes through a link planted there.
+        // a whitelist in a folder someone else can change is updated as that user, so that root
+        // neither reads nor writes through a link planted there
         if let Some(user) = scanner::saving::writer(path)? {
             use std::os::unix::process::CommandExt;
             let status = std::process::Command::new("/proc/self/exe")
@@ -331,7 +330,7 @@ fn real_main(cli: Cli) -> Result<u8> {
                 println!("scanner: the alert program {} was run", name(program));
             }
             Ok(Alert::NotSetUp | Alert::Quiet) => {}
-            // the service is then marked as failed: a broken alarm must be seen
+            // the service is then marked as failed: a broken alarm must be noticed
             Err(why) => bail!("{why}"),
         }
         return Ok(0);
@@ -339,11 +338,10 @@ fn real_main(cli: Cli) -> Result<u8> {
 
     let use_gui = cli.gui || cli.screenshot.is_some() || cli.show_nightly || (!wants_cli(&cli) && has_display());
 
-    // The window runs as the logged-in user: it scans as root through the pkexec helper
-    // (scanner::helper). Only where that helper is missing does it fall back on restarting
-    // itself with sudo (and its password window). A terminal scan asks sudo in the terminal.
-    // Skipped for screenshot checks, roots other than "/" and when --no-sudo or SCANNER_NO_SUDO=1
-    // is given.
+    // The window runs as the logged-in user and scans as root through the pkexec helper
+    // (scanner::helper). Only where the helper is missing does it fall back to restarting itself
+    // with sudo (and its password window). A terminal scan asks sudo in the terminal. Skipped for
+    // screenshots, for roots other than "/", and with --no-sudo or SCANNER_NO_SUDO=1.
     let mut sudo_note: Option<String> = None;
     let wants_root = !scanner::sys::is_root()
         && !(use_gui && scanner::helper::available())
@@ -354,7 +352,7 @@ fn real_main(cli: Cli) -> Result<u8> {
     if wants_root {
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
         match elevate::relaunch_with_sudo(&args, use_gui) {
-            // The root version has finished (the window was closed / the report written).
+            // the root process has finished (the window was closed, or the report written)
             elevate::Outcome::Ran(code) => return Ok(code),
             elevate::Outcome::Declined(msg) => {
                 eprintln!("scanner: {}", shown(&msg));
@@ -369,7 +367,7 @@ fn real_main(cli: Cli) -> Result<u8> {
         #[cfg(feature = "gui")]
         {
             let (cfg, cfg_path, warning) = load_config(&cli.config)?;
-            // both stay in view at the top of the window
+            // both notes stay visible at the top of the window
             gui::run(cfg, cfg_path, cli.screenshot.clone(), sudo_note.or(warning), cli.show_nightly)?;
             return Ok(0);
         }
@@ -401,7 +399,7 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
             bail!("the baseline file {} does not exist", b.display());
         }
     }
-    // as root only a baseline that nobody but root can change, as with --config
+    // as root, only a baseline that nobody but root can change, as with --config
     for b in cli.baseline_compare.iter().chain(&cli.baseline_diff) {
         if let Some(why) = scanner::baseline::distrust(b).filter(|_| b.exists()) {
             bail!("{why}");
@@ -434,7 +432,7 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
 }
 
 fn cli_scan(cli: &Cli) -> Result<u8> {
-    // marked first: a run that fails anywhere before its report leaves the mark behind
+    // created first: a run that fails anywhere before its report leaves the mark behind
     let mut mark_error = None;
     let unfinished = match &cli.nightly_mark {
         Some(mark) => scanner::nightly::begin(mark).unwrap_or_else(|e| {
@@ -450,19 +448,19 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
     let sys = SysRoot::new(&cli.root);
     let interactive = std::io::stderr().is_terminal();
-    // the nightly run: did the whitelist or the automatic baseline change since the last one?
-    // Looked at before the scan, which may save the baseline itself.
+    // the nightly run: did the whitelist or the automatic baseline change since the last run?
+    // Checked before the scan, which may save the baseline itself.
     let nightly_on_this_system = cli.nightly_mark.is_some() && cli.root.as_os_str() == "/";
     let watched = scanner::watch::Watched::system();
-    // what the whitelist and baseline are now: compared with last night, and kept for the next
-    // night as they are now, not as they are once this run is over (a change while it runs is
-    // then still a change)
+    // the whitelist and baseline as they are now: compared with last night, and stored for the
+    // next night as they are now, not as they are after this run (so a change during the run is
+    // still reported)
     let (mut changed, snapshot) = if nightly_on_this_system {
         scanner::watch::check(&watched)
     } else {
         (Vec::new(), scanner::watch::Snapshot::default())
     };
-    // only the nightly scan writes the automatic baseline; looking at changes moves nothing
+    // only the nightly scan writes the automatic baseline; showing changes updates nothing
     let upkeep = if cli.no_auto_baseline || cli.baseline_diff.is_some() {
         scanner::scan::Upkeep::Off
     } else if nightly_on_this_system {
@@ -478,11 +476,11 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     report.notes.extend(warning);
     report.notes.extend(mark_error);
     if nightly_on_this_system {
-        // changed while this run went on: told now, and again next night
+        // changed during this run: reported now, and again next night
         changed.extend(scanner::watch::while_running(&watched, &snapshot, report.baseline_written.as_deref()));
     }
     if !changed.is_empty() {
-        // added after the whitelist was applied: nothing in it can hide them
+        // added after the whitelist was applied, so nothing in it can hide them
         report.findings.extend(changed);
         report.finalize();
     }
@@ -539,7 +537,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         }
         None => println!("{text}"),
     }
-    // the report is saved: what fails from here on is said, and does not undo the run
+    // the report is saved: later failures are reported, and do not undo the run
     if let Some(path) = &cli.summary_file {
         if let Err(e) = scanner::nightly::write_summary(path, &report, cli.nightly_mark.as_deref()) {
             eprintln!("scanner: the summary could not be written to {}: {}", name(path), shown(&e.to_string()));
@@ -564,7 +562,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     Ok(report.exit_code())
 }
 
-/// `--test-alert`: say what the alert program is told, what it answers and whether it worked.
+/// `--test-alert`: show the alert program's arguments, its output, and whether it succeeded.
 fn test_alert(program: &std::path::Path) -> Result<u8> {
     // the nightly alarm runs as root, with root's program
     if !scanner::sys::is_root() && program == std::path::Path::new(scanner::nightly::ALERT_PROGRAM) {
@@ -596,8 +594,8 @@ fn test_alert(program: &std::path::Path) -> Result<u8> {
     Ok(0)
 }
 
-/// `--notify-nightly`: for the desktop of the person who runs it. A computer without a desktop
-/// to show it on is no failure.
+/// `--notify-nightly`: for the desktop of the user who runs it. A computer without a desktop to
+/// show it on is not a failure.
 fn notify_nightly(summary: &std::path::Path) -> Result<u8> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
