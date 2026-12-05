@@ -79,6 +79,10 @@ fn any_one_group_with_an_entry_is_enough() {
     assert!(!permits(0, 50, 0o600, &acl, 1000, &groups(&[50]), 0o4));
     // passing through a folder is its own right
     assert!(!permits(0, 50, 0o600, &acl, 1000, &groups(&[60]), 0o1));
+    // listing a folder needs reading and passing through; an entry that gives only one is not enough
+    let folder = Acl::Entries(vec![(OWNER, 7, 0), (USER, 1, 1000), (OWNING_GROUP, 5, 0), (MASK, 7, 0), (OTHER, 5, 0)]);
+    assert!(!permits(0, 50, 0o755, &folder, 1000, &groups(&[50]), 0o5), "listing denied by the named entry");
+    assert!(permits(0, 50, 0o755, &folder, 1000, &groups(&[50]), 0o1), "passing through still allowed");
 }
 
 #[test]
@@ -199,7 +203,8 @@ fn a_folder_swapped_for_a_link_while_a_walk_goes_through_is_not_walked() {
     let seen: Vec<Result<String, String>> = walk.map(|e| e.map(|e| sys.display(e.path())).map_err(|e| e.to_string())).collect();
     assert!(swapped.get());
     assert!(seen.iter().all(|e| !e.as_ref().is_ok_and(|p| p.contains("secret"))), "{seen:?}");
-    assert!(seen.iter().any(|e| e.is_err()), "opening it is an error: {seen:?}");
+    // the walk goes on in the folder it listed, wherever that was moved, by its handle
+    assert!(seen.contains(&Ok("/t/sub/mine".to_string())), "{seen:?}");
 }
 
 #[test]
@@ -211,7 +216,7 @@ fn what_a_walk_says_of_an_entry_comes_from_the_folder_that_listed_it() {
     let outside = dir.path().join("outside");
     let sys = SysRoot::new(&root);
     let t = root.join("t");
-    let mut walk = sys.walk(&t.join("a")).sort_by(|a, b| a.file_name().cmp(b.file_name()));
+    let mut walk = sys.walk(&t.join("a")).sort_by_name(|a, b| a.cmp(b));
     assert_eq!(walk.next().expect("start").expect("a").depth(), 0);
     let first = walk.next().expect("first").expect("first");
     assert_eq!(first.file_name(), "first");
@@ -234,4 +239,147 @@ fn a_walk_never_follows_a_link_below_its_start() {
     let mut seen: Vec<String> = sys.walk(&root.join("t")).filter_map(|e| e.ok()).map(|e| sys.display(e.path())).collect();
     seen.sort();
     assert_eq!(seen, ["/t", "/t/out", "/t/real", "/t/real/file", "/t/same"]);
+}
+
+// ---------------------------------------------------------------- what a walk found, opened
+
+/// The walk's entry for `name` below `t`, found by a walk of `t`.
+fn entry_of(sys: &SysRoot, t: &Path, name: &str) -> scanner::walk::Entry {
+    sys.walk(t).filter_map(|e| e.ok()).find(|e| e.file_name() == name).expect("found")
+}
+
+fn read_all(file: fs::File) -> String {
+    use std::io::Read;
+    let mut text = String::new();
+    file.take(1 << 20).read_to_string(&mut text).expect("read");
+    text
+}
+
+#[test]
+fn the_file_a_walk_found_is_the_one_opened() {
+    let (dir, root, secret) = root_and_secret();
+    write(&root, "/t/notes", "found");
+    let sys = SysRoot::new(&root);
+    let t = root.join("t");
+    let entry = entry_of(&sys, &t, "notes");
+    // another file put in its place, and then a link out
+    fs::rename(t.join("notes"), t.join("old")).expect("move");
+    write(&root, "/t/notes", "put there later");
+    assert_eq!(read_all(sys.open_entry(&entry).expect("open")), "found");
+    fs::remove_file(t.join("notes")).expect("remove");
+    symlink(&secret, t.join("notes")).expect("link");
+    assert_eq!(read_all(sys.open_entry(&entry).expect("open")), "found");
+    assert_eq!(entry.metadata().expect("facts").len(), "found".len() as u64);
+    // removed after it was found: the handle still reaches it
+    fs::remove_file(t.join("old")).expect("remove");
+    assert_eq!(read_all(sys.open_entry(&entry).expect("open")), "found");
+    drop(dir);
+}
+
+#[test]
+fn a_walk_opens_nothing_for_a_person_who_may_not_read_it() {
+    if scanner::sys::is_root() {
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/home/anna/open", "open");
+    write(root, "/home/anna/closed", "closed");
+    fs::set_permissions(root.join("home/anna/closed"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).expect("mode");
+    let sys = SysRoot::new(root);
+    let home = root.join("home/anna");
+    assert_eq!(read_all(sys.open_entry(&entry_of(&sys, &home, "open")).expect("open")), "open");
+    assert!(sys.open_entry(&entry_of(&sys, &home, "closed")).is_err());
+    assert!(sys.take_read_log().refused.contains_key("/home/anna/closed"));
+}
+
+#[test]
+fn folders_closed_for_room_are_found_again_only_if_unchanged() {
+    const DEPTH: usize = 25;
+    let (_dir, root, _secret) = root_and_secret();
+    // t/d/d/d/…, each with a file "z" that sorts after the folder "d"
+    let mut folder = String::from("/t");
+    for _ in 0..DEPTH {
+        folder.push_str("/d");
+        write(&root, &format!("{folder}/z"), "z");
+    }
+    let sys = SysRoot::new(&root);
+    let t = root.join("t");
+    let names = |swap: bool| -> (usize, Vec<String>, usize) {
+        let mut swapped = false;
+        let walk = sys.walk(&t).sort_by_name(|a, b| a.cmp(b)).filter_entry(|e| {
+            // at the bottom, the top folder is moved away and one of the same names put there
+            if swap && !swapped && e.depth() == DEPTH + 1 {
+                fs::rename(t.join("d"), t.join("moved")).expect("move");
+                let mut fake = String::from("/t");
+                for _ in 0..DEPTH {
+                    fake.push_str("/d");
+                    write(&root, &format!("{fake}/evil"), "evil");
+                }
+                swapped = true;
+            }
+            true
+        });
+        let (mut zs, mut errors, mut all) = (0, 0, Vec::new());
+        for e in walk {
+            match e {
+                Ok(e) => {
+                    zs += usize::from(e.file_name() == "z");
+                    all.push(sys.display(e.path()));
+                }
+                Err(_) => errors += 1,
+            }
+        }
+        (zs, all, errors)
+    };
+    // more than OPEN folders deep: everything is found
+    let (zs, _, errors) = names(false);
+    assert_eq!((zs, errors), (DEPTH, 0));
+    // a folder that is not the one listed is not walked further
+    let (_, all, errors) = names(true);
+    assert!(all.iter().all(|p| !p.ends_with("/evil")), "{all:?}");
+    assert!(errors > 0, "{all:?}");
+}
+
+#[test]
+fn a_folder_swapped_for_a_link_again_and_again_never_leads_out() {
+    let (dir, root, _secret) = root_and_secret();
+    write(&root, "/t/target/mine", "mine");
+    let outside = dir.path().join("outside");
+    symlink(&outside, root.join("t/lnk")).expect("link");
+    let t = root.join("t");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let (t, stop) = (t.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                // the folder out, the link in; then back
+                let _ = fs::rename(t.join("target"), t.join("spare"));
+                let _ = fs::rename(t.join("lnk"), t.join("target"));
+                let _ = fs::rename(t.join("target"), t.join("lnk"));
+                let _ = fs::rename(t.join("spare"), t.join("target"));
+            }
+        })
+    };
+    let sys = SysRoot::new(&root);
+    let mut leaked = Vec::new();
+    for _ in 0..400 {
+        for entry in sys.walk(&t).filter_map(|e| e.ok()) {
+            let shown = sys.display(entry.path());
+            if shown.ends_with("/secret") {
+                leaked.push(shown.clone());
+            }
+            if entry.file_type().is_file() {
+                if let Ok(file) = sys.open_entry(&entry) {
+                    if read_all(file).contains("SECRET") {
+                        leaked.push(shown);
+                    }
+                }
+            }
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    swapper.join().expect("swapper");
+    assert!(leaked.is_empty(), "{leaked:?}");
 }

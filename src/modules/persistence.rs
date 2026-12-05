@@ -346,7 +346,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             if in_wants && !abs.starts_with("/run/") {
                 let target = match ctx.sys.read_link(&abs) {
                     Some(t) => crate::pkgverify::tidy(&ctx.sys.resolve_link_target(&abs, &t)),
-                    None => format!("a file, sha256 {}", ctx.sys.sha256_real(e.path(), 1024 * 1024).unwrap_or_else(|| "(content not checked)".into())),
+                    None => format!("a file, sha256 {}", ctx.sys.open_entry(&e).ok().and_then(|f| crate::sys::sha256_reader(f, 1024 * 1024)).unwrap_or_else(|| "(content not checked)".into())),
                 };
                 switched_on.insert(abs.clone(), target);
             }

@@ -108,9 +108,9 @@ fn search(ctx: &ScanCtx, root: &Path, part: Option<&str>, limit: usize, index: &
         .walk(&start)
         .max_depth(depth_left)
         // ordinary folders first: projects are searched before settings and tool folders
-        .sort_by(|a, b| {
-            let key = |e: &DirEntry| e.file_name().as_encoded_bytes().starts_with(b".");
-            key(a).cmp(&key(b)).then_with(|| a.file_name().cmp(b.file_name()))
+        .sort_by_name(|a, b| {
+            let key = |name: &std::ffi::OsStr| name.as_encoded_bytes().starts_with(b".");
+            key(a).cmp(&key(b)).then_with(|| a.cmp(b))
         })
         .filter_entry(|e| !skip(e));
     let mut seen = 0;

@@ -16,7 +16,7 @@
 //!   away while it was followed does not take the scanner out of it.
 
 use crate::error::{Result, ScanError};
-use crate::walk::Walk;
+use crate::walk::{Entry, Walk};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -388,23 +388,81 @@ impl SysRoot {
     /// keeps everybody's jobs in a folder of `daemon`).
     fn find_for_reading(&self, real: &Path) -> io::Result<(fs::File, bool)> {
         let way = self.walk_to(real, true)?;
+        let by_person = self.check_reading(way.folders.iter(), &way.choosers, way.through_link, &way.found, real)?;
+        Ok((way.found, by_person))
+    }
+
+    /// May everybody who chose the way to `found` read it themselves (see
+    /// [`Self::find_for_reading`])? `Ok(true)`: somebody other than root chose it, and may.
+    fn check_reading<'h>(&self, folders: impl Iterator<Item = &'h Held> + Clone, choosers: &BTreeSet<u32>, through_link: bool, found: &fs::File, real: &Path) -> io::Result<bool> {
         // without root the scanner reads nothing the person running it could not
         // people's user ids start at 1000; 65534 is "nobody"
-        let choosers: Vec<u32> = way.choosers.iter().copied().filter(|&user| way.through_link || (user >= 1000 && user != 65534)).collect();
+        let choosers: Vec<u32> = choosers.iter().copied().filter(|&user| through_link || (user >= 1000 && user != 65534)).collect();
         if !choosers.is_empty() && (!self.is_live() || *self.shared.root_runs.get_or_init(is_root)) {
-            let target = Held::of(&way.found)?;
+            let target = Held::of(found)?;
             // a folder has to be listed and passed through
             let rights = if target.meta.is_dir() { 0o5 } else { 0o4 };
             for &user in &choosers {
                 let (name, groups) = self.person(user);
-                let may = way.folders.iter().all(|f| f.permits(user, &groups, 0o1)) && (is_dev_null(&target.meta) || target.permits(user, &groups, rights));
+                let may = folders.clone().all(|f| f.permits(user, &groups, 0o1)) && (is_dev_null(&target.meta) || target.permits(user, &groups, rights));
                 if !may {
-                    self.log().refused.insert(self.display(real), Refusal { user: name, through_link: way.through_link });
+                    self.log().refused.insert(self.display(real), Refusal { user: name, through_link });
                     return Err(io::Error::other("whoever chose this path may not read what it leads to"));
                 }
             }
         }
-        Ok((way.found, !choosers.is_empty()))
+        Ok(!choosers.is_empty())
+    }
+
+    /// Open the very file a walk found (not whatever lies at its path now), for reading, on the
+    /// rules of [`Self::open`]: only a plain file, and only what whoever chose the way to it may
+    /// read themselves, going by the folders the walk passed. A link is followed by its path, as
+    /// [`Self::open_real`] does.
+    pub fn open_entry(&self, entry: &Entry) -> io::Result<fs::File> {
+        if entry.path_is_symlink() {
+            return self.open_real(entry.path());
+        }
+        let trail = entry.trail();
+        self.check_reading(trail.folders().into_iter(), &trail.choosers, trail.through_link, entry.handle(), entry.path())?;
+        read_found(entry.handle())
+    }
+
+    /// Where a walk starts: a handle on the start itself (a link not followed), its facts and the
+    /// way to it; and, if it is (or leads to) a folder, a handle on that folder and the way to
+    /// what is in it.
+    pub(crate) fn walk_start(&self, real: &Path) -> io::Result<StartFound> {
+        let own = self.walk_to(real, false)?;
+        let meta = own.found.metadata()?;
+        let trail_of = |way: &Way| -> io::Result<Arc<Trail>> {
+            let folders = way.folders.iter().map(|f| f.settled()).collect::<io::Result<Vec<Held>>>()?;
+            Ok(Arc::new(Trail { up: None, folders, choosers: way.choosers.clone(), through_link: way.through_link }))
+        };
+        let trail = trail_of(&own)?;
+        let folder = if meta.file_type().is_symlink() {
+            match self.walk_to(real, true) {
+                Ok(way) if way.found.metadata()?.is_dir() => {
+                    let below = trail_of(&way)?;
+                    let m = way.found.metadata()?;
+                    Some((way.found.try_clone()?, self.trail_below(&below, &way.found, &m)))
+                }
+                _ => None,
+            }
+        } else if meta.is_dir() {
+            Some((own.found.try_clone()?, self.trail_below(&trail, &own.found, &meta)))
+        } else {
+            None
+        };
+        Ok(StartFound { found: own.found, meta, trail, folder })
+    }
+
+    /// The way to what is in `folder` (found by a walk at the end of `up`).
+    pub(crate) fn trail_below(&self, up: &Arc<Trail>, folder: &fs::File, meta: &fs::Metadata) -> Arc<Trail> {
+        let mut choosers = up.choosers.clone();
+        if meta.uid() != 0 && !self.own_folders().contains(&(meta.dev(), meta.ino())) && !kernels(folder) {
+            choosers.insert(meta.uid());
+        }
+        let held = Held { file: None, meta: meta.clone(), acl: OnceLock::from(access_list(folder)) };
+        Arc::new(Trail { up: Some(up.clone()), folders: vec![held], choosers, through_link: up.through_link })
     }
 
     fn own_folders(&self) -> &[(u64, u64)] {
@@ -471,7 +529,8 @@ impl SysRoot {
     }
 
     /// A walk through what is below `top`. It never opens or asks about anything in a FUSE file
-    /// system somebody mounted; if `top` lies in one, there is nothing to walk.
+    /// system somebody mounted; if `top` lies in one, there is nothing to walk. What it finds is
+    /// read with [`Self::open_entry`].
     pub fn walk<'a>(&'a self, top: &Path) -> Walk<'a> {
         let fuse = self.user_fuse();
         let start = top.to_path_buf();
@@ -482,12 +541,7 @@ impl SysRoot {
             Some(None) => true,
             Some(Some(real)) => self.leave_alone(&fuse, &path.strip_prefix(&start).map(|below| real.join(below)).unwrap_or_else(|_| path.to_path_buf())),
         };
-        // the start may be a link (followed inside the root); below it, nothing is
-        let open_start = move |path: &Path| -> io::Result<(fs::File, fs::Metadata)> {
-            let own = self.walk_to(path, false)?.found.metadata()?;
-            Ok((self.walk_to(path, true)?.found, own))
-        };
-        Walk::new(top, keep_out, open_start)
+        Walk::new(self, top, keep_out)
     }
 
     /// `fs::metadata` of a system path, without asking a person's file system.
@@ -639,8 +693,6 @@ fn follow(root: Option<&Path>, path: &Path, system: &[(u64, u64)], follow_last: 
         }
     };
     let names_of = |path: &Path| path.components().filter(|c| !matches!(c, Component::RootDir | Component::CurDir)).map(|c| c.as_os_str().to_os_string()).collect::<Vec<OsString>>();
-    // the kernel's own folders: PROC_SUPER_MAGIC and SYSFS_MAGIC
-    let kernels = |file: &fs::File| rustix::fs::fstatfs(file).is_ok_and(|s| [0x9fa0, 0x6265_6572].contains(&(s.f_type as u32)));
     let mut names: VecDeque<OsString> = names_of(path).into();
     let absolute = path.is_absolute() || root.is_some();
     let mut at = start(absolute)?;
@@ -706,7 +758,7 @@ fn follow(root: Option<&Path>, path: &Path, system: &[(u64, u64)], follow_last: 
         if meta.uid() != 0 && !system.contains(&(meta.dev(), meta.ino())) && !kernels(&next) {
             choosers.insert(meta.uid());
         }
-        folders.push(Held { file: next.try_clone()?, meta });
+        folders.push(Held { file: Some(next.try_clone()?), meta, acl: OnceLock::new() });
         at = next;
         here = there;
     }
@@ -726,22 +778,66 @@ fn within(root: Option<&Path>, way: Way) -> io::Result<Way> {
     }
 }
 
+/// Is this one of the kernel's own file systems (`/proc`, `/sys`)?
+fn kernels(file: &fs::File) -> bool {
+    // PROC_SUPER_MAGIC and SYSFS_MAGIC
+    rustix::fs::fstatfs(file).is_ok_and(|s| [0x9fa0, 0x6265_6572].contains(&(s.f_type as u32)))
+}
+
 /// A file or folder found on the way, with what says who may use it.
-struct Held {
-    /// A handle on it (`O_PATH`).
-    file: fs::File,
+#[derive(Debug)]
+pub(crate) struct Held {
+    /// A handle on it (`O_PATH`), until its access list is read.
+    file: Option<fs::File>,
     meta: fs::Metadata,
+    /// Read when it is first needed.
+    acl: OnceLock<Acl>,
 }
 
 impl Held {
     fn of(file: &fs::File) -> io::Result<Held> {
-        Ok(Held { file: file.try_clone()?, meta: file.metadata()? })
+        Ok(Held { file: Some(file.try_clone()?), meta: file.metadata()?, acl: OnceLock::new() })
+    }
+
+    /// The same, with its access list read and its handle closed: for a walk, which may keep many.
+    fn settled(&self) -> io::Result<Held> {
+        Ok(Held { file: None, meta: self.meta.clone(), acl: OnceLock::from(self.acl().clone()) })
+    }
+
+    fn acl(&self) -> &Acl {
+        self.acl.get_or_init(|| self.file.as_ref().map_or(Acl::Unknown, access_list))
     }
 
     /// May this user do `rights` with it, by owner, group, rights and its access list?
     fn permits(&self, user: u32, groups: &BTreeSet<u32>, rights: u32) -> bool {
-        permits(self.meta.uid(), self.meta.gid(), self.meta.mode(), &access_list(&self.file), user, groups, rights)
+        permits(self.meta.uid(), self.meta.gid(), self.meta.mode(), self.acl(), user, groups, rights)
     }
+}
+
+/// The way a walk took to a folder: the folders on it and who could change them.
+#[derive(Debug)]
+pub struct Trail {
+    up: Option<Arc<Trail>>,
+    folders: Vec<Held>,
+    choosers: BTreeSet<u32>,
+    through_link: bool,
+}
+
+impl Trail {
+    /// Every folder on the way, from the top.
+    fn folders(&self) -> Vec<&Held> {
+        let mut out: Vec<&Held> = self.up.as_ref().map(|up| up.folders()).unwrap_or_default();
+        out.extend(self.folders.iter());
+        out
+    }
+}
+
+/// What [`SysRoot::walk_start`] found.
+pub(crate) struct StartFound {
+    pub(crate) found: fs::File,
+    pub(crate) meta: fs::Metadata,
+    pub(crate) trail: Arc<Trail>,
+    pub(crate) folder: Option<(fs::File, Arc<Trail>)>,
 }
 
 /// A file's POSIX access list (`setfacl`), as far as the scanner can tell.

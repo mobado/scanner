@@ -129,9 +129,13 @@ Access granted by groups that are not in `/etc/group` is not seen, so such a fil
 
 **Folders that change while they are walked.** Whoever owns a folder can swap what is in it
 while the scanner goes through it. Below the folder a walk starts at, nothing is looked up by its
-path: each folder is opened from the folder that listed it, never through a link, and what is
-said of a file is asked of that folder. A folder that is swapped for a link to somewhere else in
-the moment between is reported as an error and not walked.
+path: each file and folder is found by its name in the folder that listed it, never through a
+link, and keeps a handle on what was found. Its facts (size, owner, rights) are those it had
+then, a folder is walked through its own handle, and a file is read through its handle, so a
+file or folder put at the same path later is not what is read; one removed since is still read.
+Whether whoever chose the way may read it is decided by the folders the walk passed. At most ten
+folders are held open; one closed for room is found again by name only if it is still the same
+folder (device and inode), and otherwise not walked further.
 
 **Another root** (`--root /mnt/disk`). Every path is followed inside it, as `chroot` would: an
 absolute link (`/etc/shadow`) means that path on the disk, never the computer the scanner runs

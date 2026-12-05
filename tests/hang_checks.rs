@@ -215,7 +215,7 @@ fn a_walk_asks_before_it_opens_and_goes_as_deep_as_told() {
     assert_eq!(shown(sys.walk(&root.join("t/a")).max_depth(1)), ["/t/a", "/t/a/b"]);
     // the start may be a link
     assert_eq!(shown(sys.walk(&root.join("t/link")).max_depth(1)), ["/t/link", "/t/link/b"]);
-    let mut ordered = sys.walk(&root.join("t/a")).sort_by(|a, b| a.file_name().cmp(b.file_name()));
+    let mut ordered = sys.walk(&root.join("t/a")).sort_by_name(|a, b| a.cmp(b));
     ordered.next();
     ordered.next();
     ordered.skip_current_dir();

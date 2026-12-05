@@ -70,7 +70,7 @@ fn suspicious_line(ctx: &ScanCtx, entry: &DirEntry) -> Option<String> {
         return None;
     }
     let mut bytes = Vec::new();
-    ctx.sys.open_real(entry.path()).ok()?.take(SCRIPT_LIMIT).read_to_end(&mut bytes).ok()?;
+    ctx.sys.open_entry(entry).ok()?.take(SCRIPT_LIMIT).read_to_end(&mut bytes).ok()?;
     if bytes.contains(&0) {
         return None;
     }
@@ -260,7 +260,7 @@ fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
         for (folder, depth) in places {
             for entry in files(ctx, &folder, depth) {
                 let Some(meta) = entry.metadata().ok().filter(|m| m.mode() & 0o111 != 0) else { continue };
-                let Ok(file) = ctx.sys.open_real(entry.path()) else { continue };
+                let Ok(file) = ctx.sys.open_entry(&entry) else { continue };
                 let (elf, script) = programs::starts_as(&file);
                 if !(elf || script) {
                     continue;
