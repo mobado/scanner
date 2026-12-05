@@ -1,15 +1,15 @@
-//! The nightly scan and how its result reaches a person.
+//! The nightly scan and how its result reaches the user.
 //!
-//! * A **mark** is kept while a run scans and removed once its report is written. A mark that is
-//!   still there at the next run means that one did not finish: it was stopped by its time limit,
-//!   crashed, or the computer went down.
-//! * The full report is root's alone. A **summary** that everyone may read holds the time, the
-//!   verdict and how many findings there are of each severity: no names, paths or details.
-//! * The window shows the summary, and [`notice`] says when a person should be told: High or
-//!   Critical findings, a run that did not finish, or no finished run for days. That
-//!   notification is a convenience: it runs as the person, so their programs can stop it.
+//! * A **mark** file exists while a run scans and is removed once its report is written. A mark
+//!   still present at the next run means that run did not finish: it hit its time limit, crashed,
+//!   or the computer shut down.
+//! * The full report is readable by root only. A **summary** that everyone can read holds the time,
+//!   the verdict and the number of findings per severity: no names, paths or details.
+//! * The window shows the summary, and [`notice`] decides when to notify the user: High or Critical
+//!   findings, an unfinished run, or no finished run for days. The notification is a convenience:
+//!   it runs as the user, so the user's programs can stop it.
 //! * Root's own alarm ([`run_alert`]) is out of their reach.
-//! * Old reports are removed, the newest kept.
+//! * Old reports are removed; the newest are kept.
 
 use crate::clock;
 use crate::config::Config;
@@ -22,22 +22,22 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-/// Where the nightly service writes the summary (systemd's `CacheDirectory=`, open to read).
+/// Where the nightly service writes the summary (systemd's `CacheDirectory=`, world-readable).
 pub const SUMMARY_PATH: &str = "/var/cache/scanner/last-summary";
 
 /// Where the nightly service writes its reports.
 pub const REPORT_DIR: &str = "/var/log/scanner";
 
-/// After this many days without a finished run a person is told.
+/// After this many days without a finished run, the user is notified.
 const STALE_DAYS: i64 = 3;
 
-/// Leave this run's mark at `mark`. Gives when the earlier run started, if its mark was there.
+/// Create this run's mark at `mark`. Returns when the previous run started, if its mark was still there.
 pub fn begin(mark: &Path) -> io::Result<Option<String>> {
     let mark = std::path::absolute(mark)?;
     let earlier = match SysRoot::live().read_string(&mark) {
         Ok(text) => Some(text.lines().next().unwrap_or("").chars().take(80).collect()),
         Err(e) if e.is_not_found() => None,
-        // a mark that cannot be read is still a mark
+        // a mark that cannot be read still counts as a mark
         Err(_) if mark.exists() => Some("at an unknown time".to_string()),
         Err(e) => return Err(io::Error::other(e.to_string())),
     };
@@ -68,16 +68,16 @@ pub struct Summary {
     pub info: usize,
     /// The run before this one did not finish.
     pub previous_unfinished: bool,
-    /// How many of the Critical findings are new since the last run that was passed on.
+    /// How many of the Critical findings are new since the last run that was reported.
     #[serde(default)]
     pub new_critical: usize,
-    /// How many of the High findings are.
+    /// How many of the High findings are new.
     #[serde(default)]
     pub new_high: usize,
-    /// Rules your whitelist switches off as a whole.
+    /// Rules the whitelist turns off entirely.
     #[serde(default)]
     pub hidden_rules: usize,
-    /// Single findings your whitelist hides or approved.
+    /// Single findings the whitelist hides or has approved.
     #[serde(default)]
     pub hidden_findings: usize,
 }
@@ -100,7 +100,7 @@ impl Summary {
             low: s.low,
             info: s.info,
             previous_unfinished: report.has_rule("INT-SCAN-UNFINISHED"),
-            // with nothing to compare with, all of it is new
+            // with nothing to compare with, everything is new
             new_critical: s.critical,
             new_high: s.high,
             hidden_rules: report.hidden.rules,
@@ -117,7 +117,7 @@ impl Summary {
         self.finished().map(|t| clock::local(t, "%-d %b %H:%M")).unwrap_or_else(|| "at an unknown time".into())
     }
 
-    /// Is this the summary of a run that has just ended?
+    /// Is this the summary of a run that just ended?
     fn is_of_this_run(&self, now: Timestamp) -> bool {
         self.finished().is_some_and(|t| now.duration_since(t).as_hours() < FRESH_HOURS)
     }
@@ -127,7 +127,7 @@ impl Summary {
         self.finished().is_some_and(|t| now.duration_since(t).as_hours() / 24 >= STALE_DAYS)
     }
 
-    /// "1 Critical, 2 High (1 new)", or what else there is to say about the findings.
+    /// "1 Critical, 2 High (1 new)", or another description of the findings.
     fn counts(&self) -> String {
         let named = |list: &[(usize, &str)]| {
             list.iter().filter(|(n, _)| *n > 0).map(|(n, name)| format!("{n} {name}")).collect::<Vec<_>>().join(", ")
@@ -160,13 +160,13 @@ impl Summary {
     }
 }
 
-/// The serious findings already passed on, beside the run's mark (a folder of root's).
+/// The serious findings already reported, stored next to the run's mark (in a root-owned folder).
 const KNOWN: &str = "known-findings";
 
-/// Those of the run just made, until it has been passed on.
+/// The serious findings of the run just made, until they have been reported.
 const PENDING: &str = "pending-findings";
 
-/// How often something a High or Critical finding is about was there.
+/// How often a subject of a High or Critical finding was present.
 #[derive(Debug, Serialize, Deserialize)]
 struct Seen {
     critical: bool,
@@ -175,7 +175,7 @@ struct Seen {
     count: usize,
 }
 
-/// What a finding is told apart by from one night to the next.
+/// What identifies a finding from one night to the next.
 fn identities(f: &Finding) -> Vec<String> {
     if f.subjects.is_empty() {
         vec![Config::finding_key(f)]
@@ -194,12 +194,12 @@ fn serious(report: &Report) -> Vec<Seen> {
     counted.into_iter().map(|((critical, finding), count)| Seen { critical, finding, count }).collect()
 }
 
-/// (new Critical, new High) findings of `report` compared with what was there `before`: a
-/// finding is new when the same rule did not have one of its subjects then (without subjects:
-/// when there was no finding of its rule and title). A High finding that was Critical before is
-/// not news; a Critical one that was High is.
+/// (new Critical, new High) findings of `report` compared with `before`: a finding is new when the
+/// same rule did not have one of its subjects then (for a finding without subjects: when there was
+/// no finding with its rule and title). A High finding that was Critical before is not new; a
+/// Critical finding that was High is.
 fn new_since(before: &[Seen], report: &Report) -> (usize, usize) {
-    // what was there, each time it was there, to be matched once
+    // what was present before, counted, so each occurrence is matched once
     let mut left: BTreeMap<(bool, String), usize> = BTreeMap::new();
     for seen in before {
         *left.entry((seen.critical, seen.finding.clone())).or_default() += seen.count;
@@ -214,7 +214,7 @@ fn new_since(before: &[Seen], report: &Report) -> (usize, usize) {
     let mut count = |severity: Severity| {
         let mut new = 0;
         for f in report.findings.iter().filter(|f| f.severity == severity) {
-            // what cannot be told from other things is new every time
+            // a finding that cannot be identified is new every time
             let mut unknown = f.cannot_be_approved();
             for identity in identities(f) {
                 let known = if severity == Severity::Critical {
@@ -228,13 +228,13 @@ fn new_since(before: &[Seen], report: &Report) -> (usize, usize) {
         }
         new
     };
-    // the Critical ones first: what is left of them may stand for a finding that became High
+    // Critical first: the remaining entries may match a finding that became High
     let critical = count(Severity::Critical);
     (critical, count(Severity::High))
 }
 
-/// Compare the run's serious findings with those last passed on, and keep them until
-/// [`settle`] says that these have been too.
+/// Compare the run's serious findings with those last reported, and keep them until [`settle`]
+/// records that these have been reported too.
 fn compare_with_passed_on(mark: &Path, report: &Report) -> io::Result<(usize, usize)> {
     let folder = std::path::absolute(mark)?;
     let folder = folder.parent().ok_or_else(|| io::Error::other("the mark lies in no folder"))?;
@@ -243,7 +243,7 @@ fn compare_with_passed_on(mark: &Path, report: &Report) -> io::Result<(usize, us
     if crate::saving::writer(&pending)?.is_some() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "others can change the folder of the mark"));
     }
-    // kept first: also after a list that cannot be read, this run's takes its place
+    // saved first: even if the old list cannot be read, this run's list replaces it
     crate::saving::save(&pending, serde_json::to_string(&now).map_err(io::Error::other)?.as_bytes())?;
     let before: Vec<Seen> = match SysRoot::live().read_string_max(folder.join(KNOWN), LARGE_READ) {
         Ok(text) => serde_json::from_str(&text).map_err(io::Error::other)?,
@@ -253,7 +253,7 @@ fn compare_with_passed_on(mark: &Path, report: &Report) -> io::Result<(usize, us
     Ok(new_since(&before, report))
 }
 
-/// The last run's findings have been passed on: from now they are old.
+/// The last run's findings have been reported: from now on they are old.
 fn settle(mark: &Path) -> io::Result<()> {
     let Some(folder) = mark.parent() else { return Ok(()) };
     match std::fs::rename(folder.join(PENDING), folder.join(KNOWN)) {
@@ -262,10 +262,9 @@ fn settle(mark: &Path) -> io::Result<()> {
     }
 }
 
-/// Write the summary of `report` so that everyone can read it. Only into a folder nobody but root
-/// can change, when the scanner is root. With the run's `mark`, the summary says how many of the
-/// serious findings are new; the summary is written also when that cannot be told, which is then
-/// the error.
+/// Write the summary of `report`, readable by everyone; as root, only into a folder nobody but root
+/// can change. With the run's `mark`, the summary says how many of the serious findings are new.
+/// The summary is written even when that cannot be determined; the error is then returned.
 pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let mut summary = Summary::of(report);
@@ -286,13 +285,13 @@ pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::R
         open_to_read(folder, 0o755)?;
     }
     let text = serde_json::to_string(&summary).map_err(io::Error::other)?;
-    // complete at once, also for a reader that looks right now
+    // written atomically, so a reader never sees a partial file
     let new = path.with_extension("new");
     let _ = std::fs::remove_file(&new);
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new)?;
     file.write_all(text.as_bytes())?;
     file.write_all(b"\n")?;
-    // whatever the service's umask is
+    // regardless of the service's umask
     open_to_read(&new, 0o644)?;
     std::fs::rename(&new, &path)?;
     match compared {
@@ -303,13 +302,13 @@ pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::R
     }
 }
 
-/// The summary at `path`, if there is a readable one.
+/// The summary at `path`, if it exists and is readable.
 pub fn read_summary(path: &Path) -> Option<Summary> {
     let path = std::path::absolute(path).ok()?;
     serde_json::from_str(&SysRoot::live().read_string_max(&path, 64 * 1024).ok()?).ok()
 }
 
-/// "report-20261129-0312.json", as the nightly service names them.
+/// "report-20261129-0312.json", the nightly service's report names.
 fn is_nightly_report(name: &str) -> bool {
     let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
     name.strip_prefix("report-")
@@ -329,8 +328,8 @@ fn reports_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Remove all but the newest `keep` nightly reports beside `report`. Nothing else is touched, and
-/// nothing in a folder that others can change when the scanner is root. Gives how many went.
+/// Remove all but the newest `keep` nightly reports in the folder of `report`. Nothing else is
+/// touched, and as root nothing in a folder others can change. Returns how many were removed.
 pub fn remove_old_reports(report: &Path, keep: usize) -> io::Result<usize> {
     let report = std::path::absolute(report)?;
     if crate::saving::writer(&report)?.is_some() {
@@ -345,7 +344,7 @@ pub fn remove_old_reports(report: &Path, keep: usize) -> io::Result<usize> {
     Ok(old)
 }
 
-/// The newest nightly report in `folder`, ready to be shown.
+/// The newest nightly report in `folder`, ready to show.
 pub fn latest_report(folder: &Path) -> Result<(PathBuf, Report), String> {
     let found = reports_in(folder).map_err(|e| match e.kind() {
         io::ErrorKind::PermissionDenied => format!("{} can only be read as root", folder.display()),
@@ -364,27 +363,27 @@ pub fn latest_report(folder: &Path) -> Result<(PathBuf, Report), String> {
     Ok((path, report.shown()))
 }
 
-/// Root's own alarm: a program an administrator puts here is run after a nightly run that found
-/// High or Critical findings, or that left no result. Unlike the desktop notification, nothing a
-/// user's programs can do stops it.
+/// Root's own alarm: a program an administrator puts here runs after a nightly run that found High
+/// or Critical findings, or left no result. Unlike the desktop notification, nothing a user's
+/// programs do can stop it.
 pub const ALERT_PROGRAM: &str = "/etc/scanner/alert";
 
-/// How long the alert program may take (systemd gives the step after a run 90 seconds).
+/// How long the alert program may run (systemd gives the post-run step 90 seconds).
 const ALERT_SECONDS: u64 = 60;
 
-/// A summary older than this is not of the run that just ended (a run may take two hours).
+/// A summary older than this is not from the run that just ended (a run may take two hours).
 const FRESH_HOURS: i64 = 3;
 
-/// A line of the alert program's own that has it run after every run, also a quiet one: for a
-/// dead man's switch, which raises the alarm elsewhere when it stops hearing from this computer.
+/// A line in the alert program that makes it run after every run, also a quiet one: for a dead
+/// man's switch, which raises the alarm elsewhere when it stops hearing from this computer.
 pub const ALWAYS_LINE: &str = "#scanner:always";
 
-/// What the alert program is told.
+/// The arguments passed to the alert program.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AlertCall {
     /// `VERDICT CRITICAL HIGH MEDIUM LOW INFO`
     pub arguments: [String; 6],
-    /// In the environment as `NEW_CRITICAL` and `NEW_HIGH`.
+    /// Passed in the environment as `NEW_CRITICAL` and `NEW_HIGH`.
     pub new_critical: usize,
     pub new_high: usize,
 }
@@ -396,9 +395,9 @@ impl AlertCall {
     }
 }
 
-/// What to tell the alert program after a run: the verdict "alarm", "attention" or "failed" (the
-/// run left no result), with `always` also "notice" or "ok". `None` when it is not to be run.
-/// `unfinished` says that the run's mark is still there.
+/// What to pass to the alert program after a run: the verdict "alarm", "attention" or "failed" (the
+/// run left no result), and with `always` also "notice" or "ok". `None` when it should not run.
+/// `unfinished` means the run's mark is still there.
 pub fn alert_call(summary: Option<&Summary>, unfinished: bool, now: Timestamp, always: bool) -> Option<AlertCall> {
     match summary.filter(|s| s.is_of_this_run(now)) {
         Some(s) if !unfinished => (always || s.critical + s.high > 0).then(|| {
@@ -408,20 +407,20 @@ pub fn alert_call(summary: Option<&Summary>, unfinished: bool, now: Timestamp, a
     }
 }
 
-/// The alert program, ready to be run.
+/// The alert program, ready to run.
 struct AlertProgram {
     path: PathBuf,
-    /// It has the [`ALWAYS_LINE`].
+    /// It contains the [`ALWAYS_LINE`].
     always: bool,
 }
 
-/// The program at `path`, if there is one. As root it has to be one that only root can change.
+/// The alert program at `path`, if there is one. As root it must be changeable only by root.
 fn alert_program(path: &Path) -> Result<Option<AlertProgram>, String> {
     use std::os::unix::fs::PermissionsExt;
     let path = std::path::absolute(path).map_err(|e| e.to_string())?;
     let meta = match std::fs::metadata(&path) {
         Ok(meta) => meta,
-        // a link that leads nowhere is a broken alarm, not a missing one
+        // a dangling link is a broken alarm, not a missing one
         Err(e) if e.kind() == io::ErrorKind::NotFound && std::fs::symlink_metadata(&path).is_err() => return Ok(None),
         Err(e) => return Err(format!("{} cannot be run: {e}", path.display())),
     };
@@ -433,7 +432,7 @@ fn alert_program(path: &Path) -> Result<Option<AlertProgram>, String> {
     if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
         return Err(format!("{} is not an executable file (chmod 0700)", path.display()));
     }
-    // a script's first part; a program that cannot be read has no such line
+    // the start of a script; a program that cannot be read has no such line
     let mut start = Vec::new();
     if let Ok(file) = crate::sys::find_file(&path).and_then(|found| crate::sys::read_found(&found)) {
         let _ = file.take(64 * 1024).read_to_end(&mut start);
@@ -451,24 +450,24 @@ impl AlertProgram {
     }
 }
 
-/// What became of a call to the alert program.
+/// The outcome of calling the alert program.
 #[derive(Debug)]
 pub enum Alert {
     /// There is no alert program.
     NotSetUp,
-    /// There was nothing to raise the alarm about.
+    /// There was nothing to alert about.
     Quiet,
-    /// It ran and succeeded: what it wrote.
+    /// It ran and succeeded, with its output.
     Raised(String),
 }
 
 /// Run the alert program, if there is one and the run that just ended calls for it. As root it
-/// has to be a program that only root can change. `summary` and `mark` are the files of the run.
+/// must be changeable only by root. `summary` and `mark` are the run's files.
 pub fn run_alert(program: &Path, summary: &Path, mark: &Path) -> Result<Alert, String> {
     let mark = std::path::absolute(mark).map_err(|e| e.to_string())?;
     let unfinished = std::fs::symlink_metadata(&mark).is_ok();
     let (summary, now) = (read_summary(summary), clock::now());
-    // only a run with a result has anything to pass on
+    // only a run with a result has anything to report
     let has_result = !unfinished && summary.as_ref().is_some_and(|s| s.is_of_this_run(now));
     let outcome = (|| {
         let Some(program) = alert_program(program)? else { return Ok(Alert::NotSetUp) };
@@ -480,15 +479,15 @@ pub fn run_alert(program: &Path, summary: &Path, mark: &Path) -> Result<Alert, S
             Err(format!("{} failed: {}", program.path.display(), out.reason()))
         }
     })();
-    // what has been passed on is old from the next run; what could not be stays new until it is
+    // what was reported becomes old from the next run; what could not be reported stays new
     if has_result && outcome.is_ok() {
         settle(&mark).map_err(|e| format!("what has been passed on could not be noted: {e}"))?;
     }
     outcome
 }
 
-/// Run the alert program once as a try, with the verdict "test" and made-up numbers, under the
-/// same checks and time limit as after a nightly run. Gives what it was told and what it did.
+/// Run the alert program once as a test, with the verdict "test" and made-up numbers, under the
+/// same checks and time limit as after a nightly run. Returns its arguments and its output.
 pub fn test_alert(program: &Path) -> Result<(AlertCall, crate::external_tools::CmdOutput), String> {
     let program = alert_program(program)?.ok_or_else(|| {
         format!(
@@ -501,18 +500,18 @@ pub fn test_alert(program: &Path) -> Result<(AlertCall, crate::external_tools::C
     Ok((call, out))
 }
 
-/// Something to tell the person.
+/// A notification for the user.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Notice {
-    /// The same key is told only once.
+    /// A notification with the same key is shown only once.
     pub key: String,
     pub title: String,
     pub body: String,
     pub urgent: bool,
 }
 
-/// What, if anything, a person should be told about this summary. `uptime` is how long the
-/// computer has been on, in seconds: right after a start, the missed night is about to be run.
+/// The notification, if any, the user should get for this summary. `uptime` is the time since boot
+/// in seconds: right after boot, the missed nightly run is about to start.
 pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> {
     let open = "Open Scanner to see the report.";
     if summary.is_stale(now) && uptime > 3600 {
@@ -534,13 +533,13 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
         if serious { format!("Nightly scan: {}", summary.counts()) } else { "A nightly scan did not finish".into() };
     let unfinished =
         if summary.previous_unfinished { "The nightly scan before the one of this time did not finish. " } else { "" };
-    // what is switched off is said too, so that a short list is not mistaken for all there is
+    // hidden rules and findings are mentioned too, so a short list is not mistaken for everything
     let hidden = if summary.hidden_rules + summary.hidden_findings > 0 {
         format!("Your whitelist hides {} rule(s) and {} finding(s). ", summary.hidden_rules, summary.hidden_findings)
     } else {
         String::new()
     };
-    // a notification that insists is for a Critical finding not told before
+    // a persistent notification is used for a Critical finding not reported before
     Some(Notice {
         key: format!("result {}", summary.time),
         title,
@@ -549,9 +548,9 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
     })
 }
 
-/// Tell the person on this desktop about the summary at `path`, once for each result, with
-/// `notify-send`. `told` remembers what was said. Runs as the person and needs no rights.
-/// Gives what was shown; an error only when something should have been shown and could not.
+/// Notify the user on this desktop about the summary at `path`, once per result, with
+/// `notify-send`. `told` records what was shown. Runs as the user and needs no privileges. Returns
+/// what was shown; an error only when something should have been shown and could not be.
 pub fn notify(path: &Path, told: &Path) -> Result<Option<Notice>, String> {
     let Some(summary) = read_summary(path) else { return Ok(None) };
     let uptime =
@@ -574,7 +573,7 @@ pub fn notify(path: &Path, told: &Path) -> Result<Option<Notice>, String> {
     ];
     crate::external_tools::run_checked(&program, &args, 20)
         .map_err(|why| format!("the notification could not be shown: {why}"))?;
-    // only now: one that could not be shown is tried again
+    // recorded only now, so a notification that failed is tried again
     if let Some(folder) = told.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
