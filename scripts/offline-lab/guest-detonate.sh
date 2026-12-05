@@ -110,6 +110,8 @@ session_started() {
 # Only fixed lines come out: "LAB: helper check NAME passed|failed".
 if [ -n "${HELPER_TEST:-}" ]; then
     check() { if [ "$2" = yes ]; then echo "LAB: helper check $1 passed"; else echo "LAB: helper check $1 failed"; fi; }
+    # what helps to tell why a check failed, in fixed words only
+    note() { echo "LAB: helper note $1 $2"; }
     echo "LAB: helper test on $DESKTOP"
     session_started || true
     # the session's display, from the desktop's own program (anna's, as the kernel shows it)
@@ -120,6 +122,49 @@ if [ -n "${HELPER_TEST:-}" ]; then
         [ -z "$value" ] || setenv="$setenv --setenv=$key=$value"
     done
     rm -f /home/anna/lab-window.json /home/anna/lab-window.note
+    session_type=$(tr '\0' '\n' <"/proc/$shell/environ" 2>/dev/null | sed -n 's/^XDG_SESSION_TYPE=//p' | head -n 1)
+    case "$session_type" in x11 | wayland) note session "$session_type" ;; *) note session other ;; esac
+    anna_uid=$(id -u anna)
+    as_anna_bus() {
+        runuser -u anna -- env XDG_RUNTIME_DIR="/run/user/$anna_uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$anna_uid/bus" "$@"
+    }
+    # the desktop's polkit agent: the program that shows the password dialog
+    agent_of() {
+        for pair in kde:polkit-kde-authentication-agent gnome-agent:polkit-gnome-authentication-agent \
+            xfce:xfce-polkit lxqt:lxqt-policykit mate:polkit-mate lxpolkit:lxpolkit gnome-shell:gnome-shell; do
+            if pgrep -u anna -f "${pair#*:}" >/dev/null; then
+                echo "${pair%%:*} $(pgrep -u anna -f "${pair#*:}" | head -n 1)"
+                return
+            fi
+        done
+        echo "none 0"
+    }
+    # give the dialog the keyboard: under X11 by its window, under KDE's Wayland through KWin
+    focus_dialog() {
+        if [ "$session_type" = x11 ] && [ "$agent_pid" != 0 ]; then
+            for window in $(as_anna_bus env DISPLAY="${display:-:0}" XAUTHORITY="$xauthority" xdotool search --onlyvisible --pid "$agent_pid" 2>/dev/null); do
+                as_anna_bus env DISPLAY="${display:-:0}" XAUTHORITY="$xauthority" xdotool windowactivate --sync "$window" 2>/dev/null && { echo given; return; }
+            done
+            echo failed
+        elif [ "$session_type" = wayland ] && [ "$agent" = kde ]; then
+            printf '%s\n' 'for (const w of workspace.windowList()) {' \
+                '  if (String(w.resourceClass).indexOf("polkit") >= 0 || String(w.resourceName).indexOf("polkit") >= 0) { workspace.activeWindow = w; }' \
+                '}' >/tmp/lab-focus.js
+            chmod 0644 /tmp/lab-focus.js
+            id=$(as_anna_bus busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting loadScript ss /tmp/lab-focus.js lab-focus 2>/dev/null | sed -n 's/^i \([0-9]*\)$/\1/p')
+            if [ -n "$id" ] && as_anna_bus busctl --user call org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script run >/dev/null 2>&1; then
+                sleep 1
+                as_anna_bus busctl --user call org.kde.KWin /Scripting org.kde.kwin.Scripting unloadScript s lab-focus >/dev/null 2>&1
+                echo asked
+            else
+                echo failed
+            fi
+        else
+            echo none
+        fi
+    }
+    display=$(tr '\0' '\n' <"/proc/$shell/environ" 2>/dev/null | sed -n 's/^DISPLAY=//p' | head -n 1)
+    xauthority=$(tr '\0' '\n' <"/proc/$shell/environ" 2>/dev/null | sed -n 's/^XAUTHORITY=//p' | head -n 1)
     # the window as anna, in her user manager, as a launcher in the desktop starts it
     # shellcheck disable=SC2086
     systemd-run --user --machine=anna@.host --collect --unit=lab-scanner-window $setenv \
@@ -138,7 +183,13 @@ if [ -n "${HELPER_TEST:-}" ]; then
             dialog=yes
             if [ $typed -lt 5 ] && [ $((waited - last)) -ge 20 -o $typed = 0 ]; then
                 sleep 4
-                YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool type --file /root/lab-anna-password
+                set -- $(agent_of)
+                agent=$1
+                agent_pid=$2
+                [ $typed != 0 ] || note agent "$agent"
+                note focus "$(focus_dialog)"
+                # slowly, as a person types: some dialogs lose keys typed at full speed
+                YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool type --key-delay 40 --key-hold 20 --file /root/lab-anna-password
                 YDOTOOL_SOCKET=/tmp/.ydotool_socket ydotool key 28:1 28:0
                 typed=$((typed + 1))
                 last=$waited
@@ -152,6 +203,8 @@ if [ -n "${HELPER_TEST:-}" ]; then
         sleep 2
         waited=$((waited + 2))
     done
+    # still waiting for the password at the end: the dialog never took it
+    if pgrep -x pkexec >/dev/null; then note pkexec-left yes; else note pkexec-left no; fi
     as_root=no
     grep -Eq '"running_as_root": *true' /home/anna/lab-window.json 2>/dev/null && as_root=yes
     logged=no

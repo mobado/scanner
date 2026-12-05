@@ -31,7 +31,8 @@ if [ "$desktop" != none ]; then
     # first user of a Debian desktop is), bo is not. Their passwords are new for each machine and
     # stay in it, readable by root alone. ydotool types anna's into the desktop's own password
     # dialog, as a person would (it works under X11 and Wayland); the scanner never sees it.
-    apt-get install -y --no-install-recommends ydotool pkexec polkitd || fail "tools for the helper test"
+    # xdotool gives the dialog the focus under X11 before the password is typed
+    apt-get install -y --no-install-recommends ydotool xdotool pkexec polkitd || fail "tools for the helper test"
     usermod -aG sudo anna || fail "anna as administrator"
     id bo >/dev/null 2>&1 || adduser --disabled-password --gecos Bo bo || fail "the user bo"
     for who in anna bo; do

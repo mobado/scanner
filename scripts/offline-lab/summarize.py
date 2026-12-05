@@ -506,6 +506,11 @@ HELPER_CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-ro
 HELPER_LINE = re.compile(rb"^LAB: helper check (password-dialog|window-report|root-scan|window-not-root|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
 
 
+# what the helper test notes to tell why a check failed: fixed words only, shown, never judged
+HELPER_NOTE = re.compile(rb"^LAB: helper note (session|agent|focus|pkexec-left) "
+                         rb"(x11|wayland|other|kde|gnome-agent|xfce|lxqt|mate|lxpolkit|gnome-shell|none|given|asked|failed|yes|no)\r?$", re.M)
+
+
 def helper_lines(folder, desktops):
     """One line per desktop and check, passed or failed, and the closing line."""
     runs = sorted(p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)) if (folder / "raw").is_dir() else []
@@ -522,6 +527,12 @@ def helper_lines(folder, desktops):
             out.append(f"desktop {desktop} {check}: {'passed' if passed else 'failed'}")
             if not passed:
                 failed.append(f"{desktop}/{check}")
+        notes = {}
+        for key, value in HELPER_NOTE.findall(log):
+            notes.setdefault(key.decode(), []).append(value.decode())
+        for key in ["session", "agent", "focus", "pkexec-left"]:
+            if key in notes:
+                out.append(f"desktop {desktop} note {key}: {' '.join(notes[key][:5])}")
     closing = "helper test: " + ("passed" if not failed and desktops else "FAILED: " + " ".join(failed))
     return out, closing
 

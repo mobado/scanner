@@ -876,6 +876,22 @@ class Helper(Scripts):
         body = [line for line in lines if not line.startswith("#")]
         self.assertEqual(body, [f"desktop {d} {c}: passed" for d in self.ALL for c in self.CHECKS] + ["helper test: passed"])
 
+    def test_notes_in_fixed_words_are_shown_and_change_no_verdict(self):
+        self.set_up()
+        notes = (b"LAB: helper note session wayland\nLAB: helper note agent kde\nLAB: helper note focus asked\n"
+                 b"LAB: helper note focus failed\nLAB: helper note pkexec-left yes\n"
+                 # anything else is not shown
+                 b"LAB: helper note agent run-this-command\nLAB: helper note secret yes\n")
+        self.helper_fixture(extra=notes)
+        done, _ = self.run_script("as-scanlab.sh", "helper", "--desktop", "kde", timeout=180)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(body[-5:], ["desktop kde note session: wayland", "desktop kde note agent: kde",
+                                     "desktop kde note focus: asked failed", "desktop kde note pkexec-left: yes",
+                                     "helper test: passed"])
+        self.assertNotIn("run-this-command", "\n".join(body))
+
     def test_a_failed_or_missing_check_fails_the_test_and_names_it(self):
         self.set_up()
         self.helper_fixture()
