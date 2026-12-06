@@ -1,6 +1,22 @@
 # Changelog
 
-## 0.39.7
+## 0.40.0
+* **Python startup code is read as code.** `.pth` lines, `sitecustomize.py` and `usercustomize.py`
+  were searched line by line for words. A word in a comment, a docstring or a string was reported,
+  and a name built from pieces was not: `__import__('sub' + 'process')`, `getattr(os, 'sys' + 'tem')`,
+  `__builtins__['exec']` or a call spread over several lines. A lexer now reads comments, strings and
+  names as Python does, and the checks look at how names are used. It is not a Python parser, and
+  `docs/module-map.md` says what it still cannot see.
+* **More addresses that are not the internet.** `198.18.0.0/15` (proxy programs use it for fake
+  addresses), `0.0.0.0/8`, `192.0.0.0/24`, `240.0.0.0/4` and `fec0::/10` counted as internet, and an
+  IPv6 address carrying an IPv4 one (NAT64, 6to4, compatible) is now as public as that address.
+* **Mistakes in the whitelist are reported.** A misspelt port, a path that is not absolute, an empty
+  entry, a rule id that does not exist or cannot be hidden, and a number out of range look like a
+  working exception but match nothing. Every scan now lists them under Notes (`whitelist: ...`). The
+  file has a `format_version`; one of a newer format than the scanner knows is not used.
+* **A scan says when its process list has grown old** (a minute or more by the end), and tests now
+  cover every module with every file of a made-up system damaged in turn, a whole scan from modules
+  to report, whitelists as four versions wrote them, and that no finding is reported twice.
 * **The source has layers, and a test keeps them.** No change in what the scanner does. The core
   that reads files and judges them (`sys`, `walk`, `trust`, `perms`, `mapped`, `display`,
   `verify`...) no longer names the detection modules built on it: the access-list reader, the text
