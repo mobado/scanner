@@ -8,7 +8,9 @@ use crate::modules::common::{
 use crate::modules::{Collector, ScanCtx};
 use crate::verify::Verify;
 use std::collections::HashSet;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SshdSetting {
@@ -22,12 +24,17 @@ pub struct SshdSetting {
 pub fn read_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<SshdSetting> {
     let mut out = Vec::new();
     let mut visited = HashSet::new();
-    read_sshd_file(ctx, col, "/etc/ssh/sshd_config", &mut out, &mut visited, 0, false);
+    read_sshd_file(ctx, col, Path::new("/etc/ssh/sshd_config"), &mut out, &mut visited, 0, false);
     out
 }
 
-/// The most files one `Include` pattern is taken to name: a pattern matching more is cut there.
-const MOST_INCLUDED: usize = 1000;
+/// The most files one `Include` pattern is taken to name: a pattern matching more is cut there,
+/// and `PERS-SSHD-INCLUDE-LIMIT` says so.
+pub const MOST_INCLUDED: usize = 1000;
+
+/// How deep `Include` goes: sshd's own limit (`SERVCONF_MAX_DEPTH`), beyond which sshd refuses to
+/// start. A deeper one is not read, and `PERS-SSHD-INCLUDE-LIMIT` says so.
+pub const MOST_DEPTH: u32 = 16;
 
 /// The files an `Include` pattern names, as sshd finds them: a pattern that does not start with `/`
 /// or `~` is relative to `/etc/ssh`, and it is expanded with glob(3) as sshd calls it (no flags):
@@ -35,7 +42,14 @@ const MOST_INCLUDED: usize = 1000;
 /// `\` taking the next character as it is, and a name starting with `.` matched only by a pattern
 /// part that starts with `.`. The matches come in sorted order; a pattern matching nothing names
 /// nothing.
-pub fn expand_include(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
+pub fn expand_include(ctx: &ScanCtx, pattern: &str) -> Vec<PathBuf> {
+    expand_include_counted(ctx, pattern).0
+}
+
+/// [`expand_include`], and whether more than [`MOST_INCLUDED`] matched, so that some were left out.
+/// Names are matched as the bytes they are, as glob(3) matches them: a name that is not valid
+/// UTF-8 is read like any other.
+fn expand_include_counted(ctx: &ScanCtx, pattern: &str) -> (Vec<PathBuf>, bool) {
     let abs = if pattern.starts_with('/') {
         pattern.to_string()
     } else if pattern.starts_with('~') {
@@ -44,20 +58,26 @@ pub fn expand_include(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
     } else {
         format!("/etc/ssh/{pattern}")
     };
-    let mut found = vec![String::new()];
+    if abs.ends_with('/') {
+        return (Vec::new(), false);
+    }
+    let mut found = vec![PathBuf::from("/")];
+    let mut cut = false;
     let parts: Vec<&str> = abs.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty() {
+        return (Vec::new(), false);
+    }
     for (i, part) in parts.iter().enumerate() {
         let last = i + 1 == parts.len();
         let mut next = Vec::new();
         for base in &found {
             if !has_glob_magic(part) {
-                next.push(format!("{base}/{}", unescape_glob(part)));
+                next.push(base.join(unescape_glob(part)));
                 continue;
             }
-            let folder = if base.is_empty() { "/".to_string() } else { base.clone() };
-            for name in ctx.sys.dir_names(&folder) {
-                if glob_name_matches(part, &name) {
-                    let path = format!("{base}/{name}");
+            for name in ctx.sys.dir_names_os(base) {
+                if glob_bytes_match(part, name.as_bytes()) {
+                    let path = base.join(&name);
                     // only folders lead on; sshd reads what the last part names
                     if last || ctx.sys.metadata(&path).is_ok_and(|m| m.is_dir()) {
                         next.push(path);
@@ -65,14 +85,14 @@ pub fn expand_include(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
                 }
             }
         }
-        next.truncate(MOST_INCLUDED);
+        next.sort_by(|a, b| a.as_os_str().as_bytes().cmp(b.as_os_str().as_bytes()));
+        if next.len() > MOST_INCLUDED {
+            next.truncate(MOST_INCLUDED);
+            cut = true;
+        }
         found = next;
     }
-    if abs.ends_with('/') || found == [String::new()] {
-        return Vec::new();
-    }
-    found.sort();
-    found
+    (found, cut)
 }
 
 /// Does a part of a pattern contain a wildcard glob(3) acts on (`*`, `?`, or `[` with a closing `]`)?
@@ -104,8 +124,18 @@ fn unescape_glob(part: &str) -> String {
 /// Does one name in a folder match one part of a glob(3) pattern? A leading `.` must be matched by
 /// a literal `.`.
 pub fn glob_name_matches(pattern: &str, name: &str) -> bool {
+    glob_bytes_match(pattern, name.as_bytes())
+}
+
+/// [`glob_name_matches`] for a name as bytes: valid UTF-8 is matched character by character, and a
+/// name that is not is matched byte by byte (as glob(3) does in the C locale).
+pub fn glob_bytes_match(pattern: &str, name: &[u8]) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
-    let name: Vec<char> = name.chars().collect();
+    let name: Vec<char> = match std::str::from_utf8(name) {
+        Ok(text) => text.chars().collect(),
+        // each byte as the character of the same number, which only a wildcard or class matches
+        Err(_) => name.iter().map(|&b| char::from(b)).collect(),
+    };
     if name.first() == Some(&'.') && pattern.first() != Some(&'.') && !pattern.starts_with(&['\\', '.']) {
         return false;
     }
@@ -192,93 +222,149 @@ fn bracket(pattern: &[char]) -> Option<(Box<dyn Fn(char) -> bool>, usize)> {
     Some((Box::new(test), i + 1))
 }
 
-/// The words of an `Include` line as sshd splits them: at spaces, with `"..."` and `'...'` keeping
-/// spaces and `\` taking the next character, quotes removed.
-pub fn include_words(value: &str) -> Vec<String> {
-    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
-    let mut chars = value.chars();
-    while let Some(c) = chars.next() {
-        match (c, quote) {
-            ('\\', _) => {
-                // kept for glob(3), which reads the escape itself, unless it escapes a quote or space
-                match chars.next() {
-                    Some(next @ ('"' | '\'' | ' ' | '\t')) => word.push(next),
-                    Some(next) => {
-                        word.push('\\');
-                        word.push(next);
-                    }
-                    None => word.push('\\'),
-                }
-                any = true;
-            }
-            ('"' | '\'', None) => {
-                quote = Some(c);
-                any = true;
-            }
-            (c, Some(open)) if c == open => quote = None,
-            (' ' | '\t', None) => {
-                if any {
-                    words.push(std::mem::take(&mut word));
-                    any = false;
-                }
-            }
-            (c, _) => {
-                word.push(c);
-                any = true;
-            }
+/// The words of a setting's value as sshd splits them (OpenSSH's `argv_split`, which sshd uses for
+/// every setting since 8.7): at spaces and tabs; `"..."` and `'...'` keep spaces and are removed; `\`
+/// before a quote, a `\` or (outside quotes) a space gives that character, and before anything else
+/// is kept as it is (glob(3) reads it next); a word that starts with `#` ends the line. `None` for
+/// a quote that is never closed, which sshd refuses.
+pub fn config_words(value: &str) -> Option<Vec<String>> {
+    let chars: Vec<char> = value.chars().collect();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == ' ' || chars[i] == '\t' {
+            i += 1;
+            continue;
         }
-    }
-    if any {
+        if chars[i] == '#' {
+            break;
+        }
+        let (mut word, mut quote) = (String::new(), None);
+        while i < chars.len() {
+            let c = chars[i];
+            match (c, quote) {
+                ('\\', _) => {
+                    let next = chars.get(i + 1).copied();
+                    match next {
+                        Some(n @ ('\'' | '"' | '\\')) => {
+                            word.push(n);
+                            i += 1;
+                        }
+                        Some(' ') if quote.is_none() => {
+                            word.push(' ');
+                            i += 1;
+                        }
+                        _ => word.push('\\'),
+                    }
+                }
+                (' ' | '\t', None) => break,
+                ('"' | '\'', None) => quote = Some(c),
+                (c, Some(open)) if c == open => quote = None,
+                (c, _) => word.push(c),
+            }
+            i += 1;
+        }
+        if quote.is_some() {
+            return None;
+        }
         words.push(word);
     }
-    words
+    Some(words)
+}
+
+/// The words of an `Include` line: [`config_words`], or none for a line sshd refuses.
+pub fn include_words(value: &str) -> Vec<String> {
+    config_words(value).unwrap_or_default()
+}
+
+/// A line of sshd_config as sshd reads it: the keyword (lower case) and the words of its value. The
+/// keyword ends at a space, a tab or `=`, and one `=` between it and the value is skipped. `None`
+/// for an empty line or a comment.
+pub fn sshd_line(line: &str) -> Option<(String, Option<Vec<String>>)> {
+    let t = line.trim_start_matches([' ', '\t']);
+    if t.is_empty() || t.starts_with('#') {
+        return None;
+    }
+    let end = t.find([' ', '\t', '=']).unwrap_or(t.len());
+    let (keyword, rest) = t.split_at(end);
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let rest = rest.strip_prefix('=').unwrap_or(rest);
+    Some((keyword.to_lowercase(), config_words(rest)))
 }
 
 fn read_sshd_file(
     ctx: &ScanCtx,
     col: &mut Collector,
-    path: &str,
+    path: &Path,
     out: &mut Vec<SshdSetting>,
-    visited: &mut HashSet<String>,
+    visited: &mut HashSet<PathBuf>,
     depth: u32,
     mut in_match: bool,
 ) {
-    if depth > 8 || !visited.insert(path.to_string()) {
+    if !visited.insert(path.to_path_buf()) {
+        return;
+    }
+    let shown = crate::sys::shown_name(path);
+    if depth > MOST_DEPTH {
+        col.push(include_limit(
+            &shown,
+            format!("{shown} is included more than {MOST_DEPTH} levels deep, where sshd stops reading and refuses to start; it was not read"),
+        ));
         return;
     }
     let text = match ctx.sys.read_string(path) {
         Ok(t) => t,
         Err(e) => {
-            if path == "/etc/ssh/sshd_config" && !e.is_not_found() {
+            if path == Path::new("/etc/ssh/sshd_config") && !e.is_not_found() {
                 col.note(e.to_string());
             }
             return;
         }
     };
-    record(ctx, col, path);
+    if let Some(text_path) = path.to_str() {
+        record(ctx, col, text_path);
+    }
     for line in text.lines() {
-        let t = line.trim();
-        if t.is_empty() || t.starts_with('#') {
+        let Some((k, words)) = sshd_line(line) else { continue };
+        let Some(words) = words else {
+            col.note(format!(
+                "{MODULE}: a line of {shown} has a quote that is never closed, which sshd refuses: {}",
+                clip(line.trim(), 200)
+            ));
             continue;
-        }
-        let (k, v) = match t.split_once(|c: char| c.is_whitespace() || c == '=') {
-            Some((k, v)) => (k.to_lowercase(), v.trim().trim_start_matches('=').trim().to_string()),
-            None => continue,
         };
+        let v = words.join(" ");
         if k == "match" {
             in_match = !v.eq_ignore_ascii_case("all");
             continue;
         }
         if k == "include" {
-            for pat in include_words(&v) {
-                for f in expand_include(ctx, &pat) {
+            for pat in &words {
+                let (files, cut) = expand_include_counted(ctx, pat);
+                if cut {
+                    col.push(include_limit(
+                        &shown,
+                        format!("Include {pat} in {shown} names more than {MOST_INCLUDED} files; only the first {MOST_INCLUDED} were read"),
+                    ));
+                }
+                for f in files {
                     read_sshd_file(ctx, col, &f, out, visited, depth + 1, in_match);
                 }
             }
             continue;
         }
-        out.push(SshdSetting { key: k, value: v, file: path.to_string(), in_match });
+        out.push(SshdSetting { key: k, value: v, file: shown.clone(), in_match });
     }
+}
+
+/// `PERS-SSHD-INCLUDE-LIMIT`: sshd's settings go further than the scanner read.
+fn include_limit(place: &str, what: String) -> Finding {
+    Finding::new(Severity::High, MODULE, "PERS-SSHD-INCLUDE-LIMIT", "sshd's settings include more than the scanner reads")
+        .about([what.clone()])
+        .evidence(what)
+        .description("sshd_config can pull in other files with Include. These lines go deeper, or name more files, than any ordinary setup does, and the scanner stopped there, so settings sshd may use were not checked. That is a way to hide one setting among many files. Look at the Include lines and the files they name.")
+        .verify(Verify::cmd("grep -rn Include").arg("/etc/ssh"))
+        .verify(Verify::cmd("ls -lb").arg(place.rsplit_once('/').map_or(place, |(folder, _)| folder)))
 }
 
 pub fn sshd_effective<'a>(settings: &'a [SshdSetting], key: &str) -> Option<&'a SshdSetting> {

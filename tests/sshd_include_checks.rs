@@ -196,3 +196,115 @@ fn files_are_read_in_sorted_order_so_the_first_value_wins_as_in_sshd() {
     let effective = sshd_effective(&settings, "permitrootlogin").expect("set");
     assert_eq!((effective.value.as_str(), effective.file.as_str()), ("no", "/etc/ssh/sshd_config.d/10-early.conf"));
 }
+
+/// A scan of the persistence module over a made-up root.
+fn persistence_scan(root: &Path) -> scanner::Report {
+    let opts =
+        scanner::ScanOptions { modules: vec![scanner::ModuleId::Persistence], ..scanner::ScanOptions::default() };
+    scanner::run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {})
+}
+
+#[test]
+fn a_value_is_read_as_sshd_reads_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // a comment after the value, quotes, and `=` between keyword and value
+    let (settings, _) = settings_read(
+        root,
+        "PermitRootLogin yes # for now\nPermitEmptyPasswords 'yes'\nPasswordAuthentication \"yes\"\nX11Forwarding=no\nBanner \"/etc/my banner\"\n",
+    );
+    let value = |key: &str| sshd_effective(&settings, key).map(|s| s.value.clone());
+    assert_eq!(value("permitrootlogin").as_deref(), Some("yes"));
+    assert_eq!(value("permitemptypasswords").as_deref(), Some("yes"));
+    assert_eq!(value("passwordauthentication").as_deref(), Some("yes"));
+    assert_eq!(value("x11forwarding").as_deref(), Some("no"));
+    assert_eq!(value("banner").as_deref(), Some("/etc/my banner"));
+    // so the checks for High and Critical settings see them
+    let report = persistence_scan(root);
+    for rule in ["PERS-SSHD-ROOTLOGIN", "PERS-SSHD-EMPTYPW"] {
+        assert!(report.findings.iter().any(|f| f.rule == rule), "{rule} missed");
+    }
+}
+
+#[test]
+fn words_are_split_as_sshds_argv_split_splits_them() {
+    let words = |s: &str| scanner::modules::persistence::ssh::config_words(s);
+    assert_eq!(words("a.conf # not").unwrap(), ["a.conf"], "a word starting with # ends the line");
+    assert_eq!(words("a#b c").unwrap(), ["a#b", "c"], "# inside a word is kept");
+    assert_eq!(words("\"#x\" y").unwrap(), ["#x", "y"], "a quoted # is no comment");
+    assert_eq!(words("a\\\\b").unwrap(), ["a\\b"], "\\\\ is one backslash");
+    assert_eq!(words("a\\*").unwrap(), ["a\\*"], "an unknown escape is kept for glob(3)");
+    assert_eq!(words("\"a\\\"b\"").unwrap(), ["a\"b"]);
+    assert_eq!(words("'a b").map(|w| w.len()), None, "a quote never closed is refused");
+}
+
+#[test]
+fn include_reads_what_sshd_reads_and_no_more() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/ssh/a.conf", "PermitRootLogin yes\n");
+    write(root, "/etc/ssh/*.conf", "PermitRootLogin no\n");
+    write(root, "/etc/ssh/b.conf", "PermitRootLogin prohibit-password\n");
+    // the comment is not read as two more patterns
+    assert_eq!(files_read(root, "Include /etc/ssh/a.conf # not b.conf\n"), ["/etc/ssh/a.conf"]);
+    // `\\*` is a backslash taken away by sshd, then `\*` a literal star for glob(3)
+    assert_eq!(files_read(root, "Include /etc/ssh/\\\\*.conf\n"), ["/etc/ssh/*.conf"]);
+}
+
+#[test]
+fn a_name_that_is_not_text_is_read_by_include_and_reported() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let odd = std::ffi::OsStr::from_bytes(b"\xff.conf");
+    fs::create_dir_all(root.join("etc/ssh/sshd_config.d")).expect("mkdir");
+    fs::write(root.join("etc/ssh/sshd_config.d").join(odd), "PermitRootLogin yes\n").expect("write");
+    write(root, "/etc/ssh/sshd_config.d/10-debian.conf", "KbdInteractiveAuthentication no\n");
+    let read = files_read(root, "Include /etc/ssh/sshd_config.d/*.conf\n");
+    assert_eq!(read, ["/etc/ssh/sshd_config.d/10-debian.conf", "/etc/ssh/sshd_config.d/\\xff.conf"]);
+    // the listing that goes by text leaves it out, and says so
+    let sys = SysRoot::new(root);
+    assert_eq!(sys.dir_names("/etc/ssh/sshd_config.d"), ["10-debian.conf"]);
+    assert_eq!(sys.dir_names_os("/etc/ssh/sshd_config.d").len(), 2);
+    assert!(sys.take_read_log().odd_names.contains("/etc/ssh/sshd_config.d/\\xff.conf"));
+    // in a scan, such a name in a system folder is a finding
+    fs::create_dir_all(root.join("etc/sudoers.d")).expect("mkdir");
+    fs::write(root.join("etc/sudoers.d").join(std::ffi::OsStr::from_bytes(b"\xfe")), "ALL ALL=(ALL) NOPASSWD: ALL\n")
+        .expect("write");
+    let report = persistence_scan(root);
+    let found = report.findings.iter().find(|f| f.rule == "FS-NAME-NOT-UTF8").expect("FS-NAME-NOT-UTF8");
+    assert!(found.evidence.contains("/etc/sudoers.d/\\xfe"), "{}", found.evidence);
+    assert!(report.findings.iter().any(|f| f.rule == "PERS-SSHD-ROOTLOGIN"), "the odd sshd file is read");
+}
+
+#[test]
+fn the_include_limits_are_reported_when_reached() {
+    use scanner::modules::persistence::ssh::{MOST_DEPTH, MOST_INCLUDED};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // a chain of includes one level deeper than sshd reads, the last setting at the bottom
+    let levels = MOST_DEPTH + 1;
+    for level in 1..=levels {
+        let next = if level == levels {
+            "PermitRootLogin yes\n".to_string()
+        } else {
+            format!("Include /etc/ssh/l{}.conf\n", level + 1)
+        };
+        write(root, &format!("/etc/ssh/l{level}.conf"), &next);
+    }
+    let (settings, col) = settings_read(root, "Include /etc/ssh/l1.conf\n");
+    assert!(settings.is_empty(), "nothing below sshd's depth");
+    assert!(col.findings.iter().any(|f| f.rule == "PERS-SSHD-INCLUDE-LIMIT" && f.evidence.contains("levels deep")));
+    // sshd's own depth is read whole
+    write(root, &format!("/etc/ssh/l{levels}.conf"), "Port 22\n");
+    write(root, &format!("/etc/ssh/l{}.conf", levels - 1), "PermitRootLogin yes\n");
+    let (settings, col) = settings_read(root, "Include /etc/ssh/l1.conf\n");
+    assert_eq!(settings.len(), 1);
+    assert!(col.findings.iter().all(|f| f.rule != "PERS-SSHD-INCLUDE-LIMIT"));
+    // more files than are read: said, not cut silently
+    for n in 0..=MOST_INCLUDED {
+        write(root, &format!("/etc/ssh/many/{n:05}.conf"), "");
+    }
+    let (_, col) = settings_read(root, "Include /etc/ssh/many/*.conf\n");
+    assert!(col.findings.iter().any(|f| f.rule == "PERS-SSHD-INCLUDE-LIMIT" && f.evidence.contains("names more than")));
+}

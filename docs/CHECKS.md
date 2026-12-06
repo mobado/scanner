@@ -441,6 +441,7 @@ scan, and then compared with.
 | `FS-CAPABILITY` | Critical–Low | A file with capabilities that is not in `allowed_capability_files`; Critical for root-level rights on a shell/interpreter or in a temporary or home folder. The rights Debian's own packages give (such as `slock` of `suckless-tools`) are expected while the file is exactly what the package ships |
 | `FS-IMMUTABLE` | High/Low | A locked (`chattr +i`) file in `/etc`, system program folders, `/root`, cron or `.ssh` (Low for `resolv.conf`) |
 | `FS-LINK-UNREADABLE` | Medium | A link where a person chooses leads to a file they cannot read; it was not read (see *Files that could trap the scanner*) |
+| `FS-NAME-NOT-UTF8` | High | A file in a system folder (`/etc`, `/usr`, `/boot`, `/lib`, `/root`, `/var/spool`) whose name is not text (UTF-8). sshd, sudo and the shell read such files like any other, and Debian names none of its files this way; the scanner's checks that go by name leave it out, so it is a way to hide a file. Elsewhere it is a note |
 | `FS-READ-CUT` | Medium | A settings file or script of a person's too large to be read whole (more than 16 MB) |
 | `FS-SYSTEM-CHANGED` | Critical | `su`, `sudo`, `sshd`, systemd, `pkexec`, `ps`, `ls`, a PAM module, libpam, libc … differs from the checksum its package ships (dpkg records MD5) |
 | `FS-PACKAGE-CHANGED` | Critical | Any program in `/usr/bin` or `/usr/sbin` rewritten after its package was installed and no longer matching it |
@@ -469,6 +470,7 @@ scan, and then compared with.
 | `PERS-RC-LOCAL` | Critical–Medium | `/etc/rc.local` contains commands |
 | `PERS-LDPRELOAD` | Critical | `/etc/ld.so.preload` is filled in |
 | `PERS-LDCONF` | High | A library search path in `/etc/ld.so.conf*` points to a temporary or home folder |
+| `PERS-SSHD-INCLUDE-LIMIT` | High | `Include` in sshd_config goes deeper than sshd's own 16 levels, or one pattern names more than 1000 files: what lies beyond was not read |
 | `PERS-SSHD-*` | Critical–Low | Unsafe sshd settings (`PermitRootLogin yes`, changed `AuthorizedKeysFile`, odd subsystem …), in `sshd_config` and every file its `Include` lines name, expanded as sshd expands them (glob(3): `*`, `?`, `[...]` and classes in any part of the path, relative to `/etc/ssh`, quoted names, several per line) |
 | `PERS-SSH-COMMAND` | Critical/High | A key in `authorized_keys` with `command=`; Critical when the command is one a break-in uses |
 | `PERS-SSH-ENV` / `-TUNNEL` / `-WEAK` / `-NOCOMMENT` / `-UNKNOWN-KEY` / `-KEYS` / `-RC` / `-PERMS` | High–Low | Other suspicious `authorized_keys` entries and `~/.ssh/rc` |

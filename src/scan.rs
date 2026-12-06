@@ -403,6 +403,7 @@ fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
             "file that kept changing while it was hashed",
             "files that kept changing while they were hashed",
         ),
+        count(log.odd_names.len(), "name that is not text left out", "names that are not text left out"),
     ]
     .into_iter()
     .flatten()

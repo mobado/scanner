@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.39.2
+* **sshd settings are read word by word, as sshd reads them.** `PermitRootLogin yes # for now`,
+  `PermitRootLogin "yes"` and `PermitEmptyPasswords 'yes'` slipped past the checks for High and
+  Critical settings, because the value was compared as a whole line. Values are now split as sshd
+  splits them: quotes removed, `\\` as one backslash, and a word starting with `#` ends the line,
+  so `Include a.conf # not` reads only `a.conf`.
+* **Files whose names are not text are no longer passed over in silence.** A name that is not
+  valid UTF-8 (such as `\xff.conf`) was turned into one that does not exist, and the file was
+  never read, while sshd, sudo and the shell read it. sshd's `Include` now reads such files, every
+  folder listing notes them, and in system folders they are a High finding (`FS-NAME-NOT-UTF8`).
+* **sshd's `Include` limits are said when they are reached.** The scanner follows includes as
+  deep as sshd does (16 levels, not 8), and reports `PERS-SSHD-INCLUDE-LIMIT` when the includes
+  go deeper or one pattern names more than 1000 files, instead of leaving the rest out unsaid.
+
 ## 0.39.1
 * **Every file sshd reads through `Include` is checked.** Only a `*` in the file name was
   understood, so a line such as `Include /etc/ssh/q[0-9].conf` or `Include /etc/*/x.conf` made

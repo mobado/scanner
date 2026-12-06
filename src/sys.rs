@@ -107,6 +107,9 @@ pub struct ReadLog {
     pub fuse: BTreeMap<String, String>,
     /// Files that changed while they were being hashed, twice: their checksum was not used.
     pub unsteady: BTreeSet<String>,
+    /// Names that are not valid UTF-8, found by [`SysRoot::dir_names`], as full system paths with
+    /// the odd bytes written as `\xNN` (see [`shown_name`]).
+    pub odd_names: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -693,17 +696,39 @@ impl SysRoot {
         !fuse.is_empty() && self.leave_alone(&fuse, &self.path(abs))
     }
 
-    /// Sorted names in a directory. Errors (missing, denied) give an empty list, and so does a
-    /// folder that a user who controls the path may not list.
+    /// Sorted names in a directory that are valid UTF-8. Errors (missing, denied) give an empty
+    /// list, and so does a folder that a user who controls the path may not list.
+    ///
+    /// A name that is not valid UTF-8 is left out of this list, since no `String` can name the
+    /// file, and it is noted in the read log ([`ReadLog::odd_names`]); the report then says so,
+    /// and in system folders raises `FS-NAME-NOT-UTF8`. Code that must read every file a program
+    /// would read (sshd's `Include`, for one) uses [`Self::dir_names_os`].
     pub fn dir_names(&self, abs: impl AsRef<Path>) -> Vec<String> {
+        let abs = abs.as_ref();
+        let mut names = Vec::new();
+        for name in self.dir_names_os(abs) {
+            match name.into_string() {
+                Ok(name) => names.push(name),
+                Err(odd) => {
+                    let shown = shown_name(&abs.join(&odd));
+                    self.log().odd_names.insert(shown);
+                }
+            }
+        }
+        names
+    }
+
+    /// Every name in a directory as the bytes it is, sorted by those bytes (as glob(3) sorts them
+    /// in the C locale). Errors give an empty list, as for [`Self::dir_names`].
+    pub fn dir_names_os(&self, abs: impl AsRef<Path>) -> Vec<OsString> {
         // the folder is found and checked first, then exactly that folder is listed
         let Ok((found, _)) = self.find_for_reading(&self.path(abs)) else { return Vec::new() };
         let same = format!("/proc/self/fd/{}", found.as_raw_fd());
-        let mut names: Vec<String> = match fs::read_dir(same) {
-            Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect(),
+        let mut names: Vec<OsString> = match fs::read_dir(same) {
+            Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name()).collect(),
             Err(_) => Vec::new(),
         };
-        names.sort();
+        names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         names
     }
 
@@ -1034,6 +1059,19 @@ pub fn valid_acl(entries: &[(u16, u16, u32)]) -> bool {
         && (named == 0 || count(MASK) == 1)
         && unique(USER)
         && unique(GROUP)
+}
+
+/// A path as text that shows every byte: valid UTF-8 as it is, anything else as `\xNN`, so a name
+/// that is not text is shown as what it is instead of as U+FFFD.
+pub fn shown_name(path: &Path) -> String {
+    let mut out = String::new();
+    for chunk in path.as_os_str().as_bytes().utf8_chunks() {
+        out.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            out.push_str(&format!("\\x{byte:02x}"));
+        }
+    }
+    out
 }
 
 /// The FUSE mounts in a `/proc/self/mountinfo` table that a user other than root made:

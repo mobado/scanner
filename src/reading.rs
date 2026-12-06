@@ -1,6 +1,6 @@
 //! Report notes about what reading left out (see [`crate::sys::SysRoot::take_read_log`]): files
 //! cut short because of their size, files not read on behalf of a user who may not read them, and
-//! files that kept changing while they were hashed.
+//! files that kept changing while they were hashed, and names that are not text (UTF-8).
 
 use crate::finding::{Finding, Severity};
 use crate::modules::common::clip;
@@ -19,6 +19,7 @@ pub struct Reported {
     refused: BTreeSet<String>,
     fuse: BTreeSet<String>,
     unsteady: BTreeSet<String>,
+    odd_names: BTreeSet<String>,
 }
 
 fn size(bytes: u64) -> String {
@@ -44,6 +45,28 @@ impl Reported {
         }
         add_notes(module, notes, col);
         let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
+        let odd: Vec<String> = log.odd_names.into_iter().filter(|path| self.odd_names.insert(path.clone())).collect();
+        let (system, elsewhere): (Vec<String>, Vec<String>) = odd.into_iter().partition(|path| in_system_folder(path));
+        add_notes(
+            module,
+            elsewhere
+                .iter()
+                .map(|path| {
+                    format!("{path} has a name that is not text (UTF-8); it was left out of the checks that go by name")
+                })
+                .collect(),
+            col,
+        );
+        if let Some(first) = system.first() {
+            let lines: Vec<String> = system.iter().take(NOTES).cloned().collect();
+            col.push(
+                Finding::new(Severity::High, module, "FS-NAME-NOT-UTF8", format!("A system file has a name that is not text: {first}"))
+                    .about(system.iter())
+                    .evidence(clip(&format!("{}{}", lines.join("\n"), more(system.len())), 1500))
+                    .description("Programs such as sshd, sudo and the shell read a folder's files by their bytes, whatever the name, and Debian names none of its files this way. A name that is not text (UTF-8) is easily missed by tools that go by text, the scanner's checks by name included, so it is a way to hide a settings file or program. Look at what the file holds.")
+                    .verify(Verify::cmd("ls -lb").arg(first.rsplit_once('/').map_or(first.as_str(), |(folder, _)| folder))),
+            );
+        }
         let unsteady = log.unsteady.into_iter().filter(|path| self.unsteady.insert(path.clone()));
         add_notes(
             module,
@@ -97,6 +120,14 @@ impl Reported {
             );
         }
     }
+}
+
+/// Folders whose files the system itself reads or runs: a name that is not text there is no
+/// accident of a user's download.
+fn in_system_folder(path: &str) -> bool {
+    ["/etc/", "/usr/", "/boot/", "/lib/", "/lib64/", "/root/", "/var/spool/", "/var/lib/dpkg/"]
+        .iter()
+        .any(|folder| path.starts_with(folder))
 }
 
 fn more(count: usize) -> String {
