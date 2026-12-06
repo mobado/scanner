@@ -29,29 +29,59 @@ const RESOLVERS: [&str; 11] = [
     "connmand",
 ];
 
-/// Is this an internet address (not this machine, the local network or a VPN range)?
+/// Is this an internet address: one that can be reached across the internet, and not this machine,
+/// the local network, a VPN or carrier range, or a range set aside and never routed?
+///
+/// Not public (IPv4): `0.0.0.0/8`, `10/8`, `100.64/10` (carrier-grade NAT, Tailscale), `127/8`,
+/// `169.254/16`, `172.16/12`, `192.0.0.0/24` (protocol assignments, DS-Lite), `192.168/16`,
+/// `198.18/15` (benchmarking, which proxy programs use for their fake addresses), multicast
+/// `224/4` and everything from `240/4` (reserved, broadcast).
+///
+/// Not public (IPv6): `::`, `::1`, `fe80::/10`, `fec0::/10` (site-local, retired), `fc00::/7`,
+/// `ff00::/8`; an address that carries an IPv4 one (mapped `::ffff:a.b.c.d`, compatible `::a.b.c.d`,
+/// NAT64 `64:ff9b::/96`, 6to4 `2002::/16`) is as public as that address.
+///
+/// The ranges for documentation (`192.0.2/24`, `198.51.100/24`, `203.0.113/24`, `2001:db8::/32`)
+/// count as public on purpose: the tests and the offline lab use them as "the internet".
 pub fn is_public(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();
-            !(v.is_loopback()
+            !(o[0] == 0
+                || v.is_loopback()
                 || v.is_private()
                 || v.is_link_local()
-                || v.is_unspecified()
                 || v.is_multicast()
-                || v.is_broadcast()
-                || (o[0] == 100 && (64..128).contains(&o[1])))
+                || o[0] >= 240
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (18..20).contains(&o[1])))
         }
         IpAddr::V6(v) => {
             if let Some(m) = v.to_ipv4_mapped() {
                 return is_public(&IpAddr::V4(m));
             }
-            let s = v.segments()[0];
+            let s = v.segments();
+            // an IPv4 address inside: IPv4-compatible (::a.b.c.d), NAT64, 6to4
+            let from_words = |high: u16, low: u16| {
+                std::net::Ipv4Addr::new((high >> 8) as u8, high as u8, (low >> 8) as u8, low as u8)
+            };
+            let carried = if (s[..6] == [0; 6] && (s[6] != 0 || s[7] > 1)) || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+                Some(from_words(s[6], s[7]))
+            } else if s[0] == 0x2002 {
+                Some(from_words(s[1], s[2]))
+            } else {
+                None
+            };
+            if let Some(inner) = carried {
+                return is_public(&IpAddr::V4(inner));
+            }
             !(v.is_loopback()
                 || v.is_unspecified()
                 || v.is_multicast()
-                || (s & 0xffc0) == 0xfe80
-                || (s & 0xfe00) == 0xfc00)
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] & 0xffc0) == 0xfec0
+                || (s[0] & 0xfe00) == 0xfc00)
         }
     }
 }
