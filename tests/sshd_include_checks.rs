@@ -3,7 +3,9 @@
 //! folder; nothing on the real system is read or changed.
 
 use scanner::config::Config;
-use scanner::modules::persistence::ssh::{glob_name_matches, include_words, read_sshd_config};
+use scanner::modules::persistence::ssh::{
+    glob_name_matches, include_words, read_sshd_config, sshd_effective, SshdSetting,
+};
 use scanner::modules::{Collector, ScanCtx};
 use scanner::SysRoot;
 use std::fs;
@@ -13,6 +15,25 @@ fn write(root: &Path, abs: &str, text: &str) {
     let path = root.join(abs.trim_start_matches('/'));
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     fs::write(path, text).expect("write");
+}
+
+/// The settings sshd_config leads to, as the scanner reads them, with `config` as its text, and
+/// the notes and findings reading them gave.
+fn settings_read(root: &Path, config: &str) -> (Vec<SshdSetting>, Collector) {
+    write(root, "/etc/ssh/sshd_config", config);
+    let sys = SysRoot::new(root);
+    let cfg = Config::default();
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: scanner::procinfo::read_accounts(&sys),
+    };
+    let mut col = Collector::default();
+    (read_sshd_config(&ctx, &mut col), col)
 }
 
 /// The files sshd_config leads to, as the scanner reads it, with `config` as its text.
@@ -114,4 +135,64 @@ fn an_include_line_is_split_as_sshd_splits_it() {
     assert_eq!(include_words("a\\ b"), ["a b"]);
     assert_eq!(include_words("q\\7.conf"), ["q\\7.conf"], "kept for glob(3)");
     assert_eq!(include_words("\"\""), [""]);
+}
+
+#[test]
+fn the_examples_that_were_missed_reach_their_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for file in ["/etc/ssh/x1.conf", "/etc/ssh/x.conf", "/etc/ssh/axb.conf", "/etc/ssh/sub/x.conf"] {
+        write(root, file, "PermitRootLogin yes\n");
+    }
+    for (line, wanted) in [
+        ("Include /etc/ssh/x?.conf", vec!["/etc/ssh/x1.conf"]),
+        ("Include /etc/ssh/[x].conf", vec!["/etc/ssh/x.conf"]),
+        ("Include /etc/ssh/*x*.conf", vec!["/etc/ssh/axb.conf", "/etc/ssh/x.conf", "/etc/ssh/x1.conf"]),
+        ("Include /etc/ssh/*/x.conf", vec!["/etc/ssh/sub/x.conf"]),
+    ] {
+        assert_eq!(files_read(root, &format!("{line}\n")), wanted, "{line}");
+    }
+}
+
+#[test]
+fn a_star_never_matches_across_a_slash() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/ssh/sub/a.conf", "PermitRootLogin yes\n");
+    write(root, "/etc/ssh/a.conf", "PermitRootLogin no\n");
+    assert_eq!(files_read(root, "Include /etc/ssh/*.conf\n"), ["/etc/ssh/a.conf"]);
+    assert!(files_read(root, "Include /etc/ssh/*a.conf\n").iter().all(|f| !f.contains("/sub/")));
+}
+
+#[test]
+fn a_pattern_that_matches_nothing_is_no_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (settings, col) = settings_read(
+        dir.path(),
+        "Include /etc/ssh/sshd_config.d/*.conf /etc/ssh/missing.conf /nowhere/*/x.conf\nPort 22\n",
+    );
+    assert_eq!(settings.len(), 1, "the rest of the file is still read");
+    assert!(col.notes.is_empty() && col.findings.is_empty(), "{:?} {:?}", col.notes, col.findings);
+}
+
+#[test]
+fn files_are_read_in_sorted_order_so_the_first_value_wins_as_in_sshd() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // written in the opposite order, so the folder's own order would differ
+    write(root, "/etc/ssh/sshd_config.d/90-late.conf", "PermitRootLogin yes\n");
+    write(root, "/etc/ssh/sshd_config.d/10-early.conf", "PermitRootLogin no\n");
+    write(root, "/etc/ssh/sshd_config.d/50-middle.conf", "PermitRootLogin prohibit-password\n");
+    let (settings, _) = settings_read(root, "Include /etc/ssh/sshd_config.d/*.conf\n");
+    let files: Vec<&str> = settings.iter().map(|s| s.file.as_str()).collect();
+    assert_eq!(
+        files,
+        [
+            "/etc/ssh/sshd_config.d/10-early.conf",
+            "/etc/ssh/sshd_config.d/50-middle.conf",
+            "/etc/ssh/sshd_config.d/90-late.conf"
+        ]
+    );
+    let effective = sshd_effective(&settings, "permitrootlogin").expect("set");
+    assert_eq!((effective.value.as_str(), effective.file.as_str()), ("no", "/etc/ssh/sshd_config.d/10-early.conf"));
 }
