@@ -469,7 +469,7 @@ scan, and then compared with.
 | `PERS-RC-LOCAL` | Critical–Medium | `/etc/rc.local` contains commands |
 | `PERS-LDPRELOAD` | Critical | `/etc/ld.so.preload` is filled in |
 | `PERS-LDCONF` | High | A library search path in `/etc/ld.so.conf*` points to a temporary or home folder |
-| `PERS-SSHD-*` | Critical–Low | Unsafe sshd settings (`PermitRootLogin yes`, changed `AuthorizedKeysFile`, odd subsystem …) |
+| `PERS-SSHD-*` | Critical–Low | Unsafe sshd settings (`PermitRootLogin yes`, changed `AuthorizedKeysFile`, odd subsystem …), in `sshd_config` and every file its `Include` lines name, expanded as sshd expands them (glob(3): `*`, `?`, `[...]` and classes in any part of the path, relative to `/etc/ssh`, quoted names, several per line) |
 | `PERS-SSH-COMMAND` | Critical/High | A key in `authorized_keys` with `command=`; Critical when the command is one a break-in uses |
 | `PERS-SSH-ENV` / `-TUNNEL` / `-WEAK` / `-NOCOMMENT` / `-UNKNOWN-KEY` / `-KEYS` / `-RC` / `-PERMS` | High–Low | Other suspicious `authorized_keys` entries and `~/.ssh/rc` |
 | `PERS-PAM-PERMIT` | Critical | `pam_permit.so` as `sufficient` in auth/account |

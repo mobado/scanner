@@ -25,6 +25,11 @@
   test stops on one, and the three rules that could go higher than documented (`PERS-RC-LOCAL`,
   `PERS-SSH-COMMAND` and `FS-SCRIPT-SUSPICIOUS` can be Critical) are documented as they are. The
   registry no longer lists rule ids that do not exist.
+* **Every file sshd reads through `Include` is checked.** Only a `*` in the file name was
+  understood, so a line such as `Include /etc/ssh/q[0-9].conf` or `Include /etc/*/x.conf` made
+  sshd read a file the scanner never looked at. Patterns are now expanded as sshd expands them,
+  with glob(3): `?`, `[...]`, character classes and wildcards in folder names, relative paths,
+  quoted names and several patterns on one line.
 * **A text in `ignore_evidence_containing` no longer hides Critical findings.** Hide those by
   their rule or with "Hide this finding".
 * **Baselines and whitelists are checked before they are used.** Files that are too large,

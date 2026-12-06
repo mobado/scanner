@@ -26,20 +26,212 @@ pub fn read_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<SshdSetting> 
     out
 }
 
-fn expand_include(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
-    let abs = if pattern.starts_with('/') { pattern.to_string() } else { format!("/etc/ssh/{pattern}") };
-    match abs.rsplit_once('/') {
-        Some((dir, file)) if file.contains('*') => {
-            let (pre, suf) = file.split_once('*').unwrap_or((file, ""));
-            ctx.sys
-                .dir_names(dir)
-                .into_iter()
-                .filter(|n| n.starts_with(pre) && n.ends_with(suf))
-                .map(|n| format!("{dir}/{n}"))
-                .collect()
+/// The most files one `Include` pattern is taken to name: a pattern matching more is cut there.
+const MOST_INCLUDED: usize = 1000;
+
+/// The files an `Include` pattern names, as sshd finds them: a pattern that does not start with `/`
+/// or `~` is relative to `/etc/ssh`, and it is expanded with glob(3) as sshd calls it (no flags):
+/// `*`, `?` and `[...]` (ranges, `!` or `^` to negate) in any part of the path, folders included,
+/// `\` taking the next character as it is, and a name starting with `.` matched only by a pattern
+/// part that starts with `.`. The matches come in sorted order; a pattern matching nothing names
+/// nothing.
+pub fn expand_include(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
+    let abs = if pattern.starts_with('/') {
+        pattern.to_string()
+    } else if pattern.starts_with('~') {
+        // sshd passes it to glob(3) as it is, from its working folder `/`
+        format!("/{pattern}")
+    } else {
+        format!("/etc/ssh/{pattern}")
+    };
+    let mut found = vec![String::new()];
+    let parts: Vec<&str> = abs.split('/').filter(|part| !part.is_empty()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        let last = i + 1 == parts.len();
+        let mut next = Vec::new();
+        for base in &found {
+            if !has_glob_magic(part) {
+                next.push(format!("{base}/{}", unescape_glob(part)));
+                continue;
+            }
+            let folder = if base.is_empty() { "/".to_string() } else { base.clone() };
+            for name in ctx.sys.dir_names(&folder) {
+                if glob_name_matches(part, &name) {
+                    let path = format!("{base}/{name}");
+                    // only folders lead on; sshd reads what the last part names
+                    if last || ctx.sys.metadata(&path).is_ok_and(|m| m.is_dir()) {
+                        next.push(path);
+                    }
+                }
+            }
         }
-        _ => vec![abs],
+        next.truncate(MOST_INCLUDED);
+        found = next;
     }
+    if abs.ends_with('/') || found == [String::new()] {
+        return Vec::new();
+    }
+    found.sort();
+    found
+}
+
+/// Does a part of a pattern contain a wildcard glob(3) acts on (`*`, `?`, or `[` with a closing `]`)?
+fn has_glob_magic(part: &str) -> bool {
+    let mut chars = part.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '*' | '?' => return true,
+            '[' if chars.clone().skip(1).any(|c| c == ']') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// A part without wildcards, with glob(3)'s `\` escapes removed.
+fn unescape_glob(part: &str) -> String {
+    let mut out = String::new();
+    let mut chars = part.chars();
+    while let Some(c) = chars.next() {
+        out.push(if c == '\\' { chars.next().unwrap_or('\\') } else { c });
+    }
+    out
+}
+
+/// Does one name in a folder match one part of a glob(3) pattern? A leading `.` must be matched by
+/// a literal `.`.
+pub fn glob_name_matches(pattern: &str, name: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    if name.first() == Some(&'.') && pattern.first() != Some(&'.') && !pattern.starts_with(&['\\', '.']) {
+        return false;
+    }
+    glob_from(&pattern, &name)
+}
+
+fn glob_from(pattern: &[char], name: &[char]) -> bool {
+    match pattern.first() {
+        None => name.is_empty(),
+        Some('*') => (0..=name.len()).any(|skip| glob_from(&pattern[1..], &name[skip..])),
+        Some('?') => !name.is_empty() && glob_from(&pattern[1..], &name[1..]),
+        Some('[') => match (bracket(&pattern[1..]), name.first()) {
+            (Some((matches, used)), Some(&c)) => matches(c) && glob_from(&pattern[1 + used..], &name[1..]),
+            // no closing `]`: the `[` is an ordinary character
+            (None, Some('[')) => glob_from(&pattern[1..], &name[1..]),
+            _ => false,
+        },
+        Some('\\') if pattern.len() > 1 => name.first() == Some(&pattern[1]) && glob_from(&pattern[2..], &name[1..]),
+        Some(&c) => name.first() == Some(&c) && glob_from(&pattern[1..], &name[1..]),
+    }
+}
+
+/// A bracket expression after its `[`: a test for one character, and how many pattern characters
+/// it used (up to and including `]`). `None` when it has no closing `]`.
+#[allow(clippy::type_complexity)]
+fn bracket(pattern: &[char]) -> Option<(Box<dyn Fn(char) -> bool>, usize)> {
+    let mut i = 0;
+    let negate = matches!(pattern.first(), Some('!' | '^'));
+    if negate {
+        i += 1;
+    }
+    let mut ranges: Vec<(char, char)> = Vec::new();
+    let mut classes: Vec<fn(&char) -> bool> = Vec::new();
+    let mut first = true;
+    loop {
+        let c = *pattern.get(i)?;
+        if c == ']' && !first {
+            break;
+        }
+        first = false;
+        // a character class such as [:digit:]
+        if c == '[' && pattern.get(i + 1) == Some(&':') {
+            let rest: String = pattern[i + 2..].iter().collect();
+            if let Some(end) = rest.find(":]") {
+                let class: fn(&char) -> bool = match &rest[..end] {
+                    "alpha" => char::is_ascii_alphabetic,
+                    "digit" => char::is_ascii_digit,
+                    "alnum" => char::is_ascii_alphanumeric,
+                    "upper" => char::is_ascii_uppercase,
+                    "lower" => char::is_ascii_lowercase,
+                    "space" => |c: &char| c.is_ascii_whitespace() || *c == '\u{b}',
+                    "blank" => |c: &char| *c == ' ' || *c == '\t',
+                    "punct" => char::is_ascii_punctuation,
+                    "xdigit" => char::is_ascii_hexdigit,
+                    "print" => |c: &char| c.is_ascii_graphic() || *c == ' ',
+                    "graph" => char::is_ascii_graphic,
+                    "cntrl" => char::is_ascii_control,
+                    // an unknown class matches nothing, as in glibc
+                    _ => |_: &char| false,
+                };
+                classes.push(class);
+                i += 2 + rest[..end].chars().count() + 2;
+                continue;
+            }
+        }
+        let c = if c == '\\' {
+            i += 1;
+            *pattern.get(i)?
+        } else {
+            c
+        };
+        if pattern.get(i + 1) == Some(&'-') && pattern.get(i + 2).is_some_and(|&end| end != ']') {
+            let end = pattern[i + 2];
+            ranges.push((c, end));
+            i += 3;
+        } else {
+            ranges.push((c, c));
+            i += 1;
+        }
+    }
+    let test = move |c: char| {
+        (ranges.iter().any(|&(from, to)| from <= c && c <= to) || classes.iter().any(|class| class(&c))) != negate
+    };
+    Some((Box::new(test), i + 1))
+}
+
+/// The words of an `Include` line as sshd splits them: at spaces, with `"..."` and `'...'` keeping
+/// spaces and `\` taking the next character, quotes removed.
+pub fn include_words(value: &str) -> Vec<String> {
+    let (mut words, mut word, mut quote, mut any) = (Vec::new(), String::new(), None, false);
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match (c, quote) {
+            ('\\', _) => {
+                // kept for glob(3), which reads the escape itself, unless it escapes a quote or space
+                match chars.next() {
+                    Some(next @ ('"' | '\'' | ' ' | '\t')) => word.push(next),
+                    Some(next) => {
+                        word.push('\\');
+                        word.push(next);
+                    }
+                    None => word.push('\\'),
+                }
+                any = true;
+            }
+            ('"' | '\'', None) => {
+                quote = Some(c);
+                any = true;
+            }
+            (c, Some(open)) if c == open => quote = None,
+            (' ' | '\t', None) => {
+                if any {
+                    words.push(std::mem::take(&mut word));
+                    any = false;
+                }
+            }
+            (c, _) => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    words
 }
 
 fn read_sshd_file(
@@ -78,8 +270,8 @@ fn read_sshd_file(
             continue;
         }
         if k == "include" {
-            for pat in v.split_whitespace() {
-                for f in expand_include(ctx, pat) {
+            for pat in include_words(&v) {
+                for f in expand_include(ctx, &pat) {
                     read_sshd_file(ctx, col, &f, out, visited, depth + 1, in_match);
                 }
             }
