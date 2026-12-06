@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.39.6
+* **sshd's `AuthorizedKeysFile` keeps the borders between its words.** The words were joined into
+  one line and split at every space again, so `AuthorizedKeysFile "/etc/ssh/keys dir/%u"` made
+  the scanner look for `/etc/ssh/keys` and `dir/anna`, and the keys in the real file, such as one
+  with `command=`, were never checked. The words now reach the key search as the bytes they are
+  (so a byte that is not text in the path reaches the file too), `%U` is expanded as sshd expands
+  it, and `AuthorizedKeysFile none` looks for no file and no longer counts as a moved key file.
+* **A file name that is not text is a finding wherever the folder is, not by who owns it.** A
+  folder in `/tmp`, `/var/tmp`, `/dev/shm`, `/var/lib` or `/opt` that a user owns counted as the
+  user's own and gave only a note, though malicious code puts its files there and can give them
+  any owner. Only `/home`, `/media`, `/mnt` and `/run/media` give a note now.
+* **What is read to check such files has a cap.** At most the first 1 MB of each file and 64 MB
+  in all (2000 files at 16 MB could have been 32 GB read as root); a note says when the cap is
+  reached.
+
 ## 0.39.5
 * **The password dialog is no longer hidden behind the window at start.** The first scan was
   started while the window was still being made, so a scan as administrator asked for the

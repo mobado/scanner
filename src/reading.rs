@@ -28,8 +28,18 @@ fn odd_file_lines(
     sys: &crate::sys::SysRoot,
     cfg: &crate::config::Config,
     path: &std::path::Path,
+    budget: &mut u64,
 ) -> (Option<Severity>, Vec<String>) {
-    let Ok(text) = sys.read_string(path) else { return (None, Vec::new()) };
+    use std::io::Read;
+    // only the first part of each file, and only so much in all: commands to run are at the start,
+    // and padding must not make the scan read gigabytes as root
+    let Ok(file) = sys.open(path) else { return (None, Vec::new()) };
+    let mut bytes = Vec::new();
+    if file.take(ODD_FILE_BYTES.min(*budget)).read_to_end(&mut bytes).is_err() {
+        return (None, Vec::new());
+    }
+    *budget = budget.saturating_sub(bytes.len() as u64);
+    let text = String::from_utf8_lossy(&bytes);
     let mut worst = None;
     let mut lines = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
@@ -83,14 +93,15 @@ impl Reported {
         let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
         let odd: Vec<(String, std::path::PathBuf)> =
             log.odd_names.into_iter().filter(|(shown, _)| self.odd_names.insert(shown.clone())).collect();
-        let (system, elsewhere): (Vec<_>, Vec<_>) = odd.into_iter().partition(|(_, path)| !a_users_own(sys, path));
+        let (system, elsewhere): (Vec<_>, Vec<_>) =
+            odd.into_iter().partition(|(_, path)| !a_users_own(&sys.system_path(path)));
         let elsewhere: Vec<String> = elsewhere.into_iter().map(|(shown, _)| shown).collect();
         add_notes(
             module,
             elsewhere
                 .iter()
                 .map(|path| {
-                    format!("{path} has a name that is not text (UTF-8), in a folder of a user's own; it was left out of the checks that go by name")
+                    format!("{path} has a name that is not text (UTF-8), in a place of a user's own (/home, /media, /mnt); it was left out of the checks that go by name")
                 })
                 .collect(),
             col,
@@ -101,8 +112,14 @@ impl Reported {
             // first, so that harmless files sorted before it cannot push it out of sight
             let mut severity = Severity::High;
             let (mut running, mut plain) = (Vec::new(), Vec::new());
+            let mut budget = ODD_TOTAL_BYTES;
+            let mut unchecked = system.len().saturating_sub(MOST_ODD_READ);
             for (shown, path) in system.iter().take(MOST_ODD_READ) {
-                let (worst, commands) = odd_file_lines(sys, cfg, path);
+                if budget == 0 {
+                    unchecked += 1;
+                    continue;
+                }
+                let (worst, commands) = odd_file_lines(sys, cfg, path, &mut budget);
                 if worst.is_some() {
                     severity = Severity::Critical;
                     running.push(shown.clone());
@@ -111,10 +128,13 @@ impl Reported {
                     plain.push(shown.clone());
                 }
             }
-            if system.len() > MOST_ODD_READ {
+            if unchecked > 0 {
                 col.note(format!(
-                    "{module}: {} files have names that are not text; what the first {MOST_ODD_READ} hold was checked",
-                    system.len()
+                    "{module}: {} of {} files with names that are not text were not read: at most {MOST_ODD_READ} files and {} MB in all are checked, the first {} MB of each",
+                    unchecked,
+                    system.len(),
+                    ODD_TOTAL_BYTES >> 20,
+                    ODD_FILE_BYTES >> 20
                 ));
             }
             let mut lines = running;
@@ -193,21 +213,19 @@ impl Reported {
 /// The most files with names that are not text whose content is checked for one finding.
 const MOST_ODD_READ: usize = 2000;
 
-/// Is this a file in a folder of a user's own: under `/home`, or in a folder that a regular user
-/// (an id from 1000, not `nobody`) owns, such as their own drive under `/media`? There a name that is
-/// not text may be an old file of theirs, and it is a note. Anywhere else (`/etc`, `/usr`, `/tmp`,
-/// `/dev/shm`, `/opt`, `/srv`, `/var`, `/run`...) sshd, sudo, systemd or a web server may be
-/// pointed at it, and Debian names none of its files this way, so it is a finding.
-fn a_users_own(sys: &crate::sys::SysRoot, path: &std::path::Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    if path.starts_with("/home") {
-        return true;
-    }
-    let folder = path.parent().unwrap_or(std::path::Path::new("/"));
-    // in a copy of a system (not the running one), whoever owns its top folder stands in for root:
-    // a copy unpacked by a normal user belongs to that user throughout
-    let stands_for_root = (!sys.is_live()).then(|| sys.metadata("/").ok().map(|m| m.uid())).flatten();
-    sys.symlink_metadata(folder).is_ok_and(|m| m.uid() >= 1000 && m.uid() != 65534 && Some(m.uid()) != stands_for_root)
+/// How much of each such file is read, and how much of all of them together (a file may be 16 MB or
+/// more, and 2000 of them would be gigabytes read as root).
+const ODD_FILE_BYTES: u64 = 1 << 20;
+const ODD_TOTAL_BYTES: u64 = 64 << 20;
+
+/// Is this a file in a place that is a user's own by where it is: under `/home`, or where drives and
+/// shares are mounted for users (`/media`, `/mnt`, `/run/media`)? There a name that is not text may be
+/// an old file of theirs, and it is a note. Anywhere else (`/etc`, `/usr`, `/tmp`, `/var/tmp`,
+/// `/dev/shm`, `/opt`, `/srv`, `/var`, `/run`...) it is a finding, whoever owns the folder: sshd, sudo,
+/// systemd or a web server may be pointed at it, Debian names none of its files this way, and code
+/// that runs as a user or as root puts its files in such folders and can give them any owner.
+fn a_users_own(path: &std::path::Path) -> bool {
+    ["/home", "/media", "/mnt", "/run/media"].iter().any(|place| path.starts_with(place))
 }
 
 fn more(count: usize) -> String {

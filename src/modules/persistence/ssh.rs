@@ -8,7 +8,7 @@ use crate::modules::common::{
 use crate::modules::{Collector, ScanCtx};
 use crate::verify::Verify;
 use std::collections::HashSet;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +21,9 @@ pub struct SshdSetting {
     pub in_match: bool,
     /// The file's name is text, so `file` is a path a command can be given.
     pub file_is_text: bool,
+    /// The words of the value as sshd splits them, as the bytes they are: nothing replaced, and the
+    /// borders between words kept (`value` joins them and shows them as text).
+    pub words: Vec<Vec<u8>>,
 }
 
 /// Read sshd_config, following Include in the right order. sshd uses the first value of each setting.
@@ -387,12 +390,14 @@ fn read_sshd_file(
             }
             continue;
         }
+        let raw_words = words.iter().map(|word| raw_bytes(word)).collect();
         out.push(SshdSetting {
             key: k,
             value: v,
             file: shown.clone(),
             in_match,
             file_is_text: path.to_str().is_some(),
+            words: raw_words,
         });
     }
 }
@@ -412,7 +417,7 @@ pub fn sshd_effective<'a>(settings: &'a [SshdSetting], key: &str) -> Option<&'a 
 }
 
 /// Review sshd_config and return the AuthorizedKeysFile patterns.
-pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
+pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
     let settings = read_sshd_config(ctx, col);
     check_perms(ctx, col, "/etc/ssh/sshd_config", "PERS-SSHD-PERMS", "sshd_config");
     let mk = |sev, rule: &str, title: String, s: &SshdSetting, desc: &str| {
@@ -463,14 +468,16 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
                 "Accounts without a password can log in over the network.",
             )),
             "authorizedkeysfile" => {
-                let default_like = s.value.split_whitespace().all(|p| {
-                    matches!(
-                        p,
-                        ".ssh/authorized_keys"
-                            | ".ssh/authorized_keys2"
-                            | "%h/.ssh/authorized_keys"
-                            | "%h/.ssh/authorized_keys2"
-                    )
+                // `none` turns key files off: it moves no key file anywhere
+                let default_like = s.words.iter().all(|word| {
+                    word.eq_ignore_ascii_case(b"none")
+                        || [
+                            &b".ssh/authorized_keys"[..],
+                            b".ssh/authorized_keys2",
+                            b"%h/.ssh/authorized_keys",
+                            b"%h/.ssh/authorized_keys2",
+                        ]
+                        .contains(&word.as_slice())
                 });
                 if !default_like {
                     col.push(mk(Severity::High, "PERS-SSHD-AKF", format!("Changed AuthorizedKeysFile: {}", s.value), s, "The key file has been moved from its default location. Attackers do this to put their keys where nobody looks."));
@@ -550,9 +557,11 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
             .verify(Verify::cmd("cat").arg(rc)),
         );
     }
+    // the words as sshd split them, as bytes: a path in quotes keeps its spaces, and a byte that is
+    // not text reaches the file as it is
     sshd_effective(&settings, "authorizedkeysfile")
-        .map(|s| s.value.split_whitespace().map(|x| x.to_string()).collect())
-        .unwrap_or_else(|| vec![".ssh/authorized_keys".into(), ".ssh/authorized_keys2".into()])
+        .map(|s| s.words.clone())
+        .unwrap_or_else(|| vec![b".ssh/authorized_keys".to_vec(), b".ssh/authorized_keys2".to_vec()])
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -667,22 +676,49 @@ pub fn parse_authorized_key(line: &str) -> Option<AuthKey> {
     Some(AuthKey { options, key_type, key_b64, comment })
 }
 
-pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)], akf: &[String]) {
+/// An `AuthorizedKeysFile` pattern for one user, as sshd expands it: `%%`, `%h` (home), `%u` (user
+/// name) and `%U` (user id); a pattern that is not an absolute path is below the home folder.
+fn expand_key_file(pattern: &[u8], user: &str, uid: u32, home: &str) -> PathBuf {
+    let mut out = Vec::new();
+    let mut bytes = pattern.iter().copied();
+    while let Some(b) = bytes.next() {
+        if b != b'%' {
+            out.push(b);
+            continue;
+        }
+        match bytes.next() {
+            Some(b'%') => out.push(b'%'),
+            Some(b'h') => out.extend_from_slice(home.as_bytes()),
+            Some(b'u') => out.extend_from_slice(user.as_bytes()),
+            Some(b'U') => out.extend_from_slice(uid.to_string().as_bytes()),
+            // sshd refuses the pattern; it is kept as written, so the same file is looked for
+            Some(other) => out.extend_from_slice(&[b'%', other]),
+            None => out.push(b'%'),
+        }
+    }
+    if out.first() != Some(&b'/') {
+        out = [home.as_bytes(), b"/", &out].concat();
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
+pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)], akf: &[Vec<u8>]) {
     let mut seen = HashSet::new();
     // present even when empty, so that a first key shows up against the baseline
     col.inventory.ssh_keys.get_or_insert_with(Vec::new);
     for (user, uid, home) in homes {
         for pat in akf {
-            if pat.eq_ignore_ascii_case("none") {
+            // `none` means no key file at all, not a file called none
+            if pat.eq_ignore_ascii_case(b"none") {
                 continue;
             }
-            let expanded = pat.replace("%%", "\u{0}").replace("%h", home).replace("%u", user).replace('\u{0}', "%");
-            let path = if expanded.starts_with('/') { expanded } else { format!("{home}/{expanded}") };
-            if !seen.insert(path.clone()) {
+            let real = expand_key_file(pat, user, *uid, home);
+            if !seen.insert(real.clone()) {
                 continue;
             }
-            let text = match ctx.sys.read_string(&path) {
-                Ok(t) => t,
+            let path = crate::sys::shown_name(&real);
+            let text = match ctx.sys.read_bytes(&real) {
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 Err(e) => {
                     if e.is_permission_denied() {
                         col.note(format!("{path} could not be read (needs root)"));
@@ -690,8 +726,13 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     continue;
                 }
             };
-            record(ctx, col, &path);
-            check_key_file_perms(ctx, col, &path, *uid);
+            // a name that is not text is reported (FS-NAME-NOT-UTF8); the checks that take a path as
+            // text are for the names that are
+            ctx.sys.note_odd_name(&real);
+            if real.to_str().is_some() {
+                record(ctx, col, &path);
+                check_key_file_perms(ctx, col, &path, *uid);
+            }
             let mut inventory = Vec::new();
             for (lineno, line) in text.lines().enumerate() {
                 let Some(k) = parse_authorized_key(line) else { continue };
@@ -716,10 +757,16 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     k.key_type,
                     if k.options.is_empty() { String::new() } else { format!(" [{}]", k.options.join(",")) }
                 )];
-                let verify = vec![
-                    Verify::cmd("ssh-keygen -lf").arg(&path),
-                    Verify::cmd("sed -n").arg(format!("{}p", lineno + 1)).arg(&path),
-                ];
+                let verify = if real.to_str().is_some() {
+                    vec![
+                        Verify::cmd("ssh-keygen -lf").arg(&path),
+                        Verify::cmd("sed -n").arg(format!("{}p", lineno + 1)).arg(&path),
+                    ]
+                } else {
+                    // a path with \xNN in it names no file: look at the folder
+                    let folder = real.parent().map_or(String::from("/"), crate::sys::shown_name);
+                    vec![Verify::cmd("ls -lb").arg(folder)]
+                };
 
                 if let Some(cmd) = k.option("command") {
                     let issues = analyze_command(cmd, ctx.cfg);
