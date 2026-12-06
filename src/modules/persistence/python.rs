@@ -16,29 +16,7 @@ use std::time::SystemTime;
 
 type Homes = [(String, u32, String)];
 
-/// Things startup code has no reason to do: executing text as code, starting programs, or using the
-/// network.
-const DANGEROUS: [(&str, &str); 14] = [
-    ("exec(", "runs text as code"),
-    ("eval(", "runs text as code"),
-    ("marshal.loads", "loads hidden code"),
-    ("base64", "unpacks encoded data"),
-    ("zlib.decompress", "unpacks packed data"),
-    ("subprocess", "starts programs"),
-    ("os.system", "starts programs"),
-    ("os.popen", "starts programs"),
-    ("os.exec", "starts programs"),
-    ("pty.spawn", "opens a terminal"),
-    ("socket", "talks to the network"),
-    ("urllib", "talks to the network"),
-    ("urlopen", "talks to the network"),
-    ("requests.", "talks to the network"),
-];
-
-/// Why a line of Python startup code is dangerous.
-pub fn python_danger(line: &str) -> Option<&'static str> {
-    DANGEROUS.iter().find(|(word, _)| line.contains(word)).map(|(_, why)| *why)
-}
+pub use super::pycode::{dangers as python_dangers, python_danger};
 
 /// The lines of a `.pth` file that Python executes.
 pub fn pth_code(text: &str) -> Vec<&str> {
@@ -537,8 +515,17 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         }
         let through = reached.get(&path);
         let odd = through.is_some_and(|t| t.1);
-        let dangers: Vec<String> =
-            code.iter().filter_map(|l| python_danger(l).map(|why| format!("{}  ← {why}", clip_id(l, 220)))).collect();
+        // a .pth line is a statement of its own; a Python file is read whole, so that a string or a
+        // call that continues over several lines is one thing (see `pycode`)
+        let dangers: Vec<String> = if pth || compiled {
+            code.iter().filter_map(|l| python_danger(l).map(|why| format!("{}  ← {why}", clip_id(l, 220)))).collect()
+        } else {
+            let lines: Vec<&str> = text.lines().collect();
+            python_dangers(&text)
+                .into_iter()
+                .map(|(n, why)| format!("{}  ← {why}", clip_id(lines.get(n).map_or("", |l| l.trim()), 220)))
+                .collect()
+        };
         // the relevant lines and the whole file: a compiled file can only be compared as a whole
         let about: Vec<String> = dangers
             .iter()

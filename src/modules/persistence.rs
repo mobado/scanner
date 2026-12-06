@@ -16,6 +16,7 @@ pub mod history;
 pub mod hooks;
 pub mod keys;
 pub mod packages;
+pub mod pycode;
 pub mod python;
 pub mod rules;
 pub mod ssh;
