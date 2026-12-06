@@ -3,12 +3,7 @@
 
 #[allow(unused_imports)]
 use super::*;
-pub(crate) fn names_match(a0: &str, exe_b: &str) -> bool {
-    if a0.is_empty() || exe_b.is_empty() {
-        return true;
-    }
-    a0 == exe_b || exe_b.starts_with(a0) || a0.starts_with(exe_b) || exe_b.ends_with(&format!("-{a0}"))
-}
+pub(crate) use crate::procinfo::names_match;
 
 /// Resolve argv[0] to a real file (through the PATH folders and links).
 fn resolve_argv0(ctx: &ScanCtx, argv0: &str) -> Option<String> {

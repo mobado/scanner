@@ -122,12 +122,13 @@ pub fn judge(place: &str, uid: u32, gid: u32, mode: u32, acl: &Acl, others_in: &
     if uid != 0 {
         return Some(format!("{place} belongs to user id {uid}"));
     }
-    if mode & 0o002 != 0 {
+    if crate::perms::others_write(mode) {
         return Some(format!("everyone can write to {place}"));
     }
     let entries = match acl {
         Acl::Plain => {
-            return (mode & 0o020 != 0 && others_in(gid)).then(|| format!("group id {gid} can write to {place}"));
+            return (crate::perms::group_write(mode) && others_in(gid))
+                .then(|| format!("group id {gid} can write to {place}"));
         }
         Acl::Unknown => return Some(format!("the access list of {place} cannot be read")),
         Acl::Entries(entries) => entries,

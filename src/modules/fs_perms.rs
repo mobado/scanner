@@ -15,9 +15,9 @@ use std::os::unix::fs::MetadataExt;
 
 pub const MODULE: &str = "fs_perms";
 
-pub const S_ISUID: u32 = 0o4000;
-pub const S_ISGID: u32 = 0o2000;
-pub const S_ISVTX: u32 = 0o1000;
+pub const S_ISUID: u32 = crate::perms::SUID;
+pub const S_ISGID: u32 = crate::perms::SGID;
+pub const S_ISVTX: u32 = crate::perms::STICKY;
 
 const LOCAL_FS: [&str; 17] = [
     "ext2", "ext3", "ext4", "xfs", "btrfs", "f2fs", "jfs", "reiserfs", "zfs", "vfat", "exfat", "ntfs", "ntfs3",
@@ -135,7 +135,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             };
             let mode = meta.mode();
             let shown = ctx.sys.display(entry.path());
-            if ft.is_file() && mode & 0o111 != 0 && !ctx.cfg.is_temp_path(&shown) {
+            if ft.is_file() && crate::perms::executable(mode) && !ctx.cfg.is_temp_path(&shown) {
                 filemarks::check_capabilities(ctx, col, &shown, &entry, &meta);
             }
             if ft.is_file() || ft.is_dir() {
@@ -149,7 +149,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             }
 
             // world-writable files and folders in system locations
-            if mode & 0o002 != 0 && in_dirs(&shown, &SYSTEM_DIRS) {
+            if crate::perms::others_write(mode) && in_dirs(&shown, &SYSTEM_DIRS) {
                 let dir_ok = ft.is_dir() && mode & S_ISVTX != 0;
                 if (ft.is_file() || ft.is_dir()) && !dir_ok {
                     if ww_count < 50 {
@@ -246,7 +246,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         Verify::cmd("sha256sum").arg(&e.path),
     ];
 
-    if mode & 0o002 != 0 {
+    if crate::perms::others_write(mode) {
         col.push(
             Finding::new(
                 Severity::Critical,
@@ -337,7 +337,7 @@ fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
     for name in ctx.sys.dir_names("/etc/sudoers.d") {
         let p = format!("/etc/sudoers.d/{name}");
         if let Ok(m) = ctx.sys.symlink_metadata(&p) {
-            if m.mode() & 0o022 != 0 || m.uid() != 0 {
+            if crate::perms::group_or_others_write(m.mode()) || m.uid() != 0 {
                 col.push(
                     Finding::new(Severity::Critical, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {p}"))
                         .evidence(format!("{p} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))

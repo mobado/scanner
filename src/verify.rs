@@ -108,7 +108,7 @@ impl Verify {
         for part in &self.parts {
             let piece = match part {
                 Part::Fixed(text) => text.to_string(),
-                Part::Arg(value) => crate::modules::common::shq(value),
+                Part::Arg(value) => shq(value),
                 Part::Output(inner) => format!("\"$({})\"", inner.text()),
                 Part::Join(";") => {
                     out.push(';');
@@ -409,6 +409,50 @@ fn words_until(chars: &[char], mut i: usize, inner: bool) -> Option<(Vec<String>
     }
     finish(&mut out, &mut word, &mut in_word);
     (!inner).then_some((out, i))
+}
+
+/// Quote a path or name for a shell command. A name with hidden characters is written as `$'...'`
+/// with escapes, so that nothing in a copied command can end bracketed paste mode or look like
+/// something else. Otherwise single quotes are used, with quotes and backslashes outside them,
+/// which bash, zsh, dash and fish all parse the same way.
+///
+/// fish does not support `$'...'`: there such a command (only for names with hidden characters)
+/// fails without running anything; run it in bash. No single form works in every shell.
+pub fn shq(s: &str) -> String {
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c)) {
+        return s.to_string();
+    }
+    if !s.chars().any(crate::display::is_hidden) {
+        let inside: String = s
+            .chars()
+            .map(|c| match c {
+                '\'' => "'\\''".to_string(),
+                '\\' => "'\\\\'".to_string(),
+                c => c.to_string(),
+            })
+            .collect();
+        return format!("'{inside}'");
+    }
+    let mut out = String::from("$'");
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            // the character's bytes, so the command means the same in every locale; also "!",
+            // which an interactive shell may expand
+            c if crate::display::is_hidden(c) || c == '!' => {
+                for byte in c.to_string().bytes() {
+                    out.push_str(&format!("\\x{byte:02x}"));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('\'');
+    out
 }
 
 #[cfg(test)]

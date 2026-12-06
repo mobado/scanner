@@ -125,7 +125,7 @@ fn check_grub_scripts(ctx: &ScanCtx, col: &mut Collector) {
         .dir_names("/etc/grub.d")
         .into_iter()
         .map(|n| format!("/etc/grub.d/{n}"))
-        .filter(|p| ctx.sys.metadata(p).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false))
+        .filter(|p| ctx.sys.metadata(p).map(|m| m.is_file() && crate::perms::executable(m.mode())).unwrap_or(false))
         .collect();
     files.push("/boot/grub/custom.cfg".into());
     let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();

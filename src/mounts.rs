@@ -47,7 +47,7 @@ impl FileId {
 
     /// Only root can change it.
     pub fn only_roots(self) -> bool {
-        self.uid == 0 && self.mode & 0o022 == 0
+        self.uid == 0 && !crate::perms::group_or_others_write(self.mode)
     }
 
     /// Is this the device that `maps` names as (major, minor)?

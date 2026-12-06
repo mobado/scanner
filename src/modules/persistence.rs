@@ -810,7 +810,7 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
     for l in &active {
         merge_issues(&mut issues, analyze_command(l, ctx.cfg));
     }
-    let executable = ctx.sys.metadata(path).map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
+    let executable = ctx.sys.metadata(path).map(|m| crate::perms::executable(m.mode())).unwrap_or(false);
     let sev = max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium);
     col.push(
         Finding::new(sev, MODULE, "PERS-RC-LOCAL", "/etc/rc.local contains commands")

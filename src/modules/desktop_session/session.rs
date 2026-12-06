@@ -318,8 +318,8 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if let Ok(meta) = ctx.sys.metadata("/dev/uinput") {
-        if meta.mode() & 0o002 != 0 {
-            rules.push(format!("/dev/uinput is writable by everyone (mode {:04o})", meta.mode() & 0o7777));
+        if crate::perms::others_write(meta.mode()) {
+            rules.push(format!("/dev/uinput is writable by everyone (mode {:04o})", crate::perms::bits(meta.mode())));
         }
     }
     if !rules.is_empty() {

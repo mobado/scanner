@@ -106,7 +106,7 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
     }
     for sock in sockets {
         if let Ok(m) = ctx.sys.symlink_metadata(&sock) {
-            if m.mode() & 0o002 != 0 {
+            if crate::perms::others_write(m.mode()) {
                 col.push(
                     Finding::new(
                         Severity::Critical,

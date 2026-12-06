@@ -20,6 +20,8 @@ src/
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)
 ├── reading.rs          what was read in part, or not read for a person, said in the report
 ├── walk.rs             folder walks that ask before they open
+├── perms.rs            what a file mode says (executable, others can write, sticky...), asked in one place
+├── mapped.rs           where a process's code comes from (`/proc/<pid>/maps`), well-known libraries
 ├── nightly.rs          the nightly run's mark, summary and notification; old reports
 ├── offspring.rs        finds and stops everything a tool started
 ├── modules/

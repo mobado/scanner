@@ -32,6 +32,60 @@ becomes the baseline).
 `SysRoot` (`src/sys.rs`), which confines paths to the root, never asks a user's FUSE file system
 anything, and refuses to read a file for a user who could not read it.
 
+## Layers
+
+Dependencies point one way, from the detection modules down to the core, never back:
+
+1. **The window and the command line** (`src/gui/`, `src/main.rs`) start scans and show reports.
+2. **The scan** (`src/scan.rs`, `src/report.rs`, `src/baseline/`, `src/autobaseline.rs`, `src/nightly.rs`,
+   `src/helper.rs`) runs the modules and turns what they found into a report.
+3. **The detection modules** (`src/modules/`) each look at one part of the system and write findings
+   and inventory into a `Collector`. They may use the layers below, and a few of each other as the
+   table above shows.
+4. **The core** that every module reads the system through and judges it with: `sys` (files, confined
+   to the root, never asking a user's FUSE file system), `walk`, `procinfo` (processes), `mapped`
+   (what a process has mapped), `pkgverify` (dpkg's records), `trust` (what only root may change),
+   `perms` (what a file mode says), `display` and `verify` (text), `rules` (the registry of rule
+   ids and levels) and `exceptions` (the built-in allowances).
+
+`tests/layers_checks.rs` keeps the lowest of these (`sys`, `walk`, `trust`, `perms`, `mapped`,
+`display`, `verify`, `saving`, `clock`, `error`, `exceptions`, `config_update`, `rules`) from naming
+`crate::modules`, `crate::scan`, `crate::report` or `crate::gui`, and keeps permission masks out of the
+modules: a mode is asked about through `src/perms.rs` (`executable`, `others_write`,
+`group_or_others_write`, `sticky`, `octal`...), so every check means the same by it.
+
+Text helpers (`clip`, `shq`) and the access-list reader live in the core; `modules::common` and
+`modules::persistence::python` re-export them under their old names.
+
+## `Inventory` and the baseline
+
+`Inventory` (`src/modules/mod.rs`) is what a scan keeps besides findings: the data a baseline
+compares with and the window shows. It is a flat list of fields on purpose, since the report's JSON
+and the baseline file are built from the same names, and a regrouping would change both formats.
+Rules for it:
+
+* The fields, and the code that fills them (read from the code, kept in step by hand):
+
+  | Field | Filled by |
+  |---|---|
+  | `connections`, `process_count` | `net_proc` (with `netwatch`), `proc_audit` |
+  | `suid`, `home_programs`, `fs_files_scanned` | `fs_perms` (`homefiles` for `home_programs`) |
+  | `persistence_files`, `units`, `accounts`, `enabled_units` | `persistence` |
+  | `ssh_keys`, `editor_plugins`, `local_programs` | `persistence/ssh`, `persistence/editors`, `persistence/startup` |
+  | `local_packages`, `installed_packages`, `package_sums` | `persistence/packages` |
+  | `desktop`, `shell_addons` | `desktop_session` (`addons`) |
+  | `addons` | `browsers` |
+  | `bluetooth` | `netlocal` |
+  | `firewall_rules` | `firewall` |
+  | `peripherals` | `hardware` |
+  | `boot` | `bootchain`, `firewall`, `kernelstate` (each its own keys) |
+
+* A new field needs a reason: it is compared with a baseline (then `Baseline` gets it too, as an
+  `Option` with a default, so older baselines still load), or the window shows it. Data only one
+  module needs stays in that module.
+* A field is `None`, not empty, when its module did not run or could not read it, so that "not
+  looked at" is never taken as "nothing there".
+
 ## What needs root, and what works on another root
 
 | Module | Without root | With `--root /mnt/disk` |

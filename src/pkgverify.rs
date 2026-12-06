@@ -259,7 +259,7 @@ const UNITS: [&str; 4] = [".service", ".timer", ".socket", ".path"];
 
 /// Is this code: an executable, compiled code or a script?
 fn is_code(sys: &SysRoot, path: &str, mode: u32) -> bool {
-    mode & 0o111 != 0
+    crate::perms::executable(mode)
         || sys.open(path).is_ok_and(|file| {
             let (elf, script) = crate::programs::starts_as(&file);
             elf || script

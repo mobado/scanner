@@ -8,6 +8,7 @@ use crate::modules::common::{clip, clip_id};
 use crate::modules::{homeindex, Collector, ScanCtx};
 use crate::pkgverify::{tidy, verify_paths, Verdict};
 use crate::sys::Acl;
+pub use crate::sys::{parse_acl, AclEntry};
 use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::os::unix::fs::MetadataExt;
@@ -277,34 +278,10 @@ fn real_path(ctx: &ScanCtx, path: &str) -> String {
     }
 }
 
-/// One entry of a POSIX access list: (tag, rights, user or group id).
-pub type AclEntry = (u16, u16, u32);
 const ACL_USER: u16 = 0x02;
 const ACL_OWNING_GROUP: u16 = 0x04;
 const ACL_GROUP: u16 = 0x08;
 const ACL_MASK: u16 = 0x10;
-
-/// Parse the value of the `system.posix_acl_access` attribute: a version, then 8 bytes per entry.
-pub fn parse_acl(data: &[u8]) -> Option<Vec<AclEntry>> {
-    let (version, entries) = data.split_first_chunk::<4>()?;
-    if u32::from_le_bytes(*version) != 2 || entries.len() % 8 != 0 {
-        return None;
-    }
-    Some(
-        entries
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|e| {
-                (
-                    u16::from_le_bytes([e[0], e[1]]),
-                    u16::from_le_bytes([e[2], e[3]]),
-                    u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
-                )
-            })
-            .collect(),
-    )
-}
 
 /// The access list set on a file or folder (`setfacl`), found as every other lookup finds it. `Err`
 /// when it could not be read or is not valid: that is not the same as having none.
@@ -344,8 +321,8 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
     };
     for (i, (place, meta)) in found.iter().enumerate() {
         // in a sticky folder, others can add files but not replace someone else's
-        let counts = !meta.is_dir() || meta.mode() & 0o1000 == 0 || i == last;
-        if meta.mode() & 0o002 != 0 && counts {
+        let counts = !meta.is_dir() || !crate::perms::sticky(meta.mode()) || i == last;
+        if crate::perms::others_write(meta.mode()) && counts {
             return Some(format!("everyone can write to {place}"));
         }
         // with an access list, the mode's group bits show the mask, not the group's rights
@@ -358,7 +335,7 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
         let writes = |rights: u16| rights & mask & 2 != 0;
         let group_writes = match &list {
             Some(entries) => entries.iter().any(|e| e.0 == ACL_OWNING_GROUP && writes(e.1)),
-            None => meta.mode() & 0o020 != 0,
+            None => crate::perms::group_write(meta.mode()),
         };
         if counts {
             if let Some((group, others)) = group_writes.then(|| strangers(meta.gid())).flatten() {

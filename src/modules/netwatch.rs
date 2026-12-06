@@ -4,9 +4,9 @@
 use super::net_proc::{Connection, MODULE};
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
+use crate::mapped::in_writable_place;
 use crate::modules::common::{clip, is_steam_port};
 use crate::modules::correlate::removed_itself;
-use crate::modules::persistence::keys::in_writable_place;
 use crate::modules::sandboxes::is_steam_client;
 use crate::procinfo::ProcInfo;
 use crate::verify::Verify;
@@ -609,10 +609,10 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
         }
     }
     if let Ok(m) = ctx.sys.metadata(path) {
-        if m.mode() & 0o002 != 0 {
+        if crate::perms::others_write(m.mode()) {
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-RESOLVER", "/etc/resolv.conf can be changed by everyone")
-                    .evidence(format!("mode {:o}", m.mode() & 0o7777))
+                    .evidence(format!("mode {:o}", crate::perms::bits(m.mode())))
                     .description("Any user can redirect all name lookups.")
                     .verify("stat /etc/resolv.conf"),
             );

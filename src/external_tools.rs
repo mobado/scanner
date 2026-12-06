@@ -86,10 +86,9 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     if name.contains('/') {
         return None;
     }
-    SYSTEM_DIRS
-        .iter()
-        .map(|d| Path::new(d).join(name))
-        .find(|p| std::fs::metadata(p).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false))
+    SYSTEM_DIRS.iter().map(|d| Path::new(d).join(name)).find(|p| {
+        std::fs::metadata(p).map(|m| m.is_file() && crate::perms::executable(m.permissions().mode())).unwrap_or(false)
+    })
 }
 
 pub fn availability() -> Vec<(Tool, Option<PathBuf>)> {

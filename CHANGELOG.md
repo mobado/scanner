@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.39.7
+* **The source has layers, and a test keeps them.** No change in what the scanner does. The core
+  that reads files and judges them (`sys`, `walk`, `trust`, `perms`, `mapped`, `display`,
+  `verify`...) no longer names the detection modules built on it: the access-list reader, the text
+  helpers, the process-mapping questions and the program-name comparison moved down to it, and
+  stay available under their old names. File modes are asked about in one place (`src/perms.rs`:
+  executable, others can write, sticky...), so about thirty hand-written masks in the checks now
+  mean the same thing. `docs/module-map.md` describes the layers and who fills each field of
+  `Inventory`.
+
 ## 0.39.6
 * **sshd's `AuthorizedKeysFile` keeps the borders between its words.** The words were joined into
   one line and split at every space again, so `AuthorizedKeysFile "/etc/ssh/keys dir/%u"` made

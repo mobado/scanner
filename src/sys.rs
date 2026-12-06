@@ -1056,7 +1056,7 @@ pub fn access_list_at(path: &Path, follow: bool) -> Acl {
     match result {
         Ok(length) => buffer
             .get(..length)
-            .and_then(crate::modules::persistence::python::parse_acl)
+            .and_then(parse_acl)
             .filter(|entries| valid_acl(entries))
             .map_or(Acl::Unknown, Acl::Entries),
         Err(rustix::io::Errno::NODATA | rustix::io::Errno::NOTSUP) => Acl::Plain,
@@ -1292,4 +1292,29 @@ pub fn host_facts(sys: &SysRoot) -> (String, String, String) {
         .and_then(|s| s.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=")).map(|v| v.trim_matches('"').to_string()))
         .unwrap_or_else(|| "unknown".into());
     (hostname, kernel, os)
+}
+
+/// One entry of a POSIX access list: (tag, rights, user or group id).
+pub type AclEntry = (u16, u16, u32);
+
+/// Parse the value of the `system.posix_acl_access` attribute: a version, then 8 bytes per entry.
+pub fn parse_acl(data: &[u8]) -> Option<Vec<AclEntry>> {
+    let (version, entries) = data.split_first_chunk::<4>()?;
+    if u32::from_le_bytes(*version) != 2 || entries.len() % 8 != 0 {
+        return None;
+    }
+    Some(
+        entries
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|e| {
+                (
+                    u16::from_le_bytes([e[0], e[1]]),
+                    u16::from_le_bytes([e[2], e[3]]),
+                    u32::from_le_bytes([e[4], e[5], e[6], e[7]]),
+                )
+            })
+            .collect(),
+    )
 }

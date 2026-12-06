@@ -393,7 +393,7 @@ fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     let owned = owned_paths(ctx.sys, &files);
     for path in files {
         record(ctx, col, &path);
-        let runs = ctx.sys.metadata(&path).map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
+        let runs = ctx.sys.metadata(&path).map(|m| crate::perms::executable(m.mode())).unwrap_or(false);
         if !runs || owned.contains(&path) {
             continue;
         }
@@ -606,7 +606,7 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 continue;
             }
             let Ok(meta) = ctx.sys.metadata(&path) else { continue };
-            if meta.mode() & 0o111 == 0 {
+            if !crate::perms::executable(meta.mode()) {
                 continue;
             }
             record(ctx, col, &path);

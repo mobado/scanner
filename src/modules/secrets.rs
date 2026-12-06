@@ -199,7 +199,7 @@ fn own_browser_install(ctx: &ScanCtx, p: &ProcInfo, exe: &str) -> bool {
     std::iter::once(name).chain(beside.iter().copied()).all(|file| {
         ctx.sys
             .symlink_metadata(format!("{folder}/{file}"))
-            .is_ok_and(|m| m.is_file() && m.uid() == p.uid && m.mode() & 0o002 == 0)
+            .is_ok_and(|m| m.is_file() && m.uid() == p.uid && !crate::perms::others_write(m.mode()))
     })
 }
 
@@ -594,7 +594,7 @@ pub(crate) fn check_files(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
             {
                 continue;
             }
-            let line = format!("{path} (mode {:04o}, owner {})", meta.mode() & 0o7777, meta.uid());
+            let line = format!("{path} (mode {:04o}, owner {})", crate::perms::bits(meta.mode()), meta.uid());
             if others_can_read(ctx, home, &path, &meta) {
                 if kind == 0 { &mut keys } else { &mut tokens }.push(line);
             } else if kind < 2 {

@@ -1,10 +1,10 @@
 //! proc_audit: running processes and suspicious program locations.
 
 use super::common::{clip, is_appimage_mount, risky_home_place};
-use super::persistence::keys::in_writable_place;
 use super::{Collector, ScanCtx};
 use crate::config::Config;
 use crate::finding::{Finding, Severity};
+use crate::mapped::in_writable_place;
 use crate::procinfo::ProcInfo;
 use crate::programs::{self, Facts};
 use crate::verify::Verify;

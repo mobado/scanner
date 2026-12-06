@@ -95,7 +95,7 @@ fn replace_whole(path: &Path, data: &[u8]) -> io::Result<()> {
     name.push(path.file_name().unwrap_or_default());
     name.push(format!(".new-{}", std::process::id()));
     let new = folder.join(name);
-    let mode = old.as_ref().map_or(0o666, |m| m.mode() & 0o7777);
+    let mode = old.as_ref().map_or(0o666, |m| crate::perms::bits(m.mode()));
     let written = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
         file.write_all(data)?;

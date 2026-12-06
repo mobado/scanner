@@ -63,3 +63,23 @@ pub fn json(s: &str) -> String {
     }
     out
 }
+
+/// Shorten long evidence.
+pub fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let cut: String = s.chars().take(max).collect();
+        format!("{cut}…")
+    }
+}
+
+/// [`clip`] for text that is also a finding's subject: a cut text ends with a fingerprint of the
+/// whole text, so that a change after the cut is still a change.
+pub fn clip_id(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{} ({})", clip(s, max), crate::finding::fingerprint(s))
+    }
+}

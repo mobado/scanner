@@ -41,7 +41,7 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     for path in files {
         record(ctx, col, &path);
         let Some(package) = changed_or_foreign(verdicts.get(&path)) else { continue };
-        if !ctx.sys.metadata(&path).map(|m| m.is_file() && m.mode() & 0o111 != 0).unwrap_or(false) {
+        if !ctx.sys.metadata(&path).map(|m| m.is_file() && crate::perms::executable(m.mode())).unwrap_or(false) {
             continue;
         }
         let text = ctx.sys.read_string(&path).unwrap_or_default();
@@ -281,7 +281,7 @@ fn without_copies(ctx: &ScanCtx, candidates: Vec<String>) -> Vec<String> {
 fn is_program(ctx: &ScanCtx, path: &str, mode: u32) -> bool {
     let name = crate::procinfo::basename(path);
     let mut head = [0u8; 4];
-    mode & 0o111 != 0
+    crate::perms::executable(mode)
         || name.ends_with(".so")
         || name.contains(".so.")
         || ctx.sys.open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && head == *b"\x7fELF"
@@ -521,7 +521,11 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         let mode = entry.metadata().map(|m| m.mode()).unwrap_or(0);
         if owned.contains(&path) {
             let name = crate::procinfo::basename(&path);
-            if entry.path_is_symlink() || mode & 0o111 != 0 || name.ends_with(".so") || name.contains(".so.") {
+            if entry.path_is_symlink()
+                || crate::perms::executable(mode)
+                || name.ends_with(".so")
+                || name.contains(".so.")
+            {
                 listed.push(path);
             }
             continue;
@@ -576,7 +580,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
             let covered = [".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e))
                 || path.contains("-generators/");
             if !covered && !owned.contains(&path) {
-                let program = entry.metadata().map(|m| m.mode() & 0o111 != 0).unwrap_or(false);
+                let program = entry.metadata().map(|m| crate::perms::executable(m.mode())).unwrap_or(false);
                 record(ctx, col, &path);
                 added.push((program, path));
             }

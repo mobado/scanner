@@ -56,6 +56,11 @@ pub struct ScanCtx<'a> {
 }
 
 /// Data collected besides findings, needed for baselines and the window.
+///
+/// Kept flat because the report's JSON and the baseline file use the same names. Each module owns
+/// the fields it fills; a new field is for data a baseline compares or the window shows, and is
+/// `None` (not empty) when its module did not run or could not read it. See "`Inventory` and the
+/// baseline" in docs/module-map.md.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Inventory {
     pub connections: Vec<net_proc::Connection>,

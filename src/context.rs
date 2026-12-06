@@ -5,11 +5,11 @@
 use crate::clock;
 use crate::exceptions;
 use crate::finding::{Finding, Severity};
+use crate::mapped::in_writable_place;
 use crate::modules::common::{clip, is_appimage_mount};
-use crate::modules::net_proc::names_match;
-use crate::modules::persistence::keys::in_writable_place;
 use crate::modules::Collector;
 use crate::pkgverify::packages_of;
+use crate::procinfo::names_match;
 use crate::procinfo::{basename, ProcInfo};
 use crate::programs;
 use crate::sys::SysRoot;

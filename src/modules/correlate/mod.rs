@@ -14,11 +14,11 @@ use super::common::{clip, is_appimage_mount, program_words, risky_home_place, sp
 use super::desktop_session::{desktops, environments, files};
 use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, names_match, Connection};
 use super::netwatch::{is_public, SENDING};
-use super::persistence::keys::in_writable_place;
 use super::persistence::{is_any_unit, parse_cron_line, parse_unit, EXEC_KEYS};
 use super::{desktop_session, persistence, sandboxes, Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
+use crate::mapped::in_writable_place;
 use crate::pkgverify::packages_of;
 use crate::procinfo::{basename, ProcInfo};
 use crate::programs;

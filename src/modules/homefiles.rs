@@ -139,7 +139,7 @@ fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
                 col.push(disguised(&path, &entry));
             }
         }
-        let executable = meta.mode() & 0o111 != 0;
+        let executable = crate::perms::executable(meta.mode());
         let kind = if executable { program_kind(ctx.sys, entry.path()) } else { None };
         if looks_like_script(&name, kind) {
             if let Some(line) = suspicious_line(ctx, &entry) {
@@ -202,7 +202,7 @@ fn check_hidden(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                 continue;
             }
             let Ok(meta) = entry.metadata() else { continue };
-            if meta.mode() & 0o111 != 0 && program_kind(ctx.sys, entry.path()) == Some("ELF program") {
+            if crate::perms::executable(meta.mode()) && program_kind(ctx.sys, entry.path()) == Some("ELF program") {
                 found.insert((ctx.sys.display(entry.path()), meta.size()));
             }
         }
@@ -291,7 +291,7 @@ fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
         places.extend(download_folders(ctx, home).into_iter().map(|folder| (folder, 3)));
         for (folder, depth) in places {
             for entry in files(ctx, &folder, depth) {
-                let Some(meta) = entry.metadata().ok().filter(|m| m.mode() & 0o111 != 0) else { continue };
+                let Some(meta) = entry.metadata().ok().filter(|m| crate::perms::executable(m.mode())) else { continue };
                 let Ok(file) = ctx.sys.open_entry(&entry) else { continue };
                 let (elf, script) = programs::starts_as(&file);
                 if !(elf || script) {

@@ -3,7 +3,9 @@
 
 use crate::clock;
 use crate::config::Config;
+pub use crate::display::{clip, clip_id};
 use crate::finding::Severity;
+pub use crate::verify::shq;
 use jiff::civil::DateTime;
 use jiff::SignedDuration;
 use std::cell::RefCell;
@@ -343,11 +345,11 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
 
 /// Can others write to a file that controls the system?
 pub fn writable_by_others(meta: &std::fs::Metadata) -> bool {
-    meta.mode() & 0o022 != 0
+    crate::perms::group_or_others_write(meta.mode())
 }
 
 pub fn mode_string(mode: u32) -> String {
-    format!("{:04o}", mode & 0o7777)
+    crate::perms::octal(mode)
 }
 
 /// Small standard base64 decoder (to read the length of SSH keys).
@@ -428,68 +430,4 @@ pub fn recent_lines(lines: Vec<&str>, days: u32, live: bool) -> Vec<&str> {
     let oldest =
         reference.checked_sub(SignedDuration::from_hours(24 * i64::from(days.max(1)))).unwrap_or(DateTime::MIN);
     lines.into_iter().filter(|l| log_line_time(l, reference).map(|t| t >= oldest).unwrap_or(true)).collect()
-}
-
-/// Shorten long evidence.
-pub fn clip(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        let cut: String = s.chars().take(max).collect();
-        format!("{cut}…")
-    }
-}
-
-/// [`clip`] for text that is also a finding's subject: a cut text ends with a fingerprint of the
-/// whole text, so that a change after the cut is still a change.
-pub fn clip_id(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        s.to_string()
-    } else {
-        format!("{} ({})", clip(s, max), crate::finding::fingerprint(s))
-    }
-}
-
-/// Quote a path or name for a shell command. A name with hidden characters is written as `$'...'`
-/// with escapes, so that nothing in a copied command can end bracketed paste mode or look like
-/// something else. Otherwise single quotes are used, with quotes and backslashes outside them,
-/// which bash, zsh, dash and fish all parse the same way.
-///
-/// fish does not support `$'...'`: there such a command (only for names with hidden characters)
-/// fails without running anything; run it in bash. No single form works in every shell.
-pub fn shq(s: &str) -> String {
-    if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+:@%".contains(c)) {
-        return s.to_string();
-    }
-    if !s.chars().any(crate::display::is_hidden) {
-        let inside: String = s
-            .chars()
-            .map(|c| match c {
-                '\'' => "'\\''".to_string(),
-                '\\' => "'\\\\'".to_string(),
-                c => c.to_string(),
-            })
-            .collect();
-        return format!("'{inside}'");
-    }
-    let mut out = String::from("$'");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '\n' => out.push_str("\\n"),
-            '\t' => out.push_str("\\t"),
-            '\r' => out.push_str("\\r"),
-            // the character's bytes, so the command means the same in every locale; also "!",
-            // which an interactive shell may expand
-            c if crate::display::is_hidden(c) || c == '!' => {
-                for byte in c.to_string().bytes() {
-                    out.push_str(&format!("\\x{byte:02x}"));
-                }
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
 }

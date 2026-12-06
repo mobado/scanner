@@ -429,7 +429,7 @@ fn alert_program(path: &Path) -> Result<Option<AlertProgram>, String> {
             return Err(format!("{} was not run as root: {why}", path.display()));
         }
     }
-    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
+    if !meta.is_file() || !crate::perms::executable(meta.permissions().mode()) {
         return Err(format!("{} is not an executable file (chmod 0700)", path.display()));
     }
     // the start of a script; a program that cannot be read has no such line

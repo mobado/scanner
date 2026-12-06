@@ -3,7 +3,7 @@
 
 use crate::exceptions;
 use crate::finding::UNKNOWN;
-use crate::modules::persistence::keys::in_writable_place;
+use crate::mapped::in_writable_place;
 use crate::modules::ScanCtx;
 use crate::mounts::{self, executable_mappings, Mounts};
 use crate::sys::SysRoot;
@@ -459,7 +459,7 @@ impl ProcInfo {
     }
 
     /// Code this process runs from places the user's programs can write to, or from memory (see
-    /// [`crate::modules::persistence::keys::odd_libraries`]): an injected library, a plugin,
+    /// [`crate::mapped::odd_libraries`]): an injected library, a plugin,
     /// `LD_PRELOAD`; in a namespace made without root, also any file that is not the one its path
     /// names. Not the program file itself, an AppImage's own mounted files, a browser's video module
     /// where that browser keeps it, Qt's compiled QML in the programs that use it, or the graphics
@@ -471,10 +471,8 @@ impl ProcInfo {
         // compile QML may run memory files with Qt's name
         let installed = self.claimed().is_none()
             && self.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"));
-        let compiles_qml = installed
-            && self.is_program(&exceptions::QML_PROGRAMS)
-            && crate::modules::persistence::keys::loads_qml(&maps);
-        let draws_gl = installed && crate::modules::persistence::keys::loads_gl_driver(&maps);
+        let compiles_qml = installed && self.is_program(&exceptions::QML_PROGRAMS) && crate::mapped::loads_qml(&maps);
+        let draws_gl = installed && crate::mapped::loads_gl_driver(&maps);
         let module = browser_module_of(self, &ctx.accounts);
         code.retain(|path| {
             let file = path.strip_suffix(" (deleted)").unwrap_or(path);
@@ -500,7 +498,7 @@ impl ProcInfo {
         let own_mount = exe
             .and_then(|e| e.strip_prefix("/tmp/.mount_")?.split_once('/'))
             .map(|(name, _)| format!("/tmp/.mount_{name}/"));
-        let mut code = crate::modules::persistence::keys::odd_libraries(&maps);
+        let mut code = crate::mapped::odd_libraries(&maps);
         code.retain(|path| {
             Some(path.strip_suffix(" (deleted)").unwrap_or(path)) != exe
                 && !own_mount.as_deref().is_some_and(|m| path.starts_with(m))
@@ -788,4 +786,11 @@ pub fn read_accounts(sys: &SysRoot) -> Vec<Account> {
 
 pub fn user_name(accounts: &[Account], uid: u32) -> String {
     accounts.iter().find(|a| a.uid == uid).map(|a| a.name.clone()).unwrap_or_else(|| uid.to_string())
+}
+
+pub fn names_match(a0: &str, exe_b: &str) -> bool {
+    if a0.is_empty() || exe_b.is_empty() {
+        return true;
+    }
+    a0 == exe_b || exe_b.starts_with(a0) || a0.starts_with(exe_b) || exe_b.ends_with(&format!("-{a0}"))
 }

@@ -351,7 +351,7 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
             }
             let Ok(meta) = entry.metadata() else { continue };
             let path = ctx.sys.display(entry.path());
-            let executable = meta.mode() & 0o111 != 0;
+            let executable = crate::perms::executable(meta.mode());
             if executable {
                 check_capabilities(ctx, col, &path, &entry, &meta);
             }
