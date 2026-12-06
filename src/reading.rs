@@ -22,12 +22,48 @@ pub struct Reported {
     odd_names: BTreeSet<String>,
 }
 
+/// What a file whose name is not text holds, checked here, since the checks that go by name left it
+/// out: the lines with commands of at least High, and the worst of them.
+fn odd_file_lines(
+    sys: &crate::sys::SysRoot,
+    cfg: &crate::config::Config,
+    path: &std::path::Path,
+) -> (Option<Severity>, Vec<String>) {
+    let Ok(text) = sys.read_string(path) else { return (None, Vec::new()) };
+    let mut worst = None;
+    let mut lines = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let issues = crate::modules::common::analyze_command(line, cfg);
+        if let Some(most) = issues.iter().map(|i| i.severity).filter(|s| *s >= Severity::High).max() {
+            worst = worst.max(Some(most));
+            lines.push(clip(line, 200));
+        }
+    }
+    (worst, lines)
+}
+
+/// The nearest folder above `shown` whose path is all text, for a command that lists it.
+fn text_folder(shown: &str) -> &str {
+    let mut folder = shown.rsplit_once('/').map_or("/", |(folder, _)| if folder.is_empty() { "/" } else { folder });
+    while folder.contains("\\x") {
+        folder = folder.rsplit_once('/').map_or("/", |(up, _)| if up.is_empty() { "/" } else { up });
+    }
+    folder
+}
+
 fn size(bytes: u64) -> String {
     format!("{} MB", bytes >> 20)
 }
 
 impl Reported {
-    pub fn report(&mut self, module: &str, log: ReadLog, col: &mut Collector) {
+    pub fn report(
+        &mut self,
+        module: &str,
+        log: ReadLog,
+        col: &mut Collector,
+        sys: &crate::sys::SysRoot,
+        cfg: &crate::config::Config,
+    ) {
         let (mut notes, mut padded, mut links) = (Vec::new(), Vec::new(), Vec::new());
         for (path, cut) in log.cut {
             if !self.cut.insert(path.clone()) {
@@ -45,8 +81,10 @@ impl Reported {
         }
         add_notes(module, notes, col);
         let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
-        let odd: Vec<String> = log.odd_names.into_iter().filter(|path| self.odd_names.insert(path.clone())).collect();
-        let (system, elsewhere): (Vec<String>, Vec<String>) = odd.into_iter().partition(|path| in_system_folder(path));
+        let odd: Vec<(String, std::path::PathBuf)> =
+            log.odd_names.into_iter().filter(|(shown, _)| self.odd_names.insert(shown.clone())).collect();
+        let (system, elsewhere): (Vec<_>, Vec<_>) = odd.into_iter().partition(|(shown, _)| in_system_folder(shown));
+        let elsewhere: Vec<String> = elsewhere.into_iter().map(|(shown, _)| shown).collect();
         add_notes(
             module,
             elsewhere
@@ -57,15 +95,33 @@ impl Reported {
                 .collect(),
             col,
         );
-        if let Some(first) = system.first() {
-            let lines: Vec<String> = system.iter().take(NOTES).cloned().collect();
-            col.push(
-                Finding::new(Severity::High, module, "FS-NAME-NOT-UTF8", format!("A system file has a name that is not text: {first}"))
-                    .about(system.iter())
-                    .evidence(clip(&format!("{}{}", lines.join("\n"), more(system.len())), 1500))
-                    .description("Programs such as sshd, sudo and the shell read a folder's files by their bytes, whatever the name, and Debian names none of its files this way. A name that is not text (UTF-8) is easily missed by tools that go by text, the scanner's checks by name included, so it is a way to hide a settings file or program. Look at what the file holds.")
-                    .verify(Verify::cmd("ls -lb").arg(first.rsplit_once('/').map_or(first.as_str(), |(folder, _)| folder))),
-            );
+        if let Some((first, _)) = system.first() {
+            // what each holds is checked here, since the checks that go by name left it out
+            let mut severity = Severity::High;
+            let mut lines = Vec::new();
+            for (shown, path) in system.iter().take(NOTES) {
+                let (worst, commands) = odd_file_lines(sys, cfg, path);
+                if worst.is_some() {
+                    severity = Severity::Critical;
+                }
+                lines.push(shown.clone());
+                lines.extend(commands.into_iter().take(5).map(|line| format!("  runs: {line}")));
+            }
+            let folders: BTreeSet<&str> = system.iter().map(|(shown, _)| text_folder(shown)).collect();
+            let mut finding = Finding::new(severity, module, "FS-NAME-NOT-UTF8", format!("A system file has a name that is not text: {first}"))
+                .about(system.iter().map(|(shown, _)| shown))
+                .evidence(clip(&format!("{}{}", lines.join("\n"), more(system.len())), 1500))
+                .description(if severity == Severity::Critical {
+                    "Programs such as sshd, sudo and the shell read a folder's files by their bytes, whatever the name, and Debian names none of its files this way. This one also holds a command typical of a break-in (shown above): a file hidden from tools that go by text, with something to run. Treat the machine as broken into."
+                } else {
+                    "Programs such as sshd, sudo and the shell read a folder's files by their bytes, whatever the name, and Debian names none of its files this way. A name that is not text (UTF-8) is easily missed by tools that go by text, the scanner's checks by name included, so it is a way to hide a settings file or program. The scanner looked at what it holds and found no command typical of a break-in; look at it yourself."
+                });
+            // a path with \xNN in it names no file: list the folder, and search it
+            for folder in folders.iter().take(3) {
+                finding =
+                    finding.verify(Verify::cmd("ls -lb").arg(folder)).verify(Verify::cmd("grep -rn .").arg(folder));
+            }
+            col.push(finding);
         }
         let unsteady = log.unsteady.into_iter().filter(|path| self.unsteady.insert(path.clone()));
         add_notes(

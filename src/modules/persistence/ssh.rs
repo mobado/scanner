@@ -16,8 +16,11 @@ use std::path::{Path, PathBuf};
 pub struct SshdSetting {
     pub key: String,
     pub value: String,
+    /// The file as shown: bytes that are not text as `\xNN`.
     pub file: String,
     pub in_match: bool,
+    /// The file's name is text, so `file` is a path a command can be given.
+    pub file_is_text: bool,
 }
 
 /// Read sshd_config, following Include in the right order. sshd uses the first value of each setting.
@@ -127,15 +130,13 @@ pub fn glob_name_matches(pattern: &str, name: &str) -> bool {
     glob_bytes_match(pattern, name.as_bytes())
 }
 
-/// [`glob_name_matches`] for a name as bytes: valid UTF-8 is matched character by character, and a
-/// name that is not is matched byte by byte (as glob(3) does in the C locale).
+/// [`glob_name_matches`] for a name as bytes. Pattern and name are both matched byte by byte, as
+/// glob(3) matches them in the C locale sshd runs in (sshd never calls setlocale): `?` is one byte,
+/// so `å` (two bytes) is matched by `??`, and a class or range holds bytes. Each byte is taken as
+/// the character of the same number, so the classes (`[:alpha:]`...) hold ASCII only, as in C.
 pub fn glob_bytes_match(pattern: &str, name: &[u8]) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let name: Vec<char> = match std::str::from_utf8(name) {
-        Ok(text) => text.chars().collect(),
-        // each byte as the character of the same number, which only a wildcard or class matches
-        Err(_) => name.iter().map(|&b| char::from(b)).collect(),
-    };
+    let pattern: Vec<char> = pattern.bytes().map(char::from).collect();
+    let name: Vec<char> = name.iter().map(|&b| char::from(b)).collect();
     if name.first() == Some(&'.') && pattern.first() != Some(&'.') && !pattern.starts_with(&['\\', '.']) {
         return false;
     }
@@ -278,9 +279,13 @@ pub fn include_words(value: &str) -> Vec<String> {
 }
 
 /// A line of sshd_config as sshd reads it: the keyword (lower case) and the words of its value. The
-/// keyword ends at a space, a tab or `=`, and one `=` between it and the value is skipped. `None`
-/// for an empty line or a comment.
+/// keyword ends at a space, a tab or `=`, and one `=` between it and the value is skipped. Spaces,
+/// tabs, `\r`, `\n` and `\f` at the end of the line are taken off first. `None` for an empty line
+/// or a comment.
 pub fn sshd_line(line: &str) -> Option<(String, Option<Vec<String>>)> {
+    // sshd first takes spaces, tabs, line ends and form feeds off the end of the line, so neither a
+    // \f nor a \r left by a CRLF file becomes part of a value
+    let line = line.trim_end_matches([' ', '\t', '\r', '\n', '\x0c']);
     let t = line.trim_start_matches([' ', '\t']);
     if t.is_empty() || t.starts_with('#') {
         return None;
@@ -353,7 +358,13 @@ fn read_sshd_file(
             }
             continue;
         }
-        out.push(SshdSetting { key: k, value: v, file: shown.clone(), in_match });
+        out.push(SshdSetting {
+            key: k,
+            value: v,
+            file: shown.clone(),
+            in_match,
+            file_is_text: path.to_str().is_some(),
+        });
     }
 }
 
@@ -393,7 +404,12 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
             ))
             .description(desc.to_string())
             .verify("sshd -T | grep -Ei 'permitrootlogin|authorizedkeys|passwordauth|permitempty|subsystem'")
-            .verify(Verify::cmd("grep -n -i").arg(&s.key).arg(&s.file))
+            .verify(if s.file_is_text {
+                Verify::cmd("grep -n -i").arg(&s.key).arg(&s.file)
+            } else {
+                // a name with \xNN in it names no file: search the whole folder
+                Verify::cmd("grep -rn -i").arg(&s.key).arg("/etc/ssh")
+            })
     };
     // sshd uses the first occurrence: report only the effective one (or Match blocks)
     let mut seen_keys = HashSet::new();

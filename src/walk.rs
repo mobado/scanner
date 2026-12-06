@@ -322,6 +322,10 @@ impl Iterator for Walk<'_> {
             if self.sys.entered_user_fuse(&folder, &found) {
                 continue;
             }
+            // a name that is not text is noted, whatever the caller then does with the path
+            if name.to_str().is_none() {
+                self.sys.note_odd_name(&self.sys.system_path(&path));
+            }
             let entry = match found.metadata() {
                 Ok(meta) => Entry { path, depth, meta, found, trail },
                 Err(e) => return Some(Err(e)),

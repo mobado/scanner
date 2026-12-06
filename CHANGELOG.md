@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.39.3
+* **A file name that is not text is reported wherever it is found.** 0.39.2 noted such names only
+  when a folder was listed by name; folders the scanner walks (among them
+  `/etc/NetworkManager/dispatcher.d`, `/etc/polkit-1`, `/etc/grub.d`, `/etc/dpkg/dpkg.cfg.d`,
+  systemd generators and git hooks) still turned them into a name that does not exist, and said
+  nothing; and the files sshd reads through `Include` were read but not reported. Every listing,
+  walk and shown path now notes them, `FS-NAME-NOT-UTF8` checks what such a file holds and is
+  Critical when it holds a command typical of a break-in, and the commands to check it yourself
+  list or search the folder instead of naming a path that does not exist.
+* **`\f` and `\r` at the end of an sshd line are no longer part of the value.** sshd takes them off
+  first, so `PermitRootLogin yes` followed by a form feed, or a CRLF file with a stray `\r`, slipped
+  past the checks.
+* **`Include` wildcards match bytes, as sshd's glob(3) does.** `?` is one byte, so `å.conf` (two
+  bytes) is matched by `??.conf`, not by `?.conf`.
+
 ## 0.39.2
 * **sshd settings are read word by word, as sshd reads them.** `PermitRootLogin yes # for now`,
   `PermitRootLogin "yes"` and `PermitEmptyPasswords 'yes'` slipped past the checks for High and

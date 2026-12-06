@@ -310,7 +310,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     for note in crate::modules::common::take_cut_short() {
         col.note(note);
     }
-    reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col);
+    reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col, sys, cfg);
 
     // every finding within the level its rule is registered for (docs/CHECKS.md): a test fails on
     // one that is not; a scan notes it, and turning its rule off does not hide it
@@ -444,7 +444,7 @@ fn run_module(
     }
     let log = ctx.sys.take_read_log();
     let mut gaps = gaps_of(&log);
-    reads.report(m.id(), log, col);
+    reads.report(m.id(), log, col, ctx.sys, ctx.cfg);
     gaps.extend(
         col.notes[notes_before.min(col.notes.len())..]
             .iter()

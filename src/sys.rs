@@ -107,9 +107,9 @@ pub struct ReadLog {
     pub fuse: BTreeMap<String, String>,
     /// Files that changed while they were being hashed, twice: their checksum was not used.
     pub unsteady: BTreeSet<String>,
-    /// Names that are not valid UTF-8, found by [`SysRoot::dir_names`], as full system paths with
-    /// the odd bytes written as `\xNN` (see [`shown_name`]).
-    pub odd_names: BTreeSet<String>,
+    /// Names that are not valid UTF-8, found by any folder listing or walk: the system path as
+    /// shown (odd bytes as `\xNN`, see [`shown_name`]) -> the system path itself, to read it.
+    pub odd_names: BTreeMap<String, PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -169,6 +169,11 @@ impl SysRoot {
 
     /// Reverse translation: real path -> system path, for the report.
     pub fn display(&self, real: &Path) -> String {
+        // a path shown as text loses the bytes that are not text: it is noted, so it is not lost
+        // without a word
+        if real.to_str().is_none() {
+            self.note_odd_name(&self.system_path(real));
+        }
         if self.is_live() {
             return real.display().to_string();
         }
@@ -236,7 +241,8 @@ impl SysRoot {
             let cut = size > limit || data.len() as u64 > limit;
             data.truncate(limit as usize);
             if cut {
-                self.log().cut.insert(self.display(&p), Cut { limit, end, by_person });
+                let shown = self.display(&p);
+                self.log().cut.insert(shown, Cut { limit, end, by_person });
             }
             Ok((data, cut))
         };
@@ -352,7 +358,8 @@ impl SysRoot {
             }
         }
         let place = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()?;
-        self.log().unsteady.insert(self.display(&place));
+        let shown = self.display(&place);
+        self.log().unsteady.insert(shown);
         None
     }
 
@@ -420,6 +427,7 @@ impl SysRoot {
         std::mem::take(&mut *self.log())
     }
 
+    /// The read log. Never call [`Self::display`] while holding it: display notes odd names in it.
     fn log(&self) -> std::sync::MutexGuard<'_, ReadLog> {
         self.shared.log.lock().unwrap_or_else(|broken| broken.into_inner())
     }
@@ -463,7 +471,8 @@ impl SysRoot {
                 let may = folders.clone().all(|f| f.permits(user, &groups, 0o1))
                     && (is_dev_null(&target.meta) || target.permits(user, &groups, rights));
                 if !may {
-                    self.log().refused.insert(self.display(real), Refusal { user: name, through_link });
+                    let shown = self.display(real);
+                    self.log().refused.insert(shown, Refusal { user: name, through_link });
                     return Err(io::Error::other("whoever chose this path may not read what it leads to"));
                 }
             }
@@ -626,7 +635,8 @@ impl SysRoot {
     fn leave_alone(&self, fuse: &UserMounts, real: &Path) -> bool {
         let Some((point, user)) = fuse.iter().find(|(point, _)| real.starts_with(point)) else { return false };
         let name = self.person(*user).0;
-        self.log().fuse.insert(self.display(point), name);
+        let shown = self.display(point);
+        self.log().fuse.insert(shown, name);
         true
     }
 
@@ -704,23 +714,42 @@ impl SysRoot {
     /// and in system folders raises `FS-NAME-NOT-UTF8`. Code that must read every file a program
     /// would read (sshd's `Include`, for one) uses [`Self::dir_names_os`].
     pub fn dir_names(&self, abs: impl AsRef<Path>) -> Vec<String> {
+        // a name that is not valid UTF-8 was noted by dir_names_os
+        self.dir_names_os(abs).into_iter().filter_map(|name| name.into_string().ok()).collect()
+    }
+
+    /// Every name in a directory as the bytes it is, sorted by those bytes (as glob(3) sorts them
+    /// in the C locale). Errors give an empty list, as for [`Self::dir_names`]. A name that is not
+    /// valid UTF-8 is noted in the read log, as every listing notes it.
+    pub fn dir_names_os(&self, abs: impl AsRef<Path>) -> Vec<OsString> {
         let abs = abs.as_ref();
-        let mut names = Vec::new();
-        for name in self.dir_names_os(abs) {
-            match name.into_string() {
-                Ok(name) => names.push(name),
-                Err(odd) => {
-                    let shown = shown_name(&abs.join(&odd));
-                    self.log().odd_names.insert(shown);
-                }
-            }
+        let names = self.list_os(abs);
+        for name in names.iter().filter(|name| name.to_str().is_none()) {
+            self.note_odd_name(&abs.join(name));
         }
         names
     }
 
-    /// Every name in a directory as the bytes it is, sorted by those bytes (as glob(3) sorts them
-    /// in the C locale). Errors give an empty list, as for [`Self::dir_names`].
-    pub fn dir_names_os(&self, abs: impl AsRef<Path>) -> Vec<OsString> {
+    /// Note a system path that is not valid UTF-8 in the read log (see [`ReadLog::odd_names`]).
+    /// Every way the scanner lists files ends here: folder listings, walks and [`Self::display`].
+    pub fn note_odd_name(&self, abs: &Path) {
+        if abs.to_str().is_none() {
+            self.log().odd_names.entry(shown_name(abs)).or_insert_with(|| abs.to_path_buf());
+        }
+    }
+
+    /// The system path of a real path under the root (from a walk): `/etc/x` for `<root>/etc/x`.
+    pub fn system_path(&self, real: &Path) -> PathBuf {
+        if self.is_live() {
+            return real.to_path_buf();
+        }
+        match real.strip_prefix(&self.root).or_else(|_| real.strip_prefix(self.canonical_root())) {
+            Ok(rel) => Path::new("/").join(rel),
+            Err(_) => real.to_path_buf(),
+        }
+    }
+
+    fn list_os(&self, abs: &Path) -> Vec<OsString> {
         // the folder is found and checked first, then exactly that folder is listed
         let Ok((found, _)) = self.find_for_reading(&self.path(abs)) else { return Vec::new() };
         let same = format!("/proc/self/fd/{}", found.as_raw_fd());
