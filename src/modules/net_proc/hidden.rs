@@ -4,8 +4,43 @@
 
 #[allow(unused_imports)]
 use super::*;
-/// Parse `ss -H -l -n -t -u` into (protocol, port).
-pub fn parse_ss_listeners(out: &str) -> BTreeSet<(String, u16)> {
+/// A listening socket as `ss` and `/proc/net` both show it: the protocol, the local address and the
+/// port. The address is `None` where it is not compared: for UDP (a socket that connected to a peer
+/// meanwhile has another address in `/proc/net`, so only protocol and port count), and for a line
+/// of `ss` whose address could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Listener {
+    /// `tcp` or `udp`.
+    pub proto: String,
+    pub address: Option<IpAddr>,
+    pub port: u16,
+}
+
+impl Listener {
+    pub fn new(proto: &str, address: Option<IpAddr>, port: u16) -> Listener {
+        Listener { proto: proto.to_string(), address, port }
+    }
+
+    /// How it is told: `tcp/8080 on [::]`, or just `udp/53`.
+    pub fn show(&self) -> String {
+        match self.address {
+            Some(IpAddr::V6(a)) => format!("{}/{} on [{a}]", self.proto, self.port),
+            Some(a) => format!("{}/{} on {a}", self.proto, self.port),
+            None => format!("{}/{}", self.proto, self.port),
+        }
+    }
+}
+
+/// An address with an IPv4 address inside (`::ffff:1.2.3.4`) is that IPv4 address: `ss` and
+/// `/proc/net` write them differently, and mean the same.
+fn plain(address: IpAddr) -> IpAddr {
+    match address {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+pub fn parse_ss_listeners(out: &str) -> BTreeSet<Listener> {
     let mut set = BTreeSet::new();
     for line in out.lines() {
         let f: Vec<&str> = line.split_whitespace().collect();
@@ -19,34 +54,52 @@ pub fn parse_ss_listeners(out: &str) -> BTreeSet<(String, u16)> {
         } else {
             continue;
         };
-        if let Some(port) = f[4].rsplit(':').next().and_then(|p| p.parse::<u16>().ok()) {
-            set.insert((proto.to_string(), port));
-        }
+        // 0.0.0.0:22, [::]:22, *:80 (the IPv6 wildcard), 127.0.0.53%lo:53, [fe80::1]%eth0:546
+        let Some((address, port)) = f[4].rsplit_once(':') else { continue };
+        let Ok(port) = port.parse::<u16>() else { continue };
+        let address = address.trim_start_matches('[');
+        let address = address.split(['%', ']']).next().unwrap_or(address);
+        let address = if address == "*" { Some(IpAddr::V6(Ipv6Addr::UNSPECIFIED)) } else { address.parse().ok() };
+        // UDP is compared by port alone
+        let address = if proto == "udp" { None } else { address.map(plain) };
+        set.insert(Listener::new(proto, address, port));
     }
     set
 }
 
-/// Ports that `ss` lists but /proc/net does not. For TCP only listening lines count; for UDP any
-/// line with that port does, so a socket that connected to a peer meanwhile is not "hidden".
-pub fn missing_from_proc(ss: &BTreeSet<(String, u16)>, sockets: &[SocketEntry]) -> BTreeSet<(String, u16)> {
-    let known: BTreeSet<(String, u16)> = sockets
+/// What `ss` lists that /proc/net does not. For TCP only listening sockets count, compared by
+/// protocol, family, local address and port: a listener hidden on `[::]:8080` is not covered by a
+/// visible one on `0.0.0.0:8080`, nor one on port 22 next to sshd's by sshd's own. For UDP any line
+/// with that port counts, so a socket that connected to a peer meanwhile is not "hidden".
+pub fn missing_from_proc(ss: &BTreeSet<Listener>, sockets: &[SocketEntry]) -> BTreeSet<Listener> {
+    let known: BTreeSet<Listener> = sockets
         .iter()
         .filter(|s| !s.proto.is_tcp() || s.is_listening())
-        .map(|s| (s.proto.family().to_string(), s.local.port()))
+        .map(|s| {
+            let address = s.proto.is_tcp().then(|| plain(s.local.ip()));
+            Listener::new(s.proto.family(), address, s.local.port())
+        })
         .collect();
-    ss.difference(&known).cloned().collect()
+    ss.iter()
+        .filter(|l| match l.address {
+            // an address that could not be compared: any listener of that protocol and port covers it
+            None => !known.iter().any(|k| k.proto == l.proto && k.port == l.port),
+            Some(_) => !known.contains(l),
+        })
+        .cloned()
+        .collect()
 }
 
-/// How many consecutive comparisons a port must be missing from /proc/net before it is reported.
+/// How many consecutive comparisons a listener must be missing from /proc/net before it is reported.
 const SS_LOOKS: usize = 3;
 
-/// Compare up to [`SS_LOOKS`] times, `pause` apart. Each `look` returns the ports `ss` shows that
-/// /proc/net lacks at that moment. Returns the ports missing every time, and how many others were
-/// missing only some of the time (sockets opening and closing). `None` if a comparison failed.
+/// Compare up to [`SS_LOOKS`] times, `pause` apart. Each `look` returns the listeners `ss` shows that
+/// /proc/net lacks at that moment. Returns the listeners missing every time, and how many others
+/// were missing only some of the time (sockets opening and closing). `None` if a comparison failed.
 pub fn stays_hidden(
     pause: Duration,
-    mut look: impl FnMut() -> Option<BTreeSet<(String, u16)>>,
-) -> Option<(BTreeSet<(String, u16)>, usize)> {
+    mut look: impl FnMut() -> Option<BTreeSet<Listener>>,
+) -> Option<(BTreeSet<Listener>, usize)> {
     let mut hidden = look()?;
     let first = hidden.len();
     for _ in 1..SS_LOOKS {
@@ -55,7 +108,7 @@ pub fn stays_hidden(
         }
         std::thread::sleep(pause);
         let again = look()?;
-        hidden.retain(|port| again.contains(port));
+        hidden.retain(|listener| again.contains(listener));
     }
     let passing = first - hidden.len();
     Some((hidden, passing))
@@ -88,7 +141,7 @@ pub(super) fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
     let mut error = None;
     // /proc/net is read just before and just after ss, so both see the same moment
     let result = stays_hidden(Duration::from_secs(2), || {
-        let look = || -> Result<BTreeSet<(String, u16)>> {
+        let look = || -> Result<BTreeSet<Listener>> {
             let mut sockets = sockets_now(ctx)?;
             let out = crate::external_tools::run_capture(&ss, &["-H", "-l", "-n", "-t", "-u"], 20)?;
             // a partial list would not show what is hidden
@@ -109,10 +162,13 @@ pub(super) fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
             "{passing} port(s) differed between ss and /proc/net only for a moment (short-lived sockets) – not reported"
         ));
     }
-    for (proto, port) in &hidden {
+    for listener in &hidden {
+        let (proto, port) = (listener.proto.as_str(), listener.port);
+        let shown = listener.show();
         col.push(
-            Finding::new(Severity::High, MODULE, "NET-SS-MISMATCH", format!("Port {proto}/{port} is visible in ss but not in /proc/net"))
-                .evidence(format!("ss (netlink) showed a listening {proto} socket on port {port} in {SS_LOOKS} comparisons in a row, each time missing from /proc/net/{proto}*"))
+            Finding::new(Severity::High, MODULE, "NET-SS-MISMATCH", format!("Port {shown} is visible in ss but not in /proc/net"))
+                .evidence(format!("ss (netlink) showed a listening {proto} socket on {shown} in {SS_LOOKS} comparisons in a row, each time missing from /proc/net/{proto}* (the same protocol, family, address and port)"))
+                .about([shown.clone()])
                 .description("ss reads through netlink while /proc/net is read as a file. A rootkit that filters /proc can hide ports that are still visible through netlink. Sockets that only live for a moment are ruled out by comparing several times.")
                 .verify(Verify::cmd("ss -tulpne").pipe(Verify::cmd("grep").arg(format!(":{port} "))))
                 .verify(Verify::cmd("grep -i").arg(format!(":{port:04X} ")).arg(format!("/proc/net/{proto}")).arg(format!("/proc/net/{proto}6"))),

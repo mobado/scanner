@@ -20,6 +20,7 @@ fn places(dir: &Path) -> Places {
         whitelist: dir.join("etc/scanner/whitelist.toml"),
         baselines: dir.join("var/lib/scanner"),
         reports: dir.join("var/log/scanner"),
+        last_scan: dir.join("var/lib/scanner/last-scan.json"),
         journal: false,
     }
 }
@@ -210,6 +211,16 @@ fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup(
         severity: scanner::Severity::High,
         subjects: vec!["tcp/8080 node".into()],
     };
+    // approved only because root's own report holds it
+    keep_report(
+        &places,
+        vec![found(
+            "NET-LISTEN-UNKNOWN",
+            "Unknown listening port tcp/8080 (node)",
+            scanner::Severity::High,
+            &["tcp/8080 node"],
+        )],
+    );
     assert!(handle(&finding, Mode::Change, Some(1001), &places).ok);
     assert!(
         handle(&Request::TrustListenProcess { name: "my-dev-server".into() }, Mode::Change, Some(1001), &places).ok
@@ -440,7 +451,11 @@ fn the_read_helper_writes_nothing() {
     ] {
         assert!(!handle(&change, Mode::Read, Some(1000), &places).ok, "{change:?}");
     }
-    assert_eq!(contents(dir.path()), before, "the read helper changed a file");
+    // the scan kept its report for checking approvals against, and nothing else was written
+    let after = contents(dir.path());
+    let changed: Vec<_> = after.iter().filter(|entry| !before.contains(entry)).map(|(path, _)| path.clone()).collect();
+    assert_eq!(changed, std::slice::from_ref(&places.last_scan), "the read helper wrote more than its report");
+    assert!(before.iter().all(|entry| after.contains(entry)), "the read helper changed a file");
 }
 
 #[test]
@@ -551,4 +566,140 @@ fn the_helper_files_are_installed_for_root_only() {
     // and the window uses them only when root alone can change them
     let helper = fs::read_to_string("src/helper.rs").expect("source");
     assert!(helper.contains("crate::trust::changeable_by_others(Path::new(p)).is_none()"));
+}
+
+/// A finding as a scan makes it.
+fn found(rule: &str, title: &str, severity: scanner::Severity, subjects: &[&str]) -> scanner::finding::Finding {
+    scanner::finding::Finding::new(severity, "test", rule, title).about(subjects.iter().map(|s| s.to_string()))
+}
+
+/// Keep a report as root's last scan through the helper, made now.
+fn keep_report(places: &Places, findings: Vec<scanner::finding::Finding>) {
+    let report = scanner::report::Report {
+        generated_at: scanner::clock::local(scanner::clock::now(), scanner::clock::STAMP),
+        findings,
+        ..scanner::report::Report::default()
+    };
+    fs::create_dir_all(places.last_scan.parent().expect("folder")).expect("mkdir");
+    fs::write(&places.last_scan, serde_json::to_vec(&report).expect("json")).expect("write");
+}
+
+fn approve(rule: &str, title: &str, severity: scanner::Severity, subjects: &[&str]) -> Request {
+    Request::ApproveFinding {
+        rule: rule.into(),
+        title: title.into(),
+        severity,
+        subjects: subjects.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+#[test]
+fn only_a_finding_that_roots_own_report_holds_can_be_approved() {
+    use scanner::Severity::{Critical, High, Medium};
+    let dir = folder();
+    let places = places(dir.path());
+    let evil = approve("PERS-CRON-CMD", "Suspicious cron job", Critical, &["/etc/cron.d/evil"]);
+    // no report at all: refused, and the whitelist is not even created
+    let reply = handle(&evil, Mode::Change, Some(1000), &places);
+    assert!(
+        !reply.ok && reply.error.as_deref().unwrap_or("").contains("no report that root wrote"),
+        "{:?}",
+        reply.error
+    );
+    assert!(!places.whitelist.exists());
+    // a report that holds a different thing: refused, in advance of a finding that was never found
+    keep_report(&places, vec![found("PERS-CRON-CMD", "Suspicious cron job", Critical, &["/etc/cron.d/known"])]);
+    let reply = handle(&evil, Mode::Change, Some(1000), &places);
+    assert!(
+        !reply.ok && reply.error.as_deref().unwrap_or("").contains("not in the last scan as administrator"),
+        "{:?}",
+        reply.error
+    );
+    assert!(!places.whitelist.exists(), "nothing was written");
+    // each part of the finding has to match: rule, title, level and the subjects as a whole
+    keep_report(
+        &places,
+        vec![found("PERS-CRON-CMD", "Suspicious cron job", Critical, &["/etc/cron.d/evil", "/etc/cron.d/other"])],
+    );
+    for wrong in [
+        approve("PERS-CRON-UNKNOWN", "Suspicious cron job", Critical, &["/etc/cron.d/evil", "/etc/cron.d/other"]),
+        approve("PERS-CRON-CMD", "Another title", Critical, &["/etc/cron.d/evil", "/etc/cron.d/other"]),
+        approve("PERS-CRON-CMD", "Suspicious cron job", High, &["/etc/cron.d/evil", "/etc/cron.d/other"]),
+        approve("PERS-CRON-CMD", "Suspicious cron job", Critical, &["/etc/cron.d/evil"]),
+        approve(
+            "PERS-CRON-CMD",
+            "Suspicious cron job",
+            Critical,
+            &["/etc/cron.d/evil", "/etc/cron.d/other", "/etc/cron.d/more"],
+        ),
+        approve("PERS-CRON-CMD", "Suspicious cron job", Critical, &[]),
+    ] {
+        assert!(!handle(&wrong, Mode::Change, Some(1000), &places).ok, "{wrong:?}");
+    }
+    assert!(!places.whitelist.exists());
+    // exactly what the report holds goes through, whatever order the subjects come in
+    let right = approve("PERS-CRON-CMD", "Suspicious cron job", Critical, &["/etc/cron.d/other", "/etc/cron.d/evil"]);
+    assert!(handle(&right, Mode::Change, Some(1000), &places).ok);
+    assert_eq!(Config::load(&places.whitelist).expect("load").approved_findings.len(), 1);
+    // a finding with no subjects is approved by its title, and a High one is not a Medium one
+    keep_report(&places, vec![found("INT-CLOCK", "The clock is not synchronised right now", Medium, &[])]);
+    assert!(
+        handle(
+            &approve("INT-CLOCK", "The clock is not synchronised right now", Medium, &[]),
+            Mode::Change,
+            None,
+            &places
+        )
+        .ok
+    );
+    assert!(
+        !handle(
+            &approve("INT-CLOCK", "The clock is not synchronised right now", Critical, &[]),
+            Mode::Change,
+            None,
+            &places
+        )
+        .ok
+    );
+}
+
+#[test]
+fn the_last_nightly_report_vouches_for_a_finding_too_and_an_old_report_does_not() {
+    use scanner::Severity::High;
+    let dir = folder();
+    let places = places(dir.path());
+    let request = approve("NET-LISTEN-UNKNOWN", "Unknown listening port tcp/9999 (nc)", High, &["tcp/9999 nc"]);
+    let report = |generated_at: String| scanner::report::Report {
+        generated_at,
+        findings: vec![found("NET-LISTEN-UNKNOWN", "Unknown listening port tcp/9999 (nc)", High, &["tcp/9999 nc"])],
+        ..scanner::report::Report::default()
+    };
+    // an old report: refused
+    let old =
+        scanner::clock::local(scanner::clock::now() - jiff::SignedDuration::from_hours(24 * 40), scanner::clock::STAMP);
+    fs::create_dir_all(&places.reports).expect("mkdir");
+    let name = places.reports.join("report-20260101-0000.json");
+    fs::write(&name, serde_json::to_vec(&report(old)).expect("json")).expect("write");
+    let reply = handle(&request, Mode::Change, None, &places);
+    assert!(!reply.ok, "{:?}", reply.error);
+    // a recent one: accepted
+    fs::write(
+        &name,
+        serde_json::to_vec(&report(scanner::clock::local(scanner::clock::now(), scanner::clock::STAMP))).expect("json"),
+    )
+    .expect("write");
+    assert!(handle(&request, Mode::Change, None, &places).ok);
+}
+
+#[test]
+fn a_report_that_is_not_one_vouches_for_nothing() {
+    use scanner::Severity::High;
+    let dir = folder();
+    let places = places(dir.path());
+    fs::create_dir_all(places.last_scan.parent().expect("folder")).expect("mkdir");
+    for text in ["", "not json", "{\"findings\": []}", "{}"] {
+        fs::write(&places.last_scan, text).expect("write");
+        let reply = handle(&approve("NET-REVSHELL", "t", High, &[]), Mode::Change, None, &places);
+        assert!(!reply.ok, "{text:?}");
+    }
 }

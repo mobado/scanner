@@ -29,10 +29,17 @@
 //!
 //! * both modes: one line per request to the journal (through `logger`);
 //! * read: Lynis, when the scan asks for it, gets a private folder in `/run` for its log and report,
-//!   removed after the run (see [`crate::external_tools`]); the scan never writes a baseline, a
-//!   report or anything in `/var/log`;
+//!   removed after the run (see [`crate::external_tools`]); the scan never writes a baseline or
+//!   anything in `/var/log`. It keeps its report as `/var/lib/scanner/last-scan.json` (root only,
+//!   replaced by each scan), so that an approval can be checked against what root itself found;
 //! * change: the whitelist, its backup (`.bak`) and the record of offered defaults
 //!   (`.defaults.json`), in `/etc/scanner`, as described at [`save_whitelist`].
+//!
+//! A request is a wish, not a fact: the window may be compromised (see above), so what it says
+//! about a finding is checked against a report that root wrote. An `approve-finding` is carried out
+//! only for a finding that the last scan through the helper, or the last nightly report, holds with
+//! the same rule, title, subjects and level (see [`check_approval`]): a request cannot approve in
+//! advance what was never found, such as `/etc/cron.d/evil` under a Critical rule.
 //!
 //! The requests, each validated before anything runs; anything else is refused:
 //!
@@ -225,6 +232,8 @@ pub struct Places {
     /// /var/lib/scanner; the automatic baseline is `baseline.json` in it.
     pub baselines: PathBuf,
     pub reports: PathBuf,
+    /// The report of the last scan through the helper, which approvals are checked against.
+    pub last_scan: PathBuf,
     /// Send log lines to the journal (off in tests).
     pub journal: bool,
 }
@@ -236,6 +245,7 @@ impl Places {
             whitelist: PathBuf::from(crate::config::SYSTEM_WHITELIST),
             baselines: PathBuf::from("/var/lib/scanner"),
             reports: PathBuf::from(crate::nightly::REPORT_DIR),
+            last_scan: PathBuf::from("/var/lib/scanner/last-scan.json"),
             journal: true,
         }
     }
@@ -430,7 +440,27 @@ fn perform(request: &Request, places: &Places) -> Reply {
             };
             // never saves the automatic baseline; only the nightly scan does
             let report = crate::scan::run_scan_auto(&places.root, &cfg, &opts, crate::scan::Upkeep::Off, &|_| {});
-            Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() }
+            // kept for checking approvals against; a scan that cannot be kept is still a scan
+            let kept = serde_json::to_vec(&report)
+                .map_err(|e| e.to_string())
+                .and_then(|json| {
+                    let folder = places.last_scan.parent().ok_or("no folder")?;
+                    // a folder made here is private, as the one the automatic baseline lives in
+                    if !folder.exists() {
+                        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                        std::fs::DirBuilder::new()
+                            .recursive(true)
+                            .mode(0o700)
+                            .create(folder)
+                            .map_err(|e| e.to_string())?;
+                        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    replace_file(&places.last_scan, &json, 0o600).map_err(|e| e.to_string())
+                })
+                .err()
+                .map(|why| format!("the report was not kept for checking approvals: {why}"));
+            Reply { ok: true, report: Some(Box::new(report)), logged: kept, ..Reply::default() }
         }
         Request::NightlyReport {} => match crate::nightly::latest_report(&places.reports) {
             Ok((_, report)) => Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() },
@@ -448,6 +478,12 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 Ok(cfg) => cfg,
                 Err(why) => return Reply::refused(why),
             };
+            // an approval is for a finding that root's own report holds
+            if let Request::ApproveFinding { rule, title, severity, subjects } = change {
+                if let Err(why) = check_approval(places, rule, title, *severity, subjects) {
+                    return Reply::refused(why);
+                }
+            }
             let mut after = before.clone();
             apply(change, &mut after);
             match save_whitelist(places, &after) {
@@ -471,6 +507,86 @@ fn perform(request: &Request, places: &Places) -> Reply {
             }
         }
     }
+}
+
+/// How old a report may be and still vouch for a finding.
+const MOST_REPORT_AGE_DAYS: i64 = 30;
+
+/// A report root wrote, read for checking a request: as root only if nobody else could have written
+/// it, at most [`MOST_REPORT_AGE_DAYS`] old, with its texts as the window shows them.
+fn root_report(path: &Path) -> Result<crate::report::Report, String> {
+    if crate::sys::is_root() {
+        if let Some(why) = crate::trust::changeable_by_others(path) {
+            return Err(format!("{} was not opened: {why}", path.display()));
+        }
+    }
+    let text = SysRoot::live()
+        .read_string_max(path, crate::sys::LARGE_READ)
+        .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+    let report: crate::report::Report =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not a report: {e}", path.display()))?;
+    recent(&report).map_err(|why| format!("{} {why}", path.display()))?;
+    Ok(report.shown())
+}
+
+/// Is a report recent enough to vouch for a finding? `Err` says why not.
+fn recent(report: &crate::report::Report) -> Result<(), String> {
+    let made = crate::clock::parse_stamp(&report.generated_at).ok_or("does not say when it was made")?;
+    let age = crate::clock::now().duration_since(made).as_secs() / 86_400;
+    if age > MOST_REPORT_AGE_DAYS {
+        return Err(format!("is {age} days old"));
+    }
+    Ok(())
+}
+
+/// May this approval be carried out? Only if the last scan through the helper, or the last nightly
+/// report, holds a finding with this rule, title and level and exactly these subjects. The
+/// whitelist is the user's to change, but not to change in advance of a finding: a request for a
+/// finding that no report of root's holds is refused, however plausible it reads.
+pub fn check_approval(
+    places: &Places,
+    rule: &str,
+    title: &str,
+    severity: Severity,
+    subjects: &[String],
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let mut reports = Vec::new();
+    let mut unusable = Vec::new();
+    for (name, read) in [
+        ("the last scan as administrator", root_report(&places.last_scan)),
+        (
+            "the last nightly report",
+            crate::nightly::latest_report(&places.reports)
+                .and_then(|(path, r)| recent(&r).map(|_| r).map_err(|why| format!("{} {why}", path.display()))),
+        ),
+    ] {
+        match read {
+            Ok(report) => reports.push((name, report)),
+            Err(why) => unusable.push(format!("{name}: {why}")),
+        }
+    }
+    let wanted: BTreeSet<&String> = subjects.iter().collect();
+    for (_, report) in &reports {
+        for f in &report.findings {
+            let level = f.severity == severity || f.lowered_from == Some(severity) || f.approved_as == Some(severity);
+            if f.rule == rule && f.title == title && level && f.subjects.iter().collect::<BTreeSet<_>>() == wanted {
+                return Ok(());
+            }
+        }
+    }
+    let held = reports.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" and ");
+    Err(if reports.is_empty() {
+        format!(
+            "no report that root wrote can vouch for this finding ({}). Scan as administrator first, then hide it",
+            unusable.join("; ")
+        )
+    } else {
+        format!(
+            "{rule} \"{}\" with these subjects and this level is not in {held}, so it was not approved: only a finding that root's own report holds can be. Scan as administrator again, then hide it",
+            crate::modules::common::clip(title, 120)
+        )
+    })
 }
 
 /// Make the one change a request names to `cfg` (also used by the window for a personal whitelist).

@@ -7,7 +7,7 @@ use scanner::external_tools::{parse_debsums, parse_lynis};
 use scanner::modules::common::analyze_command;
 use scanner::modules::net_proc::{
     encode_hex_addr, missing_from_proc, parse_hex_addr, parse_proc_net, parse_sched_debug, parse_ss_listeners,
-    stays_hidden, Proto,
+    stays_hidden, Listener, Proto,
 };
 use scanner::modules::persistence::{parse_authorized_key, parse_cron_line, parse_pam_line, parse_unit};
 use scanner::modules::{fs_perms, proc_audit, Collector, ScanCtx};
@@ -78,11 +78,14 @@ fn parses_sched_debug_and_ss() {
     assert!(pids.contains(&1) && pids.contains(&4101), "{pids:?}");
     let ss = "tcp   LISTEN 0      128          0.0.0.0:22        0.0.0.0:*\nudp   UNCONN 0      0      127.0.0.53%lo:53         0.0.0.0:*\n";
     let set = parse_ss_listeners(ss);
-    assert!(set.contains(&("tcp".into(), 22)) && set.contains(&("udp".into(), 53)));
+    let v4 = Some("0.0.0.0".parse().expect("ip"));
+    assert!(set.contains(&Listener::new("tcp", v4, 22)) && set.contains(&Listener::new("udp", None, 53)));
 }
 
-fn ports(list: &[(&str, u16)]) -> BTreeSet<(String, u16)> {
-    list.iter().map(|(proto, port)| (proto.to_string(), *port)).collect()
+fn ports(list: &[(&str, u16)]) -> BTreeSet<Listener> {
+    list.iter()
+        .map(|(proto, port)| Listener::new(proto, (*proto == "tcp").then(|| "0.0.0.0".parse().expect("ip")), *port))
+        .collect()
 }
 
 #[test]
@@ -1352,4 +1355,99 @@ fn a_damaged_record_of_defaults_never_brings_removed_entries_back() {
     let huge = dir.path().join("huge.toml");
     fs::File::create(&huge).and_then(|f| f.set_len(scanner::config::MOST_BYTES + 1)).expect("sparse");
     assert!(Config::load(&huge).is_err());
+}
+
+/// A /proc/net/tcp or tcp6 line for a listening socket on `address` (hex, as the kernel writes it).
+fn listening(address_hex: &str, port: u16, inode: u32) -> String {
+    format!("header\n   0: {address_hex}:{port:04X} {}:0000 0A 00000000:00000000 00:00000000 00000000     0        0 {inode} 1 0 0\n", if address_hex.len() == 8 { "00000000" } else { "00000000000000000000000000000000" })
+}
+
+#[test]
+fn a_listener_hidden_on_another_address_or_family_is_not_covered_by_a_visible_one() {
+    let any_v4 = "00000000";
+    let any_v6 = "00000000000000000000000000000000";
+    let mut visible = parse_proc_net(&listening(any_v4, 8080, 1), Proto::Tcp).0;
+    visible.extend(parse_proc_net(&listening("0100007F", 22, 2), Proto::Tcp).0);
+    let ss = |text: &str| parse_ss_listeners(text);
+    // what is visible and shown by both: nothing is missing
+    let both = ss("tcp LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\ntcp LISTEN 0 128 127.0.0.1:22 0.0.0.0:*\n");
+    assert!(missing_from_proc(&both, &visible).is_empty());
+    // [::]:8080 hidden while 0.0.0.0:8080 shows: the other family
+    let family = ss("tcp LISTEN 0 128 0.0.0.0:8080 0.0.0.0:*\ntcp LISTEN 0 128 [::]:8080 [::]:*\n");
+    let missing = missing_from_proc(&family, &visible);
+    assert_eq!(missing.iter().map(Listener::show).collect::<Vec<_>>(), ["tcp/8080 on [::]"]);
+    // the wildcard `ss` writes as * is the IPv6 one
+    assert_eq!(missing_from_proc(&ss("tcp LISTEN 0 128 *:8080 *:*\n"), &visible).len(), 1);
+    // port 22 on another address than the visible one (sshd on loopback, a hidden one on every address)
+    let other = ss("tcp LISTEN 0 128 127.0.0.1:22 0.0.0.0:*\ntcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\n");
+    assert_eq!(
+        missing_from_proc(&other, &visible).iter().map(Listener::show).collect::<Vec<_>>(),
+        ["tcp/22 on 0.0.0.0"]
+    );
+    // the IPv6 table: shown as it is, and an address with an IPv4 inside is that address
+    let mut v6 = parse_proc_net(&listening(any_v6, 8443, 3), Proto::Tcp6).0;
+    v6.extend(visible.clone());
+    let ss6 = ss("tcp LISTEN 0 128 [::]:8443 [::]:*\ntcp LISTEN 0 128 [::ffff:127.0.0.1]:22 [::]:*\n");
+    assert!(missing_from_proc(&ss6, &v6).is_empty(), "{:?}", missing_from_proc(&ss6, &v6));
+    // an address with a zone, and one that cannot be read, are compared as far as they can be
+    let zone = ss("tcp LISTEN 0 128 [fe80::1]%eth0:9000 [::]:*\ntcp LISTEN 0 128 not-an-address:8080 [::]:*\n");
+    let missing = missing_from_proc(&zone, &visible);
+    assert_eq!(
+        missing.iter().map(Listener::show).collect::<Vec<_>>(),
+        ["tcp/9000 on [fe80::1]"],
+        "8080 is covered by the visible one"
+    );
+    // UDP is compared by port alone, as before: a socket that connected meanwhile is not hidden
+    let udp = parse_proc_net(
+        "header\n   0: 0500000A:814D 0100007F:0035 01 00000000:00000000 00:00000000 00000000  1000        0 11 2 0 0\n",
+        Proto::Udp,
+    )
+    .0;
+    assert!(missing_from_proc(&ss("udp UNCONN 0 0 0.0.0.0:33101 0.0.0.0:*\n"), &udp).is_empty());
+    assert_eq!(missing_from_proc(&ss("udp UNCONN 0 0 [::]:5000 [::]:*\n"), &udp).len(), 1);
+}
+
+#[test]
+fn the_same_port_on_another_address_stays_hidden_through_the_comparisons() {
+    let hidden = |address: &str| Listener::new("tcp", Some(address.parse().expect("ip")), 22);
+    let mut looks =
+        vec![[hidden("0.0.0.0")].into(), [hidden("0.0.0.0"), hidden("::")].into(), [hidden("0.0.0.0")].into()]
+            .into_iter();
+    let (stays, passing) = stays_hidden(Duration::ZERO, || looks.next()).expect("looks");
+    assert_eq!(stays, [hidden("0.0.0.0")].into());
+    assert_eq!(passing, 0);
+}
+
+/// A /proc/<pid>/stat line with a start time (field 22).
+fn stat_started(pid: u32, started: u64) -> String {
+    format!("{pid} (y) S 1 {pid} {pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {started} 0 0\n")
+}
+
+#[test]
+fn a_process_replaced_while_it_is_read_is_not_taken_for_the_first() {
+    use scanner::procinfo::read_proc_checked;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let set_up = |started: u64| {
+        write(root, "/proc/88/stat", &stat_started(88, started));
+        write(root, "/proc/88/status", "Name:\ty\nTgid:\t88\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\n");
+        write(root, "/proc/88/cmdline", "/usr/bin/y\0");
+    };
+    let sys = SysRoot::new(root);
+    set_up(5000);
+    // read as it is: the same process at the end as at the start
+    let p = read_proc_checked(&sys, 88, || {}).expect("process");
+    assert_eq!((p.start_ticks, p.comm.as_str()), (Some(5000), "y"));
+    // the process ends and another takes its pid before the end of the reading: nothing is taken
+    set_up(5000);
+    assert!(read_proc_checked(&sys, 88, || set_up(9000)).is_none(), "another process with the same pid");
+    // the process ends: nothing is taken either
+    set_up(5000);
+    assert!(read_proc_checked(&sys, 88, || fs::remove_file(root.join("proc/88/stat")).expect("remove")).is_none());
+    // a process whose start time cannot be read is read as before (nothing to compare)
+    write(root, "/proc/88/stat", "88 (y) S 1 88 88 0 -1 0 0 0\n");
+    assert!(read_proc_checked(&sys, 88, || {}).is_some());
+    // and a snapshot of the whole system keeps every process that stayed
+    set_up(5000);
+    assert!(scanner::procinfo::snapshot(&sys).iter().any(|p| p.pid == 88));
 }

@@ -217,6 +217,30 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.40.1
+
+### Why an approval has to be checked
+
+The helper cannot know that a request came from a person: the window may be compromised, and the
+password dialog only says *"Change what the scanner hides"*, not what. A request for `approve-finding`
+used to be checked only for plausible text, so it could approve in advance what had never been
+found, for example `/etc/cron.d/evil` under a Critical rule, and the one password typed for
+something else would carry it. (Hiding a whole serious rule needs its id typed, which only guards
+against a mis-click; the password is the real barrier.)
+
+### What changed
+
+* An `approve-finding` is carried out only for a finding that a report written by root holds: the
+  last scan through the helper (kept as `/var/lib/scanner/last-scan.json`, readable by root only and
+  replaced by each scan) or the last nightly report, at most 30 days old. The rule, the title, the
+  level and the subjects, as a whole, must all be the same. Otherwise the request is refused and says
+  to scan as administrator first.
+* So a finding seen only in a scan without root cannot be hidden until it has been found by an
+  administrator scan.
+* What was hidden is told the next night: `CFG-WHITELIST-CHANGED` lists what the whitelist hides
+  now that it did not hide the night before (and what it shows again), and nothing in the
+  whitelist can hide that finding.
+
 ## Changed in 0.39.0
 
 ### What each mode writes
@@ -226,12 +250,14 @@ The read helper is meant to change nothing, but a scan with Lynis left Lynis's l
 listed, and nothing else is written:
 
 * both modes: one journal line per request (`scanner-helper`, through `logger`);
-* read: when the scan includes Lynis, a private folder `/run/scanner-lynis-*` for its log and
-  report, read and removed after the run (Lynis gets `--logfile` and `--report-file`);
+* read: the report of a scan, as `/var/lib/scanner/last-scan.json` (from 0.40.1, root only, replaced
+  by each scan, for checking approvals against); and when the scan includes Lynis, a private folder
+  `/run/scanner-lynis-*` for its log and report, read and removed after the run (Lynis gets
+  `--logfile` and `--report-file`);
 * change: `/etc/scanner/whitelist.toml`, its backup `whitelist.toml.bak` and the record of offered
   defaults `whitelist.defaults.json`.
 
-`tests/helper_checks.rs` scans through the read helper and checks that no file in its folders
+`tests/helper_checks.rs` scans through the read helper and checks that no file in its folders but that report
 changed.
 
 ### How a change is written
@@ -261,7 +287,8 @@ changed.
   and reads the whitelist again afterwards. Writing is refused when anyone but root could change
   a folder on the way.
 * `tests/helper_checks.rs` covers the request parser (also duplicated, trailing and deeply nested
-  input), the modes, that the read helper writes nothing, writing the whitelist and its log,
+  input), the modes, that the read helper writes only its report, that an approval needs a finding
+  in a report root wrote (and a recent one), writing the whitelist and its log,
   changes made at the same time, a change that cannot be finished, that `save-baseline` is
   refused, the nightly report, and the policy, wrappers and their install modes in the package. `tests/watch_checks.rs` covers the two nightly rules.
 * The lab test on KDE, GNOME and Xfce is `sh scripts/offline-lab/as-scanlab.sh helper --desktop

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.40.1
+* **A finding can only be hidden if root's own report holds it.** The helper could not know that
+  an `approve-finding` request came from a person, and only checked that its text was plausible,
+  so a request could approve in advance what had never been found, such as `/etc/cron.d/evil`
+  under a Critical rule. The helper now carries out an approval only for a finding that the last
+  scan as administrator, or the last nightly report, holds with the same rule, title, level and
+  subjects. A finding seen only in a scan without root has to be found by an administrator scan
+  first; the refusal says so.
+* **The comparison between `ss` and `/proc/net` looks at the address and the family.** It compared
+  protocol and port only, so a listener hidden on `[::]:8080` was covered by a visible one on
+  `0.0.0.0:8080`, and a hidden one next to sshd on port 22 was not seen. A TCP listener is now
+  compared by protocol, family, local address and port; UDP is still compared by port alone.
+* **A process replaced while it is read is not taken for the first.** The files of a process are
+  read one after another, and a pid can be given to a new process in between. The start time is
+  read again at the end, and nothing of a process whose start time changed, or that is gone, is
+  used.
+
 ## 0.40.0
 * **Python startup code is read as code.** `.pth` lines, `sitecustomize.py` and `usercustomize.py`
   were searched line by line for words. A word in a comment, a docstring or a string was reported,

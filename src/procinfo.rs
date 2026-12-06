@@ -638,8 +638,26 @@ pub fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-/// Read a process. `None` if it has exited or cannot be read.
+/// The start time of a process (field 22 of its `stat`, in clock ticks since boot). The name in
+/// parentheses may contain spaces, so the fields are counted from its end.
+fn start_ticks_of(stat: &str) -> Option<u64> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// Read a process. `None` if it has exited, cannot be read, or was replaced by another process with
+/// the same id while it was read.
+///
+/// The files of a process are read one after another through `/proc/<pid>/...`, a few milliseconds
+/// in all. A pid is given to a new process once the old one is gone, so in principle a file could be
+/// read from another process than the first. The start time is read again at the end: if it is not
+/// the same, or the process is gone, nothing of what was read is taken.
 pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
+    read_proc_checked(sys, pid, || {})
+}
+
+/// [`read_proc`], where `between` runs after the files are read and before the start time is checked
+/// again (a test uses it to replace the process at that moment).
+pub fn read_proc_checked(sys: &SysRoot, pid: u32, between: impl FnOnce()) -> Option<ProcInfo> {
     let base = format!("/proc/{pid}");
     let stat = sys.read_string(format!("{base}/stat")).ok();
     let status = sys.read_string(format!("{base}/status")).ok();
@@ -650,7 +668,7 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
     let mut info = ProcInfo { pid, tgid: pid, state: '?', ..Default::default() };
 
     // field 22; the process name in parentheses may contain spaces
-    info.start_ticks = stat.as_deref().and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok());
+    info.start_ticks = stat.as_deref().and_then(start_ticks_of);
     if let Some((comm, state, ppid, flags)) = stat.as_deref().and_then(parse_stat) {
         info.comm = comm;
         info.state = state;
@@ -727,6 +745,14 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
                     info.ld_library_path = Some(v.to_string());
                 }
             }
+        }
+    }
+    between();
+    // the same process still: a process that has gone, or one that took its id, is not this one
+    if let Some(started) = info.start_ticks {
+        let now = sys.read_string(format!("{base}/stat")).ok().as_deref().and_then(start_ticks_of);
+        if now != Some(started) {
+            return None;
         }
     }
     Some(info)
