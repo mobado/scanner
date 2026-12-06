@@ -107,3 +107,47 @@ fn the_built_in_registry_answers_for_every_rule() {
     }
     assert!(rules::can_be_hidden("INT-CLOCK"));
 }
+
+#[test]
+fn similar_rules_have_consistent_levels() {
+    let most = |id: &str| rules::most(id).unwrap_or_else(|| panic!("{id} is not registered"));
+    // the same finding made by two modules has the same ceiling in both
+    for (a, b) in [
+        ("PERS-ENV-INJECT", "PROC-ENV-INJECT"),
+        ("PERS-ENV-PROXY", "PROC-ENV-PROXY"),
+        ("PERS-SSH-ENV", "PROC-ENV-INJECT"),
+    ] {
+        if a == "PERS-SSH-ENV" {
+            // different settings, but both put a variable in front of what runs: neither may be a
+            // lesser matter than the other's ceiling
+            assert!(most(a) >= Severity::High && most(b) >= Severity::High, "{a} / {b}");
+        } else {
+            assert_eq!(most(a), most(b), "{a} and {b} are the same finding from two modules");
+        }
+    }
+    // something new since the baseline is at least as serious as the same thing changed, and
+    // something gone no more than something new
+    for stem in ["BASE-LOCAL-PROGRAM", "BASE-HOME-PROGRAM", "BASE-PERSIST", "BASE-SUID", "BASE-BOOT-ENTRY"] {
+        let (new, changed) = (format!("{stem}-NEW"), format!("{stem}-CHANGED"));
+        if rules::known(&new) && rules::known(&changed) {
+            assert!(most(&new) >= most(&changed), "{new} must not be lower than {changed}");
+        }
+    }
+    for stem in ["BASE-SUID", "BASE-ACCOUNT", "BASE-PERSIST"] {
+        let (new, removed) = (format!("{stem}-NEW"), format!("{stem}-REMOVED"));
+        assert!(most(&removed) <= most(&new), "{removed} must not be higher than {new}");
+    }
+    // a change to the whitelist or the baseline is always High: not lower, and (since the code is
+    // bound by it) never higher
+    for id in UNHIDEABLE {
+        assert_eq!(most(id), Severity::High, "{id}");
+    }
+    // a world-writable thing is at least High wherever the scanner looks for it
+    for id in ["FS-WORLD-WRITABLE", "FS-SUID-WRITABLE", "PERS-PYTHON-WRITABLE"] {
+        assert!(most(id) >= Severity::High, "{id}");
+    }
+    // failed logins are never more than Medium: they are noise until they add up (the guesses-then-success rule)
+    for id in ["AUTH-SSH-FAILED", "AUTH-SUDO-FAILED", "AUTH-SU-FAILED", "AUTH-LOCAL-FAILED", "AUTH-POLKIT-FAILED"] {
+        assert!(most(id) <= Severity::Medium, "{id}");
+    }
+}
