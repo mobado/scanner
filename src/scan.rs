@@ -371,6 +371,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             rules: cfg.ignore_rules.len(),
             findings: cfg.ignore_findings.len() + cfg.approved_findings.len(),
             left_out,
+            serious_rules: cfg.ignore_rules.iter().filter(|rule| crate::rules::can_be_serious(rule)).cloned().collect(),
+            trusted_programs: cfg.trusted_by_you(),
         },
         findings,
         notes: col.notes,

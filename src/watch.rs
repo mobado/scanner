@@ -120,12 +120,17 @@ fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool)
         Some(_) if changes.is_empty() => lines.push("only comments or the order of entries changed".to_string()),
         Some(_) => {}
     }
-    lines.extend(changes.hidden_now.iter().map(|e| format!("hidden now: {e}")));
+    lines.extend(changes.hidden_now.iter().map(|e| format!("hidden now: {e}{}", breadth(e))));
     lines.extend(changes.settings.iter().map(|e| format!("setting: {e}")));
     lines.extend(changes.shown_again.iter().map(|e| format!("shown again: {e}")));
+    // when: the file's own time, so that a change is told with the day it was made
+    if let Some(at) = std::fs::metadata(&w.whitelist).and_then(|m| m.modified()).ok().map(crate::clock::stamp) {
+        lines.insert(0, format!("{} was last changed at {at}", w.whitelist.display()));
+    }
+    let broad = changes.hidden_now.iter().any(|e| !breadth(e).is_empty());
     let evidence = crate::modules::common::clip(&lines.join("\n"), 4000);
     let when = if during { "while the nightly scan ran" } else { "since the last nightly scan" };
-    Finding::new(Severity::High, MODULE, WHITELIST_CHANGED, format!("The whitelist changed {when}: {} newly hidden", changes.hidden_now.len()))
+    Finding::new(Severity::High, MODULE, WHITELIST_CHANGED, format!("The whitelist changed {when}: {} newly hidden{}", changes.hidden_now.len(), if broad { ", some of it for every future finding" } else { "" }))
         .about(changes.hidden_now.iter().map(|e| format!("hidden now: {e}")))
         .evidence(evidence)
         .description(
@@ -136,6 +141,21 @@ fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool)
         .verify(Verify::cmd("diff -u").arg(w.whitelist_copy.display()).arg(w.whitelist.display()))
         .verify(Verify::cmd("journalctl -t scanner-helper --since=-2days"))
         .verify(Verify::cmd("ls -l --time-style=full-iso").arg(w.whitelist.display()))
+}
+
+/// What a newly hidden entry hides that goes beyond one finding: a whole rule that can find something
+/// High or Critical, or every listener of a program. Empty for an entry that is only one thing.
+fn breadth(entry: &str) -> &'static str {
+    if let Some(rule) = entry.strip_prefix("ignore_rules: ") {
+        if crate::rules::can_be_serious(rule) {
+            return "  (a rule that can find something High or Critical: none of its findings will show)";
+        }
+        return "  (every finding of this rule is hidden from now on)";
+    }
+    if entry.starts_with("allowed_listen_processes: ") {
+        return "  (every listening port of this program is trusted from now on, whatever it is started to do)";
+    }
+    ""
 }
 
 fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Finding {

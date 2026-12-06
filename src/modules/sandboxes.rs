@@ -74,7 +74,7 @@ pub(crate) fn posing<'a>(ctx: &ScanCtx<'a>) -> Vec<Posing<'a>> {
         let of_steam = processes.iter().all(|p| p.uid != 0 && from_steam(p, &by_pid, &steam));
         // only a container run by root counts: a user's own container is theirs to fill and name
         let contained = processes.iter().all(|p| {
-            let cgroup = ctx.sys.read_string(format!("/proc/{}/cgroup", p.pid)).unwrap_or_default();
+            let cgroup = p.read_file(ctx.sys, "cgroup").unwrap_or_default();
             roots_cgroup(&cgroup) && ["libpod", "docker", "/lxc", "/machine.slice/"].iter().any(|m| cgroup.contains(m))
         });
         let (severity, title) = if own_flatpak {
@@ -229,9 +229,7 @@ pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
         if installed || exe.is_empty() {
             continue;
         }
-        let uses = ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| {
-            ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).map(|t| t.contains("[io_uring]")).unwrap_or(false)
-        });
+        let uses = p.fd_links(ctx.sys).iter().any(|(_, target)| target.contains("[io_uring]"));
         if !uses {
             continue;
         }
@@ -313,7 +311,7 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
             let manager = current.pid != p.pid && current.candidate_names().iter().any(|n| n == "systemd");
             current.pid != 1 && !manager && (is_sandbox(current) || is_chromium_sandbox(ctx, current))
         });
-        let cgroup = ctx.sys.read_string(format!("/proc/{}/cgroup", p.pid)).unwrap_or_default();
+        let cgroup = p.read_file(ctx.sys, "cgroup").unwrap_or_default();
         if !in_bubblewrap && (explained || managed_cgroup(&cgroup)) {
             continue;
         }

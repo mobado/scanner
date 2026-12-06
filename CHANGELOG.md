@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.40.2
+* **Trusting a program needs a listener of it in root's own report.** `trust-listen-process` hides
+  every listener of a program name, so trusting `python3` in advance would hide every Python
+  listener, a backdoor script among them. The helper now carries it out only for a program with an
+  unknown listener in the last scan as administrator or the last nightly report, as it already did
+  for approvals.
+* **Hiding a whole rule, or trusting a program, is no longer quiet.** Every report now names the
+  rules that are turned off though they can find something High or Critical, and the programs
+  trusted for all their listening ports, not only how many rules are hidden. The nightly finding
+  `CFG-WHITELIST-CHANGED` says when the whitelist was last changed and marks a change that hides
+  every future finding of a rule or every listener of a program.
+* **Later reads of a process check that it is still the same one.** The process list is read at the
+  start of the scan, and the modules read more of each process (`maps`, `environ`, descriptors,
+  `status`) seconds or minutes later, when a process id may have been given to a new process. Each
+  such read is now followed by a check of the process's start time, and nothing is used if it
+  changed; the start time shown for a process is the one kept, not read again.
+* **`ss` and `/proc/net` are compared by socket.** `ss -e` gives each socket's inode, which
+  `/proc/net` has too, so two sockets on exactly the same address and port (`SO_REUSEPORT`) are two,
+  and one of them hidden is found. Without an inode the comparison by address and port from 0.40.1
+  is used.
+* **The password dialog says what the read helper writes.** It kept saying "it never changes the
+  system" though a scan keeps its report in `/var/lib/scanner`; the dialog, the man page and the
+  privilege-separation notes now say so.
+
 ## 0.40.1
 * **A finding can only be hidden if root's own report holds it.** The helper could not know that
   an `approve-finding` request came from a person, and only checked that its text was plausible,

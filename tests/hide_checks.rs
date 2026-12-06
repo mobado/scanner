@@ -93,7 +93,7 @@ fn every_report_says_what_the_whitelist_hides() {
         hostname: "h".into(),
         running_as_root: true,
         scan_root: "/".into(),
-        hidden: Hidden { rules: 2, findings: 3, left_out: 4 },
+        hidden: Hidden { rules: 2, findings: 3, left_out: 4, ..Hidden::default() },
         ..Report::default()
     };
     report.findings.push(Finding::new(Severity::High, "m", "PERS-X", "something"));
@@ -122,4 +122,43 @@ fn a_text_in_the_evidence_never_hides_a_critical_finding() {
     // its rule, or approving it, still does
     let by_rule = Config { ignore_rules: vec!["NET-REVSHELL".into()], ..cfg.clone() };
     assert!(!by_rule.judge(&mut about(Severity::Critical)));
+}
+
+#[test]
+fn a_report_always_names_the_serious_rules_that_are_off_and_the_programs_trusted() {
+    let cfg = Config {
+        ignore_rules: vec!["NET-REVSHELL".into(), "INT-CLOCK".into()],
+        allowed_listen_processes: [Config::default().allowed_listen_processes, vec!["python3".into()]].concat(),
+        ..Config::default()
+    };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let report = scanner::run_scan(
+        &scanner::SysRoot::new(dir.path()),
+        &cfg,
+        &scanner::ScanOptions { modules: vec![scanner::ModuleId::Services], ..Default::default() },
+        &|_| {},
+    );
+    // by name, not only counted: the rule that can be Critical and the program, not the clock rule
+    assert_eq!(report.hidden.serious_rules, ["NET-REVSHELL"]);
+    assert_eq!(report.hidden.trusted_programs, ["python3"]);
+    assert_eq!(report.hidden.rules, 2);
+    let text = report.to_text(false);
+    assert!(text.contains("Turned off, though they can find something High or Critical: NET-REVSHELL"), "{text}");
+    assert!(text.contains("Trusted for every listening port, whatever they are started to do: python3"), "{text}");
+    let html = report.to_html();
+    assert!(html.contains("Turned off, though they can find something High or Critical: NET-REVSHELL"));
+    // nothing named when nothing is: the defaults
+    let plain = scanner::run_scan(
+        &scanner::SysRoot::new(dir.path()),
+        &Config::default(),
+        &scanner::ScanOptions { modules: vec![scanner::ModuleId::Services], ..Default::default() },
+        &|_| {},
+    );
+    assert!(plain.hidden.named().is_empty() && !plain.to_text(false).contains("Turned off"));
+    // an older report, without the lists, still reads
+    let mut old: serde_json::Value = serde_json::from_str(&report.to_json().expect("json")).expect("value");
+    old["hidden"].as_object_mut().expect("hidden").remove("serious_rules");
+    old["hidden"].as_object_mut().expect("hidden").remove("trusted_programs");
+    let old: scanner::report::Report = serde_json::from_value(old).expect("an old report reads");
+    assert!(old.hidden.named().is_empty());
 }

@@ -9,10 +9,11 @@
   <vendor>scanner</vendor>
   <vendor_url>https://github.com/mobado/scanner</vendor_url>
 
-  <!-- look, change nothing: a scan, the nightly report -->
+  <!-- look: a scan, the nightly report. Changes nothing on the system; a scan keeps its report in
+       /var/lib/scanner/last-scan.json, which a later change of what is hidden is checked against -->
   <action id="org.scanner.helper.scan">
     <description>Scan this computer as administrator</description>
-    <message>The scanner needs an administrator's password to look at everything on this computer. It only reads; it never changes the system.</message>
+    <message>The scanner needs an administrator's password to look at everything on this computer. It changes nothing on the system; it only keeps the report of the scan in /var/lib/scanner, so that hiding a finding can later be checked against it.</message>
     <icon_name>scanner</icon_name>
     <defaults>
       <allow_any>no</allow_any>

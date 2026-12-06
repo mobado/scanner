@@ -214,12 +214,20 @@ fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup(
     // approved only because root's own report holds it
     keep_report(
         &places,
-        vec![found(
-            "NET-LISTEN-UNKNOWN",
-            "Unknown listening port tcp/8080 (node)",
-            scanner::Severity::High,
-            &["tcp/8080 node"],
-        )],
+        vec![
+            found(
+                "NET-LISTEN-UNKNOWN",
+                "Unknown listening port tcp/8080 (node)",
+                scanner::Severity::High,
+                &["tcp/8080 node"],
+            ),
+            found(
+                "NET-LISTEN-UNKNOWN",
+                "Unknown listening port tcp/9000 (my-dev-server)",
+                scanner::Severity::Medium,
+                &["tcp/9000 my-dev-server"],
+            ),
+        ],
     );
     assert!(handle(&finding, Mode::Change, Some(1001), &places).ok);
     assert!(
@@ -702,4 +710,53 @@ fn a_report_that_is_not_one_vouches_for_nothing() {
         let reply = handle(&approve("NET-REVSHELL", "t", High, &[]), Mode::Change, None, &places);
         assert!(!reply.ok, "{text:?}");
     }
+}
+
+#[test]
+fn a_program_is_trusted_only_for_an_unknown_listener_that_roots_own_report_holds() {
+    use scanner::Severity::{High, Medium};
+    let dir = folder();
+    let places = places(dir.path());
+    let trust = |name: &str| Request::TrustListenProcess { name: name.into() };
+    // no report: refused, and nothing is written
+    let reply = handle(&trust("python3"), Mode::Change, Some(1000), &places);
+    assert!(
+        !reply.ok && reply.error.as_deref().unwrap_or("").contains("no report that root wrote"),
+        "{:?}",
+        reply.error
+    );
+    assert!(!places.whitelist.exists());
+    // a report with a listener of another program, and findings of other kinds that name the program
+    keep_report(
+        &places,
+        vec![
+            found("NET-LISTEN-UNKNOWN", "Unknown listening port tcp/8080 (node)", High, &["tcp/8080 node"]),
+            found("BASE-LISTEN-NEW", "New listening port(s) since the baseline: tcp/8123 (python3)", Medium, &[]),
+            found("NET-OUTBOUND-UNUSUAL", "Unusual connection (python3)", Medium, &[]),
+        ],
+    );
+    for name in ["python3", "no-such-program", "nod"] {
+        let reply = handle(&trust(name), Mode::Change, Some(1000), &places);
+        assert!(
+            !reply.ok && reply.error.as_deref().unwrap_or("").contains("not in the last scan as administrator"),
+            "{name}: {:?}",
+            reply.error
+        );
+    }
+    assert!(!places.whitelist.exists(), "nothing was written");
+    // the program that has an unknown listener in the report can be trusted, and only that one
+    assert!(handle(&trust("node"), Mode::Change, Some(1000), &places).ok);
+    assert_eq!(Config::load(&places.whitelist).expect("load").trusted_by_you(), ["node"]);
+    assert!(!handle(&trust("python3"), Mode::Change, Some(1000), &places).ok);
+    // taking trust back needs no report: it only shows more
+    assert!(handle(&Request::UntrustListenProcess { name: "node".into() }, Mode::Change, None, &places).ok);
+}
+
+#[test]
+fn the_password_dialog_says_what_the_read_helper_writes() {
+    let policy = fs::read_to_string("packaging/deb/org.scanner.helper.policy").expect("policy");
+    assert!(!policy.contains("never changes the system"), "the scan keeps its report");
+    assert!(policy.contains("/var/lib/scanner") && policy.contains("changes nothing on the system"));
+    let man = fs::read_to_string("packaging/deb/scanner.1").expect("man page");
+    assert!(man.contains("last-scan.json"));
 }

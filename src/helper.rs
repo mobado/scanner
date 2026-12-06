@@ -5,7 +5,8 @@
 //! asks for an administrator password every time (`auth_admin`, nothing is cached):
 //!
 //! * **read** (`/usr/libexec/scanner/scan-helper-read`, `org.scanner.helper.scan`): `scan` and
-//!   `nightly-report`. They change nothing.
+//!   `nightly-report`. They change nothing on the system; a scan keeps its report as
+//!   `/var/lib/scanner/last-scan.json` (see below).
 //! * **change** (`/usr/libexec/scanner/scan-helper-change`, `org.scanner.helper.change`): one
 //!   small change to the whitelist at a time. This changes what the scanner hides, also in the
 //!   nightly scan. Baselines are not saved here: the nightly scan maintains the automatic one, and
@@ -39,7 +40,13 @@
 //! about a finding is checked against a report that root wrote. An `approve-finding` is carried out
 //! only for a finding that the last scan through the helper, or the last nightly report, holds with
 //! the same rule, title, subjects and level (see [`check_approval`]): a request cannot approve in
-//! advance what was never found, such as `/etc/cron.d/evil` under a Critical rule.
+//! advance what was never found, such as `/etc/cron.d/evil` under a Critical rule. A
+//! `trust-listen-process` likewise needs an unknown listener of that very program in such a report
+//! (see [`check_trust`]); trusting a name such as `python3` in advance would hide every listener of
+//! it. Hiding a whole rule (`hide-rule`) is the one change that is "in advance" by nature: it is
+//! guarded by the password and, for a rule that can be High or Critical, by the typed id, and it is
+//! shown in every report afterwards (`Hidden::serious_rules`) and by the next nightly
+//! `CFG-WHITELIST-CHANGED`.
 //!
 //! The requests, each validated before anything runs; anything else is refused:
 //!
@@ -79,7 +86,8 @@ pub const JOURNAL_ID: &str = "scanner-helper";
 /// What a helper started by one wrapper may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
-    /// Read only, change nothing: `scan`, `nightly-report`.
+    /// Look, change nothing on the system: `scan` (which keeps its report for checking approvals
+    /// against), `nightly-report`.
     Read,
     /// Change what the scanner hides: one change to the whitelist at a time.
     Change,
@@ -478,11 +486,20 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 Ok(cfg) => cfg,
                 Err(why) => return Reply::refused(why),
             };
-            // an approval is for a finding that root's own report holds
-            if let Request::ApproveFinding { rule, title, severity, subjects } = change {
-                if let Err(why) = check_approval(places, rule, title, *severity, subjects) {
-                    return Reply::refused(why);
+            // an approval is for a finding that root's own report holds, and trusting a program for an
+            // unknown listener of it that one holds
+            match change {
+                Request::ApproveFinding { rule, title, severity, subjects } => {
+                    if let Err(why) = check_approval(places, rule, title, *severity, subjects) {
+                        return Reply::refused(why);
+                    }
                 }
+                Request::TrustListenProcess { name } => {
+                    if let Err(why) = check_trust(places, name) {
+                        return Reply::refused(why);
+                    }
+                }
+                _ => {}
             }
             let mut after = before.clone();
             apply(change, &mut after);
@@ -539,18 +556,9 @@ fn recent(report: &crate::report::Report) -> Result<(), String> {
     Ok(())
 }
 
-/// May this approval be carried out? Only if the last scan through the helper, or the last nightly
-/// report, holds a finding with this rule, title and level and exactly these subjects. The
-/// whitelist is the user's to change, but not to change in advance of a finding: a request for a
-/// finding that no report of root's holds is refused, however plausible it reads.
-pub fn check_approval(
-    places: &Places,
-    rule: &str,
-    title: &str,
-    severity: Severity,
-    subjects: &[String],
-) -> Result<(), String> {
-    use std::collections::BTreeSet;
+/// The reports root wrote that can vouch for a request (the last scan through the helper, the last
+/// nightly report; each recent), with why the others cannot.
+fn vouching_reports(places: &Places) -> (Vec<(&'static str, crate::report::Report)>, Vec<String>) {
     let mut reports = Vec::new();
     let mut unusable = Vec::new();
     for (name, read) in [
@@ -566,6 +574,40 @@ pub fn check_approval(
             Err(why) => unusable.push(format!("{name}: {why}")),
         }
     }
+    (reports, unusable)
+}
+
+/// Why a request was not vouched for: no usable report, or none of them holds what it names.
+fn not_vouched(
+    reports: &[(&'static str, crate::report::Report)],
+    unusable: &[String],
+    what: &str,
+    then: &str,
+) -> String {
+    if reports.is_empty() {
+        format!(
+            "no report that root wrote can vouch for this ({}). Scan as administrator first, then {then}",
+            unusable.join("; ")
+        )
+    } else {
+        let held = reports.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" and ");
+        format!("{what} is not in {held}, so it was not done: only what root's own report holds can be. Scan as administrator again, then {then}")
+    }
+}
+
+/// May this approval be carried out? Only if the last scan through the helper, or the last nightly
+/// report, holds a finding with this rule, title and level and exactly these subjects. The
+/// whitelist is the user's to change, but not to change in advance of a finding: a request for a
+/// finding that no report of root's holds is refused, however plausible it reads.
+pub fn check_approval(
+    places: &Places,
+    rule: &str,
+    title: &str,
+    severity: Severity,
+    subjects: &[String],
+) -> Result<(), String> {
+    use std::collections::BTreeSet;
+    let (reports, unusable) = vouching_reports(places);
     let wanted: BTreeSet<&String> = subjects.iter().collect();
     for (_, report) in &reports {
         for f in &report.findings {
@@ -575,18 +617,37 @@ pub fn check_approval(
             }
         }
     }
-    let held = reports.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(" and ");
-    Err(if reports.is_empty() {
-        format!(
-            "no report that root wrote can vouch for this finding ({}). Scan as administrator first, then hide it",
-            unusable.join("; ")
-        )
+    Err(not_vouched(
+        &reports,
+        &unusable,
+        &format!("{rule} \"{}\" with these subjects and this level", crate::modules::common::clip(title, 120)),
+        "hide it",
+    ))
+}
+
+/// The program an unknown-listener finding is about: the last part of its title in parentheses
+/// (`Unknown listening port tcp/8080 (node)`), as the window reads it.
+pub fn program_in_title(title: &str) -> Option<&str> {
+    let start = title.rfind('(')?;
+    let end = title.rfind(')')?;
+    (end > start + 1).then(|| &title[start + 1..end])
+}
+
+/// May this program be trusted for its listening ports? Only if the last scan through the helper, or
+/// the last nightly report, holds an unknown listener of exactly that program: trusting a name that
+/// nothing listens under is trusting it in advance, and trusting `python3` hides every listener of
+/// every Python program.
+pub fn check_trust(places: &Places, name: &str) -> Result<(), String> {
+    let (reports, unusable) = vouching_reports(places);
+    let held = reports
+        .iter()
+        .flat_map(|(_, report)| report.findings.iter())
+        .any(|f| f.rule == "NET-LISTEN-UNKNOWN" && program_in_title(&f.title) == Some(name));
+    if held {
+        Ok(())
     } else {
-        format!(
-            "{rule} \"{}\" with these subjects and this level is not in {held}, so it was not approved: only a finding that root's own report holds can be. Scan as administrator again, then hide it",
-            crate::modules::common::clip(title, 120)
-        )
-    })
+        Err(not_vouched(&reports, &unusable, &format!("an unknown listener of {name}"), "trust it"))
+    }
 }
 
 /// Make the one change a request names to `cfg` (also used by the window for a personal whitelist).

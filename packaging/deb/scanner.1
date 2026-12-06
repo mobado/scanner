@@ -35,7 +35,9 @@ without any baseline, whatever starts a compiled program of no package by itself
 that a Critical one of this kind builds on are listed under it.
 .PP
 It is strictly read-only: it never changes the system. The only files it writes are the
-reports and baselines you ask for, and the automatic baseline in /var/lib/scanner.
+reports and baselines you ask for, and the automatic baseline in /var/lib/scanner. A scan as
+administrator through the window also keeps its report there (last-scan.json), which a later request to
+hide a finding is checked against.
 .PP
 Without options a window opens (when a screen is available). The window runs as the user who
 started it; it scans as root through a small helper started with

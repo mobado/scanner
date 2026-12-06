@@ -196,3 +196,48 @@ fn only_the_nightly_scan_keeps_the_automatic_baseline() {
     use sha2::{Digest, Sha256};
     assert_eq!(digest, format!("{:x}", Sha256::digest(fs::read(&path).expect("read"))));
 }
+
+#[test]
+fn a_broad_change_is_marked_as_one_and_told_with_the_day_it_was_made() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let w = watched(dir.path());
+    write(&w.whitelist, &Config::default().to_toml().expect("toml"));
+    record(&w, &snap(&w), None).expect("record");
+    // a rule that can find something Critical turned off, one that cannot, and a program trusted
+    let broad = Config {
+        ignore_rules: vec!["NET-REVSHELL".into(), "INT-CLOCK".into()],
+        allowed_listen_processes: [Config::default().allowed_listen_processes, vec!["python3".into()]].concat(),
+        ..Config::default()
+    };
+    write(&w.whitelist, &broad.to_toml().expect("toml"));
+    let found = check(&w).0;
+    assert_eq!(found.len(), 1);
+    let finding = &found[0];
+    assert!(finding.title.contains("some of it for every future finding"), "{}", finding.title);
+    let evidence = &finding.evidence;
+    assert!(evidence.contains("was last changed at 20"), "when: {evidence}");
+    assert!(
+        evidence.contains("hidden now: ignore_rules: NET-REVSHELL  (a rule that can find something High or Critical"),
+        "{evidence}"
+    );
+    assert!(
+        evidence.contains("hidden now: ignore_rules: INT-CLOCK  (every finding of this rule is hidden from now on)"),
+        "{evidence}"
+    );
+    assert!(
+        evidence.contains("hidden now: allowed_listen_processes: python3  (every listening port of this program"),
+        "{evidence}"
+    );
+    assert_eq!(finding.severity, Severity::High);
+    // one finding hidden at a time is not marked as broad
+    let one = Config {
+        approved_findings: vec![Approval {
+            rule: "PERS-CRON-CMD".into(),
+            title: "a cron job".into(),
+            ..Approval::default()
+        }],
+        ..Config::default()
+    };
+    write(&w.whitelist, &one.to_toml().expect("toml"));
+    assert!(!check(&w).0[0].title.contains("every future finding"));
+}

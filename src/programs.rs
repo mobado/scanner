@@ -97,12 +97,7 @@ pub fn of_process(sys: &SysRoot, p: &ProcInfo) -> Option<Facts> {
     }
     let file = sys.open(format!("/proc/{}/exe", p.pid)).ok()?;
     // the process id may have been reused by another process since the processes were read
-    let stat = sys.read_string(format!("/proc/{}/stat", p.pid)).ok()?;
-    let started: Option<u64> = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok();
-    if p.start_ticks.is_some() && started != p.start_ticks {
-        return None;
-    }
-    of_file(sys, file)
+    p.is_still_there(sys).then(|| of_file(sys, file)).flatten()
 }
 
 #[cfg(test)]

@@ -70,7 +70,7 @@ pub fn judge_trace(tracee: &str, tracee_exe: &str, tracer_exe: &str) -> Option<S
 
 pub(crate) fn check_tracing(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes {
-        let Ok(status) = ctx.sys.read_string(format!("/proc/{}/status", p.pid)) else { continue };
+        let Some(status) = p.read_file(ctx.sys, "status") else { continue };
         let tracer_pid: u32 = status_field(&status, "TracerPid").and_then(|v| v.parse().ok()).unwrap_or(0);
         if tracer_pid == 0 {
             continue;

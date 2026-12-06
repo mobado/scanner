@@ -1451,3 +1451,93 @@ fn a_process_replaced_while_it_is_read_is_not_taken_for_the_first() {
     set_up(5000);
     assert!(scanner::procinfo::snapshot(&sys).iter().any(|p| p.pid == 88));
 }
+
+#[test]
+fn later_reads_of_a_process_check_that_it_is_still_the_same_one() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/proc/99/stat", &stat_started(99, 7000));
+    write(root, "/proc/99/status", "Name:\ty\nTgid:\t99\nPPid:\t1\nUid:\t1000\t1000\t1000\t1000\nTracerPid:\t0\n");
+    write(root, "/proc/99/cgroup", "0::/user.slice/user-1000.slice\n");
+    write(root, "/proc/99/environ", "A=1\0B=2\0");
+    write(root, "/proc/99/maps", "55d0-55d1 r-xp 00000000 08:01 12 /usr/bin/y\n");
+    fs::create_dir_all(root.join("proc/99/fd")).expect("fd");
+    symlink("socket:[777]", root.join("proc/99/fd/3")).expect("link");
+    symlink("/home/anna/.local/share/keyrings/login.keyring", root.join("proc/99/fd/4")).expect("link");
+    let sys = SysRoot::new(root);
+    let process = read_proc(&sys, 99).expect("process");
+    // the same process: everything reads
+    assert!(process.is_still_there(&sys));
+    assert!(process.read_file(&sys, "status").is_some_and(|s| s.contains("TracerPid")));
+    assert_eq!(process.read_file(&sys, "cgroup").as_deref(), Some("0::/user.slice/user-1000.slice\n"));
+    assert_eq!(process.read_file_bytes(&sys, "environ"), Some(b"A=1\0B=2\0".to_vec()));
+    assert!(process.read_file_whole(&sys, "maps", 1 << 20).is_some_and(|m| m.starts_with(b"55d0")));
+    let mut fds = process.fd_links(&sys);
+    fds.sort();
+    assert_eq!(fds.len(), 2, "{fds:?}");
+    // the pid is reused by another process some time later (with other files): nothing of it is
+    // taken for the first
+    write(root, "/proc/99/stat", &stat_started(99, 9999));
+    write(root, "/proc/99/environ", "SECRET=another\0");
+    assert!(!process.is_still_there(&sys));
+    assert!(process.read_file(&sys, "status").is_none());
+    assert!(process.read_file(&sys, "cgroup").is_none());
+    assert!(process.read_file_bytes(&sys, "environ").is_none());
+    assert!(process.read_file_whole(&sys, "maps", 1 << 20).is_none());
+    assert!(process.fd_links(&sys).is_empty());
+    // and the process has ended
+    fs::remove_file(root.join("proc/99/stat")).expect("remove");
+    assert!(!process.is_still_there(&sys) && process.read_file(&sys, "status").is_none());
+    // a process with no start time kept has nothing to compare, and reads as before
+    let mut unknown = process.clone();
+    unknown.start_ticks = None;
+    assert!(unknown.is_still_there(&sys) && unknown.read_file(&sys, "status").is_some());
+}
+
+#[test]
+fn two_sockets_on_one_address_and_port_are_told_apart_by_their_inode() {
+    // sshd's socket (inode 100) is visible; a second one on exactly the same address and port
+    // (SO_REUSEPORT, inode 200) is not
+    let visible = parse_proc_net(&listening("00000000", 22, 100), Proto::Tcp).0;
+    let ss = parse_ss_listeners(
+        "tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* uid:0 ino:100 sk:1 cgroup:/system.slice/ssh.service <->\n\
+         tcp LISTEN 0 128 0.0.0.0:22 0.0.0.0:* uid:1000 ino:200 sk:2 cgroup:/user.slice <->\n",
+    );
+    assert_eq!(ss.len(), 2, "two sockets, not one");
+    let missing = missing_from_proc(&ss, &visible);
+    assert_eq!(missing.iter().map(Listener::show).collect::<Vec<_>>(), ["tcp/22 on 0.0.0.0 (socket 200)"]);
+    // the inode decides, not the address: the same socket shown on another address is not hidden
+    let moved = parse_ss_listeners("tcp LISTEN 0 128 127.0.0.1:2222 0.0.0.0:* uid:0 ino:100 sk:1\n");
+    assert!(missing_from_proc(&moved, &visible).is_empty());
+    // UDP: a socket that connected meanwhile keeps its inode, so it is the same socket
+    let udp = parse_proc_net(
+        "header\n   0: 0500000A:814D 0100007F:0035 01 00000000:00000000 00:00000000 00000000  1000        0 11 2 0 0\n",
+        Proto::Udp,
+    )
+    .0;
+    assert!(missing_from_proc(
+        &parse_ss_listeners("udp UNCONN 0 0 0.0.0.0:33101 0.0.0.0:* uid:1000 ino:11 sk:3\n"),
+        &udp
+    )
+    .is_empty());
+    assert_eq!(
+        missing_from_proc(&parse_ss_listeners("udp UNCONN 0 0 0.0.0.0:33101 0.0.0.0:* uid:1000 ino:12 sk:4\n"), &udp)
+            .len(),
+        1
+    );
+    // a TCP connection that is not listening does not vouch for a listener with its inode
+    let connection = parse_proc_net(
+        "header\n   0: 0500000A:115C 42710FCB:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 300 2 0 0\n",
+        Proto::Tcp,
+    )
+    .0;
+    assert_eq!(
+        missing_from_proc(&parse_ss_listeners("tcp LISTEN 0 1 0.0.0.0:4444 0.0.0.0:* ino:300\n"), &connection).len(),
+        1
+    );
+    // and the same hidden socket stays the same one through the comparisons
+    let hidden = missing_from_proc(&ss, &visible);
+    let mut looks = vec![hidden.clone(), hidden.clone(), hidden.clone()].into_iter();
+    let (stays, passing) = stays_hidden(Duration::ZERO, || looks.next()).expect("looks");
+    assert_eq!((stays, passing), (hidden, 0));
+}

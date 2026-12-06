@@ -43,10 +43,10 @@ fn file_in(evidence: &str) -> Option<String> {
 }
 
 /// The start time of a process: the boot time plus the start ticks in /proc/<pid>/stat.
-fn started(sys: &SysRoot, pid: u32) -> Option<String> {
-    let stat = sys.read_string(format!("/proc/{pid}/stat")).ok()?;
-    // field 22; the process name in parentheses may contain spaces
-    let ticks: u64 = stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()?;
+fn started(sys: &SysRoot, ticks: Option<u64>) -> Option<String> {
+    // the start ticks kept when the process was read, not read again: a pid reused since is another
+    // process, and its start time would be told for this one
+    let ticks = ticks?;
     let boot: u64 =
         sys.read_string("/proc/stat").ok()?.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse().ok()?;
     // the kernel reports these at 100 ticks per second
@@ -107,7 +107,7 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                     line.push_str(&format!(", package: {}", package(&exe).unwrap_or_else(|| "none".into())));
                 }
             }
-            if let Some(time) = started(sys, p.pid) {
+            if let Some(time) = started(sys, p.start_ticks) {
                 line.push_str(&format!(", started {time}"));
             }
             lines.push(line);

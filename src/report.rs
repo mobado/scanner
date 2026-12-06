@@ -31,6 +31,14 @@ pub struct Hidden {
     pub findings: usize,
     /// Findings of this scan that the whitelist removed.
     pub left_out: usize,
+    /// The rules turned off that can find something High or Critical, by name: the ones most
+    /// worth knowing about, since turning one off hides what a break-in would show.
+    #[serde(default)]
+    pub serious_rules: Vec<String>,
+    /// Programs whose listening ports you trusted, by name: each hides every listener of the program,
+    /// whatever it is started to do.
+    #[serde(default)]
+    pub trusted_programs: Vec<String>,
 }
 
 impl Hidden {
@@ -47,6 +55,26 @@ impl Hidden {
             plural(self.findings, "finding", "findings"),
             plural(self.left_out, "finding was", "findings were"),
         ))
+    }
+
+    /// What is hidden that is worth naming, each as a line of its own: the rules turned off that can
+    /// find something High or Critical, and the programs trusted for all their listening ports.
+    /// Empty when there are none.
+    pub fn named(&self) -> Vec<String> {
+        let mut lines = Vec::new();
+        if !self.serious_rules.is_empty() {
+            lines.push(format!(
+                "Turned off, though they can find something High or Critical: {}",
+                self.serious_rules.join(", ")
+            ));
+        }
+        if !self.trusted_programs.is_empty() {
+            lines.push(format!(
+                "Trusted for every listening port, whatever they are started to do: {}",
+                self.trusted_programs.join(", ")
+            ));
+        }
+        lines
     }
 }
 
@@ -367,6 +395,9 @@ impl Report {
         }
         if let Some(hidden) = self.hidden.sentence() {
             let _ = writeln!(o, " Hidden:    {hidden}");
+        }
+        for line in self.hidden.named() {
+            let _ = writeln!(o, "            {line}");
         }
         let _ = writeln!(o);
         let s = &self.summary;

@@ -217,6 +217,30 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.40.2
+
+### Two requests that are "in advance" by nature
+
+* **`trust-listen-process`** trusts a program name, so it hides every listener of that program:
+  trusting `python3` hides every Python listener, `python3 -m http.server` and a backdoor script
+  among them. It is now carried out only for a program that has an unknown listener
+  (`NET-LISTEN-UNKNOWN`) in a report root wrote, the same reports that approvals are checked against
+  (`check_trust`). A request for a name nothing listens under is refused.
+* **`hide-rule`** turns a whole rule off for good, and cannot be tied to a finding. It stays guarded
+  by the password, and by the typed rule id for a rule that can be High or Critical (a guard against
+  a mis-click, not a boundary). What it does is not left quiet: every report names the rules that
+  are off though they can find something High or Critical, and the programs trusted for all their
+  listening ports (`Hidden::serious_rules`, `Hidden::trusted_programs`, a line each in the text
+  and HTML report and in the JSON), and the next nightly `CFG-WHITELIST-CHANGED` (High, which the
+  whitelist cannot hide) says when the file was last changed and marks such a change as one that
+  hides every future finding.
+
+### What the password dialog says
+
+The read helper's dialog said "It only reads; it never changes the system". It now says that it
+changes nothing on the system and keeps the report of its scan in `/var/lib/scanner`, which a later
+request to hide something is checked against.
+
 ## Changed in 0.40.1
 
 ### Why an approval has to be checked
@@ -245,7 +269,9 @@ against a mis-click; the password is the real barrier.)
 
 ### What each mode writes
 
-The read helper is meant to change nothing, but a scan with Lynis left Lynis's log and report in
+The read helper changes nothing on the system, and writes one file of its own (from 0.40.1: the
+report of its scan, `/var/lib/scanner/last-scan.json`, which approvals are checked against; the
+password dialog says so). A scan with Lynis once left Lynis's log and report in
 `/var/log`, and an older report there could be read as this run's. Now everything a mode writes is
 listed, and nothing else is written:
 

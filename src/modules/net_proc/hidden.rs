@@ -4,8 +4,10 @@
 
 #[allow(unused_imports)]
 use super::*;
-/// A listening socket as `ss` and `/proc/net` both show it: the protocol, the local address and the
-/// port. The address is `None` where it is not compared: for UDP (a socket that connected to a peer
+/// A listening socket as `ss` and `/proc/net` both show it. With the socket's inode (`ss -e` writes
+/// it as `ino:`, and `/proc/net/*` has the same number) the two are matched exactly, so two sockets
+/// on one address and port (`SO_REUSEPORT`) are two. Without it, by protocol, local address and
+/// port; the address is `None` where it is not compared: for UDP (a socket that connected to a peer
 /// meanwhile has another address in `/proc/net`, so only protocol and port count), and for a line
 /// of `ss` whose address could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -14,19 +16,31 @@ pub struct Listener {
     pub proto: String,
     pub address: Option<IpAddr>,
     pub port: u16,
+    /// The socket's inode, when `ss` gave it.
+    pub inode: Option<u64>,
 }
 
 impl Listener {
     pub fn new(proto: &str, address: Option<IpAddr>, port: u16) -> Listener {
-        Listener { proto: proto.to_string(), address, port }
+        Listener { proto: proto.to_string(), address, port, inode: None }
     }
 
-    /// How it is told: `tcp/8080 on [::]`, or just `udp/53`.
+    /// The same, with the socket's inode.
+    pub fn with_inode(mut self, inode: u64) -> Listener {
+        self.inode = Some(inode);
+        self
+    }
+
+    /// How it is told: `tcp/8080 on [::]`, or just `udp/53` (and the inode, if known).
     pub fn show(&self) -> String {
-        match self.address {
+        let place = match self.address {
             Some(IpAddr::V6(a)) => format!("{}/{} on [{a}]", self.proto, self.port),
             Some(a) => format!("{}/{} on {a}", self.proto, self.port),
             None => format!("{}/{}", self.proto, self.port),
+        };
+        match self.inode {
+            Some(inode) => format!("{place} (socket {inode})"),
+            None => place,
         }
     }
 }
@@ -62,15 +76,22 @@ pub fn parse_ss_listeners(out: &str) -> BTreeSet<Listener> {
         let address = if address == "*" { Some(IpAddr::V6(Ipv6Addr::UNSPECIFIED)) } else { address.parse().ok() };
         // UDP is compared by port alone
         let address = if proto == "udp" { None } else { address.map(plain) };
-        set.insert(Listener::new(proto, address, port));
+        let mut listener = Listener::new(proto, address, port);
+        // `ino:12345` among the words `ss -e` adds after the two addresses
+        if let Some(inode) = f[5..].iter().find_map(|w| w.strip_prefix("ino:")?.parse::<u64>().ok()) {
+            listener = listener.with_inode(inode);
+        }
+        set.insert(listener);
     }
     set
 }
 
-/// What `ss` lists that /proc/net does not. For TCP only listening sockets count, compared by
-/// protocol, family, local address and port: a listener hidden on `[::]:8080` is not covered by a
-/// visible one on `0.0.0.0:8080`, nor one on port 22 next to sshd's by sshd's own. For UDP any line
-/// with that port counts, so a socket that connected to a peer meanwhile is not "hidden".
+/// What `ss` lists that /proc/net does not. When `ss` gave the socket's inode, that decides: a
+/// socket is hidden if no socket of `/proc/net` has its inode (for TCP only listening ones count),
+/// whatever address and port it has. Without an inode, a TCP listener is compared by protocol,
+/// family, local address and port (a listener hidden on `[::]:8080` is not covered by a visible one
+/// on `0.0.0.0:8080`), and for UDP any line with that port counts, so a socket that connected to a
+/// peer meanwhile is not "hidden".
 pub fn missing_from_proc(ss: &BTreeSet<Listener>, sockets: &[SocketEntry]) -> BTreeSet<Listener> {
     let known: BTreeSet<Listener> = sockets
         .iter()
@@ -80,11 +101,19 @@ pub fn missing_from_proc(ss: &BTreeSet<Listener>, sockets: &[SocketEntry]) -> BT
             Listener::new(s.proto.family(), address, s.local.port())
         })
         .collect();
+    let inodes: BTreeSet<u64> = sockets
+        .iter()
+        .filter(|s| !s.proto.is_tcp() || s.is_listening())
+        .map(|s| s.inode)
+        .filter(|inode| *inode != 0)
+        .collect();
     ss.iter()
-        .filter(|l| match l.address {
+        .filter(|l| match (l.inode, l.address) {
+            // exact: the socket itself
+            (Some(inode), _) => !inodes.contains(&inode),
             // an address that could not be compared: any listener of that protocol and port covers it
-            None => !known.iter().any(|k| k.proto == l.proto && k.port == l.port),
-            Some(_) => !known.contains(l),
+            (None, None) => !known.iter().any(|k| k.proto == l.proto && k.port == l.port),
+            (None, Some(_)) => !known.iter().any(|k| k.proto == l.proto && k.port == l.port && k.address == l.address),
         })
         .cloned()
         .collect()
@@ -143,7 +172,7 @@ pub(super) fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
     let result = stays_hidden(Duration::from_secs(2), || {
         let look = || -> Result<BTreeSet<Listener>> {
             let mut sockets = sockets_now(ctx)?;
-            let out = crate::external_tools::run_capture(&ss, &["-H", "-l", "-n", "-t", "-u"], 20)?;
+            let out = crate::external_tools::run_capture(&ss, &["-H", "-l", "-n", "-t", "-u", "-e"], 20)?;
             // a partial list would not show what is hidden
             if out.status != Some(0) {
                 return Err(ScanError::Tool { tool: "ss".into(), msg: out.reason() });

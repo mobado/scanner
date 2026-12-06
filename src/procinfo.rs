@@ -91,6 +91,50 @@ impl ProcInfo {
         self.exe.as_deref().map(|e| e.ends_with(" (deleted)")).unwrap_or(false)
     }
 
+    /// Is this still the process that was read when the scan began? Its start time is read again
+    /// and compared with the one kept. The files of a process are read seconds or minutes after the
+    /// process list (by the modules), and a pid can be given to a new process in between: a
+    /// reading that is not followed by this check may belong to another process. `true` when no
+    /// start time was kept (nothing to compare).
+    pub fn is_still_there(&self, sys: &SysRoot) -> bool {
+        let Some(started) = self.start_ticks else { return true };
+        sys.read_string(format!("/proc/{}/stat", self.pid)).ok().as_deref().and_then(start_ticks_of) == Some(started)
+    }
+
+    /// The text of `/proc/<pid>/<name>` (`status`, `cgroup`...), only if the process is still this
+    /// one after it was read (see [`Self::is_still_there`]).
+    pub fn read_file(&self, sys: &SysRoot, name: &str) -> Option<String> {
+        let text = sys.read_string(format!("/proc/{}/{name}", self.pid)).ok()?;
+        self.is_still_there(sys).then_some(text)
+    }
+
+    /// The bytes of `/proc/<pid>/<name>` (`environ`), checked as [`Self::read_file`] is.
+    pub fn read_file_bytes(&self, sys: &SysRoot, name: &str) -> Option<Vec<u8>> {
+        let bytes = sys.read_bytes(format!("/proc/{}/{name}", self.pid)).ok()?;
+        self.is_still_there(sys).then_some(bytes)
+    }
+
+    /// The whole of `/proc/<pid>/<name>` (`maps`) up to `limit` bytes, or nothing if it is longer or
+    /// the process is not the same any more.
+    pub fn read_file_whole(&self, sys: &SysRoot, name: &str, limit: u64) -> Option<Vec<u8>> {
+        let bytes = sys.read_whole(format!("/proc/{}/{name}", self.pid), limit).ok()?;
+        self.is_still_there(sys).then_some(bytes)
+    }
+
+    /// What the descriptors of the process lead to: (number, link text), checked at the end.
+    pub fn fd_links(&self, sys: &SysRoot) -> Vec<(String, String)> {
+        let links: Vec<(String, String)> = sys
+            .dir_names(format!("/proc/{}/fd", self.pid))
+            .into_iter()
+            .filter_map(|fd| sys.read_link(format!("/proc/{}/fd/{fd}", self.pid)).map(|target| (fd, target)))
+            .collect();
+        if self.is_still_there(sys) {
+            links
+        } else {
+            Vec::new()
+        }
+    }
+
     /// The path without " (deleted)".
     pub fn exe_path(&self) -> Option<&str> {
         self.exe.as_deref().map(|e| e.strip_suffix(" (deleted)").unwrap_or(e))
@@ -492,7 +536,7 @@ impl ProcInfo {
     fn code_from_writable_places(&self, sys: &SysRoot) -> Option<(Vec<String>, String)> {
         // every running program has memory mappings, so an empty list means nothing was seen;
         // a list too long to read whole could hide a mapping in the part left out
-        let maps = sys.read_whole(format!("/proc/{}/maps", self.pid), 64 * 1024 * 1024).ok()?;
+        let maps = self.read_file_whole(sys, "maps", 64 * 1024 * 1024)?;
         let maps = Some(String::from_utf8_lossy(&maps).into_owned()).filter(|m| !m.trim().is_empty())?;
         let exe = self.exe_path();
         let own_mount = exe

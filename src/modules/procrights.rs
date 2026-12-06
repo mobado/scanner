@@ -38,7 +38,7 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
     let host = user_space("1").or_else(|| user_space("self"));
     let mut unread: Vec<String> = Vec::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
-        let Ok(status) = ctx.sys.read_string(format!("/proc/{}/status", p.pid)) else { continue };
+        let Some(status) = p.read_file(ctx.sys, "status") else { continue };
         // "Uid: real effective ...": a set-uid program runs as root and has every right anyway
         let effective: Option<u32> =
             status_field(&status, "Uid").and_then(|v| v.split_whitespace().nth(1)).and_then(|v| v.parse().ok());
