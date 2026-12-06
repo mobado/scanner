@@ -13,6 +13,9 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    /// The format of this file (see [`crate::config_check::FORMAT_VERSION`]). Missing means the
+    /// first; a file of a newer format than the scanner knows is not used.
+    pub format_version: u32,
     /// Add default entries that newer versions bring (see `config_update`). Set to false to use
     /// exactly the lists in this file.
     pub add_new_defaults: bool,
@@ -1086,6 +1089,7 @@ impl Default for Config {
                 "brokepkg",
             ]),
             web_roots: s(&["/var/www", "/srv/www", "/srv/http", "/usr/share/nginx/html"]),
+            format_version: crate::config_check::FORMAT_VERSION,
             journal_verify_secs: 90,
             wallet_watch_secs: 15,
             log_days: 28,
@@ -1125,6 +1129,9 @@ impl Config {
             toml::from_str(&text).map_err(|e| e.to_string())
         };
         let mut cfg = parsed.map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?;
+        if let Some(why) = cfg.too_new() {
+            return Err(ScanError::Config(format!("{} was not used: {why}", path.display())));
+        }
         // defaults added by a newer version apply even before the file is rewritten; with a record
         // that cannot be trusted, none are added (the file is used as it is)
         if let Ok(seen) = crate::config_update::read_record(path) {

@@ -125,10 +125,14 @@ can be Critical on their own; heuristics are at most High unless several signs a
   is it?" in CHECKS.md).
 * **Heuristics** – patterns that usually mean trouble: commands in cron lines, shell histories and
   scripts matched against known misuse (`PERS-CRON-CMD`, `PERS-HISTORY`, `analyze_command`), Python
-  startup files scanned for code, miners recognised by name or CPU use, "a program in the
-  download folder that calls out" (`CORR-DOWNLOAD-CALLS-OUT`), UPX packing. Python and shell
-  code is matched as text, not parsed: a command spelled differently (variables, base64 decoded
-  at run time) is not recognised, and a harmless line that names such a command can be reported.
+  startup files, miners recognised by name or CPU use, "a program in the download folder that calls
+  out" (`CORR-DOWNLOAD-CALLS-OUT`), UPX packing. Shell commands are matched as text: a command
+  spelled differently (variables, decoded at run time) is not recognised, and a harmless line that
+  names such a command can be reported. Python startup code is read with a lexer
+  (`persistence/pycode.rs`), so a word in a comment or a string is not code, and `exec` of decoded
+  text, `__import__('sub' + 'process')`, `getattr(os, name)` and `__builtins__[...]` are seen for
+  what they do. It is not a Python parser: it follows no imports, and code that is encrypted or
+  built by arithmetic is only recognised by the call that runs it.
 
 ## Known false alarms
 
@@ -160,7 +164,12 @@ which lists much that a baseline later explains.
 * **What is skipped:** users' FUSE file systems, the folders and caches named in CHECKS.md ("What
   it cannot see"), files beyond the read limits (noted), and anything the whitelist hides. A
   `fs_exclude_paths` or `allowed_*` entry is trusted as written.
-* **Text matching:** obfuscated commands (see "Heuristics" above).
+* **Text matching:** obfuscated shell commands, and Python that hides even how it is unpacked
+  (see "Heuristics" above).
+* **Address ranges:** the ranges set aside for documentation (`192.0.2/24`, `198.51.100/24`,
+  `203.0.113/24`, `2001:db8::/32`) count as the internet on purpose, since the tests and the lab use
+  them as such; every other private, shared, reserved or carrier range does not
+  (`netwatch::is_public`, `tests/address_checks.rs`).
 * **Malware running as the user** can change what the window sends to the helper (with
   `kernel.yama.ptrace_scope = 0`); the nightly `CFG-WHITELIST-CHANGED` report and
   `KERN-PTRACE-SCOPE` are the answer (see privilege-separation.md).
@@ -179,10 +188,23 @@ reports any change to the system whitelist (`CFG-WHITELIST-CHANGED`):
 * `fs_exclude_paths`, `cpu_heavy_programs`, `tunnel_programs`, `remote_desktop_programs`;
 * `log_days` and `external_tool_timeout_secs` (how far back and how long the scanner looks).
 
+## Severity across similar rules
+
+The level of each rule is its ceiling in `docs/CHECKS.md`, which the code may not go above
+(`rules::beyond`; every test stops on a finding above it). `tests/rules_checks.rs` also keeps the
+rules that go together consistent: the same finding from two modules has the same ceiling
+(`PERS-ENV-INJECT`, `PROC-ENV-INJECT`), something new since the baseline is at least as serious as
+the same thing changed, something removed no more than something new, failed logins never above
+Medium, and anything world-writable at least High.
+
 ## The whitelist's format over versions
 
-The whitelist has no version number of its own. Fields added later have defaults, so an older
-file loads unchanged. A field the scanner does not know is ignored, so a whitelist written for a
+The whitelist has a `format_version` (1; a file without it is the first format). Fields added later
+have defaults, so an older file loads unchanged, and the version is raised only if a change could
+make an old file mean something else; a file of a newer format than the scanner knows is not used.
+Entries that match nothing (a misspelt port, a rule id that does not exist, a path that is not
+absolute, a number out of range) are listed by `Config::problems` and reported as notes at the top
+of every scan (`whitelist: ...`). A field the scanner does not know is ignored, so a whitelist written for a
 newer version still loads; the price is that a misspelt field name silently does nothing. New default entries are offered once per file, recorded in
 `whitelist.defaults.json`: an entry the user removed is never added again, and a record that is
 damaged or that others can change adds nothing (see `config_update.rs`). `add_new_defaults =

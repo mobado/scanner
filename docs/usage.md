@@ -150,6 +150,15 @@ never an interpreter), `allowed_suid` (supports `*`),
 `ignore_rules` (rule ids), `approved_findings` and `ignore_findings` (single findings, see
 below) and `ignore_evidence_containing`.
 
+### Mistakes in the whitelist
+
+An entry that matches nothing looks like a working exception, so every scan checks the whitelist and
+lists what is wrong under *Notes*, each line starting with `whitelist:`: a port that is not
+`tcp/PORT`, `udp/PORT` or a range, a path that does not start with `/`, an empty entry, a rule
+id that does not exist (or that cannot be hidden), a number out of range (`log_days = 0`,
+`high_cpu_percent = 150`). The whitelist is still used; only a `format_version` newer than the
+scanner's makes it refuse the file. The file written by the scanner starts with `format_version = 1`.
+
 ### What a finding is about
 
 Many findings gather several things: the redirected names in `/etc/hosts`, the libraries in

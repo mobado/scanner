@@ -227,6 +227,10 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     let (hostname, kernel, os) = sys::host_facts(sys);
     let [hostname, kernel, os] = [hostname, kernel, os].map(|fact| crate::display::line(&fact));
     let mut col = Collector::default();
+    // entries of the whitelist that match nothing, and numbers out of range: a typo is no exception
+    for problem in cfg.problems() {
+        col.note(format!("whitelist: {problem}"));
+    }
     if !privileged {
         col.note("The scanner is not running as root: other users' processes, /var/spool/cron, /root and some /proc files cannot be read. Run with sudo for a complete scan.");
     }
@@ -236,6 +240,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
             .iter()
             .any(|m| opts.modules.contains(m));
     let processes_read_at = need_procs.then(|| clock::local(clock::now(), clock::STAMP));
+    let processes_read = Instant::now();
     let processes = if need_procs {
         progress("Reading processes in /proc …");
         procinfo::snapshot(sys)
@@ -324,6 +329,13 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         ));
     }
 
+    // the processes were read at the start; a long scan (the file walk, the journal) ends much later
+    let processes_age_secs =
+        (need_procs && processes_read.elapsed() >= STALE_PROCESSES).then(|| processes_read.elapsed().as_secs());
+    if let (Some(age), Some(at)) = (processes_age_secs, &processes_read_at) {
+        col.note(stale_processes_note(at, age));
+    }
+
     // whitelist, minimum severity and duplicates
     let suppressed_before = col.findings.len();
     let once = merge_duplicates(std::mem::take(&mut col.findings));
@@ -347,6 +359,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         modules: modules_run,
         module_status,
         processes_read_at,
+        processes_age_secs,
         tools_run,
         baseline_compared,
         baseline_auto_saved: None,
@@ -382,6 +395,18 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     progress("Done.");
     report
 }
+
+/// The note for processes that were read long before the scan ended.
+fn stale_processes_note(read_at: &str, age_secs: u64) -> String {
+    format!(
+        "The processes were read at {read_at}, {} min {} s before this scan ended: programs that started or ended since are not in the process and network checks. Scan again for a current picture.",
+        age_secs / 60,
+        age_secs % 60
+    )
+}
+
+/// How long after the processes were read a scan says they are out of date.
+const STALE_PROCESSES: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What a module's read log says was not looked at, in a few words each.
 fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
@@ -658,4 +683,17 @@ fn apply_whitelist(cfg: &Config, opts: &ScanOptions, once: Vec<Finding>, col: &m
         ));
     }
     (findings, left_out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processes_that_are_old_by_the_end_of_a_scan_are_said_to_be() {
+        let note = stale_processes_note("2026-12-06 10:00:00 +0100", 754);
+        assert!(note.contains("read at 2026-12-06 10:00:00 +0100, 12 min 34 s before this scan ended"), "{note}");
+        // a scan this long is slow; a minute is where the picture is called old
+        assert_eq!(STALE_PROCESSES, std::time::Duration::from_secs(60));
+    }
 }

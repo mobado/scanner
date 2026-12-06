@@ -666,6 +666,34 @@ than Medium. `auth.log` has no such fields, and its findings say that they may b
 | `BASE-SECUREBOOT-OFF` / `BASE-LOCKDOWN-OFF` | High | Secure Boot or the kernel lockdown was switched off |
 | `BASE-BOOT-ENTRY-NEW` / `-CHANGED` / `BASE-BOOT-ORDER` | Medium/Low | UEFI boot entries or their order changed |
 
+### What a baseline holds, and how it is made
+
+A baseline is the scanner's picture of one machine at one moment, as JSON (`format_version` 1): it
+holds what later scans compare with, and nothing else. It is made two ways: by the first complete
+nightly scan as root (the automatic baseline, `/var/lib/scanner/baseline.json`), or by
+`sudo scanner --cli --baseline-save FILE`. Neither is made from a scan that found anything Critical or
+High, that ran without all five core modules, or in which a module failed; the automatic one is only
+ever written by the nightly scan.
+
+| Part | What it represents | From module |
+|------|--------------------|-------------|
+| `suid` | every SUID/SGID file on the local file systems, with owner, mode and checksum | `fs_perms` |
+| `listeners` | every listening port with its program's full path | `net_proc` |
+| `persistence_files` | the files that start things or decide who may log in (cron, systemd, SSH, PAM, sudo, apt sources, shell and Python startup files...), by checksum | `persistence` |
+| `accounts`, `ssh_keys` | users with their privileged groups; every key that may log in | `persistence` |
+| `enabled_units`, `local_programs`, `editor_plugins` | units that are switched on, what is in `/usr/local/bin`, editor extensions | `persistence` |
+| `installed_packages`, `package_sums`, `local_packages` | every package and version, a fingerprint of dpkg's checksums and scripts for each, packages no source offers | `persistence` |
+| `home_programs` | programs in home folders, download folders and `~/.local/bin` | `fs_perms` |
+| `desktop`, `shell_addons`, `addons` | signs of a desktop, desktop shell add-ons, browser add-ons | `desktop_session`, `browsers` |
+| `bluetooth`, `peripherals`, `boot`, `firewall_rules` | paired devices, USB keyboards and Thunderbolt devices, boot settings and entries, accept rules | `net_proc`, `kernel`, `firewall` |
+
+A part is empty (or missing) when its module did not run or could not read it, and the comparison
+then skips it: nothing is reported as new from a part the baseline never held. A baseline does not
+hold file contents (only checksums), processes, logs, other users' files or anything about what the
+machine did, so it shows change, not harm: what was already wrong when it was made looks normal
+afterwards. It is read only after checks (size, entries, format, unchanged while read, and as root
+only if no one else can change it), and each save keeps the previous one as `.bak`.
+
 ### After a scanner upgrade
 
 A newer version records more kinds of files than an older baseline holds. Those that are

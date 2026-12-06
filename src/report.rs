@@ -113,6 +113,10 @@ pub struct Report {
     /// what started or ended after that is not in this report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processes_read_at: Option<String>,
+    /// How many seconds before the end of the scan the processes were read, when that is long
+    /// enough (a minute) for the process and network checks to be out of date by the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes_age_secs: Option<u64>,
     pub tools_run: Vec<String>,
     pub baseline_compared: Option<String>,
     /// Set when the scanner saved a baseline on its own during this scan.
