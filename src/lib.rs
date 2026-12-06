@@ -30,7 +30,7 @@ mod offspring;
 pub mod pkgverify;
 pub mod procinfo;
 pub mod programs;
-mod reading;
+pub mod reading;
 pub mod report;
 pub mod rules;
 pub mod sandbox;

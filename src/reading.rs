@@ -83,30 +83,42 @@ impl Reported {
         let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
         let odd: Vec<(String, std::path::PathBuf)> =
             log.odd_names.into_iter().filter(|(shown, _)| self.odd_names.insert(shown.clone())).collect();
-        let (system, elsewhere): (Vec<_>, Vec<_>) = odd.into_iter().partition(|(shown, _)| in_system_folder(shown));
+        let (system, elsewhere): (Vec<_>, Vec<_>) = odd.into_iter().partition(|(_, path)| !a_users_own(sys, path));
         let elsewhere: Vec<String> = elsewhere.into_iter().map(|(shown, _)| shown).collect();
         add_notes(
             module,
             elsewhere
                 .iter()
                 .map(|path| {
-                    format!("{path} has a name that is not text (UTF-8); it was left out of the checks that go by name")
+                    format!("{path} has a name that is not text (UTF-8), in a folder of a user's own; it was left out of the checks that go by name")
                 })
                 .collect(),
             col,
         );
         if let Some((first, _)) = system.first() {
-            // what each holds is checked here, since the checks that go by name left it out
+            // what each holds is checked here, since the checks that go by name left it out: every one
+            // of them (up to a bound) before the level is decided, the ones that run something listed
+            // first, so that harmless files sorted before it cannot push it out of sight
             let mut severity = Severity::High;
-            let mut lines = Vec::new();
-            for (shown, path) in system.iter().take(NOTES) {
+            let (mut running, mut plain) = (Vec::new(), Vec::new());
+            for (shown, path) in system.iter().take(MOST_ODD_READ) {
                 let (worst, commands) = odd_file_lines(sys, cfg, path);
                 if worst.is_some() {
                     severity = Severity::Critical;
+                    running.push(shown.clone());
+                    running.extend(commands.into_iter().take(5).map(|line| format!("  runs: {line}")));
+                } else {
+                    plain.push(shown.clone());
                 }
-                lines.push(shown.clone());
-                lines.extend(commands.into_iter().take(5).map(|line| format!("  runs: {line}")));
             }
+            if system.len() > MOST_ODD_READ {
+                col.note(format!(
+                    "{module}: {} files have names that are not text; what the first {MOST_ODD_READ} hold was checked",
+                    system.len()
+                ));
+            }
+            let mut lines = running;
+            lines.extend(plain.into_iter().take(NOTES));
             let folders: BTreeSet<&str> = system.iter().map(|(shown, _)| text_folder(shown)).collect();
             let mut finding = Finding::new(severity, module, "FS-NAME-NOT-UTF8", format!("A system file has a name that is not text: {first}"))
                 .about(system.iter().map(|(shown, _)| shown))
@@ -178,12 +190,24 @@ impl Reported {
     }
 }
 
-/// Folders whose files the system itself reads or runs: a name that is not text there is no
-/// accident of a user's download.
-fn in_system_folder(path: &str) -> bool {
-    ["/etc/", "/usr/", "/boot/", "/lib/", "/lib64/", "/root/", "/var/spool/", "/var/lib/dpkg/"]
-        .iter()
-        .any(|folder| path.starts_with(folder))
+/// The most files with names that are not text whose content is checked for one finding.
+const MOST_ODD_READ: usize = 2000;
+
+/// Is this a file in a folder of a user's own: under `/home`, or in a folder that a regular user
+/// (an id from 1000, not `nobody`) owns, such as their own drive under `/media`? There a name that is
+/// not text may be an old file of theirs, and it is a note. Anywhere else (`/etc`, `/usr`, `/tmp`,
+/// `/dev/shm`, `/opt`, `/srv`, `/var`, `/run`...) sshd, sudo, systemd or a web server may be
+/// pointed at it, and Debian names none of its files this way, so it is a finding.
+fn a_users_own(sys: &crate::sys::SysRoot, path: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    if path.starts_with("/home") {
+        return true;
+    }
+    let folder = path.parent().unwrap_or(std::path::Path::new("/"));
+    // in a copy of a system (not the running one), whoever owns its top folder stands in for root:
+    // a copy unpacked by a normal user belongs to that user throughout
+    let stands_for_root = (!sys.is_live()).then(|| sys.metadata("/").ok().map(|m| m.uid())).flatten();
+    sys.symlink_metadata(folder).is_ok_and(|m| m.uid() >= 1000 && m.uid() != 65534 && Some(m.uid()) != stands_for_root)
 }
 
 fn more(count: usize) -> String {

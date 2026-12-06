@@ -46,12 +46,32 @@ pub const MOST_DEPTH: u32 = 16;
 /// part that starts with `.`. The matches come in sorted order; a pattern matching nothing names
 /// nothing.
 pub fn expand_include(ctx: &ScanCtx, pattern: &str) -> Vec<PathBuf> {
-    expand_include_counted(ctx, pattern).0
+    expand_include_counted(ctx, &as_chars(pattern.as_bytes())).0
 }
 
-/// [`expand_include`], and whether more than [`MOST_INCLUDED`] matched, so that some were left out.
-/// Names are matched as the bytes they are, as glob(3) matches them: a name that is not valid
-/// UTF-8 is read like any other.
+// sshd reads its files as bytes, and so does the scanner: a byte that is not text, written right in
+// sshd_config, reaches sshd's glob(3) as it is. Inside this module each byte is carried as the
+// character of the same number (U+0000 to U+00FF), so quotes, spaces, `#` and wildcards are found as
+// before, and [`raw_bytes`] gives back exactly the bytes for a path.
+
+/// Bytes as characters of the same numbers.
+fn as_chars(bytes: &[u8]) -> String {
+    bytes.iter().map(|&b| char::from(b)).collect()
+}
+
+/// The bytes that [`as_chars`] made characters of.
+fn raw_bytes(chars: &str) -> Vec<u8> {
+    chars.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect()
+}
+
+/// Bytes-as-characters as text for a report: valid UTF-8 as it is, anything else replaced.
+fn as_text(chars: &str) -> String {
+    String::from_utf8_lossy(&raw_bytes(chars)).into_owned()
+}
+
+/// [`expand_include`] for a pattern as bytes-as-characters (see [`as_chars`]), and whether more
+/// than [`MOST_INCLUDED`] matched, so that some were left out. Names are matched as the bytes they
+/// are, as glob(3) matches them: a name that is not valid UTF-8 is read like any other.
 fn expand_include_counted(ctx: &ScanCtx, pattern: &str) -> (Vec<PathBuf>, bool) {
     let abs = if pattern.starts_with('/') {
         pattern.to_string()
@@ -75,11 +95,11 @@ fn expand_include_counted(ctx: &ScanCtx, pattern: &str) -> (Vec<PathBuf>, bool) 
         let mut next = Vec::new();
         for base in &found {
             if !has_glob_magic(part) {
-                next.push(base.join(unescape_glob(part)));
+                next.push(base.join(std::ffi::OsStr::from_bytes(&raw_bytes(&unescape_glob(part)))));
                 continue;
             }
             for name in ctx.sys.dir_names_os(base) {
-                if glob_bytes_match(part, name.as_bytes()) {
+                if glob_chars_match(part, name.as_bytes()) {
                     let path = base.join(&name);
                     // only folders lead on; sshd reads what the last part names
                     if last || ctx.sys.metadata(&path).is_ok_and(|m| m.is_dir()) {
@@ -135,7 +155,12 @@ pub fn glob_name_matches(pattern: &str, name: &str) -> bool {
 /// so `å` (two bytes) is matched by `??`, and a class or range holds bytes. Each byte is taken as
 /// the character of the same number, so the classes (`[:alpha:]`...) hold ASCII only, as in C.
 pub fn glob_bytes_match(pattern: &str, name: &[u8]) -> bool {
-    let pattern: Vec<char> = pattern.bytes().map(char::from).collect();
+    glob_chars_match(&as_chars(pattern.as_bytes()), name)
+}
+
+/// [`glob_bytes_match`] for a pattern already as bytes-as-characters.
+fn glob_chars_match(pattern: &str, name: &[u8]) -> bool {
+    let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.iter().map(|&b| char::from(b)).collect();
     if name.first() == Some(&'.') && pattern.first() != Some(&'.') && !pattern.starts_with(&['\\', '.']) {
         return false;
@@ -310,6 +335,8 @@ fn read_sshd_file(
         return;
     }
     let shown = crate::sys::shown_name(path);
+    // a file sshd reads whose name is not text is reported, also when no folder listing found it
+    ctx.sys.note_odd_name(path);
     if depth > MOST_DEPTH {
         col.push(include_limit(
             &shown,
@@ -317,8 +344,9 @@ fn read_sshd_file(
         ));
         return;
     }
-    let text = match ctx.sys.read_string(path) {
-        Ok(t) => t,
+    // as bytes, as sshd reads it: nothing in it is replaced on the way
+    let text = match ctx.sys.read_bytes(path) {
+        Ok(bytes) => as_chars(&bytes),
         Err(e) => {
             if path == Path::new("/etc/ssh/sshd_config") && !e.is_not_found() {
                 col.note(e.to_string());
@@ -334,11 +362,11 @@ fn read_sshd_file(
         let Some(words) = words else {
             col.note(format!(
                 "{MODULE}: a line of {shown} has a quote that is never closed, which sshd refuses: {}",
-                clip(line.trim(), 200)
+                clip(&as_text(line.trim()), 200)
             ));
             continue;
         };
-        let v = words.join(" ");
+        let v = as_text(&words.join(" "));
         if k == "match" {
             in_match = !v.eq_ignore_ascii_case("all");
             continue;
@@ -347,6 +375,7 @@ fn read_sshd_file(
             for pat in &words {
                 let (files, cut) = expand_include_counted(ctx, pat);
                 if cut {
+                    let pat = crate::sys::shown_name(Path::new(std::ffi::OsStr::from_bytes(&raw_bytes(pat))));
                     col.push(include_limit(
                         &shown,
                         format!("Include {pat} in {shown} names more than {MOST_INCLUDED} files; only the first {MOST_INCLUDED} were read"),

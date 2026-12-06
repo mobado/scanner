@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.39.4
+* **sshd's files are read as bytes.** A byte that is not text written right in sshd_config, as in
+  `Include /var/lib/\xff.conf`, was replaced before the pattern was read, so the scanner looked for
+  a file that does not exist while sshd read the real one: a `PermitEmptyPasswords yes` there went
+  unchecked. The words now reach `Include` as the bytes they are, and a file sshd reads whose name
+  is not text is reported even when no folder listing found it.
+* **A file name that is not text is High almost everywhere.** Only `/etc`, `/usr` and a few more
+  counted before; `/tmp`, `/dev/shm`, `/opt`, `/srv`, `/var` and `/run` gave a note. Now it is a
+  finding anywhere but under `/home` and in folders a regular user owns.
+* **Every such file is checked before the level is set.** Only the first 20, by name, were; now all
+  of them are (up to 2000), and the ones that run something are listed first.
+
 ## 0.39.3
 * **A file name that is not text is reported wherever it is found.** 0.39.2 noted such names only
   when a folder was listed by name; folders the scanner walks (among them
