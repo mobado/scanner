@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.39.5
+* **The password dialog is no longer hidden behind the window at start.** The first scan was
+  started while the window was still being made, so a scan as administrator asked for the
+  password at once: the desktop's dialog came up first, and the window then opened on top of
+  it. The first scan now starts when the window has been on screen for a moment (0.9 s), so the
+  dialog appears above it.
+
 ## 0.39.4
 * **sshd's files are read as bytes.** A byte that is not text written right in sshd_config, as in
   `Include /var/lib/\xff.conf`, was replaced before the pattern was read, so the scanner looked for

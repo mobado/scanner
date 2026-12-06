@@ -51,3 +51,24 @@ fn the_helper_is_only_asked_from_a_thread_of_its_own() {
         "{body}"
     );
 }
+
+#[test]
+fn the_first_scan_waits_for_the_window_so_the_password_dialog_is_not_behind_it() {
+    // a scan as administrator opens the desktop's password dialog at once. Started while the window
+    // is still being made (in `ScannerApp::new`), the dialog comes up first and the window opens on
+    // top of it.
+    let source = window_source();
+    let new_start = source.find("fn new(").expect("ScannerApp::new");
+    let new_end = new_start + source[new_start..].find("\n    fn busy(").expect("end of new");
+    let new = &source[new_start..new_end];
+    // the only start in it is the one for a picture of the window, which opens no dialog
+    let starts: Vec<&str> = new.lines().filter(|l| l.contains("start_scan(")).collect();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    let before = &new[..new.find("start_scan(").expect("start")];
+    let near = &before[before.len().saturating_sub(200)..];
+    assert!(near.contains("if app.shot.is_some()"), "{near}");
+    assert!(new.contains("first_scan_pending = true"), "the first scan waits");
+    // and it starts from the drawing loop, after a delay
+    assert!(source.contains("fn start_first_scan(") && source.contains("FIRST_SCAN_DELAY"));
+    assert!(source.contains("self.start_first_scan(&ctx);"));
+}

@@ -114,7 +114,17 @@ pub struct ScannerApp {
     unfolded: std::collections::HashSet<String>,
     /// The nightly scan's result, as everyone may know it.
     nightly: Option<nightly::Summary>,
+    /// The first scan waits until the window has been on screen for [`FIRST_SCAN_DELAY`]. A scan as
+    /// administrator asks for the password at once, and the desktop's dialog for it must appear
+    /// after the window, not while the window is still being made: it then ends up behind it.
+    first_scan_pending: bool,
+    /// When the window drew its first frame.
+    first_frame: Option<std::time::Instant>,
 }
+
+/// How long the window is on screen before the first scan starts (and with it, for a scan as
+/// administrator, the password dialog).
+const FIRST_SCAN_DELAY: std::time::Duration = std::time::Duration::from_millis(900);
 
 impl ScannerApp {
     fn new(
@@ -176,6 +186,8 @@ impl ScannerApp {
             close_now: false,
             unfolded: Default::default(),
             nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),
+            first_scan_pending: false,
+            first_frame: None,
         };
         if app.shot.is_some() {
             app.as_admin = false;
@@ -183,7 +195,12 @@ impl ScannerApp {
         // the nightly report was requested: it replaces the first scan, if it can be read
         if !(show_nightly && app.load_nightly()) {
             let why = app.status.clone();
-            app.start_scan(egui_ctx);
+            if app.shot.is_some() {
+                // a picture of the window is made at once, there is no dialog to keep clear of
+                app.start_scan(egui_ctx);
+            } else {
+                app.first_scan_pending = true;
+            }
             if show_nightly {
                 app.sudo_note =
                     Some(format!("The nightly report is not shown: {why}. A new scan was started instead."));
@@ -205,6 +222,7 @@ impl eframe::App for ScannerApp {
         self.poll();
         self.poll_sudo(&ctx);
         self.poll_helper();
+        self.start_first_scan(&ctx);
         if self.helper_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -220,6 +238,22 @@ impl eframe::App for ScannerApp {
 }
 
 impl ScannerApp {
+    /// Start the first scan once the window has been on screen for [`FIRST_SCAN_DELAY`], so that
+    /// the desktop's password dialog, which a scan as administrator opens, appears above it.
+    fn start_first_scan(&mut self, ctx: &egui::Context) {
+        if !self.first_scan_pending {
+            return;
+        }
+        let shown = *self.first_frame.get_or_insert_with(std::time::Instant::now);
+        match FIRST_SCAN_DELAY.checked_sub(shown.elapsed()) {
+            None => {
+                self.first_scan_pending = false;
+                self.start_scan(ctx);
+            }
+            Some(left) => ctx.request_repaint_after(left),
+        }
+    }
+
     /// The whole window content.
     fn draw(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("top")
