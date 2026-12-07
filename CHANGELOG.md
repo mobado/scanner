@@ -16,7 +16,7 @@
 * **cron: variables, anacron, package-owned scripts.** `SHELL`, `PATH`, `BASH_ENV` and `LD_*` lines of
   a crontab are judged against Debian's values (`PERS-CRON-ENV`); `/etc/anacrontab` is read; a
   script in `cron.daily` and the like is known by its name only when a package owns the file as it
-  is.
+  is; what a pending `at` job runs is judged too, not only how many there are.
 * **systemd: linked units and `EnvironmentFile`.** A unit file that is a link to a place outside
   systemd's folders is a local unit and `PERS-SYSTEMD-LINK`; the files named by `EnvironmentFile=`
   are read, and `LD_PRELOAD` or a path where anyone can write in them is `PERS-SYSTEMD-ENVFILE`;

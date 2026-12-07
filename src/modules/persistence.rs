@@ -962,6 +962,44 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
 
     let jobs: Vec<String> =
         ctx.sys.dir_names("/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).collect();
+    // what each job runs: after the environment `at` saves, the commands the person typed
+    for job in &jobs {
+        let path = format!("/var/spool/cron/atjobs/{job}");
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        let mut issues: Vec<CmdIssue> = Vec::new();
+        let mut lines = Vec::new();
+        for line in text.lines().map(str::trim) {
+            let saved_environment = line.is_empty()
+                || line.starts_with('#')
+                || line.starts_with("umask ")
+                || line.starts_with("cd ")
+                || line.contains("; export ")
+                || line.starts_with("export ")
+                || line.starts_with("${SHELL:-/bin/sh}")
+                || line == "}";
+            if saved_environment {
+                continue;
+            }
+            let found = analyze_command(line, ctx.cfg);
+            if !found.is_empty() {
+                lines.push(line.to_string());
+            }
+            merge_issues(&mut issues, found);
+        }
+        if let Some(f) = issue_finding(
+            "PERS-CRON-CMD",
+            format!("Suspicious at job: {job}"),
+            &issues,
+            format!("{path}\n{}", clip(&lines.join("\n"), 800)),
+            "An at job runs once, as the user who made it, at the time it names.",
+        ) {
+            col.push(
+                f.about(lines.iter().map(|l| format!("{path}: {l}")))
+                    .verify(Verify::cmd("at -c").arg(job))
+                    .verify(Verify::cmd("cat").arg(&path)),
+            );
+        }
+    }
     let at_jobs = jobs.len();
     if at_jobs > 0 {
         col.push(
