@@ -371,3 +371,23 @@ fn small_forms_of_the_same_things() {
     let found = rules(cron.path());
     assert!(!found.iter().any(|(r, s)| r == "PERS-CRON-ENV" && *s >= Severity::Medium), "{found:?}");
 }
+
+#[test]
+fn debians_own_anacrontab_gives_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(
+        dir.path(),
+        "/etc/anacrontab",
+        "# /etc/anacrontab: configuration file for anacron\n\n\
+         SHELL=/bin/sh\nHOME=/root\nLOGNAME=root\n\n\
+         # These replace cron's entries\n\
+         1\t5\tcron.daily\trun-parts --report /etc/cron.daily\n\
+         7\t10\tcron.weekly\trun-parts --report /etc/cron.weekly\n\
+         @monthly\t15\tcron.monthly\trun-parts --report /etc/cron.monthly\n\
+         @yearly\t20\tcron.yearly\trun-parts --report /etc/cron.yearly\n",
+    );
+    let found = rules(dir.path());
+    assert!(!has(&found, "PERS-CRON-UNKNOWN"), "{found:?}");
+    assert!(!has(&found, "PERS-CRON-ENV"), "{found:?}");
+    assert!(!has(&found, "PERS-CRON-CMD"), "{found:?}");
+}

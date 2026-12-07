@@ -132,6 +132,11 @@ pub fn newly_tracked(path: &str) -> bool {
         || path.contains("/NativeMessagingHosts/")
         || path.contains("/native-messaging-hosts/")
         || (path.contains("/systemd/") && path.contains(".d/") && path.ends_with(".conf"))
+        // recorded since 0.40.5: the files units read through EnvironmentFile= (in practice
+        // /etc/default/*), anacron's table and sudo's settings
+        || path.starts_with("/etc/default/")
+        || path == "/etc/anacrontab"
+        || path == "/etc/sudo.conf"
 }
 
 /// Kinds of files that later versions started to record. In a baseline made by an older version

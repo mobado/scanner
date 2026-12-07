@@ -837,22 +837,22 @@ fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
         ) {
             col.push(f.about([format!("{path}: {t}")]).verify(Verify::cmd("cat").arg(path)));
         } else if !is_debians_anacron_job(command) {
-            // Debian's file has three jobs, each running its own folder; any other runs as root
+            // Debian's file has four jobs, each running its own folder; any other runs as root
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown job in {path}"))
                     .evidence(format!("{path}: {t}"))
                     .about([format!("{path}: {t}")])
-                    .description("anacron runs the job as root. Debian's file only runs run-parts over /etc/cron.daily, /etc/cron.weekly and /etc/cron.monthly.")
+                    .description("anacron runs the job as root. Debian's file only runs run-parts over /etc/cron.daily, /etc/cron.weekly, /etc/cron.monthly and /etc/cron.yearly.")
                     .verify(Verify::cmd("cat").arg(path)),
             );
         }
     }
 }
 
-/// `run-parts --report /etc/cron.daily` (or weekly, monthly): what Debian's own anacrontab runs.
+/// `run-parts --report /etc/cron.daily` (or weekly, monthly, yearly): what Debian's own anacrontab runs.
 fn is_debians_anacron_job(command: &str) -> bool {
     let words: Vec<&str> = command.split_whitespace().collect();
-    matches!(words.as_slice(), ["run-parts", "--report", dir] if ["/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly"].contains(dir))
+    matches!(words.as_slice(), ["run-parts", "--report", dir] if ["/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly", "/etc/cron.yearly"].contains(dir))
 }
 
 /// An `at` job's file split into the environment `at` saved and the commands of the job. The

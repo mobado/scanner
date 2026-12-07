@@ -199,3 +199,132 @@ fn package_accounts_and_nfs_sockets_are_ordinary() {
     assert_eq!(level("tcpdump"), Some(Severity::Info));
     assert_eq!(level("eve"), Some(Severity::Low));
 }
+
+/// A made-up system with the files that 0.40.5 began to record: a unit that reads an environment
+/// file, anacron's table and sudo's settings.
+fn system_with_the_files_of_0_40_5(root: &Path) {
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(
+        root,
+        "/etc/systemd/system/demo.service",
+        "[Service]\nExecStart=/usr/bin/true\nEnvironmentFile=/etc/default/demo\n",
+    );
+    write(root, "/etc/default/demo", "LANG=C\n");
+    write(root, "/etc/anacrontab", "SHELL=/bin/sh\n");
+    write(root, "/etc/sudo.conf", "# nothing\n");
+}
+
+#[test]
+fn the_files_of_0_40_5_are_new_to_a_baseline_of_an_older_version_and_not_alarming() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    system_with_the_files_of_0_40_5(root);
+    let sys = SysRoot::new(root);
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let before = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    let files = ["/etc/default/demo", "/etc/anacrontab", "/etc/sudo.conf"];
+    for path in files {
+        assert!(before.inventory.persistence_files.contains_key(path), "{path} is not recorded");
+        assert!(newly_tracked(path), "{path} is not newly tracked");
+    }
+
+    // the baseline of 0.40.4: it has none of the three
+    let mut base = Baseline::from_report(&before);
+    base.scanner_version = "0.40.4".into();
+    for path in files {
+        base.persistence_files.remove(path);
+    }
+    let file = dir.path().join("baseline.json");
+    base.save(&file).expect("save");
+    // a file that has not changed since before the baseline is only watched from now on (see
+    // pkgverify.rs); these are changed after it, as on a computer whose files are touched by an
+    // upgrade, so that the comparison reports them
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write(root, "/etc/default/demo", "LANG=C\n");
+    write(root, "/etc/anacrontab", "SHELL=/bin/sh\n");
+    write(root, "/etc/sudo.conf", "# nothing\n");
+
+    let opts =
+        ScanOptions { modules: vec![ModuleId::Persistence], baseline_compare: Some(file), ..ScanOptions::default() };
+    let report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    let fresh: Vec<(Severity, &str)> = of(&report, "BASE-PERSIST-NEW")
+        .iter()
+        .map(|f| (f.severity, f.title.rsplit(' ').next().unwrap_or("")))
+        .collect();
+    assert_eq!(fresh.len(), 3, "{fresh:?}");
+    assert!(fresh.iter().all(|(severity, _)| *severity == Severity::Low), "{fresh:?}");
+    for path in files {
+        assert!(fresh.iter().any(|(_, title)| *title == path), "{path}: {fresh:?}");
+    }
+}
+
+/// What a scan recorded before 0.40.5, by where it lies: a path that is not here must be one of
+/// the kinds `newly_tracked()` knows, or the nightly comparison with a baseline of an older version
+/// reports it as a new file at High, and the High finding keeps the scan from saving a new baseline.
+const RECORDED_BEFORE: [&str; 30] = [
+    "/etc/passwd",
+    "/etc/group",
+    "/etc/sudoers",
+    "/etc/sudoers.d/",
+    "/etc/crontab",
+    "/etc/cron.",
+    "/var/spool/cron/",
+    "/etc/pam.d/",
+    "/etc/pam.conf",
+    "/usr/lib/x86_64-linux-gnu/security/",
+    "/lib/x86_64-linux-gnu/security/",
+    "/etc/ssh/",
+    "/home/anna/.ssh/",
+    "/root/.ssh/",
+    "/etc/profile",
+    "/etc/bash.bashrc",
+    "/etc/environment",
+    "/etc/zsh/",
+    "/home/anna/.bashrc",
+    "/home/anna/.profile",
+    "/etc/rc.local",
+    "/etc/ld.so.",
+    "/etc/systemd/system/",
+    "/etc/systemd/user/",
+    "/usr/lib/systemd/system/",
+    "/etc/apt/",
+    "/etc/shadow",
+    "/etc/hosts",
+    "/etc/fstab",
+    "/etc/xdg/autostart/",
+];
+
+#[test]
+fn every_kind_of_file_a_scan_records_is_an_old_kind_or_newly_tracked() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    system_with_the_files_of_0_40_5(root);
+    write(root, "/etc/sudoers", "Defaults env_reset\n@includedir /etc/sudoers.d\n");
+    write(root, "/etc/sudoers.d/extra", "# nothing\n");
+    write(root, "/etc/crontab", "SHELL=/bin/sh\n17 * * * * root true\n");
+    write(root, "/etc/cron.daily/tidy", "#!/bin/sh\ntrue\n");
+    write(root, "/etc/pam.d/sshd", "@include /etc/pam.d/common-auth\n");
+    write(root, "/etc/pam.d/common-auth", "auth required pam_unix.so\n");
+    write(root, "/etc/ssh/sshd_config", "PermitRootLogin no\n");
+    write(root, "/etc/profile", "# nothing\n");
+    write(root, "/etc/environment", "LANG=C\n");
+    write(root, "/etc/rc.local", "#!/bin/sh\nexit 0\n");
+    write(root, "/home/anna/.bashrc", "# nothing\n");
+    write(
+        root,
+        "/var/spool/cron/atjobs/a0001",
+        "#!/bin/sh\n${SHELL:-/bin/sh} << 'marcinDELIMITERab'\ntrue\nmarcinDELIMITERab\n",
+    );
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &ScanOptions::default(), &|_| {});
+    let unknown: Vec<&String> = report
+        .inventory
+        .persistence_files
+        .keys()
+        .filter(|path| !RECORDED_BEFORE.iter().any(|old| path.starts_with(old)) && !newly_tracked(path))
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "a scan records a new kind of file that newly_tracked() (src/baseline/mod.rs) does not know, so a baseline of an older version reports it as new at High: {unknown:?}"
+    );
+    assert!(report.inventory.persistence_files.len() > 10, "{:?}", report.inventory.persistence_files.keys());
+}

@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.40.7
+* **Two false alarms from a real report are gone.** A baseline made before 0.40.5 does not hold the
+  files that units read through `EnvironmentFile=` (in practice `/etc/default/*`), `/etc/anacrontab`
+  and `/etc/sudo.conf`, which 0.40.5 began to record; they were reported as new (`BASE-PERSIST-NEW`,
+  High), three of them on a real computer, and the High findings kept the nightly scan from saving
+  a new baseline, so they came back every night. They now count as newly tracked: Low, like the
+  other kinds added later, and the contents of `/etc/default/*` is still judged by
+  `PERS-SYSTEMD-ENVFILE`. Debian's `@yearly 20 cron.yearly run-parts --report /etc/cron.yearly` line
+  of `/etc/anacrontab` is no longer `PERS-CRON-UNKNOWN`. A test makes a new kind of recorded file
+  fail until `newly_tracked()` knows it.
+
 ## 0.40.6
 * **Comments and links no longer hide a line.** A PAM line with a comment ending in `\` no longer
   swallows the next one (PAM cuts the comment off before it looks for the `\`), nor does a sudoers
@@ -12,7 +23,7 @@
   that start with `cd`; the saved environment before it is judged as variables.
 * **`Environment=` and `EnvironmentFile=` count in drop-ins too**, wildcards are expanded and `%i`
   is filled in with each enabled instance (what cannot be expanded is noted). A job in
-  `/etc/anacrontab` that is not one of Debian's three is `PERS-CRON-UNKNOWN`, and `PERS-CRON-ENV` is
+  `/etc/anacrontab` that is not one of Debian's four is `PERS-CRON-UNKNOWN`, and `PERS-CRON-ENV` is
   Low or Medium in a person's own crontab.
 
 ## 0.40.5
