@@ -912,6 +912,39 @@ def helper_test(work, desktops, settle):
             print(f"  {name.decode()}: {outcome.decode()}")
 
 
+def lexer_test(work, desktop):
+    """How sudo reads its rules, in a fresh machine without a network (a desktop machine, which has
+    sudo and an administrator, anna): see guest-detonate.sh, LEXER_TEST. Only the console log comes
+    back; its fixed lines say which checks passed."""
+    images = work / "images"
+    if not (images / f"desktop-{desktop}" / "golden.qcow2").exists():
+        stop(f"prepare the {desktop} machine first: prepare --desktop {desktop} --folder desktop-{desktop} --hold-upgrades")
+    print(f"\n=== {desktop}")
+    check_host()
+    result = next_result_folder(work)
+    result.mkdir(parents=True)
+    (result / "desktop.txt").write_text(f"{desktop}\n")
+    run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
+    try:
+        options = run / "options"
+        options.write_text(f"LEXER_TEST=1\nDESKTOP={desktop}\nWAIT=30\nRUN_AS=anna\nONLY=any\n")
+        iso(run / "sample.iso", "SAMPLE", [("options", options)])
+        box = sandbox(images, run)
+        check_isolation(box)
+        subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
+        print("sudo -l -U on files of rules, without a network …")
+        subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", "1800",
+                        *box, *MACHINE, *SCREEN, "-nic", "none",
+                        "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
+                        "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
+                        "-serial", "file:/run-dir/console.log", "-serial", "file:/run-dir/unused.b64"], check=False)
+        log = clean_log(run / "console.log", result / "console.log") if (run / "console.log").exists() else b""
+    finally:
+        shutil.rmtree(run, ignore_errors=True)
+    for name, outcome in re.findall(rb"LAB: lexer check ([a-z-]+) (passed|failed)", log):
+        print(f"  {name.decode()}: {outcome.decode()}")
+
+
 class Parser(argparse.ArgumentParser):
     """What was typed wrong is not repeated: someone who reads "key" as "your key" has put the
     Auth-Key there, and it should not be shown on the screen again."""
@@ -967,7 +1000,9 @@ def main():
     helped = commands.add_parser("helper-test", help="the test of the scanner's pkexec helper on a desktop")
     helped.add_argument("--desktop", action="append", required=True, choices=HELPER_DESKTOPS, help="a desktop to test (may be given again)")
     helped.add_argument("--settle", type=int, default=60, help="seconds to wait once the session is up")
-    for command in (go, many, honest, screens, helped):
+    lexed = commands.add_parser("lexer-test", help="how sudo reads its rules (sudo -l -U), in a machine without a network")
+    lexed.add_argument("--desktop", choices=HELPER_DESKTOPS, default="xfce", help="the machine to use (it has sudo and an administrator)")
+    for command in (go, many, honest, screens, helped, lexed):
         command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
@@ -980,7 +1015,7 @@ def main():
         if not RUN_NAME.fullmatch(args.run_name):
             parser.error("--run-name takes letters, digits and - (at most 40)")
         RUN["name"] = args.run_name
-    if args.command in ("run", "series", "clean", "desktop-clean", "helper-test"):
+    if args.command in ("run", "series", "clean", "desktop-clean", "helper-test", "lexer-test"):
         # before anything is downloaded or touched
         check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
@@ -997,6 +1032,9 @@ def main():
     elif args.command == "helper-test":
         check_host()
         helper_test(work, list(dict.fromkeys(args.desktop)), max(30, min(args.settle, 900)))
+    elif args.command == "lexer-test":
+        check_host()
+        lexer_test(work, args.desktop)
     elif args.command == "desktop-clean":
         check_host()
         desktop_clean(work, list(dict.fromkeys(args.desktop)), max(30, min(args.settle, 900)))

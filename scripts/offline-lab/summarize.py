@@ -537,10 +537,37 @@ def helper_lines(folder, desktops):
     return out, closing
 
 
+# the checks of the sudo test, in order (guest-detonate.sh, LEXER_TEST)
+LEXER_CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-continued", "nopasswd-space", "nopasswd-tags",
+                "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing"]
+LEXER_LINE = re.compile(rb"^LAB: lexer check (" + b"|".join(c.encode() for c in LEXER_CHECKS) + rb") (passed|failed)\r?$", re.M)
+
+
+def lexer_lines(folder):
+    """One line per check of how sudo reads its rules, passed or failed, and the closing line."""
+    runs = [p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)] if (folder / "raw").is_dir() else []
+    log = regular(runs[0] / "console.log") or b"" if len(runs) == 1 else b""
+    said = {}
+    for name, outcome in LEXER_LINE.findall(log):
+        said[name.decode()] = said.get(name.decode(), True) and outcome == b"passed"
+    out, failed = [], []
+    for check in LEXER_CHECKS:
+        passed = said.get(check, False)
+        out.append(f"sudo {check}: {'passed' if passed else 'failed'}")
+        if not passed:
+            failed.append(check)
+    return out, "lexer test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
+
+
 def main():
     args = sys.argv[1:]
     header = ["# Summary of an offline lab run, made by as-scanlab.sh from values it could check.",
               "# Everything else in this folder (raw/) is untrusted data from a machine that ran malware."]
+    if args[:1] == ["--lexers"]:
+        folder = pathlib.Path(args[1])
+        lines, closing = lexer_lines(folder)
+        (folder / "summary.txt").write_text("\n".join(header + lines + [closing]) + "\n")
+        return 0 if closing.endswith("passed") else 1
     if args[:1] == ["--helper"]:
         desktops = [d for d in args[1].split(",") if d]
         if not desktops or any(d not in HELPER_DESKTOPS for d in desktops):

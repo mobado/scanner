@@ -12,6 +12,8 @@
 #   sh scripts/offline-lab/as-scanlab.sh helper --desktop kde|gnome|xfce|all
 #                                                       the test of the scanner's pkexec helper:
 #                                                       the window as an administrator and as not one
+#   sh scripts/offline-lab/as-scanlab.sh lexers         how sudo reads its rules (sudo -l -U), in the
+#                                                       xfce test machine, without a network
 #   sh scripts/offline-lab/as-scanlab.sh update         only bring the lab up to date
 #   sh scripts/offline-lab/as-scanlab.sh rebuild        after an ALARM about the test machine's
 #                                                       images that you have looked into: build it
@@ -63,6 +65,10 @@ case "${1:-}" in
 update) mode=update ;;
 rebuild) mode=rebuild ;;
 status) mode=status ;;
+lexers)
+    mode=lexers
+    desktops=xfce
+    ;;
 helper)
     mode=helper
     [ $# = 3 ] && [ "$2" = --desktop ] || fail "give helper --desktop kde, gnome, xfce or all"
@@ -106,7 +112,7 @@ again)
 *)
     count=${1:-1}
     case "$count" in
-    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, clean, helper, again SHA256" ;;
+    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, clean, helper, lexers, again SHA256" ;;
     esac
     ;;
 esac
@@ -122,6 +128,7 @@ again) what="sample $again once more" ;;
 clean) what="false-alarm test${only:+ ($only)}" ;;
 desktop) what="desktop false-alarm test: $desktops" ;;
 helper) what="helper test: $desktops" ;;
+lexers) what="sudo rules test" ;;
 update) what="bringing the lab up to date" ;;
 rebuild) what="building the test machine again from a new Debian image" ;;
 *) what=$mode ;;
@@ -461,7 +468,9 @@ bring_back() {
     done
     fetch_file "$work/results/series-$name.txt" "$back/raw/series-$name.txt" || true
     summarized=0
-    if [ "$mode" = helper ]; then
+    if [ "$mode" = lexers ]; then
+        python3 -I "$here/summarize.py" --lexers "$back" || summarized=$?
+    elif [ "$mode" = helper ]; then
         python3 -I "$here/summarize.py" --helper "$(printf '%s' "$desktops" | tr ' ' ',')" "$back" || summarized=$?
     elif [ "$mode" = desktop ]; then
         python3 -I "$here/summarize.py" --desktops "$(printf '%s' "$desktops" | tr ' ' ',')" "$back" || summarized=$?
@@ -523,6 +532,11 @@ if [ "$mode" = again ]; then
     max=1
     tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" run "$work/samples/$again.zip" || status=$?
+elif [ "$mode" = lexers ]; then
+    max=1
+    prepare_desktop xfce
+    tell_status running "running: $what"
+    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" lexer-test --desktop xfce || status=$?
 elif [ "$mode" = helper ]; then
     set --
     max=0
@@ -583,7 +597,7 @@ check_lab_user
 check_images
 tell_status running "bringing the reports back"
 bring_back
-if { [ "$mode" = clean ] || [ "$mode" = desktop ] || [ "$mode" = helper ]; } && [ "$status" = 0 ]; then
+if { [ "$mode" = clean ] || [ "$mode" = desktop ] || [ "$mode" = helper ] || [ "$mode" = lexers ]; } && [ "$status" = 0 ]; then
     status=$summarized
 fi
 exit "$status"

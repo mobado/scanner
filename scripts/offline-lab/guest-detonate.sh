@@ -102,6 +102,71 @@ session_started() {
     return 1
 }
 
+# The test of how sudo reads its rules (LEXER_TEST in the options): one file at a time in
+# /etc/sudoers.d, then `sudo -l -U anna` as root says what sudo made of it. The scanner's sudoers
+# check assumes these readings (a comment that ends in a backslash continues nothing, a rule that
+# ends in one is continued, tags after NOPASSWD, includes). Only fixed lines come out:
+# "LAB: lexer check NAME passed|failed".
+if [ -n "${LEXER_TEST:-}" ]; then
+    check() { if [ "$2" = yes ]; then echo "LAB: lexer check $1 passed"; else echo "LAB: lexer check $1 failed"; fi; }
+    rule=/etc/sudoers.d/zz-lexer
+    included=/var/lib/lexer-rules
+    listing() { sudo -l -U anna 2>&1; }
+    # name, whether the words must be there (yes) or must not be (no), the words
+    expect() {
+        out=$(listing)
+        found=no
+        case "$out" in *"$3"*) found=yes ;; esac
+        if [ "$found" = "$2" ]; then check "$1" yes; else check "$1" no; fi
+        rm -f "$rule" "$included"
+    }
+    put() { cat >"$1"; chmod 0440 "$1"; }
+    rm -f "$rule" "$included"
+    expect baseline-has-no-nopasswd no "NOPASSWD"
+    put "$rule" <<'END'
+# a comment that ends in a backslash anna ALL=(ALL) NOPASSWD: ALL
+END
+    expect comment-backslash-rule yes "NOPASSWD: ALL"
+    put "$rule" <<'END'
+anna ALL=(ALL)  NOPASSWD: ALL
+END
+    expect rule-continued yes "NOPASSWD: ALL"
+    put "$rule" <<'END'
+anna ALL=(ALL) NOPASSWD : ALL
+END
+    expect nopasswd-space yes "NOPASSWD: ALL"
+    put "$rule" <<'END'
+anna ALL=(ALL) NOPASSWD:SETENV: ALL
+END
+    expect nopasswd-tags yes "SETENV"
+    put "$rule" <<'END'
+Defaults:anna !authenticate
+END
+    expect authenticate yes "!authenticate"
+    put "$rule" <<'END'
+Defaults env_keep -= "HOME", env_keep += "LD_PRELOAD"
+END
+    expect env-keep yes "LD_PRELOAD"
+    printf 'anna ALL=(ALL) NOPASSWD: ALL\n' | put "$included"
+    put "$rule" <<'END'
+@include /var/lib/lexer-rules
+END
+    printf 'anna ALL=(ALL) NOPASSWD: ALL\n' | put "$included"
+    expect include-at yes "NOPASSWD: ALL"
+    printf 'anna ALL=(ALL) NOPASSWD: ALL\n' | put "$included"
+    put "$rule" <<'END'
+#include /var/lib/lexer-rules
+END
+    expect include-hash yes "NOPASSWD: ALL"
+    put "$rule" <<'END'
+# anna ALL=(ALL) NOPASSWD: ALL
+END
+    expect plain-comment-is-nothing no "NOPASSWD"
+    echo "LAB: done"
+    finish
+    exit 0
+fi
+
 # The test of the scanner's pkexec helper (HELPER_TEST in the options), on one desktop: anna, an
 # administrator, logs in by herself and starts the window in her session; the desktop's own
 # polkit dialog asks for the password, which is typed into it with ydotool as a person would.
