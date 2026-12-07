@@ -543,6 +543,11 @@ LEXER_CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-cont
 LEXER_LINE = re.compile(rb"^LAB: lexer check (" + b"|".join(c.encode() for c in LEXER_CHECKS) + rb") (passed|failed)\r?$", re.M)
 
 
+# what the sudo test notes: the version of sudo and how visudo read one case (fixed words)
+LEXER_NOTE = re.compile(rb"^LAB: lexer note (sudo-version) ([0-9][0-9A-Za-z.+~-]{0,40})\r?$|"
+                        rb"^LAB: lexer note (visudo-comment-backslash) (separate|joined)\r?$", re.M)
+
+
 def lexer_lines(folder):
     """One line per check of how sudo reads its rules, passed or failed, and the closing line."""
     runs = [p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)] if (folder / "raw").is_dir() else []
@@ -556,6 +561,9 @@ def lexer_lines(folder):
         out.append(f"sudo {check}: {'passed' if passed else 'failed'}")
         if not passed:
             failed.append(check)
+    for first, version, second, reading in LEXER_NOTE.findall(log):
+        key, value = (first, version) if first else (second, reading)
+        out.append(f"note {key.decode()}: {value.decode()}")
     return out, "lexer test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
 
 

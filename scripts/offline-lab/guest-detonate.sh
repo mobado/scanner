@@ -123,12 +123,27 @@ if [ -n "${LEXER_TEST:-}" ]; then
     put() { cat >"$1"; chmod 0440 "$1"; }
     rm -f "$rule" "$included"
     expect baseline-has-no-nopasswd no "NOPASSWD"
+    # which version this is, and how visudo reads a comment that ends in a backslash (a note: it
+    # says which sudo the checks below were made with)
+    echo "LAB: lexer note sudo-version $(dpkg-query -W -f='${Version}' sudo 2>/dev/null)"
     put "$rule" <<'END'
-# a comment that ends in a backslash anna ALL=(ALL) NOPASSWD: ALL
+# a comment that ends in a backslash \
+this is not valid !!!
+END
+    if visudo -c -f "$rule" 2>&1 | grep -q ':2:'; then
+        echo "LAB: lexer note visudo-comment-backslash separate"
+    else
+        echo "LAB: lexer note visudo-comment-backslash joined"
+    fi
+    rm -f "$rule"
+    put "$rule" <<'END'
+# a comment that ends in a backslash \
+anna ALL=(ALL) NOPASSWD: ALL
 END
     expect comment-backslash-rule yes "NOPASSWD: ALL"
     put "$rule" <<'END'
-anna ALL=(ALL)  NOPASSWD: ALL
+anna ALL=(ALL) \
+ NOPASSWD: ALL
 END
     expect rule-continued yes "NOPASSWD: ALL"
     put "$rule" <<'END'

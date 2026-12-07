@@ -885,6 +885,19 @@ class Lexers(Scripts):
         # words that only look like a check line change nothing
         self.assertEqual(body, [f"sudo {c}: passed" for c in self.CHECKS] + ["lexer test: passed"])
 
+    def test_notes_in_fixed_words_are_shown_and_decide_nothing(self):
+        self.set_up()
+        self.lexer_fixture(extra=(b"LAB: lexer note sudo-version 1.9.16p2-3+deb13u5\nLAB: lexer note visudo-comment-backslash separate\n"
+                                  # anything else is not shown
+                                  b"LAB: lexer note sudo-version $(run-this)\nLAB: lexer note secret yes\n"))
+        done, _ = self.run_script("as-scanlab.sh", "lexers", timeout=180)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(body[-3:], ["note sudo-version: 1.9.16p2-3+deb13u5", "note visudo-comment-backslash: separate",
+                                     "lexer test: passed"])
+        self.assertNotIn("run-this", "\n".join(body))
+
     def test_a_failed_or_missing_check_fails_the_test_and_names_it(self):
         self.set_up()
         self.lexer_fixture(failed=("include-at",), leave_out=("authenticate",))
