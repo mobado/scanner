@@ -477,7 +477,7 @@ scan, and then compared with.
 | `PERS-PAM-PERMIT` | Critical | `pam_permit.so` as `sufficient` in auth/account |
 | `PERS-PAM-EXEC` / `-PATH` / `-UNKNOWN` / `-PERMS` | Critical–Medium | Odd PAM modules and permissions. `-PATH` is also a module path that climbs out with `..` (PAM follows it), judged as walked, not as written; lines ending in `\` are joined first |
 | `PERS-PAM-INCLUDE` | High | `include`, `substack` or `@include` in a PAM file leads outside `/etc/pam.d` (an absolute path, or a `..`); the file is read like any PAM file |
-| `PERS-PAM-JUMP` | Critical | `pam_permit` with `[success=N …]`, or `pam_succeed_if` with a condition that always holds (`uid >= 0`) as `sufficient` or jumping, in auth/account: the jump lands on Debian's `required pam_permit.so` |
+| `PERS-PAM-JUMP` | Critical/High | `pam_permit` with `[success=N …]` (Critical), or any `pam_succeed_if` in auth that is `sufficient` or jumps (Critical for a condition that always holds, `uid >= 0`, otherwise High): the jump lands on Debian's `required pam_permit.so` |
 | `PERS-PAM-UNOWNED` | Medium | A PAM module a PAM file loads that no installed package lists with its checksum |
 | `PERS-SHELLRC` | Critical/High | Suspicious shell start files |
 | `PERS-SESSION-SCRIPT` | Critical–Low | Network (NetworkManager) and sleep scripts: suspicious commands, or not installed by a package |
@@ -538,8 +538,8 @@ scan, and then compared with.
 | `PERS-SUDO-INCLUDE` | High | `#include`, `#includedir`, `@include` or `@includedir` in sudoers leads outside `/etc/sudoers.d`; the files are read like sudoers files |
 | `PERS-SUDO-ENV` | High | `Defaults !env_reset`, `env_keep` of a variable that loads code (`LD_*`, `BASH_ENV`, `PYTHON*` …) or a `SETENV:` tag |
 | `PERS-SUDO-PLUGIN` | High | `/etc/sudo.conf` names a `Plugin` or `Path` file outside the system folders, or one no installed package lists |
-| `PERS-CRON-ENV` | Critical–High | A crontab or `/etc/anacrontab` sets `SHELL` to something but an ordinary shell, `PATH` with a folder anyone can write to or a relative entry, `BASH_ENV`/`ENV`, or `LD_*` |
-| `PERS-SYSTEMD-ENVFILE` | Critical–High | A file a unit reads through `EnvironmentFile=` sets `LD_PRELOAD`/`LD_AUDIT` (Critical), another variable that loads code, or one that points into `/tmp`, `/home` … |
+| `PERS-CRON-ENV` | Critical–Low | A crontab, `/etc/anacrontab` or the saved environment of an `at` job sets `SHELL` to something but an ordinary shell, `PATH` with a folder anyone can write to or a relative entry, `BASH_ENV`/`ENV`, or `LD_*` |
+| `PERS-SYSTEMD-ENVFILE` | Critical–High | In a unit or a drop-in, `Environment=` sets a variable that loads code, or a file read through `EnvironmentFile=` (wildcards expanded, `%i` filled in with each enabled instance) sets `LD_PRELOAD`/`LD_AUDIT` (Critical), another variable that loads code, or one that points into `/tmp`, `/home` … |
 
 ## Desktop session (`desktop_session`)
 

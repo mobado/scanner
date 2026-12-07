@@ -1,6 +1,19 @@
 # Changelog
 
 ## 0.40.5
+* **Comments and links no longer hide a line.** A PAM line with a comment ending in `\` no longer
+  swallows the next one (PAM cuts the comment off before it looks for the `\`), nor does a sudoers
+  comment; PAM and sudoers includes, module paths and `sudo.conf` files are judged where the kernel
+  takes them (links followed), so a link inside `/etc/pam.d` or `/etc/sudoers.d` that leads out is
+  seen. Any `pam_succeed_if` in auth that lets a login through or jumps is High; `NOPASSWD:SETENV: ALL`
+  is ALL; `env_keep -= …, env_keep += "LD_PRELOAD"` is read part by part.
+* **At jobs are split where `at` splits them.** What lies between `${SHELL:-/bin/sh} <<
+  'marcinDELIMITER…'` and the delimiter is the job's own and all of it is judged, including commands
+  that start with `cd`; the saved environment before it is judged as variables.
+* **`Environment=` and `EnvironmentFile=` count in drop-ins too**, wildcards are expanded and `%i`
+  is filled in with each enabled instance (what cannot be expanded is noted). A job in
+  `/etc/anacrontab` that is not one of Debian's three is `PERS-CRON-UNKNOWN`, and `PERS-CRON-ENV` is
+  Low or Medium in a person's own crontab.
 * **PAM: includes are followed, paths are judged as walked, jumps are caught.** `include`,
   `substack` and `@include` are followed (an include outside `/etc/pam.d` is `PERS-PAM-INCLUDE`,
   High, and the file is read too); lines ending in `\` are joined before they are read; a module path

@@ -324,9 +324,9 @@ fn unit_place_ok(target: &str, homes: &[(String, u32, String)]) -> bool {
         })
 }
 
-/// What a line of an `EnvironmentFile` does that a unit's own file does not show: loads code
-/// (`LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`) or points at a place where anyone can write.
-pub fn judge_environment_line(line: &str) -> Option<(Severity, String)> {
+/// What a variable setting does that loads code into a service: `LD_PRELOAD`/`LD_AUDIT` (Critical),
+/// or another variable that makes it load code from where it points (High).
+pub fn judge_environment_code(line: &str) -> Option<(Severity, String)> {
     let t = line.trim();
     if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
         return None;
@@ -339,11 +339,134 @@ pub fn judge_environment_line(line: &str) -> Option<(Severity, String)> {
     if name == "LD_LIBRARY_PATH" || name == "BASH_ENV" || name == "PYTHONPATH" || name == "PERL5LIB" {
         return Some((Severity::High, format!("{name}={value} makes the service load code from there")));
     }
+    None
+}
+
+/// A line of an `EnvironmentFile`: [`judge_environment_code`], and a variable that points at a
+/// place where anyone can write.
+pub fn judge_environment_line(line: &str) -> Option<(Severity, String)> {
+    if let Some(found) = judge_environment_code(line) {
+        return Some(found);
+    }
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+        return None;
+    }
+    let (name, value) = t.split_once('=')?;
+    let (name, value) = (name.trim(), value.trim().trim_matches(|c| c == '"' || c == '\''));
     let writable = ["/tmp", "/var/tmp", "/dev/shm", "/home/", "/run/user/"];
     value
         .split([':', ' '])
         .find(|part| writable.iter().any(|d| part.starts_with(d)))
         .map(|part| (Severity::High, format!("{name} points to {part}, where a user can write")))
+}
+
+/// The files a path with `*`, `?` or `[...]` in it names, as systemd expands them (one level at a time).
+fn expand_glob(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
+    let mut found = vec![String::new()];
+    for part in pattern.split('/').filter(|p| !p.is_empty()) {
+        let mut next = Vec::new();
+        for base in &found {
+            if part.contains(['*', '?', '[']) {
+                let dir = if base.is_empty() { "/" } else { base.as_str() };
+                next.extend(
+                    ctx.sys
+                        .dir_names(dir)
+                        .into_iter()
+                        .filter(|name| ssh::glob_name_matches(part, name))
+                        .map(|name| format!("{base}/{name}")),
+                );
+            } else {
+                next.push(format!("{base}/{part}"));
+            }
+        }
+        found = next;
+        found.truncate(1000);
+    }
+    found
+}
+
+/// What a unit sets in its environment, from `Environment=` and from the files `EnvironmentFile=`
+/// names (wildcards expanded, `%i` and `%I` filled in with each instance enabled): a service that
+/// loads `LD_PRELOAD` or code from where anyone can write. The same for a unit file and a drop-in,
+/// where none of it shows in a command. What cannot be expanded is noted.
+pub(crate) fn environment_findings(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    unit: &str,
+    source: &str,
+    entries: &[(String, String, String)],
+    enabled: &HashSet<String>,
+    seen: &mut HashSet<String>,
+) {
+    for (_, _, value) in entries.iter().filter(|(_, k, _)| k == "Environment") {
+        for word in super::common::split_quoted(value) {
+            let Some((severity, what)) = judge_environment_code(&word) else { continue };
+            if !seen.insert(format!("{source}\0{word}")) {
+                continue;
+            }
+            col.push(
+                Finding::new(
+                    severity,
+                    MODULE,
+                    "PERS-SYSTEMD-ENVFILE",
+                    format!("{unit} sets a variable that loads code: {word}"),
+                )
+                .evidence(format!("{source}: Environment={value}"))
+                .about([format!("{source}: Environment={value}")])
+                .description(format!("The unit sets {what}."))
+                .verify(Verify::cmd("systemctl cat").arg(unit)),
+            );
+        }
+    }
+    for (_, _, value) in entries.iter().filter(|(_, k, _)| k == "EnvironmentFile") {
+        let named = value.trim().trim_start_matches('-');
+        if !named.starts_with('/') {
+            continue;
+        }
+        let mut patterns = vec![named.to_string()];
+        if named.contains('%') {
+            // a template: %i and %I are each instance that is enabled
+            let (stem, suffix) = unit.split_once("@.").map(|(s, x)| (s.to_string(), x.to_string())).unwrap_or_default();
+            let instances: Vec<String> = enabled
+                .iter()
+                .filter_map(|n| {
+                    n.strip_prefix(&format!("{stem}@"))?.strip_suffix(&format!(".{suffix}")).map(str::to_string)
+                })
+                .filter(|_| !stem.is_empty())
+                .collect();
+            patterns = instances
+                .iter()
+                .map(|i| named.replace("%i", i).replace("%I", i).replace("%N", &format!("{stem}@{i}")))
+                .filter(|p| !p.contains('%'))
+                .collect();
+            if patterns.is_empty() {
+                col.note(format!("{source}: EnvironmentFile={named} could not be read: it names an instance or a specifier (%) that no enabled unit fills in"));
+                continue;
+            }
+        }
+        let mut files: Vec<String> = patterns.iter().flat_map(|pattern| expand_glob(ctx, pattern)).collect();
+        files.sort();
+        files.dedup();
+        for file in files {
+            if !seen.insert(file.clone()) {
+                continue;
+            }
+            let Ok(body) = ctx.sys.read_string(&file) else { continue };
+            record(ctx, col, &file);
+            for (n, line) in body.lines().enumerate() {
+                let Some((severity, what)) = judge_environment_line(line) else { continue };
+                col.push(
+                    Finding::new(severity, MODULE, "PERS-SYSTEMD-ENVFILE", format!("{file}, read by {unit}, {}", if severity == Severity::Critical { "loads code into the service" } else { "sets a risky variable" }))
+                        .evidence(format!("{file}:{}: {}\n(read by {source} through EnvironmentFile)", n + 1, line.trim()))
+                        .about([format!("{file}: {}", line.trim())])
+                        .description(format!("The unit reads this file for its environment: {what}. Debian's own files in /etc/default hold settings, not code to load."))
+                        .verify(Verify::cmd("cat").arg(&file))
+                        .verify(Verify::cmd("systemctl cat").arg(unit)),
+                );
+            }
+        }
+    }
 }
 
 fn active_units(ctx: &ScanCtx, col: &mut Collector) -> Option<HashSet<String>> {
@@ -504,26 +627,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         }
         let Ok(text) = ctx.sys.read_string(&read_from) else { continue };
         let entries = parse_unit(&text);
-        // the settings in a file the unit reads are the unit's too, and no unit file shows them
-        for (_, _, value) in entries.iter().filter(|(_, k, _)| k == "EnvironmentFile") {
-            let file = value.trim().trim_start_matches('-');
-            if !file.starts_with('/') || file.contains('%') || !env_files_seen.insert(file.to_string()) {
-                continue;
-            }
-            let Ok(body) = ctx.sys.read_string(file) else { continue };
-            record(ctx, col, file);
-            for (n, line) in body.lines().enumerate() {
-                let Some((severity, what)) = judge_environment_line(line) else { continue };
-                col.push(
-                    Finding::new(severity, MODULE, "PERS-SYSTEMD-ENVFILE", format!("{file}, read by {}, {}", u.name, if severity == Severity::Critical { "loads code into the service" } else { "sets a risky variable" }))
-                        .evidence(format!("{file}:{}: {}\n(read by {} through EnvironmentFile)", n + 1, line.trim(), u.abs))
-                        .about([format!("{file}: {}", line.trim())])
-                        .description(format!("The unit reads this file for its environment: {what}. Debian's own files in /etc/default hold settings, not code to load."))
-                        .verify(Verify::cmd("cat").arg(file))
-                        .verify(Verify::cmd("systemctl cat").arg(&u.name)),
-                );
-            }
-        }
+        environment_findings(ctx, col, &u.name, &u.abs, &entries, &enabled, &mut env_files_seen);
         let exec: Vec<String> = entries
             .iter()
             .filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str()))
@@ -716,7 +820,7 @@ fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
     record(ctx, col, path);
     check_perms(ctx, col, path, "PERS-CRON-PERMS", "Anacron file");
     for line in text.lines() {
-        cron_variable_finding(col, path, line);
+        cron_variable_finding(col, path, line, false);
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') || cron_variable(t).is_some() {
             continue;
@@ -732,8 +836,38 @@ fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
             "anacron runs the job as root, at boot or when a period has passed.",
         ) {
             col.push(f.about([format!("{path}: {t}")]).verify(Verify::cmd("cat").arg(path)));
+        } else if !is_debians_anacron_job(command) {
+            // Debian's file has three jobs, each running its own folder; any other runs as root
+            col.push(
+                Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown job in {path}"))
+                    .evidence(format!("{path}: {t}"))
+                    .about([format!("{path}: {t}")])
+                    .description("anacron runs the job as root. Debian's file only runs run-parts over /etc/cron.daily, /etc/cron.weekly and /etc/cron.monthly.")
+                    .verify(Verify::cmd("cat").arg(path)),
+            );
         }
     }
+}
+
+/// `run-parts --report /etc/cron.daily` (or weekly, monthly): what Debian's own anacrontab runs.
+fn is_debians_anacron_job(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    matches!(words.as_slice(), ["run-parts", "--report", dir] if ["/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly"].contains(dir))
+}
+
+/// An `at` job's file split into the environment `at` saved and the commands of the job. The
+/// commands are what lies between the line `${SHELL:-/bin/sh} << 'marcinDELIMITER…'` and the
+/// delimiter; a file without that line is all commands.
+fn at_parts(text: &str) -> (Vec<&str>, Vec<&str>) {
+    let lines: Vec<&str> = text.lines().collect();
+    let Some(start) = lines.iter().position(|l| l.trim_start().starts_with("${SHELL:-/bin/sh} <<")) else {
+        return (Vec::new(), lines);
+    };
+    let end = lines[start + 1..]
+        .iter()
+        .position(|l| l.trim_start().starts_with("marcinDELIMITER"))
+        .map_or(lines.len(), |i| start + 1 + i);
+    (lines[..start].to_vec(), lines[start + 1..end].to_vec())
 }
 
 /// `NAME=value` in a crontab (cron allows spaces around the `=`), when the line is one.
@@ -791,9 +925,16 @@ pub fn judge_cron_variable(name: &str, value: &str) -> Option<(Severity, String)
 }
 
 /// A finding for a crontab variable that can run something.
-fn cron_variable_finding(col: &mut Collector, path: &str, line: &str) {
+fn cron_variable_finding(col: &mut Collector, path: &str, line: &str, own: bool) {
     let Some((name, value)) = cron_variable(line) else { return };
     let Some((severity, what)) = judge_cron_variable(&name, &value) else { return };
+    // a person's own crontab or job runs as that person: another shell or folder in PATH is
+    // ordinary there, and only code loaded into every job is worth more than a look
+    let severity = match (own, name.as_str()) {
+        (true, "SHELL" | "PATH") => Severity::Low,
+        (true, _) => severity.min(Severity::Medium),
+        _ => severity,
+    };
     col.push(
         Finding::new(severity, MODULE, "PERS-CRON-ENV", format!("{name} is set in {path}"))
             .evidence(format!("{path}: {}", line.trim()))
@@ -837,7 +978,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")));
         let mut entries = Vec::new();
         for line in text.lines() {
-            cron_variable_finding(col, &path, line);
+            cron_variable_finding(col, &path, line, !system);
             let Some((sched, user, cmd)) = parse_cron_line(line, has_user) else { continue };
             entries.push(line.trim().to_string());
             let issues = if system { analyze_command(&cmd, ctx.cfg) } else { analyze_user_command(&cmd, ctx.cfg) };
@@ -968,18 +1109,14 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         let mut issues: Vec<CmdIssue> = Vec::new();
         let mut lines = Vec::new();
-        for line in text.lines().map(str::trim) {
-            let saved_environment = line.is_empty()
-                || line.starts_with('#')
-                || line.starts_with("umask ")
-                || line.starts_with("cd ")
-                || line.contains("; export ")
-                || line.starts_with("export ")
-                || line.starts_with("${SHELL:-/bin/sh}")
-                || line == "}";
-            if saved_environment {
-                continue;
-            }
+        // `at` writes the environment it saved, then the commands between `${SHELL:-/bin/sh} <<
+        // 'marcinDELIMITER…'` and that delimiter: what comes after the first is the person's own
+        // and all of it is judged; what comes before is only judged as the variables it sets
+        let (environment, commands) = at_parts(&text);
+        for line in environment {
+            cron_variable_finding(col, &path, line.split(';').next().unwrap_or(""), true);
+        }
+        for line in commands.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let found = analyze_command(line, ctx.cfg);
             if !found.is_empty() {
                 lines.push(line.to_string());

@@ -149,6 +149,7 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             }
         }
     }
+    let mut env_seen: HashSet<String> = HashSet::new();
     let owned = owned_paths(ctx.sys, &found.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
     for (path, own) in found {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
@@ -156,7 +157,11 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
         if !path.starts_with("/usr/lib/") && !path.starts_with("/run/") {
             record(ctx, col, &path);
         }
-        let lines: Vec<(String, String)> = parse_unit(&text)
+        // the environment a drop-in sets is judged as a unit's own is
+        let entries = parse_unit(&text);
+        let unit_of = path.rsplit('/').nth(1).unwrap_or("?").trim_end_matches(".d").to_string();
+        super::environment_findings(ctx, col, &unit_of, &path, &entries, &HashSet::new(), &mut env_seen);
+        let lines: Vec<(String, String)> = entries
             .into_iter()
             .filter(|(_, k, v)| {
                 !v.is_empty() && (EXEC_KEYS.contains(&k.as_str()) || k == "Environment" || k == "EnvironmentFile")

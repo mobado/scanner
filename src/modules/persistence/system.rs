@@ -54,27 +54,28 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
 pub const PAM_DIRS: [&str; 4] =
     ["/usr/lib/x86_64-linux-gnu/security", "/lib/x86_64-linux-gnu/security", "/usr/lib/security", "/lib/security"];
 
-/// A PAM file's lines with continuation lines joined, as PAM reads them: a line that ends in `\`
-/// goes on with the next. Each is the line number it began on and its text. A comment line is not
-/// continued, so a real line after it is never swallowed.
+/// A PAM file's lines as PAM reads them. Everything from the first `#` on is a comment, whatever
+/// comes before it, and it is cut away *before* the end of the line is looked at: a `\` after a `#`
+/// continues nothing. A line that then ends in `\` goes on with the next. Each is the line number it
+/// began on and its text; lines with nothing left are not listed.
 pub fn pam_lines(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut pending: Option<(usize, String)> = None;
     for (i, raw) in text.lines().enumerate() {
         let (start, mut joined) = pending.take().unwrap_or((i + 1, String::new()));
-        let part = raw.trim_end();
-        if joined.is_empty() && part.trim_start().starts_with('#') {
-            out.push((start, part.to_string()));
-        } else if let Some(before) = part.strip_suffix('\\') {
+        let part = raw.split('#').next().unwrap_or("").trim_end();
+        if let Some(before) = part.strip_suffix('\\') {
             joined.push_str(before);
             joined.push(' ');
             pending = Some((start, joined));
         } else {
             joined.push_str(part);
-            out.push((start, joined));
+            if !joined.trim().is_empty() {
+                out.push((start, joined));
+            }
         }
     }
-    out.extend(pending);
+    out.extend(pending.filter(|(_, joined)| !joined.trim().is_empty()));
     out
 }
 
@@ -93,10 +94,28 @@ fn normalized(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
+/// A path as the kernel walks it: links followed first, then `..` taken from where they led, so a
+/// link inside a folder that leads out of it is seen to. What does not exist is only normalized.
+pub(super) fn walked(ctx: &ScanCtx, path: &str) -> String {
+    match ctx.sys.canonicalize_real(&ctx.sys.path(path)) {
+        Ok(real) => ctx.sys.display(&real),
+        Err(_) => normalized(path),
+    }
+}
+
+/// Is `path`, as walked, inside the folder, as walked?
+pub(super) fn walks_inside(ctx: &ScanCtx, folder: &str, path: &str) -> bool {
+    walked(ctx, path).starts_with(&format!("{}/", walked(ctx, folder).trim_end_matches('/')))
+}
+
 /// Where the include named on a PAM line leads: PAM puts `/etc/pam.d/` in front of a name that is
 /// not absolute, and does not stop a `..` in it.
 fn included_file(name: &str) -> String {
-    normalized(&if name.starts_with('/') { name.to_string() } else { format!("/etc/pam.d/{name}") })
+    if name.starts_with('/') {
+        name.to_string()
+    } else {
+        format!("/etc/pam.d/{name}")
+    }
 }
 
 /// How far a control skips: the largest `N` in `success=N` or `ok=N` of `[...]`, 0 for none.
@@ -112,7 +131,9 @@ fn pam_jump(control: &str) -> u32 {
         .unwrap_or(0)
 }
 
-/// A condition that holds for every account, given to `pam_succeed_if` (`uid >= 0`).
+/// A condition that holds for every account, given to `pam_succeed_if` (`uid >= 0`). There are
+/// many ways to write one, so the check does not depend on this: any `pam_succeed_if` that lets an
+/// auth line through or jumps is pointed out; this only makes it Critical.
 fn always_true(args: &[String]) -> bool {
     let text: String = args.iter().flat_map(|a| a.chars()).filter(|c| !c.is_whitespace()).collect();
     text.contains("uid>=0") || text.contains("gid>=0")
@@ -124,6 +145,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
     files.push("/etc/pam.conf".into());
     let mut seen: HashSet<String> = files.iter().cloned().collect();
     let mut module_files: BTreeSet<String> = BTreeSet::new();
+    let walked_dirs: Vec<String> = PAM_DIRS.iter().map(|d| walked(ctx, d)).collect();
     let mut at = 0;
     while at < files.len() {
         let path = files[at].clone();
@@ -137,7 +159,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
         check_perms(ctx, col, &path, "PERS-PAM-PERMS", "PAM file");
         for (lineno, line) in pam_lines(&text) {
             let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
+            if trimmed.is_empty() {
                 continue;
             }
             let line_txt = if path == "/etc/pam.conf" && !trimmed.starts_with('@') {
@@ -159,10 +181,12 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                     .map(|(_, _, name, _)| name)
             };
             if let Some(name) = included {
+                // where the kernel takes the name: links followed, then `..`
                 let target = included_file(&name);
-                if !target.starts_with("/etc/pam.d/") {
+                let real = walked(ctx, &target);
+                if !walks_inside(ctx, "/etc/pam.d", &target) {
                     col.push(
-                        Finding::new(Severity::High, MODULE, "PERS-PAM-INCLUDE", format!("PAM file includes {target}, outside /etc/pam.d"))
+                        Finding::new(Severity::High, MODULE, "PERS-PAM-INCLUDE", format!("PAM file includes {real}, outside /etc/pam.d"))
                             .evidence(ev.clone())
                             .about(&about)
                             .description("PAM reads the file as part of the login rules, as root. Debian's own files only include files in /etc/pam.d. The included file is read below like any PAM file.")
@@ -170,8 +194,8 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                             .verify(Verify::cmd("ls -l").arg(&target)),
                     );
                 }
-                if seen.insert(target.clone()) {
-                    files.push(target);
+                if seen.insert(real.clone()) {
+                    files.push(real);
                 }
                 continue;
             }
@@ -189,20 +213,21 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                         .verify_all(verify.clone()),
                 );
             }
-            let always = modname == "pam_succeed_if" && always_true(&args);
-            if matches!(ty.as_str(), "auth" | "account")
-                && ((modname == "pam_permit" && jump > 0) || (always && (lets_through || jump > 0)))
-            {
+            let succeed_if = modname == "pam_succeed_if" && ty == "auth" && (lets_through || jump > 0);
+            if (matches!(ty.as_str(), "auth" | "account") && modname == "pam_permit" && jump > 0) || succeed_if {
+                // pam_succeed_if can be given a condition that is always true in more ways than
+                // can be listed, so every one that lets auth through or jumps is pointed out
+                let severity = if succeed_if && !always_true(&args) { Severity::High } else { Severity::Critical };
                 col.push(
                     Finding::new(
-                        Severity::Critical,
+                        severity,
                         MODULE,
                         "PERS-PAM-JUMP",
-                        format!("{modname} skips the password check in {path}"),
+                        format!("{modname} skips or ends the password check in {path}"),
                     )
                     .evidence(ev.clone())
                     .about(&about)
-                    .description("A module that always succeeds, with a control that jumps over the lines after it, steps past pam_unix and pam_deny, and the login ends on Debian's 'required pam_permit.so': whoever logs in gets in without the password.")
+                    .description("A module that succeeds, with a control that ends the check or jumps over the lines after it, steps past pam_unix and pam_deny, and the login ends on Debian's 'required pam_permit.so': whoever logs in gets in without the password when the condition holds (always, for pam_permit).")
                     .verify_all(verify.clone()),
                 );
             }
@@ -227,10 +252,17 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 );
             }
             // PAM puts the module folder in front of a path that is not absolute and does not stop a
-            // `..`; judge the path as it is walked, not as it is written
+            // `..`; judge the path as the kernel walks it (links too), not as it is written
             let climbs = module.split('/').any(|part| part == "..");
-            let real = if module.starts_with('/') { normalized(&module) } else { module.clone() };
-            if climbs || (module.starts_with('/') && !PAM_DIRS.iter().any(|d| real.starts_with(&format!("{d}/")))) {
+            let real = if module.starts_with('/') { walked(ctx, &module) } else { module.clone() };
+            // a file that is there is judged where it really is; one that is not, by what is written
+            let outside = module.starts_with('/')
+                && if ctx.sys.exists(&module) {
+                    !walked_dirs.iter().any(|d| real.starts_with(&format!("{d}/")))
+                } else {
+                    !PAM_DIRS.iter().any(|d| real.starts_with(&format!("{d}/")))
+                };
+            if climbs || outside {
                 col.push(
                     Finding::new(Severity::High, MODULE, "PERS-PAM-PATH", format!("PAM module from an unusual path: {module}"))
                         .evidence(ev.clone())
@@ -238,7 +270,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                         .description(if climbs {
                             "The module path climbs out of the module folder with '..', which PAM follows: the line loads a file that is not where its name says. PAM modules are loaded into the login with root privileges."
                         } else {
-                            "PAM modules are loaded into the login with root privileges. A module outside the normal directories is very suspicious."
+                            "PAM modules are loaded into the login with root privileges. A module outside the normal directories (links followed) is very suspicious."
                         })
                         .verify_all(verify.clone())
                         .verify(Verify::cmd("dpkg -S").arg(&module)),
@@ -498,14 +530,19 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
     check_sudo(ctx, col);
 }
 
-/// The lines of a sudoers file with `\` continuations joined: (line number, text).
+/// The lines of a sudoers file with `\` continuations joined: (line number, text). A comment (a
+/// line that begins with `#` and is not an `#include` line) ends at the end of the line, as sudo's
+/// lexer reads it: a `\` at its end continues nothing, and the next line is a rule of its own.
 fn sudo_lines(text: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut pending: Option<(usize, String)> = None;
     for (i, raw) in text.lines().enumerate() {
         let (start, mut joined) = pending.take().unwrap_or((i + 1, String::new()));
         let part = raw.trim_end();
-        if let Some(before) = part.strip_suffix('\\') {
+        let comment = joined.is_empty() && part.trim_start().starts_with('#') && sudo_include(part).is_none();
+        if comment {
+            out.push((start, part.to_string()));
+        } else if let Some(before) = part.strip_suffix('\\') {
             joined.push_str(before);
             pending = Some((start, joined));
         } else {
@@ -539,9 +576,17 @@ fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
     let mut out = Vec::new();
     let t = line.trim();
     if let Some(at) = t.find("NOPASSWD") {
-        // sudo accepts spaces before the colon: `NOPASSWD : ALL`
-        let after = t[at + "NOPASSWD".len()..].trim_start();
-        let rest = after.strip_prefix(':').unwrap_or(after).trim();
+        // sudo accepts spaces before the colon (`NOPASSWD : ALL`) and more tags after it
+        // (`NOPASSWD:SETENV: ALL`): take the tags away before comparing with ALL
+        let mut rest = t[at + "NOPASSWD".len()..].trim_start();
+        rest = rest.strip_prefix(':').unwrap_or(rest).trim();
+        while let Some((tag, after)) = rest.split_once(':') {
+            let tag = tag.trim();
+            if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+                break;
+            }
+            rest = after.trim();
+        }
         out.push((
             "PERS-SUDO-NOPASSWD",
             if rest == "ALL" { Severity::Medium } else { Severity::Low },
@@ -563,11 +608,15 @@ fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
             "keeps the caller's whole environment (!env_reset) in commands run as root",
         ));
     }
+    // each setting of the line on its own: `env_keep -= "X", env_keep += "LD_PRELOAD"` is two
     if is_defaults
-        && (t.contains("env_keep") || t.contains("env_check"))
-        && !t.contains("-=")
-        && t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .any(|w| SUDO_CODE_VARIABLES.iter().any(|v| w.starts_with(v)))
+        && t.split(',').any(|part| {
+            (part.contains("env_keep") || part.contains("env_check"))
+                && !part.contains("-=")
+                && part
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .any(|w| SUDO_CODE_VARIABLES.iter().any(|v| w.starts_with(v)))
+        })
     {
         out.push(("PERS-SUDO-ENV", Severity::High, "keeps a variable that loads code into commands run as root"));
     }
@@ -600,20 +649,32 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
             if let Some((folder, name)) = sudo_include(&line) {
                 let base = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("/etc");
                 let target = if name.starts_with('/') { name.clone() } else { format!("{base}/{name}") };
-                let target = normalized(&target);
+                // where the kernel takes it: links followed first
+                let real = walked(ctx, &target);
                 let targets: Vec<String> = if folder {
-                    ctx.sys.dir_names(&target).into_iter().map(|n| format!("{target}/{n}")).collect()
+                    ctx.sys.dir_names(&real).into_iter().map(|n| format!("{real}/{n}")).collect()
                 } else {
-                    vec![target.clone()]
+                    vec![real.clone()]
                 };
-                if target != "/etc/sudoers.d" && !target.starts_with("/etc/sudoers.d/") {
+                let inside =
+                    |p: &str| walked(ctx, p) == walked(ctx, "/etc/sudoers.d") || walks_inside(ctx, "/etc/sudoers.d", p);
+                let outside: Vec<&String> = if folder {
+                    if inside(&real) {
+                        Vec::new()
+                    } else {
+                        vec![&real]
+                    }
+                } else {
+                    targets.iter().filter(|t| !inside(t)).collect()
+                };
+                for out in outside {
                     col.push(
-                        Finding::new(Severity::High, MODULE, "PERS-SUDO-INCLUDE", format!("sudoers includes {target}, outside /etc/sudoers.d"))
+                        Finding::new(Severity::High, MODULE, "PERS-SUDO-INCLUDE", format!("sudoers includes {out}, outside /etc/sudoers.d"))
                             .evidence(format!("{path}:{lineno}: {}", line.trim()))
                             .about([format!("{path}: {}", line.trim())])
                             .description("sudo reads the file as part of its rules, as root, and the rules in it count like those in /etc/sudoers. Debian only includes /etc/sudoers.d. The included file is read below like any sudoers file.")
                             .verify(Verify::cmd("cat").arg(&path))
-                            .verify(Verify::cmd("ls -l").arg(&target)),
+                            .verify(Verify::cmd("ls -l").arg(out)),
                     );
                 }
                 for t in targets {
@@ -672,7 +733,7 @@ fn check_sudo_conf(ctx: &ScanCtx, col: &mut Collector) {
         } else {
             format!("/usr/libexec/sudo/{file}")
         };
-        named.push((lineno, line.trim().to_string(), normalized(&file)));
+        named.push((lineno, line.trim().to_string(), walked(ctx, &file)));
     }
     let files: Vec<String> = named.iter().map(|n| n.2.clone()).collect();
     let owned = if ctx.sys.exists("/var/lib/dpkg/status") {
