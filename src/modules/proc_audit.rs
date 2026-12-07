@@ -84,7 +84,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             }
         }
 
-        if let Some((percent, alive)) = uptime.and_then(|up| average_cpu(ctx, p.pid, up)) {
+        if let Some((percent, alive)) = uptime.and_then(|up| average_cpu(ctx, p, up)) {
             // compilers installed by rustup are in the home folder but are installed programs
             let system = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d))
                 || exe.contains("/.rustup/toolchains/")
@@ -367,8 +367,8 @@ const CPU_MIN_SECONDS: f64 = 600.0;
 
 /// Average CPU use of a process since it started, in percent of one core, and its age in seconds.
 /// `None` for young processes.
-fn average_cpu(ctx: &ScanCtx, pid: u32, uptime: f64) -> Option<(f64, f64)> {
-    let stat = ctx.sys.read_string(format!("/proc/{pid}/stat")).ok()?;
+fn average_cpu(ctx: &ScanCtx, p: &ProcInfo, uptime: f64) -> Option<(f64, f64)> {
+    let stat = p.read_file(ctx.sys, "stat")?;
     let rest: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
     let ticks = |i: usize| rest.get(i).and_then(|v| v.parse::<f64>().ok());
     // fields 14, 15 and 22 of stat; the kernel reports them in 1/100 seconds

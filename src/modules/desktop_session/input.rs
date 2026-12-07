@@ -22,11 +22,10 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
         let spying = KEYLOGGERS.contains(&name.as_str())
             || (name == "xinput"
                 && p.cmdline.iter().any(|a| a == "test" || a.starts_with("test-xi") || a == "--test-xi2"));
-        let devices: Vec<String> = ctx
-            .sys
-            .dir_names(format!("/proc/{}/fd", p.pid))
+        let devices: Vec<String> = p
+            .fd_links(ctx.sys)
             .into_iter()
-            .filter_map(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)))
+            .map(|(_, link)| link)
             .filter(|t| {
                 t.starts_with("/dev/input/event")
                     || t.starts_with("/dev/input/mice")
@@ -71,7 +70,7 @@ pub(super) struct Session {
 pub(super) fn sessions(ctx: &ScanCtx) -> Vec<Session> {
     let mut found = BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.uid >= 1000) {
-        let Ok(env) = ctx.sys.read_bytes(format!("/proc/{}/environ", p.pid)) else { continue };
+        let Some(env) = p.read_file_bytes(ctx.sys, "environ") else { continue };
         let value = |key: &str| {
             env.split(|b| *b == 0).find_map(|v| String::from_utf8_lossy(v).strip_prefix(key).map(String::from))
         };

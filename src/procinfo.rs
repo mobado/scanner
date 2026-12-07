@@ -121,6 +121,12 @@ impl ProcInfo {
         self.is_still_there(sys).then_some(bytes)
     }
 
+    /// Where one descriptor of the process leads, checked as [`Self::read_file`] is.
+    pub fn fd_link(&self, sys: &SysRoot, fd: u32) -> Option<String> {
+        let link = sys.read_link(format!("/proc/{}/fd/{fd}", self.pid))?;
+        self.is_still_there(sys).then_some(link)
+    }
+
     /// What the descriptors of the process lead to: (number, link text), checked at the end.
     pub fn fd_links(&self, sys: &SysRoot) -> Vec<(String, String)> {
         let links: Vec<(String, String)> = sys
@@ -301,7 +307,7 @@ impl ProcInfo {
     /// What an open descriptor of the process (0 is stdin) gives it to run.
     fn input(&self, ctx: &ScanCtx, fd: u32) -> String {
         // data that came through a pipe or socket is gone, whoever wrote it
-        let Some(link) = ctx.sys.read_link(format!("/proc/{}/fd/{fd}", self.pid)) else {
+        let Some(link) = self.fd_link(ctx.sys, fd) else {
             return format!("its input could not be seen {UNKNOWN}");
         };
         let piped = || {
@@ -336,6 +342,12 @@ impl ProcInfo {
         // on the running system: exactly the file the process holds open, even if deleted since
         let opened =
             if ctx.sys.is_live() { ctx.sys.open_descriptor(self.pid, fd) } else { self.open_script(ctx.sys, path) };
+        // found through the process's id: only if it is still the process that was read
+        let opened = opened.and_then(|file| {
+            self.is_still_there(ctx.sys)
+                .then_some(file)
+                .ok_or_else(|| std::io::Error::other("the process is not the one that was read"))
+        });
         match opened {
             Ok(file) => match file.metadata() {
                 Ok(m) if m.is_file() => format!("{shown} {}", self.fingerprint(ctx, file, &[])),
@@ -352,8 +364,8 @@ impl ProcInfo {
     /// The programs that hold the other end of a pipe open for writing ("uid N: /usr/bin/curl").
     /// Their arguments are left out, since they may contain passwords.
     fn writers(&self, ctx: &ScanCtx, pipe: &str) -> Vec<String> {
-        let writes = |pid: u32, fd: &str| {
-            let info = ctx.sys.read_string(format!("/proc/{pid}/fdinfo/{fd}")).unwrap_or_default();
+        let writes = |other: &ProcInfo, fd: &str| {
+            let info = other.read_file(ctx.sys, &format!("fdinfo/{fd}")).unwrap_or_default();
             // the open flags, in octal: 1 and 2 allow writing
             info.lines()
                 .find_map(|l| l.strip_prefix("flags:"))
@@ -364,11 +376,7 @@ impl ProcInfo {
             .processes
             .iter()
             .filter(|p| p.pid != self.pid)
-            .filter(|p| {
-                ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)).iter().any(|fd| {
-                    ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some(pipe) && writes(p.pid, fd)
-                })
-            })
+            .filter(|p| p.fd_links(ctx.sys).iter().any(|(fd, link)| link == pipe && writes(p, fd)))
             .map(|p| format!("uid {}: {}", p.uid, p.exe_path().unwrap_or("a program file that is unknown")))
             .collect();
         found.sort();
@@ -558,7 +566,8 @@ impl ProcInfo {
             code.sort();
             code.dedup();
         }
-        Some((code, maps))
+        // the mappings were looked at one by one, after the maps were read: only if it is still this process
+        self.is_still_there(sys).then_some((code, maps))
     }
 
     /// [`Self::is_program`], the program file is the one its path names, and the process is seen to

@@ -252,11 +252,7 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
         let system = ["/usr/", "/opt/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
         let odd = ctx.cfg.is_temp_path(exe) || risky_home_place(exe, ctx.cfg).is_some();
         let typing = INJECTORS.contains(&name.as_str());
-        let uinput = ctx
-            .sys
-            .dir_names(format!("/proc/{}/fd", p.pid))
-            .iter()
-            .any(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() == Some("/dev/uinput"));
+        let uinput = p.fd_links(ctx.sys).iter().any(|(_, link)| link == "/dev/uinput");
         let expected = uinput && !typing && system && p.is_clean_program(ctx, &exceptions::UINPUT_USERS);
         if !typing && !uinput || expected {
             continue;

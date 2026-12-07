@@ -317,11 +317,10 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         if desktop {
             continue;
         }
-        let devices: BTreeSet<String> = ctx
-            .sys
-            .dir_names(format!("/proc/{}/fd", p.pid))
-            .iter()
-            .filter_map(|fd| ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)))
+        let devices: BTreeSet<String> = p
+            .fd_links(ctx.sys)
+            .into_iter()
+            .map(|(_, link)| link)
             // "pcmC0D0c": c = capture
             .filter(|t| t.starts_with("/dev/video") || t.starts_with("/dev/snd/pcm") && t.ends_with('c'))
             .collect();

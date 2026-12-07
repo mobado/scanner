@@ -162,21 +162,21 @@ fn check_containers(ctx: &ScanCtx, col: &mut Collector) {
         if p.is_kernel_thread() {
             continue;
         }
-        let Ok(cgroup) = ctx.sys.read_string(format!("/proc/{}/cgroup", p.pid)) else { continue };
+        let Some(cgroup) = p.read_file(ctx.sys, "cgroup") else { continue };
         if !["docker", "libpod", "containerd", "kubepods", "lxc"]
             .iter()
             .any(|m| cgroup.contains(&format!("{m}-")) || cgroup.contains(&format!("/{m}/")))
         {
             continue;
         }
-        let status = ctx.sys.read_string(format!("/proc/{}/status", p.pid)).unwrap_or_default();
+        let status = p.read_file(ctx.sys, "status").unwrap_or_default();
         let caps = status_field(&status, "CapEff").and_then(|c| u64::from_str_radix(c, 16).ok()).unwrap_or(0);
         // CAP_SYS_ADMIN (21) and CAP_SYS_MODULE (16)
         if caps & (1 << 21) != 0 && caps & (1 << 16) != 0 {
             privileged
                 .push((format!("PID {} {} (CapEff {caps:x})", p.pid, clip(&p.cmdline_str(), 120)), p.subject(ctx)));
         }
-        if let Ok(mounts) = ctx.sys.read_string(format!("/proc/{}/mountinfo", p.pid)) {
+        if let Some(mounts) = p.read_file(ctx.sys, "mountinfo") {
             if mounts.contains("docker.sock") {
                 with_socket.push((format!("PID {} {}", p.pid, clip(&p.cmdline_str(), 120)), p.subject(ctx)));
             }

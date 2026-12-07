@@ -217,6 +217,17 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.40.3
+
+* The window names what is hidden, as the reports do: the rules turned off though they can find
+  something High or Critical, and the programs trusted for every listening port, in the warning
+  colour under the counts (`Hidden::of`, one place for the window and the report). It is the one
+  place that keeps showing them after the first night.
+* A limit that stays: `trust-listen-process` accepts any unknown listener of the program from root's
+  report, so a backdoor started as `/usr/bin/python3` itself makes trusting `python3` look
+  justified. The guard stops trust in advance; it cannot know that the person understood. That is
+  why the trust is named in every report, in the window and in `CFG-WHITELIST-CHANGED`.
+
 ## Changed in 0.40.2
 
 ### Two requests that are "in advance" by nature

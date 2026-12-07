@@ -42,6 +42,18 @@ pub struct Hidden {
 }
 
 impl Hidden {
+    /// What a whitelist hides, as the report and the window both say it; `left_out` is the number of
+    /// findings of a scan that it removed (0 where there is no scan).
+    pub fn of(cfg: &crate::config::Config, left_out: usize) -> Self {
+        Hidden {
+            rules: cfg.ignore_rules.len(),
+            findings: cfg.ignore_findings.len() + cfg.approved_findings.len(),
+            left_out,
+            serious_rules: cfg.ignore_rules.iter().filter(|rule| crate::rules::can_be_serious(rule)).cloned().collect(),
+            trusted_programs: cfg.trusted_by_you(),
+        }
+    }
+
     /// "2 rules and 3 findings are hidden by your whitelist; 4 findings of this scan were left out",
     /// or `None` when nothing is hidden.
     pub fn sentence(&self) -> Option<String> {

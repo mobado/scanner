@@ -137,11 +137,11 @@ fn holders_by_file(programs: &mut [BpfProgram], json: &str, processes: &[ProcInf
 fn programs_from_proc(ctx: &ScanCtx) -> Vec<BpfProgram> {
     let mut found: BTreeMap<u64, BpfProgram> = BTreeMap::new();
     for p in ctx.processes {
-        for fd in ctx.sys.dir_names(format!("/proc/{}/fd", p.pid)) {
-            if ctx.sys.read_link(format!("/proc/{}/fd/{fd}", p.pid)).as_deref() != Some("anon_inode:bpf-prog") {
+        for (fd, link) in p.fd_links(ctx.sys) {
+            if link != "anon_inode:bpf-prog" {
                 continue;
             }
-            let Ok(info) = ctx.sys.read_string(format!("/proc/{}/fdinfo/{fd}", p.pid)) else { continue };
+            let Some(info) = p.read_file(ctx.sys, &format!("fdinfo/{fd}")) else { continue };
             let field = |key: &str| {
                 info.lines().find_map(|l| l.strip_prefix(key)?.trim_start_matches(':').trim().parse::<u64>().ok())
             };

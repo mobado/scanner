@@ -158,6 +158,11 @@ impl ScannerApp {
             let trusted = self.cfg.trusted_by_you();
             ui.label(RichText::new(format!("Hidden by you: {findings} finding(s), {} rule(s), {} trusted program(s)", self.cfg.ignore_rules.len(), trusted.len())).small().color(MUTED));
             ui.label(RichText::new(format!("\"Hide\" saves to {}", self.whitelist_target().display())).small().color(MUTED));
+            // the same named lines as in the report: a rule turned off or a program trusted keeps showing
+            // here, the one place it does after the first night
+            for line in scanner::report::Hidden::of(&self.cfg, 0).named() {
+                ui.label(RichText::new(line).small().color(WARN));
+            }
             self.hidden_list(ui, &trusted);
 
             ui.add_space(8.0);

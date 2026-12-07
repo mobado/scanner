@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.40.3
+* **The window names what you have hidden.** Under the counts it now lists, in the warning colour,
+  the rules turned off though they can find something High or Critical and the programs trusted for
+  every listening port, the same lines as the reports.
+* **Every later read of a process checks that it is still the same one.** The remaining reads of
+  `cgroup`, `status`, `mountinfo`, descriptors, `fdinfo` and `environ` in the services, kernel state,
+  desktop session and mounts checks were made without it; they now go through the checked reads,
+  and a test stops a new `/proc/<pid>/...` read made anywhere else.
+
 ## 0.40.2
 * **Trusting a program needs a listener of it in root's own report.** `trust-listen-process` hides
   every listener of a program name, so trusting `python3` in advance would hide every Python
