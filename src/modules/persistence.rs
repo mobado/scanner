@@ -35,7 +35,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 
 pub use ssh::{parse_authorized_key, AuthKey};
-pub use system::parse_pam_line;
+pub use system::{pam_lines, parse_pam_line};
 
 pub const MODULE: &str = "persistence";
 
@@ -278,8 +278,16 @@ pub fn parse_unit(text: &str) -> Vec<(String, String, String)> {
     out
 }
 
-pub const EXEC_KEYS: [&str; 7] =
-    ["ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "ExecReload", "ExecCondition"];
+pub const EXEC_KEYS: [&str; 8] = [
+    "ExecStart",
+    "ExecStartPre",
+    "ExecStartPost",
+    "ExecStop",
+    "ExecStopPre",
+    "ExecStopPost",
+    "ExecReload",
+    "ExecCondition",
+];
 
 fn is_unit_name(n: &str) -> bool {
     [".service", ".timer", ".socket", ".path"].iter().any(|e| n.ends_with(e))
@@ -304,6 +312,39 @@ const STANDARD_UNIT_DIRS: [&str; 8] = [
     "/usr/share/",
     "/var/lib/systemd/",
 ];
+
+/// Is a unit file that a link leads to in a place systemd's own units live?
+fn unit_place_ok(target: &str, homes: &[(String, u32, String)]) -> bool {
+    STANDARD_UNIT_DIRS.iter().any(|d| target.starts_with(d))
+        || target.starts_with("/etc/xdg/systemd/")
+        || homes.iter().any(|(_, uid, h)| {
+            target.starts_with(&format!("{h}/.config/systemd"))
+                || target.starts_with(&format!("{h}/.local/share/systemd"))
+                || target.starts_with(&format!("/run/user/{uid}/systemd/"))
+        })
+}
+
+/// What a line of an `EnvironmentFile` does that a unit's own file does not show: loads code
+/// (`LD_PRELOAD`, `LD_AUDIT`, `LD_LIBRARY_PATH`) or points at a place where anyone can write.
+pub fn judge_environment_line(line: &str) -> Option<(Severity, String)> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+        return None;
+    }
+    let (name, value) = t.split_once('=')?;
+    let (name, value) = (name.trim(), value.trim().trim_matches(|c| c == '"' || c == '\''));
+    if name == "LD_PRELOAD" || name == "LD_AUDIT" {
+        return Some((Severity::Critical, format!("{name}={value} loads that file into the service")));
+    }
+    if name == "LD_LIBRARY_PATH" || name == "BASH_ENV" || name == "PYTHONPATH" || name == "PERL5LIB" {
+        return Some((Severity::High, format!("{name}={value} makes the service load code from there")));
+    }
+    let writable = ["/tmp", "/var/tmp", "/dev/shm", "/home/", "/run/user/"];
+    value
+        .split([':', ' '])
+        .find(|part| writable.iter().any(|d| part.starts_with(d)))
+        .map(|part| (Severity::High, format!("{name} points to {part}, where a user can write")))
+}
 
 fn active_units(ctx: &ScanCtx, col: &mut Collector) -> Option<HashSet<String>> {
     if !ctx.sys.is_live() {
@@ -410,13 +451,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 if e.path_is_symlink() {
                     if let Some(t) = ctx.sys.read_link(&abs) {
                         let target = ctx.sys.resolve_link_target(&abs, &t);
-                        let ok_place = STANDARD_UNIT_DIRS.iter().any(|d| target.starts_with(d))
-                            || target.starts_with("/etc/xdg/systemd/")
-                            || homes.iter().any(|(_, uid, h)| {
-                                target.starts_with(&format!("{h}/.config/systemd"))
-                                    || target.starts_with(&format!("{h}/.local/share/systemd"))
-                                    || target.starts_with(&format!("/run/user/{uid}/systemd/"))
-                            });
+                        let ok_place = unit_place_ok(&target, homes);
                         if !ok_place {
                             col.push(
                                 Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Enabled unit points to an unusual location: {name}"))
@@ -440,20 +475,55 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
 
     // step 2: read and assess every unit file
     let mut summaries = Vec::new();
+    let mut env_files_seen: HashSet<String> = HashSet::new();
     for u in units {
         let is_link = ctx.sys.symlink_metadata(&u.abs).map(|m| m.file_type().is_symlink()).unwrap_or(false);
         let mut read_from = u.abs.clone();
+        // a unit file that is a link to a file outside systemd's own folders (`systemctl link
+        // /opt/app/x.service`) is a local unit like any other, and the file it leads to is the unit
+        let mut linked_out: Option<String> = None;
         if is_link {
             if let Some(t) = ctx.sys.read_link(&u.abs) {
                 let target = ctx.sys.resolve_link_target(&u.abs, &t);
                 if target == "/dev/null" {
                     continue; // masked unit
                 }
+                if u.local && !unit_place_ok(&target, homes) {
+                    col.push(
+                        Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Unit file is a link to an unusual location: {}", u.name))
+                            .evidence(format!("{} -> {t}", u.abs))
+                            .about([format!("{} -> {t}", u.abs)])
+                            .description("The unit file is a symlink to a file outside systemd's normal directories, so the unit can live anywhere, in /tmp or /opt, say.")
+                            .verify(Verify::cmd("ls -l").arg(&u.abs))
+                            .verify(Verify::cmd("systemctl cat").arg(&u.name)),
+                    );
+                    linked_out = Some(target.clone());
+                }
                 read_from = target;
             }
         }
         let Ok(text) = ctx.sys.read_string(&read_from) else { continue };
         let entries = parse_unit(&text);
+        // the settings in a file the unit reads are the unit's too, and no unit file shows them
+        for (_, _, value) in entries.iter().filter(|(_, k, _)| k == "EnvironmentFile") {
+            let file = value.trim().trim_start_matches('-');
+            if !file.starts_with('/') || file.contains('%') || !env_files_seen.insert(file.to_string()) {
+                continue;
+            }
+            let Ok(body) = ctx.sys.read_string(file) else { continue };
+            record(ctx, col, file);
+            for (n, line) in body.lines().enumerate() {
+                let Some((severity, what)) = judge_environment_line(line) else { continue };
+                col.push(
+                    Finding::new(severity, MODULE, "PERS-SYSTEMD-ENVFILE", format!("{file}, read by {}, {}", u.name, if severity == Severity::Critical { "loads code into the service" } else { "sets a risky variable" }))
+                        .evidence(format!("{file}:{}: {}\n(read by {} through EnvironmentFile)", n + 1, line.trim(), u.abs))
+                        .about([format!("{file}: {}", line.trim())])
+                        .description(format!("The unit reads this file for its environment: {what}. Debian's own files in /etc/default hold settings, not code to load."))
+                        .verify(Verify::cmd("cat").arg(file))
+                        .verify(Verify::cmd("systemctl cat").arg(&u.name)),
+                );
+            }
+        }
         let exec: Vec<String> = entries
             .iter()
             .filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str()))
@@ -468,7 +538,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             entries.iter().filter(|(s, _, _)| s == "Timer").map(|(_, k, v)| format!("{k}={v}")).collect();
         let is_enabled = enabled.contains(&u.name);
         let is_active = active.as_ref().map(|a| a.contains(&u.name));
-        let real_local = u.local && !is_link;
+        let real_local = u.local && (!is_link || linked_out.is_some());
         // folders emptied at every logout or boot are not recorded in the baseline
         let passing =
             ["/run/user/", "/run/systemd/user/", "/run/systemd/system.control/"].iter().any(|d| u.abs.starts_with(d));
@@ -638,6 +708,101 @@ pub fn parse_cron_line(line: &str, has_user: bool) -> Option<(String, Option<Str
     Some((sched, user, cmd))
 }
 
+/// `/etc/anacrontab`: `period delay job-id command` lines run as root by anacron, with the same
+/// variables as a crontab.
+fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
+    let path = "/etc/anacrontab";
+    let Ok(text) = ctx.sys.read_string(path) else { return };
+    record(ctx, col, path);
+    check_perms(ctx, col, path, "PERS-CRON-PERMS", "Anacron file");
+    for line in text.lines() {
+        cron_variable_finding(col, path, line);
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || cron_variable(t).is_some() {
+            continue;
+        }
+        let words: Vec<&str> = t.splitn(4, char::is_whitespace).collect();
+        let Some(command) = words.get(3).map(|c| c.trim()).filter(|c| !c.is_empty()) else { continue };
+        let issues = analyze_command(command, ctx.cfg);
+        if let Some(f) = issue_finding(
+            "PERS-CRON-CMD",
+            format!("Suspicious job in {path}"),
+            &issues,
+            format!("{path}: {t}"),
+            "anacron runs the job as root, at boot or when a period has passed.",
+        ) {
+            col.push(f.about([format!("{path}: {t}")]).verify(Verify::cmd("cat").arg(path)));
+        }
+    }
+}
+
+/// `NAME=value` in a crontab (cron allows spaces around the `=`), when the line is one.
+pub fn cron_variable(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    if t.starts_with('#') || t.starts_with('@') {
+        return None;
+    }
+    let (name, value) = t.split_once('=')?;
+    let name = name.trim();
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| (name.to_string(), value.trim().trim_matches(|c| c == '"' || c == '\'').to_string()))
+}
+
+/// What a crontab variable does to every job after it, when it is one that can run something: the
+/// shell the jobs go through, the folders their commands are looked for in, and the files a shell or
+/// the loader runs first. Debian's own values (`SHELL=/bin/sh`, `PATH=/usr/local/sbin:...`) are fine.
+pub fn judge_cron_variable(name: &str, value: &str) -> Option<(Severity, String)> {
+    let standard_shells = ["/bin/sh", "/bin/bash", "/bin/dash", "/usr/bin/sh", "/usr/bin/bash", "/usr/bin/dash"];
+    match name {
+        "SHELL" if !standard_shells.contains(&value) => {
+            Some((Severity::High, format!("every job of the file runs through {value}, not an ordinary shell")))
+        }
+        "PATH" => {
+            let bad: Vec<&str> = value
+                .split(':')
+                .filter(|dir| {
+                    !dir.starts_with('/')
+                        || ["/tmp", "/var/tmp", "/dev/shm", "/home", "/run/user", "/var/lib", "/opt"]
+                            .iter()
+                            .any(|d| *dir == *d || dir.starts_with(&format!("{d}/")))
+                })
+                .collect();
+            (!bad.is_empty()).then(|| {
+                (
+                    Severity::High,
+                    format!(
+                        "jobs look for their commands in {}, where a program can be put in place of a system one",
+                        bad.iter()
+                            .map(|d| if d.is_empty() { "(an empty entry)" } else { *d })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+            })
+        }
+        "BASH_ENV" | "ENV" if !value.is_empty() => {
+            Some((Severity::High, format!("a shell started by a job runs {value} first")))
+        }
+        n if n.starts_with("LD_") && !value.is_empty() => {
+            Some((Severity::Critical, format!("{n}={value} loads code into every job")))
+        }
+        _ => None,
+    }
+}
+
+/// A finding for a crontab variable that can run something.
+fn cron_variable_finding(col: &mut Collector, path: &str, line: &str) {
+    let Some((name, value)) = cron_variable(line) else { return };
+    let Some((severity, what)) = judge_cron_variable(&name, &value) else { return };
+    col.push(
+        Finding::new(severity, MODULE, "PERS-CRON-ENV", format!("{name} is set in {path}"))
+            .evidence(format!("{path}: {}", line.trim()))
+            .about([format!("{path}: {}", line.trim())])
+            .description(format!("Cron sets {name} for the jobs of the file: {what}. Jobs run as the user of the file, root for the system files."))
+            .verify(Verify::cmd("cat").arg(path)),
+    );
+}
+
 fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
     // (path, has a user field, system file)
     let mut files: Vec<(String, bool, bool)> = vec![("/etc/crontab".into(), true, true)];
@@ -672,6 +837,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")));
         let mut entries = Vec::new();
         for line in text.lines() {
+            cron_variable_finding(col, &path, line);
             let Some((sched, user, cmd)) = parse_cron_line(line, has_user) else { continue };
             entries.push(line.trim().to_string());
             let issues = if system { analyze_command(&cmd, ctx.cfg) } else { analyze_user_command(&cmd, ctx.cfg) };
@@ -734,6 +900,18 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
 
+    // a script is known by its name only when a package owns the file as it is: a script that no
+    // package installed, or one a package installed and someone changed, only has its name
+    let periodic: Vec<String> = ["hourly", "daily", "weekly", "monthly", "yearly"]
+        .iter()
+        .flat_map(|period| {
+            let dir = format!("/etc/cron.{period}");
+            ctx.sys.dir_names(&dir).into_iter().map(move |name| format!("{dir}/{name}"))
+        })
+        .collect();
+    let owned = ctx.sys.exists("/var/lib/dpkg/status").then(|| crate::pkgverify::owned_paths(ctx.sys, &periodic));
+    check_anacrontab(ctx, col);
+
     for period in ["hourly", "daily", "weekly", "monthly", "yearly"] {
         let dir = format!("/etc/cron.{period}");
         for name in ctx.sys.dir_names(&dir) {
@@ -752,7 +930,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 merge_issues(&mut issues, found);
             }
             // Debian's own scripts sometimes download with curl or wget: require at least High for known files
-            let known = ctx.cfg.allowed_cron_files.contains(&name);
+            let known =
+                ctx.cfg.allowed_cron_files.contains(&name) && owned.as_ref().is_none_or(|owned| owned.contains(&path));
             if known {
                 issues.retain(|i| i.severity >= Severity::High);
             }

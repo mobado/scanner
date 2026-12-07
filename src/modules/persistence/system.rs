@@ -54,35 +54,132 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
 pub const PAM_DIRS: [&str; 4] =
     ["/usr/lib/x86_64-linux-gnu/security", "/lib/x86_64-linux-gnu/security", "/usr/lib/security", "/lib/security"];
 
+/// A PAM file's lines with continuation lines joined, as PAM reads them: a line that ends in `\`
+/// goes on with the next. Each is the line number it began on and its text. A comment line is not
+/// continued, so a real line after it is never swallowed.
+pub fn pam_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (i, raw) in text.lines().enumerate() {
+        let (start, mut joined) = pending.take().unwrap_or((i + 1, String::new()));
+        let part = raw.trim_end();
+        if joined.is_empty() && part.trim_start().starts_with('#') {
+            out.push((start, part.to_string()));
+        } else if let Some(before) = part.strip_suffix('\\') {
+            joined.push_str(before);
+            joined.push(' ');
+            pending = Some((start, joined));
+        } else {
+            joined.push_str(part);
+            out.push((start, joined));
+        }
+    }
+    out.extend(pending);
+    out
+}
+
+/// A path with `.` and `..` worked out, as the kernel would, without looking at the disk.
+fn normalized(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    format!("/{}", parts.join("/"))
+}
+
+/// Where the include named on a PAM line leads: PAM puts `/etc/pam.d/` in front of a name that is
+/// not absolute, and does not stop a `..` in it.
+fn included_file(name: &str) -> String {
+    normalized(&if name.starts_with('/') { name.to_string() } else { format!("/etc/pam.d/{name}") })
+}
+
+/// How far a control skips: the largest `N` in `success=N` or `ok=N` of `[...]`, 0 for none.
+fn pam_jump(control: &str) -> u32 {
+    control
+        .trim_matches(|c| c == '[' || c == ']')
+        .split_whitespace()
+        .filter_map(|word| {
+            let (key, value) = word.split_once('=')?;
+            (key == "success" || key == "ok").then(|| value.parse::<u32>().ok()).flatten()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// A condition that holds for every account, given to `pam_succeed_if` (`uid >= 0`).
+fn always_true(args: &[String]) -> bool {
+    let text: String = args.iter().flat_map(|a| a.chars()).filter(|c| !c.is_whitespace()).collect();
+    text.contains("uid>=0") || text.contains("gid>=0")
+}
+
 pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
     let mut files: Vec<String> =
         ctx.sys.dir_names("/etc/pam.d").into_iter().map(|n| format!("/etc/pam.d/{n}")).collect();
     files.push("/etc/pam.conf".into());
-    for path in files {
+    let mut seen: HashSet<String> = files.iter().cloned().collect();
+    let mut module_files: BTreeSet<String> = BTreeSet::new();
+    let mut at = 0;
+    while at < files.len() {
+        let path = files[at].clone();
+        at += 1;
+        if at > 300 {
+            col.note("PAM files that include one another go beyond 300 files: the rest were not read");
+            break;
+        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);
         check_perms(ctx, col, &path, "PERS-PAM-PERMS", "PAM file");
-        for (lineno, line) in text.lines().enumerate() {
-            if line.trim_start().starts_with('#') {
+        for (lineno, line) in pam_lines(&text) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let line_txt = if path == "/etc/pam.conf" {
+            let line_txt = if path == "/etc/pam.conf" && !trimmed.starts_with('@') {
                 // pam.conf has the service name first
-                line.trim().split_once(char::is_whitespace).map(|(_, r)| r).unwrap_or("")
+                trimmed.split_once(char::is_whitespace).map(|(_, r)| r).unwrap_or("")
             } else {
-                line
+                trimmed
             };
-            let Some((ty, control, module, args)) = parse_pam_line(line_txt) else { continue };
-            if control == "include" || control == "substack" {
-                continue; // the module is the name of another PAM file here
-            }
-            let modname = crate::procinfo::basename(&module).trim_end_matches(".so").to_string();
-            let ev = format!("{path}:{}: {}", lineno + 1, line.trim());
+            let ev = format!("{path}:{lineno}: {trimmed}");
             // the line itself, wherever it is in the file
-            let about = [format!("{path}: {}", line.trim())];
+            let about = [format!("{path}: {trimmed}")];
             let verify = vec![Verify::cmd("cat").arg(&path), Verify::cmd("dpkg -V libpam-modules libpam-runtime")];
+            // another file is read here: `@include name`, `auth include name`, `auth substack name`
+            let included = if let Some(rest) = line_txt.strip_prefix("@include") {
+                rest.split_whitespace().next().map(str::to_string)
+            } else {
+                parse_pam_line(line_txt)
+                    .filter(|(_, control, _, _)| control == "include" || control == "substack")
+                    .map(|(_, _, name, _)| name)
+            };
+            if let Some(name) = included {
+                let target = included_file(&name);
+                if !target.starts_with("/etc/pam.d/") {
+                    col.push(
+                        Finding::new(Severity::High, MODULE, "PERS-PAM-INCLUDE", format!("PAM file includes {target}, outside /etc/pam.d"))
+                            .evidence(ev.clone())
+                            .about(&about)
+                            .description("PAM reads the file as part of the login rules, as root. Debian's own files only include files in /etc/pam.d. The included file is read below like any PAM file.")
+                            .verify_all(verify.clone())
+                            .verify(Verify::cmd("ls -l").arg(&target)),
+                    );
+                }
+                if seen.insert(target.clone()) {
+                    files.push(target);
+                }
+                continue;
+            }
+            let Some((ty, control, module, args)) = parse_pam_line(line_txt) else { continue };
+            let modname = crate::procinfo::basename(&module).trim_end_matches(".so").to_string();
             let ctl = control.to_lowercase();
             let lets_through = ctl == "sufficient" || ctl.contains("success=done") || ctl.contains("default=done");
+            let jump = pam_jump(&ctl);
             if modname == "pam_permit" && (ty == "auth" || ty == "account") && lets_through {
                 col.push(
                     Finding::new(Severity::Critical, MODULE, "PERS-PAM-PERMIT", format!("pam_permit.so lets logins through in {path}"))
@@ -90,6 +187,23 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                         .about(&about)
                         .description("pam_permit always succeeds. As 'sufficient' in auth/account you can log in without the right password – a classic PAM backdoor. (Debian's default 'required pam_permit.so' after pam_deny is normal.)")
                         .verify_all(verify.clone()),
+                );
+            }
+            let always = modname == "pam_succeed_if" && always_true(&args);
+            if matches!(ty.as_str(), "auth" | "account")
+                && ((modname == "pam_permit" && jump > 0) || (always && (lets_through || jump > 0)))
+            {
+                col.push(
+                    Finding::new(
+                        Severity::Critical,
+                        MODULE,
+                        "PERS-PAM-JUMP",
+                        format!("{modname} skips the password check in {path}"),
+                    )
+                    .evidence(ev.clone())
+                    .about(&about)
+                    .description("A module that always succeeds, with a control that jumps over the lines after it, steps past pam_unix and pam_deny, and the login ends on Debian's 'required pam_permit.so': whoever logs in gets in without the password.")
+                    .verify_all(verify.clone()),
                 );
             }
             if modname == "pam_exec" {
@@ -112,12 +226,20 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                         .verify_all(verify.clone()),
                 );
             }
-            if module.starts_with('/') && !PAM_DIRS.iter().any(|d| module.starts_with(d)) {
+            // PAM puts the module folder in front of a path that is not absolute and does not stop a
+            // `..`; judge the path as it is walked, not as it is written
+            let climbs = module.split('/').any(|part| part == "..");
+            let real = if module.starts_with('/') { normalized(&module) } else { module.clone() };
+            if climbs || (module.starts_with('/') && !PAM_DIRS.iter().any(|d| real.starts_with(&format!("{d}/")))) {
                 col.push(
                     Finding::new(Severity::High, MODULE, "PERS-PAM-PATH", format!("PAM module from an unusual path: {module}"))
                         .evidence(ev.clone())
                         .about(&about)
-                        .description("PAM modules are loaded into the login with root privileges. A module outside the normal directories is very suspicious.")
+                        .description(if climbs {
+                            "The module path climbs out of the module folder with '..', which PAM follows: the line loads a file that is not where its name says. PAM modules are loaded into the login with root privileges."
+                        } else {
+                            "PAM modules are loaded into the login with root privileges. A module outside the normal directories is very suspicious."
+                        })
                         .verify_all(verify.clone())
                         .verify(Verify::cmd("dpkg -S").arg(&module)),
                 );
@@ -138,6 +260,36 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                     .verify(Verify::cmd("dpkg -S").arg(format!("{modname}.so"))),
                 );
             }
+            if !climbs {
+                if module.starts_with('/') {
+                    module_files.insert(real);
+                } else {
+                    module_files.extend(PAM_DIRS.iter().map(|d| format!("{d}/{}", module.trim_start_matches("./"))));
+                }
+            }
+        }
+    }
+    // a module that no package installed: the name on its line proves nothing about the file
+    if ctx.sys.exists("/var/lib/dpkg/status") {
+        let mut real_files = HashSet::new();
+        let mut present: Vec<String> = Vec::new();
+        for file in &module_files {
+            // one file under several names (/lib is /usr/lib) is looked at once
+            let Ok(canon) = ctx.sys.canonicalize_real(&ctx.sys.path(file)) else { continue };
+            if real_files.insert(canon) {
+                present.push(file.clone());
+            }
+        }
+        let owned = crate::pkgverify::owned_paths(ctx.sys, &present);
+        for file in present.iter().filter(|f| !owned.contains(*f)) {
+            col.push(
+                Finding::new(Severity::Medium, MODULE, "PERS-PAM-UNOWNED", format!("A PAM module that no package installed: {file}"))
+                    .evidence(file.clone())
+                    .about([file])
+                    .description("A PAM module is loaded into every login as root. This one is used by a PAM file but no installed package lists it with its checksum, so its name says nothing about what it is.")
+                    .verify(Verify::cmd("dpkg -S").arg(file))
+                    .verify(Verify::cmd("dpkg -V libpam-modules")),
+            );
         }
     }
     // the module files themselves are hashed into the baseline, so replaced modules are detected
@@ -343,31 +495,207 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
             }
         }
     }
-    let mut sudo_files = vec!["/etc/sudoers".to_string()];
-    sudo_files.extend(ctx.sys.dir_names("/etc/sudoers.d").into_iter().map(|n| format!("/etc/sudoers.d/{n}")));
+    check_sudo(ctx, col);
+}
+
+/// The lines of a sudoers file with `\` continuations joined: (line number, text).
+fn sudo_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (i, raw) in text.lines().enumerate() {
+        let (start, mut joined) = pending.take().unwrap_or((i + 1, String::new()));
+        let part = raw.trim_end();
+        if let Some(before) = part.strip_suffix('\\') {
+            joined.push_str(before);
+            pending = Some((start, joined));
+        } else {
+            joined.push_str(part);
+            out.push((start, joined));
+        }
+    }
+    out.extend(pending);
+    out
+}
+
+/// `#include file`, `#includedir dir`, `@include file`, `@includedir dir`: (is a folder, name).
+/// A plain `#` line is a comment (and `#1000` a user id in a rule), so only these four count.
+fn sudo_include(line: &str) -> Option<(bool, String)> {
+    let t = line.trim();
+    let rest = t.strip_prefix('#').or_else(|| t.strip_prefix('@'))?;
+    let (word, name) = rest.split_once(char::is_whitespace)?;
+    let name = name.trim().trim_matches('"').to_string();
+    match word {
+        "include" if !name.is_empty() => Some((false, name)),
+        "includedir" if !name.is_empty() => Some((true, name)),
+        _ => None,
+    }
+}
+
+/// Variables that make a program run as root load code of the caller's choice.
+const SUDO_CODE_VARIABLES: [&str; 8] = ["LD_", "BASH_ENV", "PYTHON", "PERL", "RUBY", "NODE_OPTIONS", "IFS", "ENV"];
+
+/// What a `Defaults` or rule line of a sudoers file gives away: (rule id, severity, what it does).
+fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
+    let mut out = Vec::new();
+    let t = line.trim();
+    if let Some(at) = t.find("NOPASSWD") {
+        // sudo accepts spaces before the colon: `NOPASSWD : ALL`
+        let after = t[at + "NOPASSWD".len()..].trim_start();
+        let rest = after.strip_prefix(':').unwrap_or(after).trim();
+        out.push((
+            "PERS-SUDO-NOPASSWD",
+            if rest == "ALL" { Severity::Medium } else { Severity::Low },
+            "runs commands as root without a password",
+        ));
+    }
+    let is_defaults = t.starts_with("Defaults");
+    if is_defaults && t.contains("!authenticate") {
+        out.push((
+            "PERS-SUDO-NOPASSWD",
+            Severity::Medium,
+            "turns the password off (!authenticate), for everyone it names",
+        ));
+    }
+    if is_defaults && t.contains("!env_reset") {
+        out.push((
+            "PERS-SUDO-ENV",
+            Severity::High,
+            "keeps the caller's whole environment (!env_reset) in commands run as root",
+        ));
+    }
+    if is_defaults
+        && (t.contains("env_keep") || t.contains("env_check"))
+        && !t.contains("-=")
+        && t.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|w| SUDO_CODE_VARIABLES.iter().any(|v| w.starts_with(v)))
+    {
+        out.push(("PERS-SUDO-ENV", Severity::High, "keeps a variable that loads code into commands run as root"));
+    }
+    if !is_defaults && t.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "SETENV:" || w == "SETENV") {
+        out.push((
+            "PERS-SUDO-ENV",
+            Severity::High,
+            "lets the user set the environment of commands run as root (SETENV)",
+        ));
+    }
+    out
+}
+
+fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
+    let mut files = vec!["/etc/sudoers".to_string()];
+    files.extend(ctx.sys.dir_names("/etc/sudoers.d").into_iter().map(|n| format!("/etc/sudoers.d/{n}")));
+    let mut known: HashSet<String> = files.iter().cloned().collect();
     let mut seen = BTreeSet::new();
-    for path in sudo_files {
+    let mut at = 0;
+    while at < files.len() {
+        let path = files[at].clone();
+        at += 1;
+        if at > 300 {
+            col.note("sudoers files that include one another go beyond 300 files: the rest were not read");
+            break;
+        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);
-        for line in text.lines().map(|l| l.trim()).filter(|l| !l.starts_with('#') && !l.is_empty()) {
-            if line.contains("NOPASSWD") && seen.insert(line.to_string()) {
-                let all = line.split("NOPASSWD:").nth(1).map(|r| r.trim() == "ALL").unwrap_or(false);
+        for (lineno, line) in sudo_lines(&text) {
+            if let Some((folder, name)) = sudo_include(&line) {
+                let base = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("/etc");
+                let target = if name.starts_with('/') { name.clone() } else { format!("{base}/{name}") };
+                let target = normalized(&target);
+                let targets: Vec<String> = if folder {
+                    ctx.sys.dir_names(&target).into_iter().map(|n| format!("{target}/{n}")).collect()
+                } else {
+                    vec![target.clone()]
+                };
+                if target != "/etc/sudoers.d" && !target.starts_with("/etc/sudoers.d/") {
+                    col.push(
+                        Finding::new(Severity::High, MODULE, "PERS-SUDO-INCLUDE", format!("sudoers includes {target}, outside /etc/sudoers.d"))
+                            .evidence(format!("{path}:{lineno}: {}", line.trim()))
+                            .about([format!("{path}: {}", line.trim())])
+                            .description("sudo reads the file as part of its rules, as root, and the rules in it count like those in /etc/sudoers. Debian only includes /etc/sudoers.d. The included file is read below like any sudoers file.")
+                            .verify(Verify::cmd("cat").arg(&path))
+                            .verify(Verify::cmd("ls -l").arg(&target)),
+                    );
+                }
+                for t in targets {
+                    if known.insert(t.clone()) {
+                        files.push(t);
+                    }
+                }
+                continue;
+            }
+            if line.trim_start().starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            for (rule, severity, what) in sudo_line_issues(&line) {
+                if !seen.insert((rule, line.trim().to_string())) {
+                    continue;
+                }
                 col.push(
                     Finding::new(
-                        if all { Severity::Medium } else { Severity::Low },
+                        severity,
                         MODULE,
-                        "PERS-SUDO-NOPASSWD",
-                        format!("sudo without a password in {path}"),
+                        rule,
+                        if rule == "PERS-SUDO-NOPASSWD" {
+                            format!("sudo without a password in {path}")
+                        } else {
+                            format!("sudo keeps the caller's environment in {path}")
+                        },
                     )
-                    .evidence(format!("{path}: {line}"))
-                    .about([format!("{path}: {line}")])
-                    .description(
-                        "The rule gives root privileges without a password. Attackers add such lines to keep root.",
-                    )
+                    .evidence(format!("{path}:{lineno}: {}", line.trim()))
+                    .about([format!("{path}: {}", line.trim())])
+                    .description(format!("The line {what}. Attackers add such lines to keep root."))
                     .verify("sudo -l -U <user>")
                     .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
+        }
+    }
+    check_sudo_conf(ctx, col);
+}
+
+/// `/etc/sudo.conf` names the programs sudo loads as root at every run: `Plugin name file` and
+/// `Path name file`. A relative plugin file is looked for in sudo's own plugin folder.
+fn check_sudo_conf(ctx: &ScanCtx, col: &mut Collector) {
+    let path = "/etc/sudo.conf";
+    let Ok(text) = ctx.sys.read_string(path) else { return };
+    record(ctx, col, path);
+    let system = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
+    let mut named: Vec<(usize, String, String)> = Vec::new();
+    for (lineno, line) in sudo_lines(&text) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (Some(kind), Some(file)) = (words.first(), words.get(2)) else { continue };
+        if kind.starts_with('#') || !(*kind == "Plugin" || (*kind == "Path" && words.get(1) != Some(&"devsearch"))) {
+            continue;
+        }
+        let file = if file.starts_with('/') || *kind == "Path" {
+            file.to_string()
+        } else {
+            format!("/usr/libexec/sudo/{file}")
+        };
+        named.push((lineno, line.trim().to_string(), normalized(&file)));
+    }
+    let files: Vec<String> = named.iter().map(|n| n.2.clone()).collect();
+    let owned = if ctx.sys.exists("/var/lib/dpkg/status") {
+        Some(crate::pkgverify::owned_paths(ctx.sys, &files))
+    } else {
+        None
+    };
+    for (lineno, line, file) in named {
+        let outside = !system.iter().any(|d| file.starts_with(d));
+        let unowned = !outside && ctx.sys.exists(&file) && owned.as_ref().is_some_and(|o| !o.contains(&file));
+        if outside || unowned {
+            col.push(
+                Finding::new(Severity::High, MODULE, "PERS-SUDO-PLUGIN", format!("sudo loads {file}, which no package provides"))
+                    .evidence(format!("{path}:{lineno}: {line}"))
+                    .about([format!("{path}: {line}")])
+                    .description(if outside {
+                        "sudo.conf names a file outside the system's own folders; sudo loads a plugin from it as root at every sudo run."
+                    } else {
+                        "sudo.conf names a file that no installed package lists with its checksum; sudo loads a plugin from it as root at every sudo run."
+                    })
+                    .verify(Verify::cmd("cat").arg(path))
+                    .verify(Verify::cmd("dpkg -S").arg(&file)),
+            );
         }
     }
 }

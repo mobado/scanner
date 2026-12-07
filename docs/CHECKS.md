@@ -475,7 +475,10 @@ scan, and then compared with.
 | `PERS-SSH-COMMAND` | Critical/High | A key in `authorized_keys` with `command=`; Critical when the command is one a break-in uses |
 | `PERS-SSH-ENV` / `-TUNNEL` / `-WEAK` / `-NOCOMMENT` / `-UNKNOWN-KEY` / `-KEYS` / `-RC` / `-PERMS` | High–Low | Other suspicious `authorized_keys` entries and `~/.ssh/rc` |
 | `PERS-PAM-PERMIT` | Critical | `pam_permit.so` as `sufficient` in auth/account |
-| `PERS-PAM-EXEC` / `-PATH` / `-UNKNOWN` / `-PERMS` | Critical–Medium | Odd PAM modules and permissions |
+| `PERS-PAM-EXEC` / `-PATH` / `-UNKNOWN` / `-PERMS` | Critical–Medium | Odd PAM modules and permissions. `-PATH` is also a module path that climbs out with `..` (PAM follows it), judged as walked, not as written; lines ending in `\` are joined first |
+| `PERS-PAM-INCLUDE` | High | `include`, `substack` or `@include` in a PAM file leads outside `/etc/pam.d` (an absolute path, or a `..`); the file is read like any PAM file |
+| `PERS-PAM-JUMP` | Critical | `pam_permit` with `[success=N …]`, or `pam_succeed_if` with a condition that always holds (`uid >= 0`) as `sufficient` or jumping, in auth/account: the jump lands on Debian's `required pam_permit.so` |
+| `PERS-PAM-UNOWNED` | Medium | A PAM module a PAM file loads that no installed package lists with its checksum |
 | `PERS-SHELLRC` | Critical/High | Suspicious shell start files |
 | `PERS-SESSION-SCRIPT` | Critical–Low | Network (NetworkManager) and sleep scripts: suspicious commands, or not installed by a package |
 | `PERS-POLKIT` | Critical–Low | polkit rules that no package installed (above all ones that allow actions without a password), polkit files in home folders |
@@ -531,7 +534,12 @@ scan, and then compared with.
 | `PERS-APT-KEY` | Medium/Info | Signing keys from no package: trusted for every source (`trusted.gpg.d`), or only for the sources that name them |
 | `PERS-TRANSIENT-UNIT` | Critical–Medium | A service created on the fly (`systemd-run`) with a suspicious command |
 | `PERS-ENV-INJECT` | High–Low | `/etc/environment`, `environment.d`, `.pam_environment` or a shell start file sets a variable that loads code (as `PROC-ENV-INJECT`) |
-| `PERS-SYSACCT-SHELL` / `PERS-EMPTY-PASSWORD` / `PERS-SUDO-NOPASSWD` | High–Low | Account and sudo settings |
+| `PERS-SYSACCT-SHELL` / `PERS-EMPTY-PASSWORD` / `PERS-SUDO-NOPASSWD` | High–Low | Account and sudo settings; `PERS-SUDO-NOPASSWD` is also `Defaults !authenticate`, for anyone it names, and sees `NOPASSWD : ALL` with spaces before the colon |
+| `PERS-SUDO-INCLUDE` | High | `#include`, `#includedir`, `@include` or `@includedir` in sudoers leads outside `/etc/sudoers.d`; the files are read like sudoers files |
+| `PERS-SUDO-ENV` | High | `Defaults !env_reset`, `env_keep` of a variable that loads code (`LD_*`, `BASH_ENV`, `PYTHON*` …) or a `SETENV:` tag |
+| `PERS-SUDO-PLUGIN` | High | `/etc/sudo.conf` names a `Plugin` or `Path` file outside the system folders, or one no installed package lists |
+| `PERS-CRON-ENV` | Critical–High | A crontab or `/etc/anacrontab` sets `SHELL` to something but an ordinary shell, `PATH` with a folder anyone can write to or a relative entry, `BASH_ENV`/`ENV`, or `LD_*` |
+| `PERS-SYSTEMD-ENVFILE` | Critical–High | A file a unit reads through `EnvironmentFile=` sets `LD_PRELOAD`/`LD_AUDIT` (Critical), another variable that loads code, or one that points into `/tmp`, `/home` … |
 
 ## Desktop session (`desktop_session`)
 

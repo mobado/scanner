@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.40.5
+* **PAM: includes are followed, paths are judged as walked, jumps are caught.** `include`,
+  `substack` and `@include` are followed (an include outside `/etc/pam.d` is `PERS-PAM-INCLUDE`,
+  High, and the file is read too); lines ending in `\` are joined before they are read; a module path
+  with `..` is `PERS-PAM-PATH` (PAM follows it out of the module folder) and absolute paths are
+  worked out before they are compared; `pam_permit` with `[success=N …]` and `pam_succeed_if` with a
+  condition that always holds are `PERS-PAM-JUMP`, Critical; a module no package installed is
+  `PERS-PAM-UNOWNED`, Medium.
+* **sudo: includes, `!authenticate`, environment, `sudo.conf`.** `#include`, `#includedir`,
+  `@include` and `@includedir` are followed, and one outside `/etc/sudoers.d` is `PERS-SUDO-INCLUDE`;
+  `Defaults !authenticate` counts like `NOPASSWD`; `!env_reset`, `env_keep` of a variable that loads
+  code and the `SETENV:` tag are `PERS-SUDO-ENV`; `/etc/sudo.conf`'s `Plugin` and `Path` files must
+  belong to the system (`PERS-SUDO-PLUGIN`); `NOPASSWD : ALL` with a space is read as ALL.
+* **cron: variables, anacron, package-owned scripts.** `SHELL`, `PATH`, `BASH_ENV` and `LD_*` lines of
+  a crontab are judged against Debian's values (`PERS-CRON-ENV`); `/etc/anacrontab` is read; a
+  script in `cron.daily` and the like is known by its name only when a package owns the file as it
+  is.
+* **systemd: linked units and `EnvironmentFile`.** A unit file that is a link to a place outside
+  systemd's folders is a local unit and `PERS-SYSTEMD-LINK`; the files named by `EnvironmentFile=`
+  are read, and `LD_PRELOAD` or a path where anyone can write in them is `PERS-SYSTEMD-ENVFILE`;
+  `ExecStopPre` is read as a command.
+
 ## 0.40.4
 * **A process whose start time cannot be read is not trusted to be the same one.** On the running
   system the check that a process is still the one read at the start of the scan said "yes" when no
