@@ -115,6 +115,7 @@ fn loaded_hash(ctx: &ScanCtx, p: &ProcInfo, m: &Mapping) -> Option<String> {
         return None;
     }
     // root can open the mapped file itself
+    // proc-unchecked: loaded_hash checks the process at its end
     let mapped = ctx.sys.find(format!("/proc/{pid}/map_files/{}", m.range)).ok();
     let found = mapped
         .filter(|f| f.metadata().is_ok_and(|f| f.ino() == m.inode))

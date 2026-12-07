@@ -238,6 +238,7 @@ pub fn parse_sched_debug(content: &str) -> BTreeSet<u32> {
 }
 
 fn is_thread_of_other(ctx: &ScanCtx, pid: u32) -> Option<bool> {
+    // proc-unchecked: a pid from the scheduler's list, to see whether /proc shows it: not a listed process
     let st = ctx.sys.read_string(format!("/proc/{pid}/status")).ok()?;
     let tgid: u32 = crate::procinfo::status_field(&st, "Tgid")?.parse().ok()?;
     Some(tgid != pid)
@@ -295,6 +296,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
             if visible.contains(&pid) || hidden.contains(&pid) {
                 continue;
             }
+            // proc-unchecked: a pid from the scheduler's list, to see whether /proc shows it: not a listed process
             if ctx.sys.exists(format!("/proc/{pid}/status")) && is_thread_of_other(ctx, pid) == Some(false) {
                 let again = crate::procinfo::list_pids(ctx.sys);
                 if !again.contains(&pid) {
@@ -307,6 +309,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
     for pid in hidden {
         let info = crate::procinfo::read_proc(ctx.sys, pid);
         let evidence = match &info {
+            // proc-unchecked: text for the person, not a read
             Some(p) => format!("PID {pid} can be read directly (/proc/{pid}/status) but is missing from the /proc directory\nexe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)),
             None => format!("PID {pid} is in the scheduler ({used}) but not in /proc"),
         };
@@ -349,6 +352,7 @@ pub(super) fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
     let after: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
     let (from_ps, mut from_proc) = ps_differences(&before, &listed, &after);
     // short-lived processes (such as ps itself) have exited by now
+    // proc-unchecked: a pid from the scheduler's list, to see whether /proc shows it: not a listed process
     from_proc.retain(|p| ctx.sys.exists(format!("/proc/{p}/status")));
     for (pids, what) in [
         (from_ps, "ps does not show it although /proc lists it"),

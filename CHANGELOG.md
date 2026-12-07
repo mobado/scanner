@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.40.4
+* **A process whose start time cannot be read is not trusted to be the same one.** On the running
+  system the check that a process is still the one read at the start of the scan said "yes" when no
+  start time had been kept; it now says no, and a process whose start time cannot be read is not
+  accepted at all.
+* **The guard against unchecked `/proc/<pid>` reads is tighter.** Reads through `read_string_max`,
+  `FileId::of` and `std::fs`, other variable names and multi-line calls are caught, and each read
+  outside the checked ones names its reason in a comment instead of a whole file being exempt.
+
 ## 0.40.3
 * **The window names what you have hidden.** Under the counts it now lists, in the warning colour,
   the rules turned off though they can find something High or Critical and the programs trusted for

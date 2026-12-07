@@ -287,6 +287,7 @@ impl SysRoot {
     /// Open the regular file a process holds as one of its descriptors, on the running system:
     /// the kernel's link to exactly that file, even if it has been deleted.
     pub fn open_descriptor(&self, pid: u32, fd: u32) -> io::Result<fs::File> {
+        // proc-unchecked: the only caller, ProcInfo::input, checks the process after it
         read_found(&self.find(format!("/proc/{pid}/fd/{fd}"))?)
     }
 

@@ -27,7 +27,11 @@ fn link(root: &Path, path: &str, target: &str) {
 /// A process of anna's whose program file is `exe` but which calls itself `claims`, in both `comm`
 /// and `argv[0]`.
 fn impostor(root: &Path, pid: u32, exe: &str, claims: &str, args: &str) {
-    write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({claims}) S 1 1 1 0 -1 4194560 0 0\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/stat"),
+        &format!("{pid} ({claims}) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+    );
     write(
         root,
         &format!("/proc/{pid}/status"),

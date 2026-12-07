@@ -95,6 +95,7 @@ pub fn of_process(sys: &SysRoot, p: &ProcInfo) -> Option<Facts> {
         // a made-up /proc: its links name files under the scanned root
         return at(sys, p.exe.as_deref()?);
     }
+    // proc-unchecked: checked with is_still_there right after
     let file = sys.open(format!("/proc/{}/exe", p.pid)).ok()?;
     // the process id may have been reused by another process since the processes were read
     p.is_still_there(sys).then(|| of_file(sys, file)).flatten()

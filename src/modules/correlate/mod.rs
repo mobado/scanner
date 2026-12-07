@@ -492,6 +492,7 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
             let real = if exe.starts_with("/proc/") {
                 exe.to_string()
             } else {
+                // proc-unchecked: only names the file whose hash is taken; the hash is then compared with the program's own
                 format!("/proc/{}/root{exe}", posing.processes[0].pid)
             };
             let processes: Vec<&ProcInfo> = posing.processes.into_iter().filter(|p| p.state != 'Z').collect();

@@ -70,7 +70,11 @@ fn levels(report: &Report, rule: &str) -> Vec<Severity> {
 
 fn fake_process(root: &Path, pid: u32, exe: &str, uids: &str, caps: &str) {
     let name = exe.rsplit('/').next().unwrap_or("p");
-    write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({name}) S 1 1 1 0 -1 4194560 0 0\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/stat"),
+        &format!("{pid} ({name}) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+    );
     write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{name}\nPPid:\t1\nUid:\t{uids}\nCapEff:\t{caps}\n"));
     write(root, &format!("/proc/{pid}/cmdline"), name);
     link(root, &format!("/proc/{pid}/exe"), exe);

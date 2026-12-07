@@ -72,6 +72,7 @@ pub fn find_in_process_root(sys: &SysRoot, pid: u32, path: &str) -> Option<File>
     let step = OFlags::PATH | OFlags::CLOEXEC;
     // the kernel's link to the process's root: followed on the running system, resolved inside
     // another root
+    // proc-unchecked: the caller checks the process after the whole examination
     let root = sys.find(format!("/proc/{pid}/root")).ok()?;
     if !root.metadata().is_ok_and(|m| m.is_dir()) {
         return None;
@@ -144,6 +145,7 @@ pub fn executable_mappings(maps: &str) -> impl Iterator<Item = Mapping<'_>> {
 /// Compare what process `pid` shows as its program (`exe`) with the real files. `None` when it
 /// sees the same files as the host, which is true for nearly every process.
 pub fn examine(sys: &SysRoot, pid: u32, exe: &str) -> Option<Mounts> {
+    // proc-unchecked: pid 1, or the scanner itself
     let link = |who: &str, kind: &str| sys.read_link(format!("/proc/{who}/ns/{kind}"));
     // without a namespace of our own to compare with (a test folder, a mounted disk) there is
     // nothing to compare
@@ -155,6 +157,7 @@ pub fn examine(sys: &SysRoot, pid: u32, exe: &str) -> Option<Mounts> {
     }
     // a namespace that cannot be read counts as made by the user
     let user_made = link(&pid.to_string(), "user") != link("1", "user").or_else(|| link("self", "user"));
+    // proc-unchecked: called from read_proc, whose final check covers it
     let table = sys.read_string_max(format!("/proc/{pid}/mountinfo"), crate::sys::LARGE_READ).unwrap_or_default();
     let fuse = crate::sys::user_fuse_mounts(&table).into_iter().map(|(point, _)| point).collect();
     let mut mounts = Mounts { namespace, user_made, fuse, ..Default::default() };
@@ -169,6 +172,7 @@ pub fn judge_program(sys: &SysRoot, pid: u32, exe: &str, mounts: &mut Mounts) {
         None => (exe, false),
     };
     // a file in a user's FUSE file system is not queried, so nothing is known about it
+    // proc-unchecked: called from read_proc, whose final check covers it
     let real = (!mounts.in_fuse(path)).then(|| FileId::of(sys, &format!("/proc/{pid}/exe"))).flatten();
     let here = here_at(sys, path);
     mounts.installed_here = here.is_some();
@@ -244,6 +248,7 @@ impl Mounts {
             return false;
         }
         // root can open the mapped file itself
+        // proc-unchecked: code_from_writable_places checks the process at its end
         if let Some(mapped) = FileId::of(sys, &format!("/proc/{pid}/map_files/{}", m.range)) {
             return self.rightly_at(sys, path, mapped, deleted);
         }

@@ -88,86 +88,45 @@ fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-const READS: [&str; 9] = [
-    ".read_string(",
-    ".read_bytes(",
-    ".read_link(",
-    ".dir_names(",
-    ".find(",
-    ".open(",
-    ".read_whole(",
-    ".exists(",
-    ".metadata(",
-];
+/// Where a process is read by its id outside ProcInfo, a line must say why that is safe: a comment
+/// `// proc-unchecked: <why>` on the line or the one above. Everything else goes through ProcInfo.
+const MARK: &str = "proc-unchecked:";
 
 #[test]
 fn a_process_is_read_through_the_checks_that_it_is_still_the_same_one() {
     // The process list is read when a scan begins and the modules read more of each process seconds
-    // or minutes later, when its pid may belong to another. A file of a process listed in the scan
-    // (`p.pid`) is read through ProcInfo (`read_file`, `read_file_bytes`, `fd_links`...), which checks
-    // the start time after reading; a read of `/proc/{}/...` with `.pid` written out anywhere else
-    // could be of a different process, and its result put on the first one's program file.
+    // or minutes later, when its pid may belong to another. A file of a listed process is read
+    // through ProcInfo (`read_file`, `read_file_bytes`, `fd_links`...), which checks the start time
+    // after reading. Any path built as `/proc/{...}/...` (whatever the variable is called, whatever
+    // the function that reads it, however many lines the call takes) must be one of those, or carry
+    // a marked reason. Only procinfo.rs, the window and the self-test's fixture build such paths freely.
     let mut files = Vec::new();
     rust_files(std::path::Path::new("src"), &mut files);
     let mut wrong = Vec::new();
     for path in files {
         let name = path.to_string_lossy().replace('\\', "/");
-        // procinfo.rs is where the checked reads are made; the window and the self-test's fixture
-        // build paths of their own; programs.rs checks right after it opens a program file, and
-        // sys.rs is the reader itself (its caller checks, see the next test)
-        if ["src/procinfo.rs", "src/sandbox.rs", "src/programs.rs", "src/sys.rs"].contains(&name.as_str())
-            || name.starts_with("src/gui")
-        {
+        if name == "src/procinfo.rs" || name == "src/sandbox.rs" || name.starts_with("src/gui") {
             continue;
         }
-        for line in code_lines(&name) {
-            if line.contains("format!(\"/proc/{}/")
-                && READS.iter().any(|read| line.contains(read))
-                && !line.contains(".verify(")
-            {
-                wrong.push(format!("{name}: {}", line.trim()));
-            }
-        }
-    }
-    assert!(wrong.is_empty(), "read through ProcInfo (read_file, fd_links...) instead:\n{}", wrong.join("\n"));
-}
-
-#[test]
-fn the_few_reads_of_a_pid_that_do_not_go_through_procinfo_are_the_ones_known() {
-    // reads by a pid that is not a listed process (sched_debug's list, the namespaces of pid 1), made
-    // inside read_proc (whose own final check covers them), or checked by their caller
-    let known: [(&str, &str); 8] = [
-        ("src/modules/net_proc/hidden.rs", "pids taken from the scheduler's list, to see whether /proc shows them"),
-        ("src/modules/procrights.rs", "the user namespace of pid 1 and of the scanner itself"),
-        ("src/modules/sandboxes.rs", "the namespaces of pid 1 and of the scanner itself"),
-        ("src/mounts.rs", "called from read_proc, whose final check covers it, and from code_from_writable_places, which checks at its end"),
-        ("src/modules/secrets.rs", "the mapped file of a process, checked at the end of loaded_hash"),
-        ("src/programs.rs", "the program file of a process, checked right after"),
-        ("src/context.rs", "the uptime and boot time of the whole machine"),
-        ("src/sys.rs", "open_descriptor, whose only caller (ProcInfo::input) checks the process after it"),
-    ];
-    let mut files = Vec::new();
-    rust_files(std::path::Path::new("src"), &mut files);
-    let mut wrong = Vec::new();
-    for path in files {
-        let name = path.to_string_lossy().replace('\\', "/");
-        if name == "src/procinfo.rs"
-            || name.starts_with("src/gui")
-            || name == "src/sandbox.rs"
-            || known.iter().any(|(k, _)| *k == name)
-        {
-            continue;
-        }
-        for line in code_lines(&name) {
-            let reads_a_pid = line.contains("format!(\"/proc/{pid}/") || line.contains("format!(\"/proc/{who}/");
-            if reads_a_pid && READS.iter().any(|read| line.contains(read)) && !line.contains(".verify(") {
-                wrong.push(format!("{name}: {}", line.trim()));
+        let lines: Vec<String> = fs::read_to_string(&name).expect("source").lines().map(str::to_string).collect();
+        for (i, line) in lines.iter().enumerate() {
+            let code = line.trim_start();
+            let builds_a_path = !code.starts_with("//")
+                && (line.contains("/proc/{")
+                    || line.contains("\"/proc\")")
+                    || line.contains("\"/proc\".")
+                    || line.contains("join(\"/proc"));
+            // the scanner's own, a command shown to the person, or a comment
+            let harmless = line.contains("/proc/self") || line.contains("Verify::") || line.contains(".verify(");
+            let marked = line.contains(MARK) || (i > 0 && lines[i - 1].contains(MARK));
+            if builds_a_path && !harmless && !marked {
+                wrong.push(format!("{name}:{}: {}", i + 1, code));
             }
         }
     }
     assert!(
         wrong.is_empty(),
-        "a read of a process by pid outside the known places (see this test):\n{}",
+        "read a process through ProcInfo (read_file, fd_links...), or say why this is safe with `// {MARK} <why>`:\n{}",
         wrong.join("\n")
     );
 }

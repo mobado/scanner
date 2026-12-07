@@ -43,7 +43,11 @@ fn levels(report: &Report, rule: &str) -> Vec<Severity> {
 }
 
 fn fake_process(root: &Path, pid: u32, ppid: u32, exe: &str, cmdline: &str) {
-    write(root, &format!("/proc/{pid}/stat"), &format!("{pid} (p) S {ppid} 1 1 0 -1 4194560 0 0\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/stat"),
+        &format!("{pid} (p) S {ppid} 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+    );
     write(root, &format!("/proc/{pid}/status"), &format!("Name:\tp\nPPid:\t{ppid}\nUid:\t1000 1000 1000 1000\n"));
     write(root, &format!("/proc/{pid}/cmdline"), cmdline);
     symlink(exe, root.join(format!("proc/{pid}/exe"))).expect("link");

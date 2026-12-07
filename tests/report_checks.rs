@@ -96,7 +96,7 @@ fn systemds_own_filter_and_profiles_shipped_in_complain_mode() {
         "/sys/kernel/security/apparmor/profiles",
         "a (enforce)\nplasmashell (complain)\nplasmashell//QtWebEngineProcess (complain)\n/usr/bin/thing (complain)\n",
     );
-    write(root, "/proc/1/stat", "1 (systemd) S 0 1 1 0 -1 4194560 0 0\n");
+    write(root, "/proc/1/stat", "1 (systemd) S 0 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/1/status", "Name:\tsystemd\nUid:\t0 0 0 0\n");
     symlink("/usr/lib/systemd/systemd", root.join("proc/1/exe")).expect("link");
     write(root, "/proc/1/fdinfo/9", "prog_type:\t29\nprog_id:\t21\n");

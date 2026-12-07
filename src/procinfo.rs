@@ -94,10 +94,12 @@ impl ProcInfo {
     /// Is this still the process that was read when the scan began? Its start time is read again
     /// and compared with the one kept. The files of a process are read seconds or minutes after the
     /// process list (by the modules), and a pid can be given to a new process in between: a
-    /// reading that is not followed by this check may belong to another process. `true` when no
-    /// start time was kept (nothing to compare).
+    /// reading that is not followed by this check may belong to another process. When no start time
+    /// was kept the answer is `false` on the running system (a process that cannot be told from a new
+    /// one is not trusted to be the same; `read_proc` accepts no such process there) and `true` in a
+    /// folder that is not the running system, where no process is running to be replaced.
     pub fn is_still_there(&self, sys: &SysRoot) -> bool {
-        let Some(started) = self.start_ticks else { return true };
+        let Some(started) = self.start_ticks else { return !sys.is_live() };
         sys.read_string(format!("/proc/{}/stat", self.pid)).ok().as_deref().and_then(start_ticks_of) == Some(started)
     }
 
@@ -802,11 +804,17 @@ pub fn read_proc_checked(sys: &SysRoot, pid: u32, between: impl FnOnce()) -> Opt
     }
     between();
     // the same process still: a process that has gone, or one that took its id, is not this one
-    if let Some(started) = info.start_ticks {
-        let now = sys.read_string(format!("{base}/stat")).ok().as_deref().and_then(start_ticks_of);
-        if now != Some(started) {
-            return None;
+    match info.start_ticks {
+        Some(started) => {
+            let now = sys.read_string(format!("{base}/stat")).ok().as_deref().and_then(start_ticks_of);
+            if now != Some(started) {
+                return None;
+            }
         }
+        // on the running system every process has a start time; one that shows none (its stat could
+        // not be read) cannot be told from a new one later, so it is not accepted
+        None if sys.is_live() => return None,
+        None => {}
     }
     Some(info)
 }

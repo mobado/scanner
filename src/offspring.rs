@@ -60,6 +60,7 @@ struct Process {
 }
 
 fn process(pid: u32) -> Option<Process> {
+    // proc-unchecked: the scanner's own children, found by their parent id, not listed processes
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     // "pid (name) state parent group ... start ...", where the name may contain anything
     let mut rest = stat.get(stat.rfind(')')? + 1..)?.split_whitespace();
@@ -71,6 +72,7 @@ fn process(pid: u32) -> Option<Process> {
 }
 
 fn processes() -> Vec<Process> {
+    // proc-unchecked: the list of ids only; each child is read by the functions above
     let Ok(listing) = std::fs::read_dir("/proc") else { return Vec::new() };
     listing.filter_map(|e| process(e.ok()?.file_name().to_str()?.parse().ok()?)).collect()
 }
@@ -92,6 +94,7 @@ fn descends(mut pid: u32) -> bool {
 }
 
 fn mark_of(pid: u32) -> Option<String> {
+    // proc-unchecked: the scanner's own children, found by their parent id, not listed processes
     let environment = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
     environment
         .split(|b| *b == 0)

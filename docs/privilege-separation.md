@@ -217,6 +217,17 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.40.4
+
+* A process whose start time could not be read is no longer taken for the same one: on the running
+  system `ProcInfo::is_still_there` answers `false` without a kept start time, and `read_proc`
+  accepts no process without one. (In a folder that is not the running system there is no process
+  to be replaced, so it answers `true`.)
+* The test that keeps `/proc/<pid>/...` reads inside `ProcInfo` (`tests/layers_checks.rs`) now flags
+  any path built as `/proc/{...}` whatever the variable or the reading function, on one line or
+  several. A read outside `ProcInfo` carries a `// proc-unchecked: <why>` comment on the line or the
+  one above, instead of a whole file being exempt.
+
 ## Changed in 0.40.3
 
 * The window names what is hidden, as the reports do: the rules turned off though they can find

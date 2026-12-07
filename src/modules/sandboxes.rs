@@ -268,6 +268,7 @@ pub fn managed_cgroup(cgroup: &str) -> bool {
 }
 
 pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
+    // proc-unchecked: pid 1, or the scanner itself
     let space = |who: &str, kind: &str| ctx.sys.read_link(format!("/proc/{who}/ns/{kind}"));
     // PID 1 shows the host's namespaces; without root, our own do
     let host: Vec<(&str, String)> =

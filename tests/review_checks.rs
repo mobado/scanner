@@ -187,7 +187,7 @@ fn rights_a_program_can_switch_on_count() {
     assert_eq!(dangerous_capabilities(1 << 3), vec!["fowner"]);
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "/proc/20/stat", "20 (agent) S 1 1 1 0 -1 4194560 0 0\n");
+    write(root, "/proc/20/stat", "20 (agent) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(
         root,
         "/proc/20/status",

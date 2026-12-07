@@ -205,7 +205,11 @@ fn every_connection_of_a_process_is_a_subject_and_its_number_is_not() {
     };
     let process = |pid: u32, inodes: &[u32]| {
         let _ = fs::remove_dir_all(root.join("proc"));
-        write(root, &format!("/proc/{pid}/stat"), &format!("{pid} (bash) S 1 0 0 0 -1 4194560 0 0\n"));
+        write(
+            root,
+            &format!("/proc/{pid}/stat"),
+            &format!("{pid} (bash) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+        );
         write(
             root,
             &format!("/proc/{pid}/status"),
@@ -415,7 +419,11 @@ impl Made {
         }
         // curl writes into pipe 900; another process only reads from it
         for (pid, program, flags) in [(300, "curl", "0100001"), (301, "tee", "0100000")] {
-            write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({program}) S 1 0 0 0 -1 4194560 0 0\n"));
+            write(
+                root,
+                &format!("/proc/{pid}/stat"),
+                &format!("{pid} ({program}) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+            );
             write(
                 root,
                 &format!("/proc/{pid}/status"),

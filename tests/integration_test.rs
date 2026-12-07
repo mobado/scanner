@@ -139,7 +139,7 @@ fn stat_with_spaces_and_parens_in_name() {
 fn detects_deleted_binary_and_tmp_exe() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "/proc/77/stat", "77 (x) S 1 77 77 0 -1 0 0 0\n");
+    write(root, "/proc/77/stat", "77 (x) S 1 77 77 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/77/status", "Name:\tx\nTgid:\t77\nPPid:\t1\nUid:\t0\t0\t0\t0\n");
     write(root, "/proc/77/cmdline", "/tmp/x\0");
     symlink("/tmp/x (deleted)", root.join("proc/77/exe")).expect("symlink");
@@ -394,13 +394,17 @@ fn nfs_callback_listener_is_low_and_shared_socket_reported_once() {
     );
     write(root, "/proc/mounts", "fileserver:/export/data /mnt/data nfs4 rw,vers=4.0 0 0\n");
     // the kernel thread [NFSv4 callback]
-    write(root, "/proc/3243/stat", "3243 (NFSv4 callback) S 2 0 0 0 -1 2129984 0 0\n");
+    write(root, "/proc/3243/stat", "3243 (NFSv4 callback) S 2 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/3243/status", "Name:\tNFSv4 callback\nTgid:\t3243\nPPid:\t2\nUid:\t0\t0\t0\t0\n");
     // systemd (PID 1) and rpcbind share port 111 through socket activation
     for (pid, comm, exe, uid) in
         [(1u32, "systemd", "/usr/lib/systemd/systemd", 0u32), (885, "rpcbind", "/usr/sbin/rpcbind", 113)]
     {
-        write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({comm}) S 1 0 0 0 -1 4194560 0 0\n"));
+        write(
+            root,
+            &format!("/proc/{pid}/stat"),
+            &format!("{pid} ({comm}) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+        );
         write(
             root,
             &format!("/proc/{pid}/status"),
@@ -639,7 +643,7 @@ fn many_ports_of_one_program_become_one_finding() {
         "/proc/net/tcp",
         &format!("{hdr}{}{}{}", line(0, 53489, 701), line(1, 53711, 702), line(2, 40000, 703)),
     );
-    write(root, "/proc/1965/stat", "1965 (rpc.statd) S 1 0 0 0 -1 4194560 0 0\n");
+    write(root, "/proc/1965/stat", "1965 (rpc.statd) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/1965/status", "Name:\trpc.statd\nTgid:\t1965\nPPid:\t1\nUid:\t113\t113\t113\t113\n");
     write(root, "/proc/1965/cmdline", "/usr/sbin/rpc.statd\0");
     symlink("/usr/sbin/rpc.statd", root.join("proc/1965/exe")).expect("exe");
@@ -765,7 +769,11 @@ fn several_updated_programs_become_one_restart_finding() {
     for (pid, exe) in
         [(300u32, "/usr/libexec/flatpak-session-helper"), (301, "/usr/bin/firefox-esr"), (302, "/home/x/payload")]
     {
-        write(root, &format!("/proc/{pid}/stat"), &format!("{pid} (x) S 1 0 0 0 -1 4194560 0 0\n"));
+        write(
+            root,
+            &format!("/proc/{pid}/stat"),
+            &format!("{pid} (x) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+        );
         write(
             root,
             &format!("/proc/{pid}/status"),
@@ -845,7 +853,7 @@ fn libvirt_dnsmasq_is_not_an_unknown_listener() {
     let root = dir.path();
     let hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
     write(root, "/proc/net/udp", &format!("{hdr}   0: 00000000:0043 00000000:0000 07 00000000:00000000 00:00000000 00000000 65534        0 800 1 0 100 0 0 10 0\n"));
-    write(root, "/proc/1621/stat", "1621 (dnsmasq) S 1 0 0 0 -1 4194560 0 0\n");
+    write(root, "/proc/1621/stat", "1621 (dnsmasq) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/1621/status", "Name:\tdnsmasq\nTgid:\t1621\nPPid:\t1\nUid:\t65534\t65534\t65534\t65534\n");
     write(root, "/proc/1621/cmdline", "/usr/sbin/dnsmasq\0--conf-file=/var/lib/libvirt/dnsmasq/default.conf\0");
     symlink("/usr/sbin/dnsmasq", root.join("proc/1621/exe")).expect("exe");
@@ -1079,7 +1087,7 @@ fn network_extras_dns_hosts_arp_routes_and_outbound() {
             line(2, "45.33.1.1:53", 903)
         ),
     );
-    write(root, "/proc/700/stat", "700 (agent) S 1 0 0 0 -1 4194560 0 0\n");
+    write(root, "/proc/700/stat", "700 (agent) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/700/status", "Name:\tagent\nTgid:\t700\nPPid:\t1\nUid:\t0\t0\t0\t0\n");
     write(root, "/proc/700/cmdline", "/opt/agent/agent\0");
     symlink("/opt/agent/agent", root.join("proc/700/exe")).expect("exe");
@@ -1151,7 +1159,7 @@ fn web_shells_and_container_access() {
     write(root, "/var/www/html/notes.txt", "eval($_POST['x'])");
     write(root, "/run/docker.sock", "");
     fs::set_permissions(root.join("run/docker.sock"), fs::Permissions::from_mode(0o666)).expect("chmod");
-    write(root, "/proc/900/stat", "900 (sh) S 1 0 0 0 -1 4194560 0 0\n");
+    write(root, "/proc/900/stat", "900 (sh) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/900/status", "Name:\tsh\nTgid:\t900\nUid:\t0\t0\t0\t0\nCapEff:\t000001ffffffffff\n");
     write(root, "/proc/900/cgroup", "0::/system.slice/docker-abc.scope\n");
     write(root, "/proc/900/mountinfo", "1 2 0:1 /run/docker.sock /var/run/docker.sock rw - tmpfs tmpfs rw\n");
@@ -1283,7 +1291,11 @@ fn an_unanswered_call_counts_for_a_program_outside_the_system_folders() {
     for (pid, name, exe, inode) in
         [(700, "kworkerd", "/home/anna/.cache/.sys/kworkerd", 901), (701, "client", "/usr/bin/client", 902)]
     {
-        write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({name}) S 1 0 0 0 -1 4194560 0 0\n"));
+        write(
+            root,
+            &format!("/proc/{pid}/stat"),
+            &format!("{pid} ({name}) S 1 0 0 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+        );
         write(
             root,
             &format!("/proc/{pid}/status"),
@@ -1445,7 +1457,7 @@ fn a_process_replaced_while_it_is_read_is_not_taken_for_the_first() {
     set_up(5000);
     assert!(read_proc_checked(&sys, 88, || fs::remove_file(root.join("proc/88/stat")).expect("remove")).is_none());
     // a process whose start time cannot be read is read as before (nothing to compare)
-    write(root, "/proc/88/stat", "88 (y) S 1 88 88 0 -1 0 0 0\n");
+    write(root, "/proc/88/stat", "88 (y) S 1 88 88 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     assert!(read_proc_checked(&sys, 88, || {}).is_some());
     // and a snapshot of the whole system keeps every process that stayed
     set_up(5000);
@@ -1540,4 +1552,16 @@ fn two_sockets_on_one_address_and_port_are_told_apart_by_their_inode() {
     let mut looks = vec![hidden.clone(), hidden.clone(), hidden.clone()].into_iter();
     let (stays, passing) = stays_hidden(Duration::ZERO, || looks.next()).expect("looks");
     assert_eq!((stays, passing), (hidden, 0));
+}
+
+#[test]
+fn on_the_running_system_a_process_without_a_start_time_is_not_taken_for_the_same_one() {
+    // our own process, read on the running system: with its start time kept it is the same process;
+    // with none kept (as if its stat could not be read) nothing can show that it is
+    let sys = SysRoot::live();
+    let mut me = read_proc(&sys, std::process::id()).expect("our own process");
+    assert!(me.start_ticks.is_some() && me.is_still_there(&sys));
+    me.start_ticks = None;
+    assert!(!me.is_still_there(&sys), "no start time on the running system means not the same process");
+    assert!(me.read_file(&sys, "status").is_none());
 }

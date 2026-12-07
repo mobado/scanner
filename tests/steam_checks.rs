@@ -27,7 +27,11 @@ fn link(root: &Path, abs: &str, target: &str) {
 fn process(root: &Path, pid: u32, ppid: u32, exe: &str, cmdline: &str, spaces: (u32, u32, u32)) {
     let name = exe.rsplit('/').next().unwrap_or("p");
     let uid = if pid == 1 { 0 } else { 1000 };
-    write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({name}) S {ppid} 1 1 0 -1 4194560 0 0\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/stat"),
+        &format!("{pid} ({name}) S {ppid} 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+    );
     write(
         root,
         &format!("/proc/{pid}/status"),
@@ -150,7 +154,11 @@ fn proc_self_exe_only_names_the_program_itself() {
     process(root, 1, 0, "/usr/lib/systemd/systemd", "init", (1, 2, 3));
     let renamed = |pid: u32, exe: &str, comm: &str| {
         process(root, pid, 1, exe, "/proc/self/exe --type=utility", (1, 2, 3));
-        write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({comm}) S 1 1 1 0 -1 4194560 0 0\n"));
+        write(
+            root,
+            &format!("/proc/{pid}/stat"),
+            &format!("{pid} ({comm}) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n"),
+        );
         write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{comm}\nPPid:\t1\nUid:\t1000 1000 1000 1000\n"));
     };
     // what Chromium helpers look like, and an installed program that renames itself
@@ -190,7 +198,7 @@ fn look_alikes_are_still_reported() {
 fn nvidias_thread_is_known_with_its_driver() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "/proc/6535/stat", "6535 (vidmem lazy free) S 2 0 0 0 -1 2129984 0 0\n");
+    write(root, "/proc/6535/stat", "6535 (vidmem lazy free) S 2 0 0 0 -1 2129984 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/6535/status", "Name:\tvidmem lazy free\nPPid:\t2\nUid:\t0 0 0 0\n");
     assert_eq!(of(&scan(root, &[ModuleId::NetProc]), "NET-KTHREAD-NAME").len(), 1);
     write(root, "/proc/modules", "nvidia 123 0 - Live 0x0 (POE)\n");

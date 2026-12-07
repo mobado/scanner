@@ -29,6 +29,7 @@ fn verify(p: &ProcInfo) -> Vec<Verify> {
         Verify::cmd("ls -l").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/proc/{}/cwd", p.pid)),
         Verify::cmd("tr '\\0' ' ' <").arg(format!("/proc/{}/cmdline", p.pid)).then(Verify::cmd("echo")),
         Verify::cmd("cat")
+            // proc-unchecked: a command shown to the person, not a read
             .arg(format!("/proc/{}/maps", p.pid))
             .pipe(Verify::cmd("awk '{print $6}'"))
             .pipe(Verify::cmd("sort -u")),

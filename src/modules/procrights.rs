@@ -34,6 +34,7 @@ pub fn dangerous_capabilities(mask: u64) -> Vec<&'static str> {
 }
 
 pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
+    // proc-unchecked: pid 1, or the scanner itself
     let user_space = |who: &str| ctx.sys.read_link(format!("/proc/{who}/ns/user"));
     let host = user_space("1").or_else(|| user_space("self"));
     let mut unread: Vec<String> = Vec::new();
