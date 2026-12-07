@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.40.5
+## 0.40.6
 * **Comments and links no longer hide a line.** A PAM line with a comment ending in `\` no longer
   swallows the next one (PAM cuts the comment off before it looks for the `\`), nor does a sudoers
   comment; PAM and sudoers includes, module paths and `sudo.conf` files are judged where the kernel
@@ -14,6 +14,8 @@
   is filled in with each enabled instance (what cannot be expanded is noted). A job in
   `/etc/anacrontab` that is not one of Debian's three is `PERS-CRON-UNKNOWN`, and `PERS-CRON-ENV` is
   Low or Medium in a person's own crontab.
+
+## 0.40.5
 * **PAM: includes are followed, paths are judged as walked, jumps are caught.** `include`,
   `substack` and `@include` are followed (an include outside `/etc/pam.d` is `PERS-PAM-INCLUDE`,
   High, and the file is read too); lines ending in `\` are joined before they are read; a module path
