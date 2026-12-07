@@ -1,0 +1,109 @@
+"""Does sudo's and PAM's own parser read comments and backslashes the way the scanner assumes?
+
+Run it with `python3 -I scripts/lexer-test.py` on a Debian computer with sudo and libpam. What the
+scanner assumes (checked in tests/login_rules_checks.rs) and what to expect here:
+
+* sudoers: a comment line ending in `\\` continues nothing (the next line is an error: line 2); a rule
+  ending in `\\` is continued; `NOPASSWD : ALL` and `NOPASSWD:SETENV: ALL` parse.
+* PAM: `auth optional pam_permit.so # \\` and a following `auth required pam_deny.so` are two lines
+  (result 7, authentication failure, not 0); `auth \\` + `required pam_deny.so` is one line (7);
+  `[success=1 ...]` on pam_permit jumps over pam_deny (0, success).
+
+Nothing here changes the computer: visudo -c -f only parses a file of ours, and libpam is given a
+service file from a private folder (pam_start_confdir) with only pam_permit and pam_deny in it.
+"""
+import ctypes
+import ctypes.util
+import os
+import subprocess
+import sys
+import tempfile
+
+work = tempfile.mkdtemp(prefix="lexers-")
+
+
+def visudo(name, text):
+    path = os.path.join(work, name)
+    with open(path, "w") as f:
+        f.write(text)
+    os.chmod(path, 0o440)
+    r = subprocess.run(["/usr/sbin/visudo", "-c", "-f", path], capture_output=True, text=True)
+    return r.returncode, (r.stdout + r.stderr).strip().replace(path, "<file>")
+
+
+print("== sudoers (visudo -c -f)")
+cases = {
+    # the second line is invalid on purpose: an error on line 2 means it was read as its own line
+    "comment_backslash_then_bad_line": "# an ordinary comment \\\nthis is not valid !!!\n",
+    "comment_backslash_then_rule": "# an ordinary comment \\\nalice ALL=(ALL) NOPASSWD: ALL\n",
+    "rule_continued": "alice ALL=(ALL) \\\n NOPASSWD: ALL\n",
+    "rule_continued_bad": "alice ALL=(ALL) \\\n this is not valid !!!\n",
+    "nopasswd_space_colon": "alice ALL=(ALL) NOPASSWD : ALL\n",
+    "nopasswd_tags": "alice ALL=(ALL) NOPASSWD:SETENV: ALL\n",
+    "defaults_minus_plus": 'Defaults env_keep -= "HOME", env_keep += "LD_PRELOAD"\n',
+    "defaults_scoped_authenticate": "Defaults:alice !authenticate\n",
+    "include_directive": "#include /nonexistent/file\n",
+    "hash_uid_rule": "#1000 ALL=(ALL) ALL\n",
+}
+for name, text in cases.items():
+    code, out = visudo(name, text)
+    print(f"-- {name}: exit {code}\n   " + out.replace("\n", "\n   "))
+
+print("\n== PAM (libpam, service files in a private folder)")
+libname = ctypes.util.find_library("pam")
+if not libname:
+    print("libpam not found")
+    sys.exit(0)
+pam = ctypes.CDLL(libname)
+
+
+class Conv(ctypes.Structure):
+    _fields_ = [("conv", ctypes.c_void_p), ("data", ctypes.c_void_p)]
+
+
+pam.pam_start_confdir.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.POINTER(Conv),
+    ctypes.c_char_p,
+    ctypes.POINTER(ctypes.c_void_p),
+]
+pam.pam_authenticate.argtypes = [ctypes.c_void_p, ctypes.c_int]
+pam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+pam.pam_strerror.restype = ctypes.c_char_p
+pam.pam_strerror.argtypes = [ctypes.c_void_p, ctypes.c_int]
+
+
+def pam_run(name, text):
+    confdir = os.path.join(work, "pam.d")
+    os.makedirs(confdir, exist_ok=True)
+    with open(os.path.join(confdir, name), "w") as f:
+        f.write(text)
+    handle = ctypes.c_void_p()
+    conv = Conv(None, None)
+    rc = pam.pam_start_confdir(name.encode(), b"nobody", ctypes.byref(conv), confdir.encode(), ctypes.byref(handle))
+    if rc != 0:
+        return f"pam_start failed {rc}"
+    rc = pam.pam_authenticate(handle, 0)
+    msg = pam.pam_strerror(handle, rc).decode()
+    pam.pam_end(handle, rc)
+    return f"{rc} ({msg})"
+
+
+pam_cases = {
+    # two lines: optional permit then required deny -> deny. One joined line -> permit alone -> success.
+    "comment_backslash_two_lines": "auth optional pam_permit.so # \\\nauth required pam_deny.so\n",
+    "plain_two_lines": "auth optional pam_permit.so\nauth required pam_deny.so\n",
+    # a real continuation joins the two halves into one valid line -> deny
+    "continuation_joins": "auth \\\nrequired pam_deny.so\n",
+    # a comment line ending in a backslash, then a real line
+    "comment_line_backslash": "# just a comment \\\nauth required pam_deny.so\n",
+    # a # in the middle of a line cuts the rest, including a trailing backslash
+    "hash_mid_line": "auth required pam_deny.so # note \\\n",
+    # a service that does not exist falls back to "other" (deny): shows what an unread file looks like
+    "unknown_service_control": "auth required pam_permit.so\n",
+    "bad_line": "auth \n",
+    "success_jump": "auth [success=1 default=ignore] pam_permit.so\nauth requisite pam_deny.so\nauth required pam_permit.so\n",
+}
+for name, text in pam_cases.items():
+    print(f"-- {name}: {pam_run(name, text)}")

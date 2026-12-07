@@ -25,6 +25,11 @@ pointing to `/tmp`, a cron file, a deleted running binary in `/tmp`, a SUID copy
 `/bin/true` and a python server on 127.0.0.1:31337), checks that the rules fire and
 removes everything afterwards. It refuses to run without the flag and warns on physical hardware.
 
+`python3 -I scripts/lexer-test.py` asks sudo (`visudo -c -f`) and libpam (`pam_start_confdir`, with
+only `pam_permit` and `pam_deny`) how they read comments, `\` continuations, `NOPASSWD` tags and
+`[success=N]` jumps, which the PAM and sudoers checks assume. It reads files of its own in a private
+temporary folder and changes nothing on the computer.
+
 ## Withdrawing a broken release
 
 Every release reaches the apt repository as soon as CI has built it. If one turns out to be
