@@ -70,7 +70,7 @@ Rules for it:
   |---|---|
   | `connections`, `process_count` | `net_proc` (with `netwatch`), `proc_audit` |
   | `suid`, `home_programs`, `fs_files_scanned` | `fs_perms` (`homefiles` for `home_programs`) |
-  | `persistence_files`, `units`, `accounts`, `enabled_units` | `persistence` |
+  | `persistence_files`, `recorded_as`, `units`, `accounts`, `enabled_units` | `persistence` |
   | `ssh_keys`, `editor_plugins`, `local_programs` | `persistence/ssh`, `persistence/editors`, `persistence/startup` |
   | `local_packages`, `installed_packages`, `package_sums` | `persistence/packages` |
   | `desktop`, `shell_addons` | `desktop_session` (`addons`) |
@@ -210,3 +210,11 @@ newer version still loads; the price is that a misspelt field name silently does
 damaged or that others can change adds nothing (see `config_update.rs`). `add_new_defaults =
 false` stops it. The baseline has `format_version`; a newer one than the scanner knows is
 refused.
+
+## A new kind of recorded file
+
+A file that `persistence` starts to record is missing from every baseline made before, and would be
+reported as new (`BASE-PERSIST-NEW`, High) until the baseline is replaced, which a High finding
+prevents. So with the `record()` call, say how an older baseline knows it is new to it: by its path
+(`baseline::newly_tracked`), or, when it can lie anywhere, by why it is recorded
+(`Inventory::recorded_as` and `baseline::RECORDED_KINDS`, with the version that records it).

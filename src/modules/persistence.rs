@@ -362,7 +362,7 @@ pub fn judge_environment_line(line: &str) -> Option<(Severity, String)> {
 }
 
 /// The files a path with `*`, `?` or `[...]` in it names, as systemd expands them (one level at a time).
-fn expand_glob(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
+fn expand_glob(ctx: &ScanCtx, col: &mut Collector, pattern: &str) -> Vec<String> {
     let mut found = vec![String::new()];
     for part in pattern.split('/').filter(|p| !p.is_empty()) {
         let mut next = Vec::new();
@@ -381,13 +381,16 @@ fn expand_glob(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
             }
         }
         found = next;
-        found.truncate(1000);
+        if found.len() > 1000 {
+            col.note(format!("EnvironmentFile={pattern} names more than 1000 files: only the first 1000 were read"));
+            found.truncate(1000);
+        }
     }
     found
 }
 
 /// What a unit sets in its environment, from `Environment=` and from the files `EnvironmentFile=`
-/// names (wildcards expanded, `%i` and `%I` filled in with each instance enabled): a service that
+/// names (wildcards expanded, `%i` and `%I` filled in with each instance enabled or running): a service that
 /// loads `LD_PRELOAD` or code from where anyone can write. The same for a unit file and a drop-in,
 /// where none of it shows in a command. What cannot be expanded is noted.
 pub(crate) fn environment_findings(
@@ -445,7 +448,10 @@ pub(crate) fn environment_findings(
                 continue;
             }
         }
-        let mut files: Vec<String> = patterns.iter().flat_map(|pattern| expand_glob(ctx, pattern)).collect();
+        let mut files: Vec<String> = Vec::new();
+        for pattern in &patterns {
+            files.extend(expand_glob(ctx, col, pattern));
+        }
         files.sort();
         files.dedup();
         for file in files {
@@ -453,7 +459,14 @@ pub(crate) fn environment_findings(
                 continue;
             }
             let Ok(body) = ctx.sys.read_string(&file) else { continue };
-            record(ctx, col, &file);
+            // a file in /run is written again at every start: its contents are judged, but it is not
+            // compared with the baseline
+            if !system::walked(ctx, &file).starts_with("/run/") {
+                record(ctx, col, &file);
+                // the target can lie anywhere, so what says that it is a new kind of file to an
+                // older baseline is why it is recorded, not where it is
+                col.inventory.recorded_as.insert(file.clone(), "environment-file".to_string());
+            }
             for (n, line) in body.lines().enumerate() {
                 let Some((severity, what)) = judge_environment_line(line) else { continue };
                 col.push(
@@ -599,6 +612,9 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
     // step 2: read and assess every unit file
     let mut summaries = Vec::new();
     let mut env_files_seen: HashSet<String> = HashSet::new();
+    // a template is filled in with each instance there is: enabled, or running now (started by a
+    // socket or another unit without being enabled)
+    let instances: HashSet<String> = enabled.iter().chain(active.iter().flatten()).cloned().collect();
     for u in units {
         let is_link = ctx.sys.symlink_metadata(&u.abs).map(|m| m.file_type().is_symlink()).unwrap_or(false);
         let mut read_from = u.abs.clone();
@@ -627,7 +643,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         }
         let Ok(text) = ctx.sys.read_string(&read_from) else { continue };
         let entries = parse_unit(&text);
-        environment_findings(ctx, col, &u.name, &u.abs, &entries, &enabled, &mut env_files_seen);
+        environment_findings(ctx, col, &u.name, &u.abs, &entries, &instances, &mut env_files_seen);
         let exec: Vec<String> = entries
             .iter()
             .filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str()))
@@ -855,19 +871,65 @@ fn is_debians_anacron_job(command: &str) -> bool {
     matches!(words.as_slice(), ["run-parts", "--report", dir] if ["/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly", "/etc/cron.yearly"].contains(dir))
 }
 
-/// An `at` job's file split into the environment `at` saved and the commands of the job. The
-/// commands are what lies between the line `${SHELL:-/bin/sh} << 'marcinDELIMITER…'` and the
-/// delimiter; a file without that line is all commands.
+/// An `at` job's file split into the lines `at` writes to set up the environment, and the commands.
+/// The whole file is run by `/bin/sh`, so every line that is not exactly one of at's own is a command:
+/// the job's own text between the line `${SHELL:-/bin/sh} << 'marcinDELIMITER…'` and the delimiter,
+/// that line itself, and anything before or after. The delimiter is the exact one named on that line
+/// (`at` adds a random ending), and only a line equal to it ends the text, as the shell reads it: a
+/// line that merely begins the same way, which anyone can write in their own job, ends nothing.
 fn at_parts(text: &str) -> (Vec<&str>, Vec<&str>) {
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(start) = lines.iter().position(|l| l.trim_start().starts_with("${SHELL:-/bin/sh} <<")) else {
-        return (Vec::new(), lines);
+    let mut environment = Vec::new();
+    let mut commands = Vec::new();
+    let mut lines = text.split('\n');
+    let mut delimiter = None;
+    for line in lines.by_ref() {
+        if line.starts_with("${SHELL:-/bin/sh} <<") {
+            delimiter = line.split("<<").nth(1).map(|d| d.trim().trim_matches(|c| c == '\'' || c == '"'));
+            commands.push(line);
+            break;
+        }
+        if is_ats_own_line(line) {
+            environment.push(line);
+        } else {
+            commands.push(line);
+        }
+    }
+    // the job's text, then whatever follows the delimiter: both are run
+    commands.extend(lines.filter(|line| Some(*line) != delimiter));
+    (environment, commands)
+}
+
+/// Is the line one `at` itself writes before the job: a comment, `umask`, `NAME=value; export NAME`,
+/// or the lines that change to the job's folder? A value or a folder holds no unescaped shell
+/// character (`at` escapes them), so a command cannot hide in one.
+fn is_ats_own_line(line: &str) -> bool {
+    let t = line.trim();
+    let plain = |text: &str| {
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                chars.next();
+            } else if c.is_whitespace() || ";|&<>`$()'\"".contains(c) {
+                return false;
+            }
+        }
+        true
     };
-    let end = lines[start + 1..]
-        .iter()
-        .position(|l| l.trim_start().starts_with("marcinDELIMITER"))
-        .map_or(lines.len(), |i| start + 1 + i);
-    (lines[..start].to_vec(), lines[start + 1..end].to_vec())
+    t.is_empty()
+        || t.starts_with('#')
+        || t == "}"
+        || t == "exit 1"
+        || t == "echo 'Execution directory inaccessible' >&2"
+        || t.strip_prefix("umask ").is_some_and(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_digit()))
+        || t.strip_prefix("cd ").and_then(|rest| rest.strip_suffix(" || {")).is_some_and(plain)
+        || t.rsplit_once("; export ").is_some_and(|(assignment, name)| {
+            assignment.split_once('=').is_some_and(|(set, value)| {
+                set == name
+                    && !set.is_empty()
+                    && set.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && plain(value)
+            })
+        })
 }
 
 /// `NAME=value` in a crontab (cron allows spaces around the `=`), when the line is one.
@@ -1109,9 +1171,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         let mut issues: Vec<CmdIssue> = Vec::new();
         let mut lines = Vec::new();
-        // `at` writes the environment it saved, then the commands between `${SHELL:-/bin/sh} <<
-        // 'marcinDELIMITER…'` and that delimiter: what comes after the first is the person's own
-        // and all of it is judged; what comes before is only judged as the variables it sets
+        // `at` writes the environment it saved, then the job's commands: at's own lines are judged
+        // only as the variables they set, every other line of the file as a command
         let (environment, commands) = at_parts(&text);
         for line in environment {
             cron_variable_finding(col, &path, line.split(';').next().unwrap_or(""), true);

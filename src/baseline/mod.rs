@@ -103,6 +103,21 @@ pub struct Baseline {
     pub shell_addons: Option<Vec<String>>,
 }
 
+/// The kinds of recorded files that are told by why they are recorded ([`Inventory::recorded_as`]),
+/// with the first version that records all of them. Their paths can be anywhere.
+///
+/// [`Inventory::recorded_as`]: crate::modules::Inventory::recorded_as
+pub const RECORDED_KINDS: [(&str, &str); 2] = [("environment-file", "0.40.8"), ("include", "0.40.6")];
+
+/// Is the file new to a baseline made by `version` only because that version did not record it?
+pub fn newly_watched(inventory: &crate::modules::Inventory, path: &str, version: &str) -> bool {
+    let numbers = |v: &str| v.split(['.', '-']).map(|n| n.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    newly_tracked(path)
+        || inventory.recorded_as.get(path).is_some_and(|kind| {
+            RECORDED_KINDS.iter().any(|(known, since)| known == kind && numbers(version) < numbers(since))
+        })
+}
+
 /// Is this a kind of file that an earlier version did not record yet?
 pub fn newly_tracked(path: &str) -> bool {
     // entries starting with "/." are folders inside any home folder

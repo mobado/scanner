@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.40.8
+* **An `at` job could hide its commands behind a made-up delimiter.** The scanner stopped reading a job
+  at the first line beginning with `marcinDELIMITER`, but the shell ends it only at the exact delimiter
+  `at` chose, so a line such as `marcinDELIMITERfake` hid the commands after it, with no root needed.
+  The delimiter is now read from the job's start line and only a line equal to it ends the text; and
+  every line of the file that is not one `at` writes itself (before the job, after the delimiter, a
+  command dressed up as a variable) is judged as a command.
+* **Files read through `EnvironmentFile=` can be anywhere, so the path cannot say that they are new.**
+  The report now keeps why such a file, or a file a PAM or sudoers include leads to, is recorded, and
+  a baseline made before that kind was recorded counts it as new to the baseline (Low), not new on
+  the computer (High). Files under `/run`, which are written again at every start, are judged but no
+  longer recorded.
+* A template's `%i` is filled in with the running instances too, not only the enabled ones, and a
+  wildcard that names more than 1000 files is noted.
+
 ## 0.40.7
 * **Two false alarms from a real report are gone.** A baseline made before 0.40.5 does not hold the
   files that units read through `EnvironmentFile=` (in practice `/etc/default/*`), `/etc/anacrontab`

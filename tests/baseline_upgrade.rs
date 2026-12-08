@@ -3,7 +3,7 @@
 //! folder; nothing on the real system is read or changed.
 
 use scanner::autobaseline::auto_save_to;
-use scanner::baseline::{self, newly_tracked, Baseline};
+use scanner::baseline::{self, newly_tracked, newly_watched, Baseline};
 use scanner::config::Config;
 use scanner::finding::Finding;
 use scanner::report::Report;
@@ -320,11 +320,60 @@ fn every_kind_of_file_a_scan_records_is_an_old_kind_or_newly_tracked() {
         .inventory
         .persistence_files
         .keys()
-        .filter(|path| !RECORDED_BEFORE.iter().any(|old| path.starts_with(old)) && !newly_tracked(path))
+        .filter(|path| {
+            !RECORDED_BEFORE.iter().any(|old| path.starts_with(old))
+                && !newly_watched(&report.inventory, path, "0.40.4")
+        })
         .collect();
     assert!(
         unknown.is_empty(),
         "a scan records a new kind of file that newly_tracked() (src/baseline/mod.rs) does not know, so a baseline of an older version reports it as new at High: {unknown:?}"
     );
     assert!(report.inventory.persistence_files.len() > 10, "{:?}", report.inventory.persistence_files.keys());
+}
+
+#[test]
+fn an_environment_file_anywhere_is_new_to_an_older_baseline_and_nothing_in_run_is_kept() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(
+        root,
+        "/etc/systemd/system/demo.service",
+        "[Service]\nExecStart=/usr/bin/true\nEnvironmentFile=/opt/demo/env\nEnvironmentFile=-/run/sysconfig/demo\n",
+    );
+    write(root, "/opt/demo/env", "LANG=C\n");
+    write(root, "/run/sysconfig/demo", "LD_PRELOAD=/usr/local/lib/x.so\n");
+    let sys = SysRoot::new(root);
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let before = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    assert!(before.inventory.persistence_files.contains_key("/opt/demo/env"));
+    assert!(!before.inventory.persistence_files.contains_key("/run/sysconfig/demo"), "/run is written at every start");
+    assert_eq!(of(&before, "PERS-SYSTEMD-ENVFILE").len(), 1, "but what is in it is judged");
+    assert!(!newly_tracked("/opt/demo/env") && newly_watched(&before.inventory, "/opt/demo/env", "0.40.4"));
+
+    // severity of the new file against a baseline of the given version that does not hold it
+    let against = |version: &str| {
+        let mut base = Baseline::from_report(&before);
+        base.scanner_version = version.into();
+        base.persistence_files.remove("/opt/demo/env");
+        // a baseline of 0.40.5 to 0.40.7 may hold a file in /run: it is not reported as removed
+        base.persistence_files.insert("/run/sysconfig/demo".into(), "0".repeat(64));
+        let file = dir.path().join(format!("baseline-{version}.json"));
+        base.save(&file).expect("save");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write(root, "/opt/demo/env", "LANG=C\n");
+        let opts = ScanOptions {
+            modules: vec![ModuleId::Persistence],
+            baseline_compare: Some(file),
+            ..ScanOptions::default()
+        };
+        let report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+        assert!(of(&report, "BASE-PERSIST-REMOVED").is_empty());
+        of(&report, "BASE-PERSIST-NEW").iter().map(|f| f.severity).collect::<Vec<_>>()
+    };
+    assert_eq!(against("0.40.4"), vec![Severity::Low]);
+    assert_eq!(against("0.40.7"), vec![Severity::Low]);
+    // a version that records it: a new file there is new on the computer
+    assert_eq!(against("0.40.8"), vec![Severity::High]);
 }

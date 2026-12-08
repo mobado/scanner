@@ -145,6 +145,8 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
     files.push("/etc/pam.conf".into());
     let mut seen: HashSet<String> = files.iter().cloned().collect();
     let mut module_files: BTreeSet<String> = BTreeSet::new();
+    // the files from here on in the list were added by an include
+    let listed = files.len();
     let walked_dirs: Vec<String> = PAM_DIRS.iter().map(|d| walked(ctx, d)).collect();
     let mut at = 0;
     while at < files.len() {
@@ -156,6 +158,9 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
         }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);
+        if at > listed {
+            col.inventory.recorded_as.insert(path.clone(), "include".to_string());
+        }
         check_perms(ctx, col, &path, "PERS-PAM-PERMS", "PAM file");
         for (lineno, line) in pam_lines(&text) {
             let trimmed = line.trim();
@@ -634,6 +639,7 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/sudoers".to_string()];
     files.extend(ctx.sys.dir_names("/etc/sudoers.d").into_iter().map(|n| format!("/etc/sudoers.d/{n}")));
     let mut known: HashSet<String> = files.iter().cloned().collect();
+    let listed = files.len();
     let mut seen = BTreeSet::new();
     let mut at = 0;
     while at < files.len() {
@@ -645,6 +651,9 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
         }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);
+        if at > listed {
+            col.inventory.recorded_as.insert(path.clone(), "include".to_string());
+        }
         for (lineno, line) in sudo_lines(&text) {
             if let Some((folder, name)) = sudo_include(&line) {
                 let base = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("/etc");

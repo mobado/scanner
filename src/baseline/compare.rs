@@ -587,7 +587,12 @@ pub fn compare_with(
                 _ => {}
             }
         }
-        for path in base.persistence_files.keys().filter(|p| covered(p) && !inv.persistence_files.contains_key(*p)) {
+        // (environment files in /run were recorded by 0.40.5 to 0.40.7: gone from the list, not removed)
+        for path in base.persistence_files.keys().filter(|p| {
+            covered(p)
+                && !inv.persistence_files.contains_key(*p)
+                && !(p.starts_with("/run/") && !p.starts_with("/run/systemd/"))
+        }) {
             out.push(
                 Finding::new(
                     Severity::Low,
@@ -657,7 +662,7 @@ pub fn compare_with(
             // the evidence of a new file starts with "<path> sha256 <hash>"
             let first = f.evidence.lines().next().unwrap_or("");
             let path = first.rsplit_once(" sha256 ").map(|(p, _)| p).unwrap_or(first);
-            if f.rule == "BASE-PERSIST-NEW" && newly_tracked(path) {
+            if f.rule == "BASE-PERSIST-NEW" && newly_watched(inv, path, &base.scanner_version) {
                 f.severity = Severity::Low;
                 f.description = "This kind of file was not tracked yet when the baseline was made by an older scanner version, so it is new to the baseline, not necessarily new on the machine. It is added to the baseline automatically after a clean scan as root.".into();
             }

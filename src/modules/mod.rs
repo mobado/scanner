@@ -67,6 +67,11 @@ pub struct Inventory {
     pub suid: Vec<fs_perms::SuidEntry>,
     /// Path -> SHA-256 of files that control persistence (cron, systemd, ssh, pam...).
     pub persistence_files: BTreeMap<String, String>,
+    /// Why some of those files are recorded, for the ones whose path does not tell
+    /// (`environment-file`, `include`): a baseline made before such a kind was recorded treats them
+    /// as new to it, not as new on the computer (see `baseline::newly_watched`).
+    #[serde(default)]
+    pub recorded_as: BTreeMap<String, String>,
     pub units: Vec<persistence::UnitSummary>,
     /// Accounts with their privileged groups (compared with the baseline).
     #[serde(default)]
