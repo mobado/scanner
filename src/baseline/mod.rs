@@ -113,138 +113,219 @@ pub const RECORDED_KINDS: [(&str, &str); 2] = [("environment-file", "0.40.8"), (
 /// its reasons that is so only if every one is newer than that version: a cron file that a unit also
 /// reads with `EnvironmentFile=` is still recorded for where it is, and new there is new.
 pub fn newly_watched(inventory: &crate::modules::Inventory, path: &str, version: &str) -> bool {
-    let numbers = |v: &str| v.split(['.', '-']).map(|n| n.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    newly_tracked(path)
+    let older_than = |since: &str| numbers(version) < numbers(since);
+    newly_tracked_since(path).is_some_and(older_than)
         || inventory.record_reasons.get(path).is_some_and(|reasons| {
             !reasons.is_empty()
-                && reasons.iter().all(|reason| {
-                    RECORDED_KINDS.iter().any(|(known, since)| known == reason && numbers(version) < numbers(since))
-                })
+                && reasons
+                    .iter()
+                    .all(|reason| RECORDED_KINDS.iter().any(|(known, since)| known == reason && older_than(since)))
         })
 }
 
-/// Is this a kind of file that an earlier version did not record yet?
-pub fn newly_tracked(path: &str) -> bool {
-    // entries starting with "/." are folders inside any home folder
-    NEWLY_TRACKED.iter().any(|p| if p.starts_with("/.") { path.contains(p) } else { path.starts_with(p) })
-        // folders and files that can be under different parents
-        || ["/pkcs11/modules/", "/p11-kit/modules/", "/pipewire/", "/wireplumber/", "/systemd/linger/", "/EFI/Linux/", "/containers/systemd/", "/kwin/effects/"].iter().any(|p| path.contains(p))
-        // recorded since 0.30: file manager menus and extensions, MATE, LXQt, shell add-ons
-        || ["/kio/servicemenus/", "/kservices5/ServiceMenus/", "/share/nautilus/", "/nautilus-python/", "/share/nemo/", "/nemo-python/", "/.config/caja/", "/caja-python/", "/.config/Thunar/", "/file-manager/actions/", "/.config/mate/", "/lxqt/", "/share/gnome-shell/extensions/", "/share/cinnamon/"].iter().any(|p| path.contains(p))
-        || path.ends_with("/pkcs11.txt")
-        // recorded since 0.13: Python startup files, editors, file handlers, login and log rotation
-        // scripts, firewall and proxy settings
-        || [".pth", "customize.py", "/.vimrc", "/.gvimrc", "/.exrc", "mimeapps.list", "/.curlrc", "/.wgetrc", "/etc/curlrc", "/etc/wgetrc", ".pac", "/wpad.dat", "/etc/vim/vimrc.local"].iter().any(|e| path.ends_with(e))
-        || ["/.vim/", "/.config/nvim/", "/etc/xdg/nvim/"].iter().any(|p| path.contains(p))
-        || ["/etc/update-motd.d/", "/etc/logrotate", "/etc/ufw/", "/etc/firewalld/"].iter().any(|p| path.starts_with(p))
-        // other files in systemd's folders; units and drop-ins were recorded before
-        || path.starts_with("/etc/systemd/") && ![".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e))
-        // window manager files in /etc
-        ||["/etc/xdg/openbox/", "/etc/xdg/lxsession/", "/etc/sway/", "/usr/local/share/autostart/"].iter().any(|p| path.starts_with(p))
-        || path.contains("-generators/")
-        || path.contains("/.git/hooks/")
-        // project tasks and the user's own VS Code tasks
-        || path.ends_with("/tasks.json")
-        // Python startup files as packages or compiled
-        || ["customize/__init__.py", "customize.pyc"].iter().any(|e| path.ends_with(e))
-        || path.contains("customize.cpython")
-        || path == "/etc/kernel/cmdline"
-        || path.contains("/NativeMessagingHosts/")
-        || path.contains("/native-messaging-hosts/")
-        || (path.contains("/systemd/") && path.contains(".d/") && path.ends_with(".conf"))
-        // recorded since 0.40.5: the files units read through EnvironmentFile= (in practice
-        // /etc/default/*), anacron's table and sudo's settings
-        || path.starts_with("/etc/default/")
-        || path == "/etc/anacrontab"
-        || path == "/etc/sudo.conf"
+/// Where in a path a pattern of [`ALSO_TRACKED`] is looked for.
+enum Part {
+    Starts,
+    Contains,
+    Ends,
+    Whole,
 }
 
-/// Kinds of files that later versions started to record. In a baseline made by an older version
-/// they are new to the baseline, not suspicious.
-pub const NEWLY_TRACKED: [&str; 83] = [
-    "/usr/lib/systemd/system/",
-    "/usr/lib/systemd/user/",
-    "/usr/local/lib/systemd/user/",
-    "/usr/local/share/systemd/user/",
-    "/etc/xdg/systemd/",
-    "/etc/systemd/system.control/",
-    "/.config/systemd/user.control/",
-    "/.local/share/applications/",
-    "/.gnupg/",
-    "/var/lib/dpkg/diversions",
-    "/usr/share/keyrings/",
-    "/etc/kernel/",
-    "/etc/initramfs/post-update.d/",
-    "/etc/greetd/",
-    "/etc/sddm.conf.d/",
-    "/etc/environment.d/",
-    "/usr/local/lib/environment.d/",
-    "/.config/environment.d/",
-    "/.pam_environment",
-    "/.mozilla/native-messaging-hosts/",
-    "/etc/default/grub",
-    "/etc/grub.d/",
-    "/var/lib/flatpak/overrides/",
-    "/.local/share/flatpak/overrides/",
-    "/.local/share/dbus-1/",
-    "/usr/local/share/dbus-1/",
-    "/.local/share/xdg-desktop-portal/",
-    "/.config/xdg-desktop-portal/",
-    "/usr/local/share/xdg-desktop-portal/",
-    "/.config/sway/",
-    "/.config/swayidle/",
-    "/.config/i3/",
-    "/.i3/",
-    "/.config/openbox/",
-    "/.config/lxsession/",
-    "/.config/hypr/",
-    "/.config/labwc/",
-    "/.config/wayfire.ini",
-    "/.fluxbox/",
-    "/.xscreensaver",
-    "/.local/share/kwin/",
-    "/.local/share/kglobalaccel/",
-    "/.config/xfce4/xinitrc",
-    "/.config/gnome-session/",
-    "/usr/share/autostart/",
-    "/usr/share/gnome/autostart/",
-    "/etc/dconf/",
-    "/etc/binfmt.d/",
-    "/usr/local/lib/binfmt.d/",
-    "/etc/initramfs-tools/",
-    "/etc/dpkg/",
-    "/etc/pip.conf",
-    "/etc/xdg/pip/",
-    "/etc/npmrc",
-    "/usr/local/etc/npmrc",
-    "/etc/gitconfig",
-    "/etc/nftables.conf",
-    "/etc/iptables/",
-    "/.local/share/polkit-1/",
-    "/.config/polkit-1/",
-    "/.xinitrc",
-    "/.xsession",
-    "/etc/apt/",
-    "/etc/X11/",
-    "/etc/gdm3/",
-    "/etc/sddm",
-    "/etc/lightdm/",
-    "/etc/NetworkManager/dispatcher.d/",
-    "/etc/systemd/system-sleep/",
-    "/usr/lib/systemd/system-sleep/",
-    "/etc/polkit-1/",
-    "/usr/local/share/polkit-1/",
-    "/run/polkit-1/",
-    "/.config/plasma-workspace/",
-    "/.config/autostart-scripts/",
-    "/etc/ld.so.conf",
-    "/etc/udev/",
-    "/etc/modprobe.d/",
-    "/etc/modules",
-    "/usr/local/share/ca-certificates/",
-    "/etc/ssl/private/",
-    "/etc/ssh/ssh_host_",
-    "/var/spool/cron/atjobs/",
+/// More kinds of files that later versions started to record, with the version, besides
+/// [`NEWLY_TRACKED`]: folders that can be under different parents, endings, single files.
+const ALSO_TRACKED: &[(Part, &str, &str)] = &[
+    (Part::Contains, "-generators/", "0.7.0"),
+    (Part::Contains, "/.git/hooks/", "0.7.0"),
+    // window manager files in /etc
+    (Part::Starts, "/etc/xdg/openbox/", "0.8.0"),
+    (Part::Starts, "/etc/xdg/lxsession/", "0.8.0"),
+    (Part::Starts, "/etc/sway/", "0.8.0"),
+    (Part::Starts, "/usr/local/share/autostart/", "0.8.0"),
+    (Part::Contains, "/NativeMessagingHosts/", "0.11.0"),
+    (Part::Contains, "/native-messaging-hosts/", "0.11.0"),
+    (Part::Contains, "/p11-kit/modules/", "0.12.0"),
+    (Part::Contains, "/pipewire/", "0.12.0"),
+    (Part::Contains, "/wireplumber/", "0.12.0"),
+    (Part::Contains, "/systemd/linger/", "0.12.0"),
+    (Part::Contains, "/EFI/Linux/", "0.12.0"),
+    (Part::Contains, "/containers/systemd/", "0.12.0"),
+    (Part::Contains, "/kwin/effects/", "0.12.0"),
+    (Part::Contains, "/pkcs11/modules/", "0.12.1"),
+    (Part::Ends, "/pkcs11.txt", "0.12.1"),
+    // Python startup files, editors, file handlers, login and log rotation scripts, firewall and
+    // proxy settings
+    (Part::Ends, ".pth", "0.13.0"),
+    (Part::Ends, "customize.py", "0.13.0"),
+    (Part::Ends, "/.vimrc", "0.13.0"),
+    (Part::Ends, "/.gvimrc", "0.13.0"),
+    (Part::Ends, "/.exrc", "0.13.0"),
+    (Part::Ends, "mimeapps.list", "0.13.0"),
+    (Part::Ends, "/.curlrc", "0.13.0"),
+    (Part::Ends, "/.wgetrc", "0.13.0"),
+    (Part::Ends, "/etc/curlrc", "0.13.0"),
+    (Part::Ends, "/etc/wgetrc", "0.13.0"),
+    (Part::Ends, ".pac", "0.13.0"),
+    (Part::Ends, "/wpad.dat", "0.13.0"),
+    (Part::Ends, "/etc/vim/vimrc.local", "0.13.0"),
+    (Part::Contains, "/.vim/", "0.13.0"),
+    (Part::Contains, "/.config/nvim/", "0.13.0"),
+    (Part::Contains, "/etc/xdg/nvim/", "0.13.0"),
+    (Part::Starts, "/etc/update-motd.d/", "0.13.0"),
+    (Part::Starts, "/etc/logrotate", "0.13.0"),
+    (Part::Starts, "/etc/ufw/", "0.13.0"),
+    (Part::Starts, "/etc/firewalld/", "0.13.0"),
+    (Part::Whole, "/etc/kernel/cmdline", "0.15.0"),
+    // project tasks and the user's own VS Code tasks; Python startup files as packages or compiled
+    (Part::Ends, "/tasks.json", "0.16.0"),
+    (Part::Ends, "customize/__init__.py", "0.16.0"),
+    (Part::Ends, "customize.pyc", "0.16.0"),
+    (Part::Contains, "customize.cpython", "0.16.0"),
+    // file manager menus and extensions, MATE, LXQt, shell add-ons
+    (Part::Contains, "/kio/servicemenus/", "0.30.0"),
+    (Part::Contains, "/kservices5/ServiceMenus/", "0.30.0"),
+    (Part::Contains, "/share/nautilus/", "0.30.0"),
+    (Part::Contains, "/nautilus-python/", "0.30.0"),
+    (Part::Contains, "/share/nemo/", "0.30.0"),
+    (Part::Contains, "/nemo-python/", "0.30.0"),
+    (Part::Contains, "/.config/caja/", "0.30.0"),
+    (Part::Contains, "/caja-python/", "0.30.0"),
+    (Part::Contains, "/.config/Thunar/", "0.30.0"),
+    (Part::Contains, "/file-manager/actions/", "0.30.0"),
+    (Part::Contains, "/.config/mate/", "0.30.0"),
+    (Part::Contains, "/lxqt/", "0.30.0"),
+    (Part::Contains, "/share/gnome-shell/extensions/", "0.30.0"),
+    (Part::Contains, "/share/cinnamon/", "0.30.0"),
+    // the files units read through EnvironmentFile= (in practice /etc/default/*), anacron's table
+    // and sudo's settings
+    (Part::Starts, "/etc/default/", "0.40.5"),
+    (Part::Whole, "/etc/anacrontab", "0.40.5"),
+    (Part::Whole, "/etc/sudo.conf", "0.40.5"),
+];
+
+/// A version as numbers, to compare; what is not a number counts as 0 (an unknown old version).
+fn numbers(version: &str) -> Vec<u64> {
+    version.split(['.', '-']).map(|n| n.parse().unwrap_or(0)).collect()
+}
+
+/// The version that began to record the kind of file at `path`, or `None` for a kind that was always
+/// recorded. When several kinds fit, the oldest: a version that records one of them records the file.
+pub fn newly_tracked_since(path: &str) -> Option<&'static str> {
+    // entries starting with "/." are folders inside any home folder
+    let listed = NEWLY_TRACKED
+        .iter()
+        .filter(|(p, _)| if p.starts_with("/.") { path.contains(p) } else { path.starts_with(p) })
+        // KWin's folder was listed before its effects were recorded (0.12.0, in ALSO_TRACKED)
+        .filter(|(p, _)| !(*p == "/.local/share/kwin/" && path.contains("/kwin/effects/")))
+        .map(|(_, since)| *since);
+    let also = ALSO_TRACKED
+        .iter()
+        .filter(|(part, p, _)| match part {
+            Part::Starts => path.starts_with(p),
+            Part::Contains => path.contains(p),
+            Part::Ends => path.ends_with(p),
+            Part::Whole => path == *p,
+        })
+        .map(|(_, _, since)| *since);
+    // other files in systemd's folders (units and drop-ins were recorded before), and drop-ins
+    let other_in_systemd = (path.starts_with("/etc/systemd/")
+        && ![".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e)))
+    .then_some("0.13.0");
+    let drop_in = (path.contains("/systemd/") && path.contains(".d/") && path.ends_with(".conf")).then_some("0.7.0");
+    listed.chain(also).chain(other_in_systemd).chain(drop_in).min_by_key(|since| numbers(since))
+}
+
+/// Is this a kind of file that some earlier version did not record yet?
+pub fn newly_tracked(path: &str) -> bool {
+    newly_tracked_since(path).is_some()
+}
+
+/// Kinds of files that later versions started to record, each with the first version that records
+/// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
+/// made by that version or a later one, a new file of the kind is new on the computer.
+pub const NEWLY_TRACKED: [(&str, &str); 83] = [
+    ("/usr/lib/systemd/system/", "0.23.0"),
+    ("/usr/lib/systemd/user/", "0.23.0"),
+    ("/usr/local/lib/systemd/user/", "0.19.0"),
+    ("/usr/local/share/systemd/user/", "0.19.0"),
+    ("/etc/xdg/systemd/", "0.19.0"),
+    ("/etc/systemd/system.control/", "0.19.0"),
+    ("/.config/systemd/user.control/", "0.19.0"),
+    ("/.local/share/applications/", "0.12.0"),
+    ("/.gnupg/", "0.12.0"),
+    ("/var/lib/dpkg/diversions", "0.12.0"),
+    ("/usr/share/keyrings/", "0.12.0"),
+    ("/etc/kernel/", "0.12.0"),
+    ("/etc/initramfs/post-update.d/", "0.12.0"),
+    ("/etc/greetd/", "0.12.0"),
+    ("/etc/sddm.conf.d/", "0.12.0"),
+    ("/etc/environment.d/", "0.11.0"),
+    ("/usr/local/lib/environment.d/", "0.11.0"),
+    ("/.config/environment.d/", "0.11.0"),
+    ("/.pam_environment", "0.11.0"),
+    ("/.mozilla/native-messaging-hosts/", "0.11.0"),
+    ("/etc/default/grub", "0.10.0"),
+    ("/etc/grub.d/", "0.10.0"),
+    ("/var/lib/flatpak/overrides/", "0.10.0"),
+    ("/.local/share/flatpak/overrides/", "0.10.0"),
+    ("/.local/share/dbus-1/", "0.8.0"),
+    ("/usr/local/share/dbus-1/", "0.8.0"),
+    ("/.local/share/xdg-desktop-portal/", "0.8.0"),
+    ("/.config/xdg-desktop-portal/", "0.8.0"),
+    ("/usr/local/share/xdg-desktop-portal/", "0.8.0"),
+    ("/.config/sway/", "0.8.0"),
+    ("/.config/swayidle/", "0.8.0"),
+    ("/.config/i3/", "0.8.0"),
+    ("/.i3/", "0.8.0"),
+    ("/.config/openbox/", "0.8.0"),
+    ("/.config/lxsession/", "0.8.0"),
+    ("/.config/hypr/", "0.8.0"),
+    ("/.config/labwc/", "0.8.0"),
+    ("/.config/wayfire.ini", "0.8.0"),
+    ("/.fluxbox/", "0.8.0"),
+    ("/.xscreensaver", "0.8.0"),
+    ("/.local/share/kwin/", "0.8.0"),
+    ("/.local/share/kglobalaccel/", "0.8.0"),
+    ("/.config/xfce4/xinitrc", "0.8.0"),
+    ("/.config/gnome-session/", "0.8.0"),
+    ("/usr/share/autostart/", "0.8.0"),
+    ("/usr/share/gnome/autostart/", "0.8.0"),
+    ("/etc/dconf/", "0.8.0"),
+    ("/etc/binfmt.d/", "0.7.0"),
+    ("/usr/local/lib/binfmt.d/", "0.7.0"),
+    ("/etc/initramfs-tools/", "0.7.0"),
+    ("/etc/dpkg/", "0.7.0"),
+    ("/etc/pip.conf", "0.7.0"),
+    ("/etc/xdg/pip/", "0.7.0"),
+    ("/etc/npmrc", "0.7.0"),
+    ("/usr/local/etc/npmrc", "0.7.0"),
+    ("/etc/gitconfig", "0.7.0"),
+    ("/etc/nftables.conf", "0.7.0"),
+    ("/etc/iptables/", "0.7.0"),
+    ("/.local/share/polkit-1/", "0.6.0"),
+    ("/.config/polkit-1/", "0.6.0"),
+    ("/.xinitrc", "0.6.0"),
+    ("/.xsession", "0.6.0"),
+    ("/etc/apt/", "0.5.0"),
+    ("/etc/X11/", "0.6.0"),
+    ("/etc/gdm3/", "0.6.0"),
+    ("/etc/sddm", "0.6.0"),
+    ("/etc/lightdm/", "0.6.0"),
+    ("/etc/NetworkManager/dispatcher.d/", "0.6.0"),
+    ("/etc/systemd/system-sleep/", "0.6.0"),
+    ("/usr/lib/systemd/system-sleep/", "0.6.0"),
+    ("/etc/polkit-1/", "0.6.0"),
+    ("/usr/local/share/polkit-1/", "0.6.0"),
+    ("/run/polkit-1/", "0.6.0"),
+    ("/.config/plasma-workspace/", "0.6.0"),
+    ("/.config/autostart-scripts/", "0.6.0"),
+    ("/etc/ld.so.conf", "0.4.0"),
+    ("/etc/udev/", "0.4.0"),
+    ("/etc/modprobe.d/", "0.4.0"),
+    ("/etc/modules", "0.4.0"),
+    ("/usr/local/share/ca-certificates/", "0.4.0"),
+    ("/etc/ssl/private/", "0.4.0"),
+    ("/etc/ssh/ssh_host_", "0.4.0"),
+    ("/var/spool/cron/atjobs/", "0.4.0"),
 ];
 
 pub fn listener_keys(inv: &Inventory) -> Vec<ListenerKey> {

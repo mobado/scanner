@@ -3,7 +3,7 @@
 //! folder; nothing on the real system is read or changed.
 
 use scanner::autobaseline::auto_save_to;
-use scanner::baseline::{self, newly_tracked, newly_watched, Baseline};
+use scanner::baseline::{self, newly_tracked, newly_tracked_since, newly_watched, Baseline};
 use scanner::config::Config;
 use scanner::finding::Finding;
 use scanner::report::Report;
@@ -322,6 +322,7 @@ fn every_kind_of_file_a_scan_records_is_an_old_kind_or_newly_tracked() {
         .keys()
         .filter(|path| {
             !RECORDED_BEFORE.iter().any(|old| path.starts_with(old))
+                && !newly_tracked(path)
                 && !newly_watched(&report.inventory, path, "0.40.4")
         })
         .collect();
@@ -403,4 +404,74 @@ fn naming_a_cron_file_in_environment_file_does_not_lower_its_alarm() {
     let cron =
         of(&report, "BASE-PERSIST-NEW").into_iter().find(|f| f.title.ends_with("/etc/cron.d/evil")).expect("new");
     assert_eq!(cron.severity, Severity::High);
+}
+
+#[test]
+fn each_kind_has_the_version_that_began_to_record_it() {
+    for (path, since) in [
+        ("/etc/systemd/system/x.service.d/y.conf", "0.7.0"),
+        ("/etc/grub.d/99_x", "0.10.0"),
+        ("/etc/default/grub", "0.10.0"),
+        ("/etc/default/z", "0.40.5"),
+        ("/etc/kernel/postinst.d/x", "0.12.0"),
+        ("/etc/update-motd.d/x", "0.13.0"),
+        ("/home/anna/.config/chromium/NativeMessagingHosts/x.json", "0.11.0"),
+        ("/etc/sudo.conf", "0.40.5"),
+    ] {
+        assert_eq!(newly_tracked_since(path), Some(since), "{path}");
+    }
+    assert_eq!(newly_tracked_since("/etc/cron.d/x"), None);
+}
+
+#[test]
+fn a_file_added_after_a_baseline_of_a_version_that_records_it_is_high_and_not_taken_in() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(
+        root,
+        "/etc/systemd/system/demo.service",
+        "[Service]\nExecStart=/usr/bin/true\nEnvironmentFile=-/etc/default/z\n",
+    );
+    let sys = SysRoot::new(root);
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let before = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    let added = ["/etc/systemd/system/x.service.d/y.conf", "/etc/default/z"];
+
+    // what the comparison and the baseline do with the two, for a baseline of `version`
+    let against = |version: &str| {
+        for path in added {
+            let _ = fs::remove_file(root.join(path.trim_start_matches('/')));
+        }
+        let mut base = Baseline::from_report(&before);
+        base.scanner_version = version.into();
+        let file = dir.path().join(format!("baseline-{version}.json"));
+        base.save(&file).expect("save");
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        write(root, "/etc/systemd/system/x.service.d/y.conf", "[Service]\nExecStartPre=/usr/bin/true\n");
+        write(root, "/etc/default/z", "LANG=C\n");
+        let opts = ScanOptions {
+            modules: vec![ModuleId::Persistence],
+            baseline_compare: Some(file.clone()),
+            ..ScanOptions::default()
+        };
+        let mut report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+        let found: Vec<Severity> = added
+            .iter()
+            .map(|path| of(&report, "BASE-PERSIST-NEW").iter().find(|f| f.title.ends_with(path)).expect("new").severity)
+            .collect();
+        // the worst case: a night with no High finding, when the baseline takes in what is new to it
+        report.scan_root = "/".into();
+        report.running_as_root = true;
+        report.findings.clear();
+        report.summary = Default::default();
+        auto_save_to(&report, &file);
+        let saved = Baseline::load(&file).expect("load");
+        let taken_in: Vec<bool> = added.iter().map(|path| saved.persistence_files.contains_key(*path)).collect();
+        (found, taken_in)
+    };
+    // 0.40.9 recorded both kinds: new is new
+    assert_eq!(against("0.40.9"), (vec![Severity::High, Severity::High], vec![false, false]));
+    // 0.9.0 recorded drop-ins but no environment files
+    assert_eq!(against("0.9.0"), (vec![Severity::High, Severity::Low], vec![false, true]));
 }

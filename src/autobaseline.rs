@@ -233,7 +233,8 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
                 let had_persistence = base.modules.iter().any(|x| x == "persistence");
                 for (path, hash) in &report.inventory.persistence_files {
                     if crate::modules::desktop_session::is_desktop_path(path)
-                        && (!had_persistence || crate::baseline::newly_tracked(path))
+                        && (!had_persistence
+                            || crate::baseline::newly_watched(&report.inventory, path, &base.scanner_version))
                     {
                         base.persistence_files.entry(path.clone()).or_insert_with(|| hash.clone());
                     }

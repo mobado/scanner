@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.40.11
+* **Every upgrade opened a window in which a new file of a "newly tracked" kind was only Low, and was
+  then taken into the baseline.** The kinds did not say since which version they are recorded, so
+  after any upgrade, also from the version before, a new systemd drop-in, `/etc/grub.d/` script,
+  `/etc/default/` file, generator or native messaging host was Low and joined the baseline after a
+  clean night. Each kind now has the version that began to record it (from the history), and only a
+  baseline made before that version treats such a file as new to it; later ones report it as new
+  on the computer (High), and it is not added to the baseline.
+
 ## 0.40.10
 * **`EnvironmentFile=` could lower another file's alarm.** Since 0.40.8 a file that a unit reads that
   way counted as new to an older baseline (Low), even when it was also recorded for where it is: a

@@ -216,6 +216,6 @@ refused.
 A file that `persistence` starts to record is missing from every baseline made before, and would be
 reported as new (`BASE-PERSIST-NEW`, High) until the baseline is replaced, which a High finding
 prevents. So with the `record()` call, say how an older baseline knows it is new to it: by its path
-(`baseline::newly_tracked`), or, when it can lie anywhere, by why it is recorded
+(a line with the version in `baseline::NEWLY_TRACKED` or `ALSO_TRACKED`), or, when it can lie anywhere, by why it is recorded
 (`record_as` instead of `record`, and `baseline::RECORDED_KINDS` with the version that records it).
 A file counts as new to an older baseline only when every reason it is recorded for is newer than it.
