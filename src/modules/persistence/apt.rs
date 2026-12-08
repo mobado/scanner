@@ -1,7 +1,8 @@
 //! Software sources (apt): sources that skip signature checks, sources outside Debian, and
 //! commands that apt runs automatically.
 
-use super::{record, MODULE};
+use super::system::{walked, walks_inside};
+use super::{record, record_as, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{analyze_command, clip, max_severity, reasons, CmdIssue};
 use crate::modules::{Collector, ScanCtx};
@@ -244,47 +245,145 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
 
-    check_hooks(ctx, col);
-    check_settings(ctx, col);
+    let files = apt_conf_files(ctx, col);
+    check_hooks(ctx, col, &files);
+    check_settings(col, &files);
     check_keyrings(ctx, col);
 }
 
 /// apt.conf settings as ("Acquire::http::Proxy", value), from both the flat syntax and blocks.
 pub fn apt_settings(text: &str) -> Vec<(String, String)> {
-    let text: String = text
-        .lines()
-        .filter(|l| !l.trim_start().starts_with('#') && !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    parse_apt_conf(text).0
+}
+
+/// An apt configuration file read as apt reads it: the settings (a value in a list, such as a hook
+/// in `DPkg::Post-Invoke { "..."; };`, has the name of its list) and the files its `#include` lines
+/// name. `//` and `#` comment to the end of the line, `/* ... */` anywhere, outside quotes; `#include`
+/// and `#clear` are not comments.
+pub fn parse_apt_conf(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut out = Vec::new();
+    let mut includes = Vec::new();
     let mut stack: Vec<String> = Vec::new();
     let mut name: Option<String> = None;
+    let mut including = false;
     let mut chars = text.chars().peekable();
+    let word_of = |first: char, chars: &mut std::iter::Peekable<std::str::Chars>| {
+        let mut word = first.to_string();
+        while let Some(next) = chars.peek().filter(|n| !n.is_whitespace() && !"\"{};".contains(**n)) {
+            word.push(*next);
+            chars.next();
+        }
+        word
+    };
     while let Some(c) = chars.next() {
         match c {
             '"' => {
                 let value: String = chars.by_ref().take_while(|c| *c != '"').collect();
-                if let Some(key) = &name {
-                    let mut full = stack.clone();
-                    full.push(key.clone());
-                    out.push((full.join("::"), value));
+                if including {
+                    includes.push(value);
+                    including = false;
+                    continue;
+                }
+                let mut full = stack.clone();
+                full.extend(name.clone());
+                if !full.is_empty() {
+                    let full = full.join("::");
+                    out.push((full.trim_end_matches("::").to_string(), value));
                 }
             }
-            '{' => stack.push(name.take().unwrap_or_default()),
+            '{' => stack.push(name.take().unwrap_or_default().trim_end_matches("::").to_string()),
             '}' => {
                 stack.pop();
             }
-            ';' => name = None,
+            ';' => {
+                name = None;
+                including = false;
+            }
+            '/' if chars.peek() == Some(&'/') => {
+                chars.by_ref().find(|c| *c == '\n');
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for c in chars.by_ref() {
+                    if last == '*' && c == '/' {
+                        break;
+                    }
+                    last = c;
+                }
+            }
+            '#' => match word_of('#', &mut chars).as_str() {
+                "#include" => including = true,
+                "#clear" => {
+                    chars.by_ref().find(|c| *c == ';' || *c == '\n');
+                }
+                _ => {
+                    chars.by_ref().find(|c| *c == '\n');
+                }
+            },
             c if c.is_whitespace() => {}
             c => {
-                let mut word = c.to_string();
-                while let Some(next) = chars.peek().filter(|n| !n.is_whitespace() && !"\"{};".contains(**n)) {
-                    word.push(*next);
-                    chars.next();
+                let word = word_of(c, &mut chars);
+                if including {
+                    includes.push(word);
+                    including = false;
+                } else {
+                    name = Some(word);
                 }
-                name = Some(word);
             }
         }
+    }
+    (out, includes)
+}
+
+/// apt's configuration files and every file their `#include` lines lead to (a folder: its files),
+/// each with its text. An include that leads out of /etc/apt is reported.
+fn apt_conf_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<(String, String)> {
+    let mut files = vec!["/etc/apt/apt.conf".to_string()];
+    files.extend(ctx.sys.dir_names("/etc/apt/apt.conf.d").into_iter().map(|n| format!("/etc/apt/apt.conf.d/{n}")));
+    let listed = files.len();
+    let mut seen: std::collections::HashSet<String> = files.iter().cloned().collect();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < files.len() {
+        let path = files[at].clone();
+        at += 1;
+        if at > 300 {
+            col.note("apt configuration files that include one another go beyond 300 files: the rest were not read");
+            break;
+        }
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        if at > listed {
+            record_as(ctx, col, &path, "apt-include");
+        } else {
+            record(ctx, col, &path);
+        }
+        for named in parse_apt_conf(&text).1 {
+            let target = if named.starts_with('/') { named.clone() } else { format!("/{named}") };
+            if !walks_inside(ctx, "/etc/apt", &target) {
+                col.push(
+                    Finding::new(Severity::High, MODULE, "PERS-APT-INCLUDE", format!("apt includes {target}, outside /etc/apt"))
+                        .evidence(format!("{path}: #include \"{named}\""))
+                        .about([format!("{path}: #include \"{named}\"")])
+                        .description("apt reads the file as part of its settings, as root, hooks included. Debian's files include nothing. The included file is read like any apt configuration file.")
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("ls -l").arg(&target)),
+                );
+            }
+            let real = walked(ctx, &target);
+            let inside = ctx.sys.dir_names(&real);
+            let found = if inside.is_empty() {
+                vec![real]
+            } else {
+                inside.into_iter().map(|n| format!("{real}/{n}")).collect()
+            };
+            for file in found {
+                if seen.insert(file.clone()) {
+                    files.push(file);
+                }
+            }
+        }
+        out.push((path, text));
     }
     out
 }
@@ -333,12 +432,9 @@ fn without_line_number(line: &str) -> String {
     format!("{origin} {rest}")
 }
 
-fn check_settings(ctx: &ScanCtx, col: &mut Collector) {
-    let mut files = vec!["/etc/apt/apt.conf".to_string()];
-    files.extend(ctx.sys.dir_names("/etc/apt/apt.conf.d").into_iter().map(|n| format!("/etc/apt/apt.conf.d/{n}")));
-    for path in files {
-        let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let found: Vec<(Severity, String)> = apt_settings(&text)
+fn check_settings(col: &mut Collector, files: &[(String, String)]) {
+    for (path, text) in files {
+        let found: Vec<(Severity, String)> = apt_settings(text)
             .into_iter()
             .filter_map(|(key, value)| {
                 judge_apt_setting(&key, &value)
@@ -352,7 +448,7 @@ fn check_settings(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("These settings weaken the checks on what apt installs as root, or send the downloads through another server. Company mirrors and caches use some of them; check that you set it.")
-                .verify(Verify::cmd("grep -vi -E 'password|auth'").arg(&path)),
+                .verify(Verify::cmd("grep -vi -E 'password|auth'").arg(path)),
         );
     }
 }
@@ -397,52 +493,81 @@ fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// apt.conf can run commands before and after every update (`DPkg::Post-Invoke { "..."; };`).
-fn check_hooks(ctx: &ScanCtx, col: &mut Collector) {
-    let mut files = vec!["/etc/apt/apt.conf".to_string()];
-    files.extend(ctx.sys.dir_names("/etc/apt/apt.conf.d").into_iter().map(|n| format!("/etc/apt/apt.conf.d/{n}")));
-    for path in files {
-        let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        record(ctx, col, &path);
-        let mut in_hook = false;
+/// A program setting of apt (`Dir::Bin::dpkg`, `Dir::Bin::Methods`...) that points outside the
+/// system's own folders: apt runs it as root in place of its own. A bare name is looked for in the
+/// system folders.
+fn outside_system_folders(ctx: &ScanCtx, value: &str) -> bool {
+    if !value.contains('/') {
+        return false;
+    }
+    let target = if value.starts_with('/') { value.to_string() } else { format!("/{value}") };
+    let real = walked(ctx, &target);
+    !["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"].iter().any(|d| real.starts_with(d))
+}
+
+/// apt.conf can run commands before and after every update (`DPkg::Post-Invoke { "..."; };`) and say
+/// which programs apt runs (`Dir::Bin::dpkg`). apt's names are not case sensitive.
+fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
+    let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
+    let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
+    let owned = owned_paths(ctx.sys, &paths);
+    for (path, text) in files {
+        let from_package = owned.contains(path);
         let mut issues: Vec<CmdIssue> = Vec::new();
-        let mut lines = Vec::new();
-        for line in text.lines().map(|l| l.trim()).filter(|l| !l.starts_with("//") && !l.starts_with('#')) {
-            in_hook |= line.contains("Invoke") || line.contains("Pre-Install-Pkgs");
-            if !in_hook {
-                continue;
-            }
-            // the command is everything between the first and the last quote
-            let command = match (line.find('"'), line.rfind('"')) {
-                (Some(a), Some(b)) if b > a => &line[a + 1..b],
-                _ => "",
-            };
-            let found: Vec<CmdIssue> =
-                analyze_command(command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
-            if !found.is_empty() {
-                lines.push(line.to_string());
-            }
-            for i in found {
-                if !issues.contains(&i) {
-                    issues.push(i);
+        let mut hooks = Vec::new();
+        let mut suspicious = Vec::new();
+        for (key, value) in apt_settings(text) {
+            let lower = key.to_ascii_lowercase();
+            if lower.contains("invoke") || lower.contains("pre-install-pkgs") && !lower.contains("tools::options") {
+                let line = format!("{key} \"{value}\"");
+                let found: Vec<CmdIssue> =
+                    analyze_command(&value, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+                if !found.is_empty() {
+                    suspicious.push(line.clone());
+                }
+                for i in found {
+                    if !issues.contains(&i) {
+                        issues.push(i);
+                    }
+                }
+                hooks.push(line);
+            } else if lower.starts_with("dir::bin") {
+                let outside = outside_system_folders(ctx, &value);
+                if outside || has_dpkg && !from_package {
+                    col.push(
+                        Finding::new(if outside { Severity::High } else { Severity::Medium }, MODULE, "PERS-APT-BIN", format!("apt is told which program to run: {key}"))
+                            .evidence(format!("{path}: {key} \"{value}\""))
+                            .about([format!("{path}: {key} \"{value}\"")])
+                            .description("apt runs the programs these settings name as root (dpkg, the download methods ...). Debian sets none of them.")
+                            .verify(Verify::cmd("cat").arg(path))
+                            .verify(Verify::cmd("dpkg -S").arg(path)),
+                    );
                 }
             }
-            if line.ends_with("};") || (line.ends_with(';') && !line.contains('{') && line.contains("Invoke")) {
-                in_hook = false;
-            }
         }
-        if let Some(severity) = max_severity(&issues) {
-            col.push(
-                Finding::new(severity, MODULE, "PERS-APT-HOOK", format!("apt runs a suspicious command: {path}"))
-                    .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
-                    .about(lines.iter().map(|l| format!("{path}: {l}")))
-                    .description(format!(
-                        "apt runs this as root on every update or install. Suspicious: {}.",
-                        reasons(&issues)
-                    ))
-                    .verify(Verify::cmd("cat").arg(&path))
-                    .verify(Verify::cmd("dpkg -S").arg(&path)),
-            );
-        }
+        let (severity, lines, why) = if let Some(severity) = max_severity(&issues) {
+            (severity, &suspicious, format!(" Suspicious: {}.", reasons(&issues)))
+        } else if has_dpkg && !from_package && !hooks.is_empty() {
+            (
+                Severity::Medium,
+                &hooks,
+                " No installed package ships this file as it is; check that you wrote it.".to_string(),
+            )
+        } else {
+            continue;
+        };
+        let title = if issues.is_empty() {
+            format!("apt runs a command from a file of no package: {path}")
+        } else {
+            format!("apt runs a suspicious command: {path}")
+        };
+        col.push(
+            Finding::new(severity, MODULE, "PERS-APT-HOOK", title)
+                .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                .about(lines.iter().map(|l| format!("{path}: {l}")))
+                .description(format!("apt runs this as root on every update or install.{why}"))
+                .verify(Verify::cmd("cat").arg(path))
+                .verify(Verify::cmd("dpkg -S").arg(path)),
+        );
     }
 }

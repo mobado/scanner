@@ -497,6 +497,50 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
                 s,
                 "Password login makes the server vulnerable to password guessing. Consider key-only login.",
             )),
+            "trustedusercakeys" if v != "none" => {
+                let file = s.value.trim().trim_matches('"').to_string();
+                let owned = file.starts_with('/')
+                    && crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&file)).contains(&file);
+                if !owned {
+                    col.push(mk(
+                        Severity::High,
+                        "PERS-SSHD-CA",
+                        format!("sshd trusts certificates signed by the keys in {}", s.value),
+                        s,
+                        "Every certificate that one of these certificate authorities signs can log in, and none of them shows in any authorized_keys. A CA of an intruder's own is a back door; keep this only if you set it up.",
+                    ));
+                }
+                if file.starts_with('/') {
+                    super::record_as(ctx, col, &file, "ssh-trust");
+                }
+            }
+            "authorizedprincipalscommand" if v != "none" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-APC",
+                format!("AuthorizedPrincipalsCommand is used: {}", s.value),
+                s,
+                "An external program decides which certificate names may log in. Check that the program is known and protected.",
+            )),
+            "authorizedprincipalsfile" if v != "none" => col.push(mk(
+                Severity::Low,
+                "PERS-SSHD-PRINCIPALS",
+                format!("AuthorizedPrincipalsFile is used: {}", s.value),
+                s,
+                "The file lists which certificate names may log in to an account. It matters together with TrustedUserCAKeys; check who can write it.",
+            )),
+            "setenv"
+                if s.value.split_whitespace().any(|word| {
+                    super::judge_environment_code(word.trim_matches('"')).is_some()
+                }) =>
+            {
+                col.push(mk(
+                    Severity::High,
+                    "PERS-SSHD-SETENV",
+                    format!("sshd sets a variable that loads code for every session: {}", s.value),
+                    s,
+                    "SetEnv gives the variable to every SSH session, so what it names is loaded into the programs of everyone who logs in.",
+                ));
+            }
             "permituserenvironment" if v != "no" => col.push(mk(
                 Severity::Medium,
                 "PERS-SSHD-USERENV",
@@ -576,7 +620,8 @@ impl AuthKey {
     pub fn option(&self, name: &str) -> Option<&str> {
         self.options.iter().find_map(|o| {
             let (k, v) = o.split_once('=').unwrap_or((o.as_str(), ""));
-            k.eq_ignore_ascii_case(name).then_some(v.trim_matches('"'))
+            // the quotes around the value, not the quote characters (`\\"`) in it
+            k.eq_ignore_ascii_case(name).then_some(v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(v))
         })
     }
 
@@ -626,7 +671,39 @@ fn base64_encode_nopad(data: &[u8]) -> String {
 }
 
 fn is_key_type(t: &str) -> bool {
-    t.starts_with("ssh-") || t.starts_with("ecdsa-sha2-") || t.starts_with("sk-ssh-") || t.starts_with("sk-ecdsa-")
+    ["ssh-", "ecdsa-sha2-", "sk-ssh-", "sk-ecdsa-", "webauthn-sk-"].iter().any(|start| t.starts_with(start))
+}
+
+/// The options at the start of an authorized_keys line, split at the commas outside quotes, and what
+/// follows them. As sshd reads them (`sshkey_advance_past_options`): `\"` is a quote character of
+/// the value and neither opens nor closes the quoting.
+fn split_options(line: &str) -> (Vec<String>, &str) {
+    let mut options = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut end = line.len();
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|(_, next)| *next == '"') {
+            current.push(c);
+            current.push('"');
+            chars.next();
+        } else if c == '"' {
+            quoted = !quoted;
+            current.push(c);
+        } else if c.is_whitespace() && !quoted {
+            end = i;
+            break;
+        } else if c == ',' && !quoted {
+            options.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
+        }
+    }
+    if !current.is_empty() {
+        options.push(current);
+    }
+    (options, line[end..].trim_start())
 }
 
 /// Parse an authorized_keys line: [options] type base64 [comment].
@@ -635,21 +712,8 @@ pub fn parse_authorized_key(line: &str) -> Option<AuthKey> {
     if t.is_empty() || t.starts_with('#') {
         return None;
     }
-    let (opts_str, rest) = if t.split_whitespace().next().map(is_key_type).unwrap_or(false) {
-        ("", t)
-    } else {
-        let mut in_q = false;
-        let mut end = t.len();
-        for (i, c) in t.char_indices() {
-            if c == '"' {
-                in_q = !in_q;
-            } else if c.is_whitespace() && !in_q {
-                end = i;
-                break;
-            }
-        }
-        (&t[..end], t[end..].trim_start())
-    };
+    let (options, rest) =
+        if t.split_whitespace().next().map(is_key_type).unwrap_or(false) { (Vec::new(), t) } else { split_options(t) };
     let mut parts = rest.splitn(3, char::is_whitespace);
     let key_type = parts.next()?.to_string();
     if !is_key_type(&key_type) {
@@ -657,22 +721,6 @@ pub fn parse_authorized_key(line: &str) -> Option<AuthKey> {
     }
     let key_b64 = parts.next()?.to_string();
     let comment = parts.next().unwrap_or("").trim().to_string();
-    let mut options = Vec::new();
-    let mut cur = String::new();
-    let mut in_q = false;
-    for c in opts_str.chars() {
-        match c {
-            '"' => {
-                in_q = !in_q;
-                cur.push(c);
-            }
-            ',' if !in_q => options.push(std::mem::take(&mut cur)),
-            _ => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        options.push(cur);
-    }
     Some(AuthKey { options, key_type, key_b64, comment })
 }
 
@@ -735,7 +783,26 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
             }
             let mut inventory = Vec::new();
             for (lineno, line) in text.lines().enumerate() {
-                let Some(k) = parse_authorized_key(line) else { continue };
+                let Some(k) = parse_authorized_key(line) else {
+                    let written = line.trim();
+                    if !written.is_empty() && !written.starts_with('#') {
+                        // sshd may accept what cannot be read here: it must not vanish unsaid, and a new
+                        // such line shows against the baseline like a new key
+                        let print = crate::finding::fingerprint(written);
+                        col.inventory
+                            .ssh_keys
+                            .get_or_insert_with(Vec::new)
+                            .push(format!("{path} unreadable-line {print}"));
+                        col.push(
+                            Finding::new(Severity::Medium, MODULE, "PERS-SSH-UNREADABLE", format!("A line in {user}'s key file that cannot be read"))
+                                .evidence(format!("{path}:{} ({user})\n{}", lineno + 1, clip(written, 400)))
+                                .about([format!("{path} content {print}")])
+                                .description("The line is not a comment, and it is not a key the scanner can read. sshd may still accept it as a key, so look at it.")
+                                .verify(Verify::cmd("ssh-keygen -lf").arg(&path)),
+                        );
+                    }
+                    continue;
+                };
                 let fp = k.fingerprint().unwrap_or_else(|| "?".into());
                 let bits = k.rsa_bits();
                 col.inventory
@@ -779,6 +846,15 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                                 "The key runs a forced command at login: {cmd}. Legitimate for e.g. backups, but attackers use it to start backdoors quietly.{}",
                                 if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) }
                             ))
+                            .verify_all(verify.clone()),
+                    );
+                }
+                if k.has_option("cert-authority") {
+                    col.push(
+                        Finding::new(Severity::High, MODULE, "PERS-SSH-CA", format!("SSH certificate authority trusted for {user}"))
+                            .evidence(ev.clone())
+                            .about(&about)
+                            .description("cert-authority means that this is not a key that logs in itself: every certificate it signs is accepted for the user. Whoever holds it can make new logins at any time.")
                             .verify_all(verify.clone()),
                     );
                 }

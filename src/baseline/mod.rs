@@ -101,13 +101,23 @@ pub struct Baseline {
     pub local_programs: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub shell_addons: Option<Vec<String>>,
+    /// Files of newly watched kinds that were made or changed after the baseline: they are not taken
+    /// into it by itself, and stay "new" (Medium) until a baseline is saved as root.
+    #[serde(default)]
+    pub held_back: std::collections::BTreeSet<String>,
 }
 
 /// The reasons to record a file that came later than the paths ([`Inventory::record_reasons`]), with
 /// the first version that records all of them. Such files can be anywhere.
 ///
 /// [`Inventory::record_reasons`]: crate::modules::Inventory::record_reasons
-pub const RECORDED_KINDS: [(&str, &str); 2] = [("environment-file", "0.40.8"), ("include", "0.40.6")];
+pub const RECORDED_KINDS: [(&str, &str); 5] = [
+    ("environment-file", "0.40.8"),
+    ("include", "0.40.6"),
+    ("apt-include", "0.40.12"),
+    ("ld-include", "0.40.12"),
+    ("ssh-trust", "0.40.12"),
+];
 
 /// Is the file new to a baseline made by `version` only because that version did not record it? By
 /// its reasons that is so only if every one is newer than that version: a cron file that a unit also
@@ -356,6 +366,7 @@ impl Baseline {
             suid: r.inventory.suid.clone(),
             listeners: listener_keys(&r.inventory),
             persistence_files: r.inventory.persistence_files.clone(),
+            held_back: Default::default(),
             accounts: r.inventory.accounts.clone(),
             boot: r.inventory.boot.clone(),
             desktop: r.inventory.desktop.clone(),

@@ -657,12 +657,16 @@ pub fn compare_with(
 
     // a baseline made by an older version did not record every kind of file yet (the library path
     // files /etc/ld.so.conf* were added later); those are "newly tracked", not suspicious
-    if base.scanner_version != env!("CARGO_PKG_VERSION") {
+    // (what was held back from the baseline stays what it was, whatever version it now says)
+    let older = base.scanner_version != env!("CARGO_PKG_VERSION");
+    if older || !base.held_back.is_empty() {
         for f in out.iter_mut() {
             // the evidence of a new file starts with "<path> sha256 <hash>"
             let first = f.evidence.lines().next().unwrap_or("");
             let path = first.rsplit_once(" sha256 ").map(|(p, _)| p).unwrap_or(first);
-            if f.rule == "BASE-PERSIST-NEW" && newly_watched(inv, path, &base.scanner_version) {
+            if f.rule == "BASE-PERSIST-NEW"
+                && (base.held_back.contains(path) || older && newly_watched(inv, path, &base.scanner_version))
+            {
                 f.severity = Severity::Low;
                 f.description = "This kind of file was not tracked yet when the baseline was made by an older scanner version, so it is new to the baseline, not necessarily new on the machine. It is added to the baseline automatically after a clean scan as root.".into();
             }

@@ -112,7 +112,7 @@ fn an_older_baseline_gives_one_quiet_line_instead_of_alarms() {
     let titles: Vec<(Severity, &str)> =
         fresh.iter().map(|f| (f.severity, f.title.rsplit('/').next().unwrap_or(""))).collect();
     // only the later file, the edited packaged file, and nothing more severe
-    assert_eq!(titles, vec![(Severity::Medium, "edited"), (Severity::Low, "later.desktop")], "{titles:?}");
+    assert_eq!(titles, vec![(Severity::Medium, "edited"), (Severity::Medium, "later.desktop")], "{titles:?}");
     let watched = of(&report, "BASE-PERSIST-WATCHED");
     assert_eq!(watched.len(), 1);
     assert_eq!(watched[0].severity, Severity::Info);
@@ -252,7 +252,9 @@ fn the_files_of_0_40_5_are_new_to_a_baseline_of_an_older_version_and_not_alarmin
         .map(|f| (f.severity, f.title.rsplit(' ').next().unwrap_or("")))
         .collect();
     assert_eq!(fresh.len(), 3, "{fresh:?}");
-    assert!(fresh.iter().all(|(severity, _)| *severity == Severity::Low), "{fresh:?}");
+    // changed after the baseline: new, though of a kind it did not watch (an unchanged one is only
+    // watched from now on, and taken in)
+    assert!(fresh.iter().all(|(severity, _)| *severity == Severity::Medium), "{fresh:?}");
     for path in files {
         assert!(fresh.iter().any(|(_, title)| *title == path), "{path}: {fresh:?}");
     }
@@ -373,8 +375,8 @@ fn an_environment_file_anywhere_is_new_to_an_older_baseline_and_nothing_in_run_i
         assert!(of(&report, "BASE-PERSIST-REMOVED").is_empty());
         of(&report, "BASE-PERSIST-NEW").iter().map(|f| f.severity).collect::<Vec<_>>()
     };
-    assert_eq!(against("0.40.4"), vec![Severity::Low]);
-    assert_eq!(against("0.40.7"), vec![Severity::Low]);
+    assert_eq!(against("0.40.4"), vec![Severity::Medium]);
+    assert_eq!(against("0.40.7"), vec![Severity::Medium]);
     // a version that records it: a new file there is new on the computer
     assert_eq!(against("0.40.8"), vec![Severity::High]);
 }
@@ -473,5 +475,51 @@ fn a_file_added_after_a_baseline_of_a_version_that_records_it_is_high_and_not_ta
     // 0.40.9 recorded both kinds: new is new
     assert_eq!(against("0.40.9"), (vec![Severity::High, Severity::High], vec![false, false]));
     // 0.9.0 recorded drop-ins but no environment files
-    assert_eq!(against("0.9.0"), (vec![Severity::High, Severity::Low], vec![false, true]));
+    assert_eq!(against("0.9.0"), (vec![Severity::High, Severity::Medium], vec![false, false]));
+}
+
+#[test]
+fn only_files_that_were_there_before_an_old_baseline_are_taken_into_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(
+        root,
+        "/etc/systemd/system/demo.service",
+        "[Service]\nExecStart=/usr/bin/true\nEnvironmentFile=-/etc/default/old\nEnvironmentFile=-/etc/default/x\n",
+    );
+    write(root, "/etc/default/old", "LANG=C\n");
+    let sys = SysRoot::new(root);
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence, ModuleId::DesktopSession], ..ScanOptions::default() };
+    let before = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut base = Baseline::from_report(&before);
+    base.scanner_version = "0.40.4".into();
+    base.created_at = scanner::clock::local(scanner::clock::now(), scanner::clock::STAMP);
+    base.persistence_files.remove("/etc/default/old");
+    let file = dir.path().join("baseline.json");
+    base.save(&file).expect("save");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    write(root, "/etc/default/x", "LANG=C\n");
+
+    let opts = ScanOptions { baseline_compare: Some(file.clone()), ..opts };
+    // two nights: the second compares with the baseline the first completed
+    for night in 1..=2 {
+        let mut report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+        let new: Vec<(Severity, &str)> = of(&report, "BASE-PERSIST-NEW")
+            .iter()
+            .map(|f| (f.severity, f.title.rsplit(' ').next().unwrap_or("")))
+            .collect();
+        assert_eq!(new, vec![(Severity::Medium, "/etc/default/x")], "night {night}");
+        assert_eq!(report.new_since_baseline, vec!["/etc/default/x".to_string()], "night {night}");
+        report.scan_root = "/".into();
+        report.running_as_root = true;
+        report.findings.clear();
+        report.summary = Default::default();
+        auto_save_to(&report, &file);
+        let saved = Baseline::load(&file).expect("load");
+        assert!(saved.persistence_files.contains_key("/etc/default/old"), "it was there before");
+        assert!(!saved.persistence_files.contains_key("/etc/default/x"), "it is new, night {night}");
+        assert_eq!(saved.scanner_version, env!("CARGO_PKG_VERSION"));
+    }
 }

@@ -233,6 +233,7 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
                 let had_persistence = base.modules.iter().any(|x| x == "persistence");
                 for (path, hash) in &report.inventory.persistence_files {
                     if crate::modules::desktop_session::is_desktop_path(path)
+                        && !report.new_since_baseline.contains(path)
                         && (!had_persistence
                             || crate::baseline::newly_watched(&report.inventory, path, &base.scanner_version))
                     {
@@ -352,9 +353,12 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
     // kinds of files that later versions started to track
     if base.scanner_version != env!("CARGO_PKG_VERSION") && report.modules.iter().any(|m| m == "persistence") {
         let mut new_files = 0;
+        // a file made or changed after the baseline is new, whatever its kind: it is not taken in
+        base.held_back.extend(report.new_since_baseline.iter().cloned());
         for (path, hash) in &report.inventory.persistence_files {
             if crate::baseline::newly_watched(&report.inventory, path, &base.scanner_version)
                 && !base.persistence_files.contains_key(path)
+                && !base.held_back.contains(path)
             {
                 base.persistence_files.insert(path.clone(), hash.clone());
                 new_files += 1;

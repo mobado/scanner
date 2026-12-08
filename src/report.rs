@@ -159,6 +159,10 @@ pub struct Report {
     pub processes_age_secs: Option<u64>,
     pub tools_run: Vec<String>,
     pub baseline_compared: Option<String>,
+    /// Files of newly watched kinds that were made or changed after the compared baseline: the
+    /// automatic baseline does not take them in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_since_baseline: Vec<String>,
     /// Set when the scanner saved a baseline on its own during this scan.
     #[serde(default)]
     pub baseline_auto_saved: Option<String>,

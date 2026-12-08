@@ -469,10 +469,13 @@ scan, and then compared with.
 | `PERS-AT-JOBS` | Medium | Pending `at` jobs |
 | `PERS-RC-LOCAL` | Critical–Medium | `/etc/rc.local` contains commands |
 | `PERS-LDPRELOAD` | Critical | `/etc/ld.so.preload` is filled in |
-| `PERS-LDCONF` | High | A library search path in `/etc/ld.so.conf*` points to a temporary or home folder |
+| `PERS-LDCONF` | High | A library search path in `/etc/ld.so.conf`, a file it `include`s (wildcards, relative to the file) or `/etc/ld.so.conf.d` points to a temporary, home or web folder, or one others than root can write to (Debian's `staff` in `/usr/local` is fine) |
+| `PERS-LDCACHE` | High/Medium | `ldconfig -p` lists libraries in a folder no configuration names (`ldconfig /tmp/x`); High when that folder is one of the kind above. Only on the running system |
 | `PERS-SSHD-INCLUDE-LIMIT` | High | `Include` in sshd_config goes deeper than sshd's own 16 levels, or one pattern names more than 1000 files: what lies beyond was not read |
-| `PERS-SSHD-*` | Critical–Low | Unsafe sshd settings (`PermitRootLogin yes`, changed `AuthorizedKeysFile`, odd subsystem …), in `sshd_config` and every file its `Include` lines name, expanded as sshd expands them (glob(3): `*`, `?`, `[...]` and classes in any part of the path, relative to `/etc/ssh`, quoted names, several per line) |
+| `PERS-SSHD-*` | Critical–Low | Unsafe sshd settings (`PermitRootLogin yes`, changed `AuthorizedKeysFile`, odd subsystem, `TrustedUserCAKeys` from no package, `AuthorizedPrincipalsCommand`/`File`, `SetEnv` of a variable that loads code …), in `sshd_config` and every file its `Include` lines name, expanded as sshd expands them (glob(3): `*`, `?`, `[...]` and classes in any part of the path, relative to `/etc/ssh`, quoted names, several per line) |
 | `PERS-SSH-COMMAND` | Critical/High | A key in `authorized_keys` with `command=`; Critical when the command is one a break-in uses |
+| `PERS-SSH-CA` | High | A `cert-authority` entry in `authorized_keys`: every certificate it signs logs in as the user |
+| `PERS-SSH-UNREADABLE` | Medium | A line in `authorized_keys` that is no comment and no key the scanner can read; sshd may still accept it |
 | `PERS-SSH-ENV` / `-TUNNEL` / `-WEAK` / `-NOCOMMENT` / `-UNKNOWN-KEY` / `-KEYS` / `-RC` / `-PERMS` | High–Low | Other suspicious `authorized_keys` entries and `~/.ssh/rc` |
 | `PERS-PAM-PERMIT` | Critical | `pam_permit.so` as `sufficient` in auth/account |
 | `PERS-PAM-EXEC` / `-PATH` / `-UNKNOWN` / `-PERMS` | Critical–Medium | Odd PAM modules and permissions. `-PATH` is also a module path that climbs out with `..` (PAM follows it), judged as walked, not as written; lines ending in `\` are joined first |
@@ -500,7 +503,9 @@ scan, and then compared with.
 | `PERS-DUP-ID` | High/Medium | Two accounts share a UID, two groups a GID, or a name appears twice |
 | `PERS-APT-UNSIGNED` | Medium | A software source with `trusted=yes` or `allow-insecure=yes` |
 | `PERS-APT-THIRDPARTY` | Low | A software source whose host is not in `trusted_apt_hosts` (`*.debian.org`). Not reported: scanner's own source, exactly `https://mobado.github.io/scanner`, with no options that change the checks and `Signed-By: /usr/share/keyrings/scanner-archive-keyring.gpg`, when that key is the unchanged one the installed scanner package ships |
-| `PERS-APT-HOOK` | Critical/High | apt runs a suspicious command (`apt.conf.d` hooks) |
+| `PERS-APT-HOOK` | Critical–Medium | apt runs a suspicious command (hooks in `apt.conf`, `apt.conf.d` and the files they `#include`; names in any case), or any command from a file no package ships as it is (Medium) |
+| `PERS-APT-BIN` | High/Medium | `Dir::Bin::*` tells apt which program to run: outside the system's folders (High), or set by a file of no package |
+| `PERS-APT-INCLUDE` | High | `#include` in apt's configuration leads outside `/etc/apt`; the file is read too |
 | `PERS-HISTORY` | High–Low | Suspicious commands in a shell history (reverse shells, history switched off, logs deleted, download-and-run …); only those lines are shown |
 | `PERS-PYTHON-STARTUP` | High–Low | A `.pth` file with `import` lines, or `sitecustomize.py`/`usercustomize.py`, from no package or changed (system folders, `/usr/local`, `~/.local`, virtual environments). High when it runs text as code, starts programs or uses the network; a `.pth` file is only skipped when every code line is exactly what setuptools, editable installs, namespace packages, virtualenv or coverage write. `sitecustomize`/`usercustomize` (source, package or compiled) are also looked for in the folders that `.pth` files add. Every `.pth` file is recorded in the baseline |
 | `PERS-PYTHON-PATH` | High | A `.pth` file adds a folder that others control (also through a link): in a temporary folder or another user's home, or where the folder or one above it is writable by everyone, writable by a group with other members, or owned by someone other than root and the owner of the `.pth` file (or of the home it lies in), also through an access list (`setfacl`). A sticky folder above an existing folder does not count |

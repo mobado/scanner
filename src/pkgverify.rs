@@ -529,6 +529,8 @@ pub struct Applied {
     pub upgraded: Vec<(String, String)>,
     /// Newly tracked kinds of files that are exactly what their package ships (removed from the
     /// findings), with their package.
+    /// Files of newly watched kinds that were made or changed after the baseline.
+    pub new_since: Vec<String>,
     pub matching: Vec<(String, String)>,
     /// One line per confirmed package operation, for the report notes.
     pub operations: Vec<String>,
@@ -744,6 +746,9 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
                 kept.push(f);
             }
             Some(Verdict::Differs { package }) => {
+                if new_kind {
+                    applied.new_since.push(path.clone());
+                }
                 f.severity = Severity::Critical;
                 f.description = format!("Checked: the file does NOT match what package {} ships. It was changed outside apt – an upgrade does not explain this. Reinstalling the package restores the original, but investigate first.", bare(package));
                 f.verify.push(Verify::cmd("debsums -s").arg(bare(package)).into());
@@ -753,9 +758,16 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
             Some(Verdict::NotPackaged) | None => {
                 // a unit of no package among the packages' units is not made harmless by an older
                 // baseline that did not record such files
-                if new_kind && path.starts_with("/usr/lib/systemd/") {
-                    f.severity = Severity::High;
-                    f.description = "A unit file appeared among the packages' units after the baseline.".into();
+                if new_kind {
+                    // made or changed after the baseline: not a file that was merely not watched yet
+                    applied.new_since.push(path.clone());
+                    if path.starts_with("/usr/lib/systemd/") {
+                        f.severity = Severity::High;
+                        f.description = "A unit file appeared among the packages' units after the baseline.".into();
+                    } else {
+                        f.severity = Severity::Medium;
+                        f.description = "This kind of file was not watched when the baseline was made, but the file was made or changed after it, so it is new. It is not added to the baseline by itself; check it, then save a new baseline as root.".into();
+                    }
                 }
                 f.description
                     .push_str(" Checked: no installed package owns this file, so an apt upgrade does not explain it.");

@@ -294,7 +294,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     let tools_run = run_tools(sys, cfg, opts, &mut col, progress);
 
     let compared = compare_baseline(sys, cfg, opts, &modules_run, &mut col, progress);
-    let Compared { baseline_compared, baseline_made, upgraded_files, updated_packages } = compared;
+    let Compared { baseline_compared, baseline_made, upgraded_files, updated_packages, new_since_baseline } = compared;
 
     progress("Linking the findings …");
     correlate::raise_unpackaged_starts(&ctx, &mut col);
@@ -362,6 +362,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         processes_age_secs,
         tools_run,
         baseline_compared,
+        new_since_baseline,
         baseline_auto_saved: None,
         upgraded_files,
         updated_packages,
@@ -533,6 +534,7 @@ struct Compared {
     baseline_made: Option<std::time::SystemTime>,
     upgraded_files: Vec<String>,
     updated_packages: Vec<String>,
+    new_since_baseline: Vec<String>,
 }
 
 /// Compare with the baseline the options name, if any: its findings and notes go into `col`, and
@@ -549,6 +551,7 @@ fn compare_baseline(
     let mut baseline_made = None;
     let mut upgraded_files = Vec::new();
     let mut updated_packages = Vec::new();
+    let mut new_since_baseline = Vec::new();
     if let Some(path) = &opts.baseline_compare {
         progress("Comparing against the baseline …");
         match Baseline::load(path) {
@@ -562,6 +565,7 @@ fn compare_baseline(
                 // changes that apt explains (verified against the package) are not reported
                 progress("Checking changed files against dpkg …");
                 let apt = crate::pkgverify::apply(sys, &mut f, &b.created_at);
+                new_since_baseline = apt.new_since.clone();
                 if !apt.upgraded.is_empty() {
                     let files: Vec<String> = apt.upgraded.iter().map(|(p, pkg)| format!("{p} ({pkg})")).collect();
                     col.notes.push(format!(
@@ -605,7 +609,7 @@ fn compare_baseline(
         }
     }
 
-    Compared { baseline_compared, baseline_made, upgraded_files, updated_packages }
+    Compared { baseline_compared, baseline_made, upgraded_files, updated_packages, new_since_baseline }
 }
 
 /// Two identical findings (same rule, title and evidence) become one, with the subjects of both.

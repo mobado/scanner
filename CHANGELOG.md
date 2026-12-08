@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.40.12
+* **Only files that were there before an old baseline are taken into it.** A file of a kind the
+  baseline did not watch yet is added by itself only if it has not changed since the baseline was
+  made (its change time cannot be set back without root and a clock change). One made or changed
+  after it is reported as new (Medium) and held out of the automatic baseline.
+* **A quote in an SSH key's option no longer hides the key.** sshd reads `\"` inside a quoted value as a
+  quote character; the scanner closed the quoting there and skipped the whole line, with its key. A
+  line that is no comment and cannot be read is now reported, and a `cert-authority` entry is High.
+* **apt: names in any case, `#include`, `Dir::Bin::*`.** `dpkg::post-invoke` passed unseen; included
+  files are read; a program apt is told to run is judged; a hook in a file of no package is reported
+  even when its command looks harmless.
+* **Library paths:** `include` lines of `ld.so.conf` are followed, any folder others than root can
+  write to is High (not only temporary and home folders), and folders in the loader's cache that no
+  configuration names are reported.
+* **sshd:** `TrustedUserCAKeys` (High when no package ships the file), `AuthorizedPrincipalsCommand`
+  and `AuthorizedPrincipalsFile`, and `SetEnv` of a variable that loads code are reported.
+
 ## 0.40.11
 * **Every upgrade opened a window in which a new file of a "newly tracked" kind was only Low, and was
   then taken into the baseline.** The kinds did not say since which version they are recorded, so
