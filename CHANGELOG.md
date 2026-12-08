@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.9
+* serde_json 1.0.157 (RUSTSEC-2026-0649, -0650); 0.40.8 was not released because of them. Contains
+  everything listed under 0.40.8.
+
 ## 0.40.8
 * **An `at` job could hide its commands behind a made-up delimiter.** The scanner stopped reading a job
   at the first line beginning with `marcinDELIMITER`, but the shell ends it only at the exact delimiter
