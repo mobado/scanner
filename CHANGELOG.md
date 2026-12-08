@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.13
+* serde 1.0.230: its authors withdrew (yanked) 1.0.229, which CI refuses, so 0.40.12 was not released.
+  Contains everything listed under 0.40.12.
+
 ## 0.40.12
 * **Only files that were there before an old baseline are taken into it.** A file of a kind the
   baseline did not watch yet is added by itself only if it has not changed since the baseline was
