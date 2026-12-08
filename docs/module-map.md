@@ -70,7 +70,7 @@ Rules for it:
   |---|---|
   | `connections`, `process_count` | `net_proc` (with `netwatch`), `proc_audit` |
   | `suid`, `home_programs`, `fs_files_scanned` | `fs_perms` (`homefiles` for `home_programs`) |
-  | `persistence_files`, `recorded_as`, `units`, `accounts`, `enabled_units` | `persistence` |
+  | `persistence_files`, `record_reasons`, `units`, `accounts`, `enabled_units` | `persistence` |
   | `ssh_keys`, `editor_plugins`, `local_programs` | `persistence/ssh`, `persistence/editors`, `persistence/startup` |
   | `local_packages`, `installed_packages`, `package_sums` | `persistence/packages` |
   | `desktop`, `shell_addons` | `desktop_session` (`addons`) |
@@ -217,4 +217,5 @@ A file that `persistence` starts to record is missing from every baseline made b
 reported as new (`BASE-PERSIST-NEW`, High) until the baseline is replaced, which a High finding
 prevents. So with the `record()` call, say how an older baseline knows it is new to it: by its path
 (`baseline::newly_tracked`), or, when it can lie anywhere, by why it is recorded
-(`Inventory::recorded_as` and `baseline::RECORDED_KINDS`, with the version that records it).
+(`record_as` instead of `record`, and `baseline::RECORDED_KINDS` with the version that records it).
+A file counts as new to an older baseline only when every reason it is recorded for is newer than it.

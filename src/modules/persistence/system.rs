@@ -1,6 +1,6 @@
 //! PAM, shell files, accounts and sudo.
 
-use super::{check_perms, issue_finding, record, MODULE};
+use super::{check_perms, issue_finding, record, record_as, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{
     analyze_command, analyze_user_command, clip, max_severity, mode_string, reasons, split_quoted, writable_by_others,
@@ -157,9 +157,10 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
             break;
         }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        record(ctx, col, &path);
         if at > listed {
-            col.inventory.recorded_as.insert(path.clone(), "include".to_string());
+            record_as(ctx, col, &path, "include");
+        } else {
+            record(ctx, col, &path);
         }
         check_perms(ctx, col, &path, "PERS-PAM-PERMS", "PAM file");
         for (lineno, line) in pam_lines(&text) {
@@ -650,9 +651,10 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
             break;
         }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        record(ctx, col, &path);
         if at > listed {
-            col.inventory.recorded_as.insert(path.clone(), "include".to_string());
+            record_as(ctx, col, &path, "include");
+        } else {
+            record(ctx, col, &path);
         }
         for (lineno, line) in sudo_lines(&text) {
             if let Some((folder, name)) = sudo_include(&line) {

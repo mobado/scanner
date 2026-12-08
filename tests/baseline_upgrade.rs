@@ -377,3 +377,30 @@ fn an_environment_file_anywhere_is_new_to_an_older_baseline_and_nothing_in_run_i
     // a version that records it: a new file there is new on the computer
     assert_eq!(against("0.40.8"), vec![Severity::High]);
 }
+
+#[test]
+fn naming_a_cron_file_in_environment_file_does_not_lower_its_alarm() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/etc/crontab", "SHELL=/bin/sh\n");
+    let sys = SysRoot::new(root);
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let before = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    let mut base = Baseline::from_report(&before);
+    base.scanner_version = "0.40.7".into();
+    let file = dir.path().join("baseline.json");
+    base.save(&file).expect("save");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // a new cron file, and a drop-in that also reads it as an environment file
+    write(root, "/etc/cron.d/evil", "17 * * * * root true\n");
+    write(root, "/etc/systemd/system/ssh.service.d/x.conf", "[Service]\nEnvironmentFile=-/etc/cron.d/evil\n");
+
+    let opts =
+        ScanOptions { modules: vec![ModuleId::Persistence], baseline_compare: Some(file), ..ScanOptions::default() };
+    let report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    assert!(!newly_watched(&report.inventory, "/etc/cron.d/evil", "0.40.7"), "it is recorded for where it is");
+    let cron =
+        of(&report, "BASE-PERSIST-NEW").into_iter().find(|f| f.title.ends_with("/etc/cron.d/evil")).expect("new");
+    assert_eq!(cron.severity, Severity::High);
+}

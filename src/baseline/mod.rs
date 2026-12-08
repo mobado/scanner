@@ -103,18 +103,23 @@ pub struct Baseline {
     pub shell_addons: Option<Vec<String>>,
 }
 
-/// The kinds of recorded files that are told by why they are recorded ([`Inventory::recorded_as`]),
-/// with the first version that records all of them. Their paths can be anywhere.
+/// The reasons to record a file that came later than the paths ([`Inventory::record_reasons`]), with
+/// the first version that records all of them. Such files can be anywhere.
 ///
-/// [`Inventory::recorded_as`]: crate::modules::Inventory::recorded_as
+/// [`Inventory::record_reasons`]: crate::modules::Inventory::record_reasons
 pub const RECORDED_KINDS: [(&str, &str); 2] = [("environment-file", "0.40.8"), ("include", "0.40.6")];
 
-/// Is the file new to a baseline made by `version` only because that version did not record it?
+/// Is the file new to a baseline made by `version` only because that version did not record it? By
+/// its reasons that is so only if every one is newer than that version: a cron file that a unit also
+/// reads with `EnvironmentFile=` is still recorded for where it is, and new there is new.
 pub fn newly_watched(inventory: &crate::modules::Inventory, path: &str, version: &str) -> bool {
     let numbers = |v: &str| v.split(['.', '-']).map(|n| n.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
     newly_tracked(path)
-        || inventory.recorded_as.get(path).is_some_and(|kind| {
-            RECORDED_KINDS.iter().any(|(known, since)| known == kind && numbers(version) < numbers(since))
+        || inventory.record_reasons.get(path).is_some_and(|reasons| {
+            !reasons.is_empty()
+                && reasons.iter().all(|reason| {
+                    RECORDED_KINDS.iter().any(|(known, since)| known == reason && numbers(version) < numbers(since))
+                })
         })
 }
 

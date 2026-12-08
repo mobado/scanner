@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.40.10
+* **`EnvironmentFile=` could lower another file's alarm.** Since 0.40.8 a file that a unit reads that
+  way counted as new to an older baseline (Low), even when it was also recorded for where it is: a
+  new `/etc/cron.d/` file named in a drop-in's `EnvironmentFile=` lost its High "new persistence
+  file". A file is now new to an older baseline only when every reason it is recorded for is newer
+  than the baseline.
+
 ## 0.40.9
 * serde_json 1.0.157 (RUSTSEC-2026-0649, -0650); 0.40.8 was not released because of them. Contains
   everything listed under 0.40.8.

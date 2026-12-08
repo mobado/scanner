@@ -139,12 +139,21 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 /// Record the file's SHA-256 in the inventory (for the baseline).
+/// Keep a file's hash for the baseline because of where it is: what a check records by its path.
 pub(crate) fn record(ctx: &ScanCtx, col: &mut Collector, abs: &str) {
+    record_as(ctx, col, abs, "path");
+}
+
+/// Keep a file's hash for the baseline, and why: `path` (see [`record`]), or one of
+/// `baseline::RECORDED_KINDS` for a file that is only recorded because something leads to it. A file
+/// can have several reasons, and one by its path means that a baseline of an older version had it.
+pub(crate) fn record_as(ctx: &ScanCtx, col: &mut Collector, abs: &str, reason: &str) {
     let real = ctx.sys.path(abs);
     if let Ok(m) = ctx.sys.metadata_real(&real) {
         if m.is_file() {
             if let Some(h) = ctx.sys.sha256_real(&real, 64 * 1024 * 1024) {
                 col.inventory.persistence_files.insert(abs.to_string(), h);
+                col.inventory.record_reasons.entry(abs.to_string()).or_default().insert(reason.to_string());
             }
         }
     }
@@ -462,10 +471,9 @@ pub(crate) fn environment_findings(
             // a file in /run is written again at every start: its contents are judged, but it is not
             // compared with the baseline
             if !system::walked(ctx, &file).starts_with("/run/") {
-                record(ctx, col, &file);
                 // the target can lie anywhere, so what says that it is a new kind of file to an
                 // older baseline is why it is recorded, not where it is
-                col.inventory.recorded_as.insert(file.clone(), "environment-file".to_string());
+                record_as(ctx, col, &file, "environment-file");
             }
             for (n, line) in body.lines().enumerate() {
                 let Some((severity, what)) = judge_environment_line(line) else { continue };
