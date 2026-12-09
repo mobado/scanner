@@ -581,3 +581,19 @@ fn a_library_folder_is_judged_with_the_folders_above_it() {
     let found = rules(root);
     assert_eq!(found.iter().filter(|(r, s)| r == "PERS-LDCONF" && *s == Severity::High).count(), 2, "{found:?}");
 }
+
+#[test]
+fn settings_that_other_programs_keep_under_apts_name_move_nothing() {
+    // Debian's own /etc/apt/apt.conf.d/20listchanges
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(
+        dir.path(),
+        "/etc/apt/apt.conf.d/20listchanges",
+        "DPkg::Pre-Install-Pkgs { \"/usr/bin/apt-listchanges --apt || test $? -lt 10\"; };\n\
+         DPkg::Tools::Options::/usr/bin/apt-listchanges::Version \"2\";\n\
+         Dir::Etc::apt-listchanges-main \"listchanges.conf\";\n\
+         Dir::Etc::apt-listchanges-parts \"listchanges.conf.d\";\n",
+    );
+    let found = rules(dir.path());
+    assert!(!has(&found, "PERS-APT-DIR"), "{found:?}");
+}

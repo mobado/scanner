@@ -453,6 +453,23 @@ fn check_settings(col: &mut Collector, files: &[(String, String)]) {
     }
 }
 
+/// The `Dir::Etc::*` settings apt itself reads. Other programs keep settings of their own under the
+/// same name (apt-listchanges: `Dir::Etc::apt-listchanges-main`), which move nothing of apt's.
+const APT_ETC_NAMES: [&str; 12] = [
+    "main",
+    "parts",
+    "sourcelist",
+    "sourceparts",
+    "trusted",
+    "trustedparts",
+    "preferences",
+    "preferencesparts",
+    "netrc",
+    "netrcparts",
+    "vendorlist",
+    "vendorparts",
+];
+
 /// A path of a `Dir::Etc::*` setting as apt resolves it: as written when absolute, otherwise inside
 /// `etc` (which is `Dir` and `Dir::Etc`).
 fn apt_path(etc: &str, value: &str) -> String {
@@ -582,7 +599,10 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
                     }
                 }
                 hooks.push(line);
-            } else if lower == "dir" || lower == "dir::etc" || lower.starts_with("dir::etc::") {
+            } else if lower == "dir"
+                || lower == "dir::etc"
+                || lower.strip_prefix("dir::etc::").is_some_and(|name| APT_ETC_NAMES.contains(&name))
+            {
                 // `Dir` moves every relative path at once; `/dev/null` and `-` only turn a list off
                 let outside = match lower.as_str() {
                     "dir" => !value.trim_matches('/').is_empty(),
