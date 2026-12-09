@@ -523,3 +523,34 @@ fn only_files_that_were_there_before_an_old_baseline_are_taken_into_it() {
         assert_eq!(saved.scanner_version, env!("CARGO_PKG_VERSION"));
     }
 }
+
+#[test]
+fn an_old_link_to_a_file_written_since_the_baseline_is_new() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(
+        root,
+        "/etc/systemd/system/demo.service",
+        "[Service]\nExecStart=/usr/bin/true\nEnvironmentFile=-/etc/default/x\n",
+    );
+    write(root, "/opt/demo/env", "LANG=C\n");
+    fs::create_dir_all(root.join("etc/default")).expect("dir");
+    symlink("/opt/demo/env", root.join("etc/default/x")).expect("link");
+    let sys = SysRoot::new(root);
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let before = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let mut base = Baseline::from_report(&before);
+    base.scanner_version = "0.40.4".into();
+    base.created_at = scanner::clock::local(scanner::clock::now(), scanner::clock::STAMP);
+    base.persistence_files.remove("/etc/default/x");
+    let file = dir.path().join("baseline.json");
+    base.save(&file).expect("save");
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    // the link is as old as before; the file it leads to is not
+    write(root, "/opt/demo/env", "LANG=C.UTF-8\n");
+    let opts = ScanOptions { baseline_compare: Some(file), ..opts };
+    let report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    assert!(report.new_since_baseline.contains(&"/etc/default/x".to_string()), "{:?}", report.new_since_baseline);
+}

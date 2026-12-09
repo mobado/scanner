@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.40.14
+* **apt settings that move where apt looks.** `Dir` and `Dir::Etc::*` are reported (High when they
+  lead outside `/etc/apt`), keys in a moved `Trusted` or `TrustedParts` show like those in
+  `trusted.gpg.d`, and a `DPkg::Path` with a folder others can change is High.
+* **Folders above a library folder count.** A user who can write to any folder above it can move it
+  aside and put their own there, and a folder that is not there yet can be made by whoever can write
+  to the nearest one that is.
+* An old link to a file written after the baseline is no longer taken as unchanged: the link, every
+  link on the way and the file itself must be older.
+
 ## 0.40.13
 * serde 1.0.230: its authors withdrew (yanked) 1.0.229, which CI refuses, so 0.40.12 was not released.
   Contains everything listed under 0.40.12.

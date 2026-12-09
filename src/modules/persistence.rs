@@ -1258,26 +1258,52 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
 const LIBRARY_DEFAULTS: [&str; 6] =
     ["/lib", "/usr/lib", "/lib64", "/usr/lib64", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu"];
 
-/// Why a folder of libraries is a danger: a temporary or home folder, or one that others than root
-/// can write to. The loader's cache is used by setuid programs too, so whoever can write a library
-/// there can become root. `/usr/local` folders that the group `staff` may write are Debian's own.
-fn unsafe_library_folder(ctx: &ScanCtx, dir: &str) -> Option<String> {
+/// Why a folder of libraries (or programs) is a danger: a temporary or home folder, or one that an
+/// ordinary user can change: the folder itself, or any folder above it, since whoever can write
+/// there can move the one below aside and put their own in its place. A folder that is not there
+/// yet is judged by the nearest one that is: whoever can write there can make it. The loader's cache
+/// is used by setuid programs too, so a library from such a folder is a way to become root.
+pub(super) fn unsafe_library_folder(ctx: &ScanCtx, dir: &str) -> Option<String> {
     if ctx.cfg.is_temp_path(dir) || ["/home/", "/root/", "/var/www/"].iter().any(|p| dir.starts_with(p)) {
         return Some("a temporary, home or web folder".into());
     }
-    let m = ctx.sys.metadata(system::walked(ctx, dir)).ok()?;
-    let others = crate::perms::others_write(m.mode());
-    let group =
-        crate::perms::group_write(m.mode()) && m.gid() != 0 && !(m.gid() == 50 && dir.starts_with("/usr/local/"));
-    if others || ctx.sys.is_live() && (group || m.uid() != 0) {
-        return Some(format!(
-            "a folder that others than root can write to (owner {}:{}, mode {})",
-            m.uid(),
-            m.gid(),
-            mode_string(m.mode())
-        ));
+    let walked = system::walked(ctx, dir);
+    let mut at = std::path::Path::new(&walked);
+    let mut missing = false;
+    // the folder below the one looked at, when it is there and belongs to root
+    let mut below_is_roots = false;
+    loop {
+        let name = at.to_string_lossy().into_owned();
+        match ctx.sys.metadata(&name) {
+            Ok(m) => {
+                // in a sticky folder (like /tmp) others cannot move what is not theirs
+                let held = below_is_roots && crate::perms::sticky(m.mode());
+                // Debian's `staff` may write below /usr/local
+                let staff = m.gid() == 50 && (name == "/usr/local" || name.starts_with("/usr/local/"));
+                let others = crate::perms::others_write(m.mode()) && !held;
+                let group = crate::perms::group_write(m.mode()) && m.gid() != 0 && !staff && !held;
+                if others || ctx.sys.is_live() && (group || m.uid() != 0) {
+                    let which = match (name == walked, missing) {
+                        (true, _) => "a folder".to_string(),
+                        (false, true) => format!("a folder that is not there yet and can be made, since {name}"),
+                        (false, false) => format!("a folder below {name}, which"),
+                    };
+                    return Some(format!(
+                        "{which} that others than root can write to (owner {}:{}, mode {})",
+                        m.uid(),
+                        m.gid(),
+                        mode_string(m.mode())
+                    ));
+                }
+                below_is_roots = !ctx.sys.is_live() || m.uid() == 0;
+            }
+            Err(_) => {
+                missing = true;
+                below_is_roots = false;
+            }
+        }
+        at = at.parent()?;
     }
-    None
 }
 
 /// /etc/ld.so.conf, the files it includes and /etc/ld.so.conf.d/*: library search paths. ldconfig

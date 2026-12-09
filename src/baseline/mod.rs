@@ -111,12 +111,13 @@ pub struct Baseline {
 /// the first version that records all of them. Such files can be anywhere.
 ///
 /// [`Inventory::record_reasons`]: crate::modules::Inventory::record_reasons
-pub const RECORDED_KINDS: [(&str, &str); 5] = [
+pub const RECORDED_KINDS: [(&str, &str); 6] = [
     ("environment-file", "0.40.8"),
     ("include", "0.40.6"),
     ("apt-include", "0.40.12"),
     ("ld-include", "0.40.12"),
     ("ssh-trust", "0.40.12"),
+    ("apt-trust", "0.40.14"),
 ];
 
 /// Is the file new to a baseline made by `version` only because that version did not record it? By

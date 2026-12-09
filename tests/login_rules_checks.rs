@@ -534,3 +534,50 @@ fn certificate_logins_and_set_variables_in_sshd_are_judged() {
     write(stock.path(), "/etc/ssh/sshd_config", "AcceptEnv LANG LC_*\nSetEnv LANG=C\n");
     assert!(!has(&rules(stock.path()), "PERS-SSHD-SETENV"));
 }
+
+#[test]
+fn apt_settings_that_move_where_apt_looks_are_found_and_their_keys_judged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/var/lib/dpkg/status", "");
+    write(root, "/var/lib/dpkg/info/base.list", "/usr/bin/true\n");
+    write(
+        root,
+        "/etc/apt/apt.conf.d/99x",
+        "Dir::Etc::TrustedParts \"/var/lib/k\";\nDir::Etc::SourceList \"/var/lib/s.list\";\nDir \"/var/tmp/root\";\nDPkg::Path \"/var/tmp:/usr/bin\";\n",
+    );
+    write(root, "/var/lib/k/evil.gpg", "key");
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    let dirs = report.findings.iter().filter(|f| f.rule == "PERS-APT-DIR" && f.severity == Severity::High).count();
+    assert_eq!(dirs, 4, "{:?}", report.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(report.findings.iter().any(|f| f.rule == "PERS-APT-KEY" && f.evidence.contains("/var/lib/k/evil.gpg")));
+    assert!(report.inventory.persistence_files.contains_key("/var/lib/k/evil.gpg"));
+
+    // inside /etc/apt it is only worth a look, and Debian's own PATH is nothing
+    let own = tempfile::tempdir().expect("tempdir");
+    write(
+        own.path(),
+        "/etc/apt/apt.conf.d/99y",
+        "Dir::Etc::SourceParts \"sources.more\";\nDPkg::Path \"/usr/sbin:/usr/bin:/sbin:/bin\";\n",
+    );
+    let found = rules(own.path());
+    assert_eq!(found.iter().filter(|(r, _)| r == "PERS-APT-DIR").collect::<Vec<_>>().len(), 1, "{found:?}");
+    assert!(found.contains(&("PERS-APT-DIR".to_string(), Severity::Medium)));
+}
+
+#[test]
+fn a_library_folder_is_judged_with_the_folders_above_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // the folder itself is closed, the one above is not; and one that is not there yet
+    write(root, "/etc/ld.so.conf", "/opt/app/lib\n/srv/app/lib\n/usr/local/lib/not-there\n");
+    for open in ["opt/app", "srv/app"] {
+        fs::create_dir_all(root.join(open)).expect("dir");
+        fs::set_permissions(root.join(open), fs::Permissions::from_mode(0o777)).expect("chmod");
+    }
+    fs::create_dir_all(root.join("opt/app/lib")).expect("dir");
+    fs::create_dir_all(root.join("usr/local/lib")).expect("dir");
+    let found = rules(root);
+    assert_eq!(found.iter().filter(|(r, s)| r == "PERS-LDCONF" && *s == Severity::High).count(), 2, "{found:?}");
+}

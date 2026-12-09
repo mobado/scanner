@@ -248,7 +248,7 @@ pub fn check_apt(ctx: &ScanCtx, col: &mut Collector) {
     let files = apt_conf_files(ctx, col);
     check_hooks(ctx, col, &files);
     check_settings(col, &files);
-    check_keyrings(ctx, col);
+    check_keyrings(ctx, col, &trusted_elsewhere(ctx, &files));
 }
 
 /// apt.conf settings as ("Acquire::http::Proxy", value), from both the flat syntax and blocks.
@@ -453,12 +453,62 @@ fn check_settings(col: &mut Collector, files: &[(String, String)]) {
     }
 }
 
-/// Signing keys that no package installed. Keys in `trusted.gpg.d` vouch for every source.
-fn check_keyrings(ctx: &ScanCtx, col: &mut Collector) {
+/// A path of a `Dir::Etc::*` setting as apt resolves it: as written when absolute, otherwise inside
+/// `etc` (which is `Dir` and `Dir::Etc`).
+fn apt_path(etc: &str, value: &str) -> String {
+    if value.starts_with('/') {
+        value.to_string()
+    } else {
+        format!("{}/{value}", etc.trim_end_matches('/'))
+    }
+}
+
+/// Where apt's own settings folder is: `Dir` (default `/`) and `Dir::Etc` (default `etc/apt`).
+fn apt_etc(files: &[(String, String)]) -> String {
+    let (mut root, mut etc) = ("/".to_string(), "etc/apt".to_string());
+    for (key, value) in files.iter().flat_map(|(_, text)| apt_settings(text)) {
+        match key.to_ascii_lowercase().as_str() {
+            "dir" => root = value,
+            "dir::etc" => etc = value,
+            _ => {}
+        }
+    }
+    apt_path(&format!("/{}", root.trim_matches('/')), &etc)
+}
+
+/// The key files that `Dir::Etc::Trusted` and `Dir::Etc::TrustedParts` make apt trust.
+fn trusted_elsewhere(ctx: &ScanCtx, files: &[(String, String)]) -> Vec<String> {
+    let etc = apt_etc(files);
+    let mut keys = Vec::new();
+    for (key, value) in files.iter().flat_map(|(_, text)| apt_settings(text)) {
+        let target = apt_path(&etc, &value);
+        match key.to_ascii_lowercase().as_str() {
+            "dir::etc::trusted" => keys.push(walked(ctx, &target)),
+            "dir::etc::trustedparts" => {
+                let folder = walked(ctx, &target);
+                keys.extend(ctx.sys.dir_names(&folder).into_iter().map(|n| format!("{folder}/{n}")));
+            }
+            _ => {}
+        }
+    }
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// Signing keys that no package installed. Keys in `trusted.gpg.d` vouch for every source, and so
+/// do those in the places apt is told to trust instead (`elsewhere`).
+fn check_keyrings(ctx: &ScanCtx, col: &mut Collector, elsewhere: &[String]) {
     let list =
         |dir: &str| -> Vec<String> { ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")).collect() };
     let mut everywhere = list("/etc/apt/trusted.gpg.d");
     everywhere.push("/etc/apt/trusted.gpg".to_string());
+    for path in elsewhere {
+        if !everywhere.contains(path) {
+            record_as(ctx, col, path, "apt-trust");
+            everywhere.push(path.clone());
+        }
+    }
     let mut scoped = list("/usr/share/keyrings");
     for path in &scoped {
         record(ctx, col, path);
@@ -511,6 +561,7 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
     let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
     let paths: Vec<String> = files.iter().map(|f| f.0.clone()).collect();
     let owned = owned_paths(ctx.sys, &paths);
+    let etc = apt_etc(files);
     for (path, text) in files {
         let from_package = owned.contains(path);
         let mut issues: Vec<CmdIssue> = Vec::new();
@@ -531,6 +582,40 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
                     }
                 }
                 hooks.push(line);
+            } else if lower == "dir" || lower == "dir::etc" || lower.starts_with("dir::etc::") {
+                // `Dir` moves every relative path at once; `/dev/null` and `-` only turn a list off
+                let outside = match lower.as_str() {
+                    "dir" => !value.trim_matches('/').is_empty(),
+                    _ if value == "/dev/null" || value == "-" => false,
+                    _ => {
+                        let base = if lower == "dir::etc" { "/" } else { etc.as_str() };
+                        let target = apt_path(base, &value);
+                        walked(ctx, &target) != walked(ctx, "/etc/apt") && !walks_inside(ctx, "/etc/apt", &target)
+                    }
+                };
+                col.push(
+                    Finding::new(if outside { Severity::High } else { Severity::Medium }, MODULE, "PERS-APT-DIR", format!("apt is told where to find its settings and keys: {key}"))
+                        .evidence(format!("{path}: {key} \"{value}\""))
+                        .about([format!("{path}: {key} \"{value}\"")])
+                        .description("These settings move where apt reads its settings, its software sources and the keys it trusts. Packages signed with a key in such a place are installed as root. Debian sets none of them.")
+                        .verify(Verify::cmd("cat").arg(path))
+                        .verify("apt-config dump Dir"),
+                );
+            } else if lower == "dpkg::path" {
+                let bad: Vec<String> = value
+                    .split(':')
+                    .filter(|dir| !dir.starts_with('/') || super::unsafe_library_folder(ctx, dir).is_some())
+                    .map(|dir| if dir.is_empty() { "(an empty entry)".to_string() } else { dir.to_string() })
+                    .collect();
+                if !bad.is_empty() {
+                    col.push(
+                        Finding::new(Severity::High, MODULE, "PERS-APT-DIR", format!("dpkg looks for programs where others can put them: {}", bad.join(", ")))
+                            .evidence(format!("{path}: {key} \"{value}\""))
+                            .about([format!("{path}: {key} \"{value}\"")])
+                            .description("DPkg::Path is the PATH of dpkg and of every package script, which run as root: a program of an intruder's there runs in place of ldconfig, update-alternatives and the like.")
+                            .verify(Verify::cmd("cat").arg(path)),
+                    );
+                }
             } else if lower.starts_with("dir::bin") {
                 let outside = outside_system_folders(ctx, &value);
                 if outside || has_dpkg && !from_package {

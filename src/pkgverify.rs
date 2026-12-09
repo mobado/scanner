@@ -702,7 +702,22 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     let mut watched = Vec::new();
     let since = created.duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     // the ctime cannot be set back without changing the clock
-    let unchanged = |path: &str| sys.symlink_metadata(path).map(|m| m.ctime() <= since).unwrap_or(false);
+    // (each link on the way and the file at its end: an old link to a file written since is new)
+    let unchanged = |path: &str| {
+        let mut at = path.to_string();
+        for _ in 0..40 {
+            let Ok(m) = sys.symlink_metadata(&at) else { return false };
+            if m.ctime() > since {
+                return false;
+            }
+            if !m.file_type().is_symlink() {
+                return true;
+            }
+            let Some(target) = sys.read_link(&at) else { return false };
+            at = sys.resolve_link_target(&at, &target);
+        }
+        false
+    };
     for mut f in findings.drain(..) {
         let Some(path) = path_of(&f).filter(|_| CHECKED.contains(&f.rule.as_str())) else {
             kept.push(f);
