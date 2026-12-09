@@ -27,6 +27,7 @@ use super::common::{
     analyze_command, analyze_user_command, clip, max_severity, mode_string, reasons, writable_by_others, CmdIssue,
 };
 use super::{Collector, ScanCtx};
+use crate::config::Config;
 use crate::finding::{Finding, Severity};
 use crate::procinfo::Account;
 use crate::verify::Verify;
@@ -333,41 +334,54 @@ fn unit_place_ok(target: &str, homes: &[(String, u32, String)]) -> bool {
         })
 }
 
-/// What a variable setting does that loads code into a service: `LD_PRELOAD`/`LD_AUDIT` (Critical),
-/// or another variable that makes it load code from where it points (High).
-pub fn judge_environment_code(line: &str) -> Option<(Severity, String)> {
+/// A `NAME=value` setting of a service's environment, without comment lines and the quotes around
+/// the value.
+fn setting(line: &str) -> Option<(&str, &str)> {
     let t = line.trim();
-    if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
+    if t.starts_with('#') || t.starts_with(';') {
         return None;
     }
     let (name, value) = t.split_once('=')?;
-    let (name, value) = (name.trim(), value.trim().trim_matches(|c| c == '"' || c == '\''));
-    if name == "LD_PRELOAD" || name == "LD_AUDIT" {
-        return Some((Severity::Critical, format!("{name}={value} loads that file into the service")));
+    Some((name.trim(), value.trim().trim_matches(|c| c == '"' || c == '\'')))
+}
+
+/// What a variable setting does that loads code into a service or a session: everything
+/// [`secrets::judge_variable`] knows, as for `/etc/environment`, and more: `LD_PRELOAD`/`LD_AUDIT`
+/// are Critical here, and library paths High wherever they point.
+///
+/// [`secrets::judge_variable`]: super::secrets::judge_variable
+pub fn judge_environment_code(cfg: &Config, line: &str) -> Option<(Severity, String)> {
+    let (name, value) = setting(line)?;
+    let general = super::secrets::judge_variable(cfg, name, value)
+        .map(|(severity, why)| (severity, format!("{name}: {}", super::secrets::hide_secrets(&why))));
+    let here = match name {
+        "LD_PRELOAD" | "LD_AUDIT" if !value.is_empty() => {
+            Some((Severity::Critical, format!("{name}={value} loads that file into the service")))
+        }
+        "LD_LIBRARY_PATH" | "BASH_ENV" | "PYTHONPATH" | "PERL5LIB" if !value.is_empty() => {
+            Some((Severity::High, format!("{name}={value} makes the service load code from there")))
+        }
+        _ => None,
+    };
+    match (general, here) {
+        (Some(general), Some(here)) => Some(if here.0 >= general.0 { here } else { general }),
+        (general, here) => here.or(general),
     }
-    if name == "LD_LIBRARY_PATH" || name == "BASH_ENV" || name == "PYTHONPATH" || name == "PERL5LIB" {
-        return Some((Severity::High, format!("{name}={value} makes the service load code from there")));
-    }
-    None
 }
 
 /// A line of an `EnvironmentFile`: [`judge_environment_code`], and a variable that points at a
 /// place where anyone can write.
-pub fn judge_environment_line(line: &str) -> Option<(Severity, String)> {
-    if let Some(found) = judge_environment_code(line) {
-        return Some(found);
-    }
-    let t = line.trim();
-    if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
-        return None;
-    }
-    let (name, value) = t.split_once('=')?;
-    let (name, value) = (name.trim(), value.trim().trim_matches(|c| c == '"' || c == '\''));
+pub fn judge_environment_line(cfg: &Config, line: &str) -> Option<(Severity, String)> {
+    let (name, value) = setting(line)?;
     let writable = ["/tmp", "/var/tmp", "/dev/shm", "/home/", "/run/user/"];
-    value
+    let place = value
         .split([':', ' '])
         .find(|part| writable.iter().any(|d| part.starts_with(d)))
-        .map(|part| (Severity::High, format!("{name} points to {part}, where a user can write")))
+        .map(|part| (Severity::High, format!("{name} points to {part}, where a user can write")));
+    match (judge_environment_code(cfg, line), place) {
+        (Some(code), Some(place)) => Some(if code.0 >= place.0 { code } else { place }),
+        (code, place) => code.or(place),
+    }
 }
 
 /// The files a path with `*`, `?` or `[...]` in it names, as systemd expands them (one level at a time).
@@ -413,7 +427,7 @@ pub(crate) fn environment_findings(
 ) {
     for (_, _, value) in entries.iter().filter(|(_, k, _)| k == "Environment") {
         for word in super::common::split_quoted(value) {
-            let Some((severity, what)) = judge_environment_code(&word) else { continue };
+            let Some((severity, what)) = judge_environment_code(ctx.cfg, &word) else { continue };
             if !seen.insert(format!("{source}\0{word}")) {
                 continue;
             }
@@ -476,7 +490,7 @@ pub(crate) fn environment_findings(
                 record_as(ctx, col, &file, "environment-file");
             }
             for (n, line) in body.lines().enumerate() {
-                let Some((severity, what)) = judge_environment_line(line) else { continue };
+                let Some((severity, what)) = judge_environment_line(ctx.cfg, line) else { continue };
                 col.push(
                     Finding::new(severity, MODULE, "PERS-SYSTEMD-ENVFILE", format!("{file}, read by {unit}, {}", if severity == Severity::Critical { "loads code into the service" } else { "sets a risky variable" }))
                         .evidence(format!("{file}:{}: {}\n(read by {source} through EnvironmentFile)", n + 1, line.trim()))
@@ -844,7 +858,7 @@ fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
     record(ctx, col, path);
     check_perms(ctx, col, path, "PERS-CRON-PERMS", "Anacron file");
     for line in text.lines() {
-        cron_variable_finding(col, path, line, false);
+        cron_variable_finding(ctx.cfg, col, path, line, false);
         let t = line.trim();
         if t.is_empty() || t.starts_with('#') || cron_variable(t).is_some() {
             continue;
@@ -995,9 +1009,14 @@ pub fn judge_cron_variable(name: &str, value: &str) -> Option<(Severity, String)
 }
 
 /// A finding for a crontab variable that can run something.
-fn cron_variable_finding(col: &mut Collector, path: &str, line: &str, own: bool) {
+fn cron_variable_finding(cfg: &Config, col: &mut Collector, path: &str, line: &str, own: bool) {
     let Some((name, value)) = cron_variable(line) else { return };
-    let Some((severity, what)) = judge_cron_variable(&name, &value) else { return };
+    // cron's own rules (the shell, PATH ...), then what any environment is judged by
+    let Some((severity, what)) =
+        judge_cron_variable(&name, &value).or_else(|| super::secrets::judge_variable(cfg, &name, &value))
+    else {
+        return;
+    };
     // a person's own crontab or job runs as that person: another shell or folder in PATH is
     // ordinary there, and only code loaded into every job is worth more than a look
     let severity = match (own, name.as_str()) {
@@ -1048,7 +1067,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")));
         let mut entries = Vec::new();
         for line in text.lines() {
-            cron_variable_finding(col, &path, line, !system);
+            cron_variable_finding(ctx.cfg, col, &path, line, !system);
             let Some((sched, user, cmd)) = parse_cron_line(line, has_user) else { continue };
             entries.push(line.trim().to_string());
             let issues = if system { analyze_command(&cmd, ctx.cfg) } else { analyze_user_command(&cmd, ctx.cfg) };
@@ -1183,7 +1202,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         // only as the variables they set, every other line of the file as a command
         let (environment, commands) = at_parts(&text);
         for line in environment {
-            cron_variable_finding(col, &path, line.split(';').next().unwrap_or(""), true);
+            cron_variable_finding(ctx.cfg, col, &path, line.split(';').next().unwrap_or(""), true);
         }
         for line in commands.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let found = analyze_command(line, ctx.cfg);

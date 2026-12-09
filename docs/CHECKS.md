@@ -539,13 +539,13 @@ scan, and then compared with.
 | `PERS-APT-CONFIG` | Medium/Low | apt accepts unsigned or old lists, skips certificate checks, or uses a proxy (passwords are not shown) |
 | `PERS-APT-KEY` | Medium/Info | Signing keys from no package: trusted for every source (`trusted.gpg.d`), or only for the sources that name them |
 | `PERS-TRANSIENT-UNIT` | Critical–Medium | A service created on the fly (`systemd-run`) with a suspicious command |
-| `PERS-ENV-INJECT` | High–Low | `/etc/environment`, `environment.d`, `.pam_environment` or a shell start file sets a variable that loads code (as `PROC-ENV-INJECT`) |
+| `PERS-ENV-INJECT` | High–Low | `/etc/environment`, `environment.d`, `.pam_environment` or a shell start file sets a variable that loads code (as `PROC-ENV-INJECT`, which also knows `APT_CONFIG` outside `/etc/apt` and a `LESSOPEN`/`LESSCLOSE` that runs something other than Debian's filters; units, drop-ins, sshd's `SetEnv`, crontabs and saved `at` environments are judged by the same rules) |
 | `PERS-SYSACCT-SHELL` / `PERS-EMPTY-PASSWORD` / `PERS-SUDO-NOPASSWD` | High–Low | Account and sudo settings; `PERS-SUDO-NOPASSWD` is also `Defaults !authenticate`, for anyone it names, and sees `NOPASSWD : ALL` with spaces before the colon |
 | `PERS-SUDO-INCLUDE` | High | `#include`, `#includedir`, `@include` or `@includedir` in sudoers leads outside `/etc/sudoers.d`; the files are read like sudoers files |
 | `PERS-SUDO-ENV` | High | `Defaults !env_reset`, `env_keep` of a variable that loads code (`LD_*`, `BASH_ENV`, `PYTHON*` …) or a `SETENV:` tag |
 | `PERS-SUDO-PLUGIN` | High | `/etc/sudo.conf` names a `Plugin` or `Path` file outside the system folders, or one no installed package lists |
 | `PERS-CRON-ENV` | Critical–Low | A crontab, `/etc/anacrontab` or the saved environment of an `at` job sets `SHELL` to something but an ordinary shell, `PATH` with a folder anyone can write to or a relative entry, `BASH_ENV`/`ENV`, or `LD_*` |
-| `PERS-SYSTEMD-ENVFILE` | Critical–High | In a unit or a drop-in, `Environment=` sets a variable that loads code, or a file read through `EnvironmentFile=` (wildcards expanded, `%i` filled in with each enabled instance) sets `LD_PRELOAD`/`LD_AUDIT` (Critical), another variable that loads code, or one that points into `/tmp`, `/home` … |
+| `PERS-SYSTEMD-ENVFILE` | Critical–Low | In a unit or a drop-in, `Environment=` sets a variable that loads code, or a file read through `EnvironmentFile=` (wildcards expanded, `%i` filled in with each enabled instance) sets `LD_PRELOAD`/`LD_AUDIT` (Critical), another variable that loads code, or one that points into `/tmp`, `/home` … |
 
 ## Desktop session (`desktop_session`)
 

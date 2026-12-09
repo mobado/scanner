@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.40.15
+* **One judge for environment variables.** Units, drop-ins, sshd's `SetEnv` and crontabs knew only a
+  few of them, so `JAVA_TOOL_OPTIONS=-javaagent:…`, `NODE_OPTIONS=--require …` or `GCONV_PATH` there
+  passed although the same line in `/etc/environment` was reported. They now use the same rules.
+  `APT_CONFIG` outside `/etc/apt` (High) and a `LESSOPEN`/`LESSCLOSE` that runs something other than
+  Debian's filters are new.
+* apt reads `apt.conf` last, so it wins over `apt.conf.d` when a moved `Dir` is worked out.
+
 ## 0.40.14
 * **apt settings that move where apt looks.** `Dir` and `Dir::Etc::*` are reported (High when they
   lead outside `/etc/apt`), keys in a moved `Trusted` or `TrustedParts` show like those in

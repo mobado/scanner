@@ -208,6 +208,8 @@ fn a_unit_that_is_a_link_to_an_odd_place_is_a_local_unit() {
 
 #[test]
 fn environment_file_lines_are_judged() {
+    let cfg = Config::default();
+    let judge_environment_line = |line: &str| judge_environment_line(&cfg, line);
     assert_eq!(judge_environment_line("LD_PRELOAD=/usr/local/lib/x.so").map(|j| j.0), Some(Severity::Critical));
     assert_eq!(judge_environment_line("LD_LIBRARY_PATH=/opt/x").map(|j| j.0), Some(Severity::High));
     assert_eq!(judge_environment_line("WORKDIR=/tmp/work").map(|j| j.0), Some(Severity::High));
@@ -596,4 +598,39 @@ fn settings_that_other_programs_keep_under_apts_name_move_nothing() {
     );
     let found = rules(dir.path());
     assert!(!has(&found, "PERS-APT-DIR"), "{found:?}");
+}
+
+#[test]
+fn a_service_environment_is_judged_as_the_system_environment_is() {
+    for line in [
+        "Environment=JAVA_TOOL_OPTIONS=-javaagent:/var/tmp/x.jar",
+        "Environment=\"NODE_OPTIONS=--require /var/tmp/x.js\"",
+        "Environment=GCONV_PATH=/var/tmp/g",
+        "Environment=APT_CONFIG=/var/lib/x/apt.conf",
+        "Environment=\"LESSOPEN=|/var/tmp/x %s\"",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/systemd/system/demo.service.d/x.conf", &format!("[Service]\n{line}\n"));
+        let found = rules(dir.path());
+        assert!(found.contains(&("PERS-SYSTEMD-ENVFILE".to_string(), Severity::High)), "{line}: {found:?}");
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/environment", "APT_CONFIG=/var/lib/x/apt.conf\n");
+    write(dir.path(), "/etc/crontab", "APT_CONFIG=/var/lib/x/apt.conf\n");
+    let found = rules(dir.path());
+    assert!(found.contains(&("PERS-ENV-INJECT".to_string(), Severity::High)), "{found:?}");
+    assert!(found.contains(&("PERS-CRON-ENV".to_string(), Severity::High)), "{found:?}");
+}
+
+#[test]
+fn debians_own_less_settings_are_nothing_and_others_are() {
+    let cfg = Config::default();
+    let level = |n: &str, v: &str| scanner::modules::secrets::judge_variable(&cfg, n, v).map(|r| r.0);
+    assert_eq!(level("LESSOPEN", "| /usr/bin/lesspipe %s"), None);
+    assert_eq!(level("LESSCLOSE", "/usr/bin/lesspipe %s %s"), None);
+    assert_eq!(level("LESSOPEN", "|/usr/local/bin/filter %s"), Some(Severity::Medium));
+    assert_eq!(level("LESSOPEN", "||/tmp/x %s"), Some(Severity::High));
+    assert_eq!(level("LESSOPEN", "| /usr/bin/lesspipe /tmp/x %s"), Some(Severity::High));
+    assert_eq!(level("APT_CONFIG", "/etc/apt/apt.conf"), None);
+    assert_eq!(level("APT_CONFIG", "/etc/apt/../../tmp/c"), Some(Severity::High));
 }

@@ -483,7 +483,10 @@ fn apt_path(etc: &str, value: &str) -> String {
 /// Where apt's own settings folder is: `Dir` (default `/`) and `Dir::Etc` (default `etc/apt`).
 fn apt_etc(files: &[(String, String)]) -> String {
     let (mut root, mut etc) = ("/".to_string(), "etc/apt".to_string());
-    for (key, value) in files.iter().flat_map(|(_, text)| apt_settings(text)) {
+    // apt reads apt.conf.d first and apt.conf last, so what apt.conf says wins
+    let main = |file: &&(String, String)| file.0 == "/etc/apt/apt.conf";
+    let in_order = files.iter().filter(|f| !main(f)).chain(files.iter().filter(main));
+    for (key, value) in in_order.flat_map(|(_, text)| apt_settings(text)) {
         match key.to_ascii_lowercase().as_str() {
             "dir" => root = value,
             "dir::etc" => etc = value,

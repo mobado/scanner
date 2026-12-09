@@ -278,6 +278,17 @@ fn odd_file(cfg: &Config, path: &str) -> bool {
     temp || path.starts_with("./") || risky_home_place(home.as_deref().unwrap_or(path), cfg).is_some()
 }
 
+/// The programs Debian's own packages tell `less` to run.
+const LESS_FILTERS: [&str; 7] = [
+    "lesspipe",
+    "/usr/bin/lesspipe",
+    "/bin/lesspipe",
+    "lessfile",
+    "/usr/bin/lessfile",
+    "/bin/lessfile",
+    "/usr/share/source-highlight/src-hilite-lesspipe.sh",
+];
+
 /// Variables that make programs load or run extra code: (severity, reason).
 pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity, String)> {
     if value.trim().is_empty() {
@@ -325,6 +336,27 @@ pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity
         "PYTHONPATH" | "PERL5LIB" | "RUBYLIB" | "NODE_PATH" | "QT_PLUGIN_PATH" | "GTK_PATH" => {
             let odd = paths().find(|p| cfg.is_temp_path(p) && !p.starts_with("/tmp/.mount_"))?;
             Some((Severity::High, format!("libraries are loaded from the temporary folder {odd}")))
+        }
+        // apt reads that file before all its others, hooks included: the next apt run as root does
+        // what it says
+        "APT_CONFIG" => {
+            let inside = value.starts_with("/etc/apt/") && !value.split('/').any(|part| part == "..");
+            (!inside).then(|| (Severity::High, format!("every apt run reads its settings and hooks from {value}")))
+        }
+        // less runs the program these name. Debian's shell files set them to lesspipe, which is
+        // nothing to report
+        "LESSOPEN" | "LESSCLOSE" => {
+            let command: Vec<&str> =
+                words.iter().map(|w| w.trim_start_matches(['|', '-'])).filter(|w| !w.is_empty()).collect();
+            let program = *command.first()?;
+            let odd = command.iter().find(|word| odd_file(cfg, word));
+            if odd.is_none() && LESS_FILTERS.contains(&program) {
+                return None;
+            }
+            Some(match odd {
+                Some(file) => (Severity::High, format!("less runs {file} (from an unusual place)")),
+                None => (Severity::Medium, format!("less runs {program} on what it shows")),
+            })
         }
         "PROMPT_COMMAND" | "GIT_SSH_COMMAND" => {
             let worst = analyze_command(value, cfg)

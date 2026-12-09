@@ -529,9 +529,9 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
                 "The file lists which certificate names may log in to an account. It matters together with TrustedUserCAKeys; check who can write it.",
             )),
             "setenv"
-                if s.value.split_whitespace().any(|word| {
-                    super::judge_environment_code(word.trim_matches('"')).is_some()
-                }) =>
+                if crate::modules::common::split_quoted(&s.value)
+                    .iter()
+                    .any(|word| super::judge_environment_code(ctx.cfg, word).is_some()) =>
             {
                 col.push(mk(
                     Severity::High,
