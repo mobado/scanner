@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.40.16
+* **A file included twice in sshd_config is read twice.** The scanner read each included file once,
+  wherever it first appeared; sshd reads it every time, and inside a `Match` block its settings apply
+  to some users only, outside one to everybody. A file first included inside `Match User nobody` and
+  then outside it was seen only with the first, so for instance an `AuthorizedKeysFile` set there
+  was missed. Only a file that includes itself is now refused inside itself, and the number of
+  reads is limited (`PERS-SSHD-INCLUDE-LIMIT`).
+* **Too many included files is a finding.** PAM, sudoers, apt and `ld.so.conf` only wrote a note when
+  300 files were reached, and counted the files of the folder too, so 300 empty ones could keep the
+  real files from being read. Only included files count now, and `PERS-INCLUDE-LIMIT` (High) says so.
+* **A process that runs another program is not taken for the same process.** The start time stays
+  the same across `execve()`; the program file's device and inode are now compared too.
+* **The tools the scanner runs get a clean environment** (`PATH`, `LC_ALL`, `LANG`, `HOME`), so that a
+  variable such as `PERL5OPT` or `BASH_ENV` cannot make debsums or lynis give a wrong answer. The
+  alarm program of the administrator still gets the scanner's own, with `SERVICE_RESULT`.
+
 ## 0.40.15
 * **One judge for environment variables.** Units, drop-ins, sshd's `SetEnv` and crontabs knew only a
   few of them, so `JAVA_TOOL_OPTIONS=-javaagent:…`, `NODE_OPTIONS=--require …` or `GCONV_PATH` there

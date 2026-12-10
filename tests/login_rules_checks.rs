@@ -634,3 +634,47 @@ fn debians_own_less_settings_are_nothing_and_others_are() {
     assert_eq!(level("APT_CONFIG", "/etc/apt/apt.conf"), None);
     assert_eq!(level("APT_CONFIG", "/etc/apt/../../tmp/c"), Some(Severity::High));
 }
+
+#[test]
+fn a_file_included_twice_in_sshd_config_is_read_twice() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(
+        root,
+        "/etc/ssh/sshd_config",
+        "Match User nobody\nInclude /etc/ssh/x.conf\nMatch all\nInclude /etc/ssh/x.conf\n",
+    );
+    write(root, "/etc/ssh/x.conf", "AuthorizedKeysFile /var/lib/keys/%u\nForceCommand /usr/bin/true\n");
+    let found = rules(root);
+    // the second time the settings are global: the key file is moved for everybody
+    assert!(found.contains(&("PERS-SSHD-AKF".to_string(), Severity::High)), "{found:?}");
+    // a file that includes itself is read once inside itself
+    write(root, "/etc/ssh/sshd_config", "Include /etc/ssh/loop.conf\n");
+    write(root, "/etc/ssh/loop.conf", "Include /etc/ssh/loop.conf\nGatewayPorts yes\n");
+    let found = rules(root);
+    assert_eq!(found.iter().filter(|(r, _)| r == "PERS-SSHD-GATEWAY").count(), 1, "{found:?}");
+    assert!(!has(&found, "PERS-SSHD-INCLUDE-LIMIT"), "{found:?}");
+}
+
+#[test]
+fn files_of_the_folder_do_not_use_up_the_limit_but_too_many_included_ones_are_a_finding() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    // 400 files of the folder itself: all read, no finding
+    for i in 0..400 {
+        write(root, &format!("/etc/pam.d/a{i:03}"), "# nothing\n");
+    }
+    write(root, "/etc/pam.d/sshd", "auth sufficient pam_permit.so\n");
+    let found = rules(root);
+    assert!(has(&found, "PERS-PAM-PERMIT"), "the real file was read");
+    assert!(!has(&found, "PERS-INCLUDE-LIMIT"), "{found:?}");
+    // 301 included files: a finding
+    let mut includes = String::new();
+    for i in 0..301 {
+        includes.push_str(&format!("@include /var/lib/x/f{i:03}\n"));
+        write(root, &format!("/var/lib/x/f{i:03}"), "# nothing\n");
+    }
+    write(root, "/etc/pam.d/many", &includes);
+    let found = rules(root);
+    assert_eq!(found.iter().filter(|(r, s)| r == "PERS-INCLUDE-LIMIT" && *s == Severity::High).count(), 1, "{found:?}");
+}

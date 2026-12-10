@@ -29,9 +29,26 @@ pub struct SshdSetting {
 /// Read sshd_config, following Include in the right order. sshd uses the first value of each setting.
 pub fn read_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<SshdSetting> {
     let mut out = Vec::new();
-    let mut visited = HashSet::new();
-    read_sshd_file(ctx, col, Path::new("/etc/ssh/sshd_config"), &mut out, &mut visited, 0, false);
+    let mut state = IncludeState::default();
+    read_sshd_file(ctx, col, Path::new("/etc/ssh/sshd_config"), &mut out, &mut state, 0, false);
     out
+}
+
+/// The most file reads that all the `Include` lines of sshd_config may cause together. Every
+/// place a file is included from is read (sshd does too, and what the file says depends on where it
+/// stands), so a web of files that include one another could take very long.
+pub const MOST_READS: usize = 5000;
+
+/// What the reading of sshd_config has done so far.
+#[derive(Default)]
+struct IncludeState {
+    /// The files being read now, from the top: a file that includes itself, directly or through
+    /// others, is not read again inside itself. It is read again from any other place.
+    reading: HashSet<PathBuf>,
+    /// How many files have been read.
+    reads: usize,
+    /// Has the limit been reported?
+    cut: bool,
 }
 
 /// The most files one `Include` pattern is taken to name: a pattern matching more is cut there,
@@ -330,13 +347,41 @@ fn read_sshd_file(
     col: &mut Collector,
     path: &Path,
     out: &mut Vec<SshdSetting>,
-    visited: &mut HashSet<PathBuf>,
+    state: &mut IncludeState,
+    depth: u32,
+    in_match: bool,
+) {
+    // only a loop is refused; the same file included from another place is read again, as sshd does
+    if !state.reading.insert(path.to_path_buf()) {
+        return;
+    }
+    if state.reads >= MOST_READS {
+        if !std::mem::replace(&mut state.cut, true) {
+            let shown = crate::sys::shown_name(path);
+            col.push(include_limit(
+                &shown,
+                format!(
+                    "The Include lines of sshd_config cause more than {MOST_READS} file reads; the rest were not read"
+                ),
+            ));
+        }
+        state.reading.remove(path);
+        return;
+    }
+    state.reads += 1;
+    read_sshd_contents(ctx, col, path, out, state, depth, in_match);
+    state.reading.remove(path);
+}
+
+fn read_sshd_contents(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    path: &Path,
+    out: &mut Vec<SshdSetting>,
+    state: &mut IncludeState,
     depth: u32,
     mut in_match: bool,
 ) {
-    if !visited.insert(path.to_path_buf()) {
-        return;
-    }
     let shown = crate::sys::shown_name(path);
     // a file sshd reads whose name is not text is reported, also when no folder listing found it
     ctx.sys.note_odd_name(path);
@@ -385,7 +430,7 @@ fn read_sshd_file(
                     ));
                 }
                 for f in files {
-                    read_sshd_file(ctx, col, &f, out, visited, depth + 1, in_match);
+                    read_sshd_file(ctx, col, &f, out, state, depth + 1, in_match);
                 }
             }
             continue;

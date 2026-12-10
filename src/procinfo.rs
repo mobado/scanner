@@ -38,6 +38,10 @@ pub struct ProcInfo {
     /// Start time, in kernel ticks since boot (field 22 of /proc/<pid>/stat).
     #[serde(default)]
     pub start_ticks: Option<u64>,
+    /// The device and inode of the program file (`/proc/<pid>/exe`) when the process was read: a
+    /// process that runs another program has the same start time.
+    #[serde(default)]
+    pub exe_id: Option<(u64, u64)>,
     pub state: char,
     pub comm: String,
     pub cmdline: Vec<String>,
@@ -100,7 +104,10 @@ impl ProcInfo {
     /// folder that is not the running system, where no process is running to be replaced.
     pub fn is_still_there(&self, sys: &SysRoot) -> bool {
         let Some(started) = self.start_ticks else { return !sys.is_live() };
-        sys.read_string(format!("/proc/{}/stat", self.pid)).ok().as_deref().and_then(start_ticks_of) == Some(started)
+        let same_start = sys.read_string(format!("/proc/{}/stat", self.pid)).ok().as_deref().and_then(start_ticks_of)
+            == Some(started);
+        // ... and the same program file: execve() keeps the start time
+        same_start && self.exe_id.is_none_or(|id| program_file(sys, self.pid) == Some(id))
     }
 
     /// The text of `/proc/<pid>/<name>` (`status`, `cgroup`...), only if the process is still this
@@ -695,6 +702,11 @@ pub fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
 
 /// The start time of a process (field 22 of its `stat`, in clock ticks since boot). The name in
 /// parentheses may contain spaces, so the fields are counted from its end.
+/// The device and inode of the file a process runs, as the kernel names them.
+fn program_file(sys: &SysRoot, pid: u32) -> Option<(u64, u64)> {
+    crate::mounts::FileId::of(sys, &format!("/proc/{pid}/exe")).map(|id| (id.dev, id.ino))
+}
+
 fn start_ticks_of(stat: &str) -> Option<u64> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
@@ -724,6 +736,7 @@ pub fn read_proc_checked(sys: &SysRoot, pid: u32, between: impl FnOnce()) -> Opt
 
     // field 22; the process name in parentheses may contain spaces
     info.start_ticks = stat.as_deref().and_then(start_ticks_of);
+    info.exe_id = program_file(sys, pid);
     if let Some((comm, state, ppid, flags)) = stat.as_deref().and_then(parse_stat) {
         info.comm = comm;
         info.state = state;
@@ -807,7 +820,7 @@ pub fn read_proc_checked(sys: &SysRoot, pid: u32, between: impl FnOnce()) -> Opt
     match info.start_ticks {
         Some(started) => {
             let now = sys.read_string(format!("{base}/stat")).ok().as_deref().and_then(start_ticks_of);
-            if now != Some(started) {
+            if now != Some(started) || info.exe_id.is_some_and(|id| program_file(sys, pid) != Some(id)) {
                 return None;
             }
         }

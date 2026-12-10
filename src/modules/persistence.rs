@@ -1273,6 +1273,39 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
     );
 }
 
+/// The most files that `include` lines may bring in, in a configuration that follows them (PAM,
+/// sudoers, apt, ld.so.conf). The files of the folder itself are not counted: a hundred of them
+/// must not use up what the files they include would get.
+pub(crate) const MOST_INCLUDED_FILES: usize = 300;
+
+/// Queue a file that an `include` names, unless that is more than [`MOST_INCLUDED_FILES`]: then say
+/// so, once, with a finding, since what lies in the files left out was not read.
+pub(crate) fn add_included(
+    col: &mut Collector,
+    files: &mut Vec<String>,
+    listed: usize,
+    kind: &str,
+    cut: &mut bool,
+    file: String,
+) {
+    if files.len() - listed < MOST_INCLUDED_FILES {
+        files.push(file);
+    } else if !std::mem::replace(cut, true) {
+        col.push(
+            Finding::new(Severity::High, MODULE, "PERS-INCLUDE-LIMIT", format!("{kind} files include more than the scanner reads"))
+                .evidence(format!("More than {MOST_INCLUDED_FILES} files are brought in by include lines; the rest were not read"))
+                .about([format!("{kind} include limit")])
+                .description("These configuration files can pull in others with include lines. Here they pull in more than any ordinary setup does, and the scanner stopped there, so settings the system uses were not checked. That is a way to hide one setting among many files.")
+                .verify(Verify::cmd("grep -rn include").arg(match kind {
+                    "PAM" => "/etc/pam.d",
+                    "sudoers" => "/etc/sudoers.d",
+                    "apt" => "/etc/apt",
+                    _ => "/etc/ld.so.conf.d",
+                })),
+        );
+    }
+}
+
 /// The folders the loader searches without being told to.
 const LIBRARY_DEFAULTS: [&str; 6] =
     ["/lib", "/usr/lib", "/lib64", "/usr/lib64", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu"];
@@ -1334,13 +1367,10 @@ fn check_ld_conf(ctx: &ScanCtx, col: &mut Collector) {
     let mut seen: HashSet<String> = files.iter().cloned().collect();
     let mut configured: Vec<String> = LIBRARY_DEFAULTS.iter().map(|d| d.to_string()).collect();
     let mut at = 0;
+    let mut cut = false;
     while at < files.len() {
         let path = files[at].clone();
         at += 1;
-        if at > 300 {
-            col.note("ld.so.conf files that include one another go beyond 300 files: the rest were not read");
-            break;
-        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         if at > listed {
             record_as(ctx, col, &path, "ld-include");
@@ -1360,7 +1390,7 @@ fn check_ld_conf(ctx: &ScanCtx, col: &mut Collector) {
                         if pattern.starts_with('/') { pattern.to_string() } else { format!("{base}/{pattern}") };
                     for file in expand_glob(ctx, col, &pattern) {
                         if seen.insert(file.clone()) {
-                            files.push(file);
+                            add_included(col, &mut files, listed, "ld.so.conf", &mut cut, file);
                         }
                     }
                 }

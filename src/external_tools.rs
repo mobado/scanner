@@ -198,37 +198,44 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
     run_limited(program, args, timeout_secs, OUTPUT_LIMIT)
 }
 
-/// [`run_capture`] with extra environment variables.
+/// [`run_capture`] for the program the administrator set up to be told of alarms: it gets the
+/// scanner's own environment (the service's `SERVICE_RESULT` among it) and extra variables.
 pub fn run_with_env(
     program: &Path,
     args: &[&str],
     env: &[(&str, &str)],
     timeout_secs: u64,
 ) -> Result<CmdOutput, ScanError> {
-    run(program, args, env, timeout_secs, OUTPUT_LIMIT)
+    run(program, args, Some(env), timeout_secs, OUTPUT_LIMIT)
 }
 
 /// [`run_capture`] with its own output limit.
 pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
-    run(program, args, &[], timeout_secs, limit)
+    run(program, args, None, timeout_secs, limit)
 }
 
 fn run(
     program: &Path,
     args: &[&str],
-    env: &[(&str, &str)],
+    env: Option<&[(&str, &str)]>,
     timeout_secs: u64,
     limit: usize,
 ) -> Result<CmdOutput, ScanError> {
     let tool = program.display().to_string();
     let mut command = Command::new(program);
+    // a tool gets nothing from the caller's environment (`env` is `None`): a variable of it (PERL5OPT
+    // for debsums, which is Perl, BASH_ENV for lynis, a shell script) could make it give a wrong
+    // answer
+    if env.is_none() {
+        command.env_clear().envs(std::env::var_os("HOME").map(|home| ("HOME", home)));
+    }
     command
         .args(args)
         // tools such as lynis start other programs by name
         .env("PATH", system_path())
         .env("LC_ALL", "C")
         .env("LANG", "C")
-        .envs(env.iter().copied())
+        .envs(env.unwrap_or_default().iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

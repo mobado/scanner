@@ -149,13 +149,10 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
     let listed = files.len();
     let walked_dirs: Vec<String> = PAM_DIRS.iter().map(|d| walked(ctx, d)).collect();
     let mut at = 0;
+    let mut cut = false;
     while at < files.len() {
         let path = files[at].clone();
         at += 1;
-        if at > 300 {
-            col.note("PAM files that include one another go beyond 300 files: the rest were not read");
-            break;
-        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         if at > listed {
             record_as(ctx, col, &path, "include");
@@ -201,7 +198,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                     );
                 }
                 if seen.insert(real.clone()) {
-                    files.push(real);
+                    super::add_included(col, &mut files, listed, "PAM", &mut cut, real);
                 }
                 continue;
             }
@@ -643,13 +640,10 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
     let listed = files.len();
     let mut seen = BTreeSet::new();
     let mut at = 0;
+    let mut cut = false;
     while at < files.len() {
         let path = files[at].clone();
         at += 1;
-        if at > 300 {
-            col.note("sudoers files that include one another go beyond 300 files: the rest were not read");
-            break;
-        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         if at > listed {
             record_as(ctx, col, &path, "include");
@@ -690,7 +684,7 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
                 }
                 for t in targets {
                     if known.insert(t.clone()) {
-                        files.push(t);
+                        super::add_included(col, &mut files, listed, "sudoers", &mut cut, t);
                     }
                 }
                 continue;

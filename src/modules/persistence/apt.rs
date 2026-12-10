@@ -345,13 +345,10 @@ fn apt_conf_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<(String, String)> {
     let mut seen: std::collections::HashSet<String> = files.iter().cloned().collect();
     let mut out = Vec::new();
     let mut at = 0;
+    let mut cut = false;
     while at < files.len() {
         let path = files[at].clone();
         at += 1;
-        if at > 300 {
-            col.note("apt configuration files that include one another go beyond 300 files: the rest were not read");
-            break;
-        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         if at > listed {
             record_as(ctx, col, &path, "apt-include");
@@ -379,7 +376,7 @@ fn apt_conf_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<(String, String)> {
             };
             for file in found {
                 if seen.insert(file.clone()) {
-                    files.push(file);
+                    super::add_included(col, &mut files, listed, "apt", &mut cut, file);
                 }
             }
         }
