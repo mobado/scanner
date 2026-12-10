@@ -19,9 +19,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-/// apt's own tool for reading files in any compression format apt can store them in.
-const APT_HELPER: &str = "/usr/lib/apt/apt-helper";
-
 /// How the baseline list marks a Debian package that the sources no longer carry.
 pub const RETIRED: &str = " (retired by Debian)";
 
@@ -172,22 +169,52 @@ fn read_list(reader: &mut impl BufRead, wanted: &HashMap<&str, &str>, out: &mut 
     }
 }
 
-/// Decompress a file with apt's own helper, which only writes it to its output.
-fn unpack(path: &Path, read: impl FnOnce(&mut BufReader<std::process::ChildStdout>)) -> Result<(), String> {
-    let mut child = Command::new(APT_HELPER)
-        .arg("cat-file")
-        .arg(path)
-        .stdin(Stdio::null())
+/// The program that unpacks a file of each packed kind, from the system's own folders.
+const UNPACKERS: [(&str, &str); 6] = [
+    (".gz", "/usr/bin/gzip"),
+    (".xz", "/usr/bin/xz"),
+    (".lzma", "/usr/bin/xz"),
+    (".bz2", "/usr/bin/bzip2"),
+    (".zst", "/usr/bin/zstd"),
+    (".lz4", "/usr/bin/lz4"),
+];
+
+/// Unpack a file and hand its text to `read`. The file is opened as every other file is (never in a
+/// user's FUSE file system) and given to the unpacker on its input. Not apt's own helper: it reads
+/// apt's settings, where `APT::Compressor::*::Binary` can name any program, which would then run
+/// with the scanner's rights; and nothing of the caller's environment (`APT_CONFIG`...) is passed.
+fn unpack(
+    sys: &SysRoot,
+    path: &Path,
+    read: impl FnOnce(&mut BufReader<std::process::ChildStdout>),
+) -> Result<(), String> {
+    let name = path.to_string_lossy();
+    let program = UNPACKERS
+        .iter()
+        .find(|(ending, _)| name.ends_with(ending))
+        .map(|(_, program)| *program)
+        .ok_or_else(|| "not a packed kind the scanner knows".to_string())?;
+    if !Path::new(program).is_file() {
+        return Err(format!("{program} is not installed"));
+    }
+    let file = sys.open_real(path).map_err(|e| e.to_string())?;
+    let mut child = Command::new(program)
+        .args(["-d", "-c"])
+        .env_clear()
+        .env("PATH", crate::external_tools::system_path())
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .stdin(Stdio::from(file))
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("{APT_HELPER}: {e}"))?;
+        .map_err(|e| format!("{program}: {e}"))?;
     if let Some(stdout) = child.stdout.take() {
         read(&mut BufReader::new(stdout));
     }
     match child.wait() {
         Ok(status) if status.success() => Ok(()),
-        Ok(status) => Err(format!("{APT_HELPER} ended with {status}")),
+        Ok(status) => Err(format!("{program} ended with {status}")),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -212,7 +239,7 @@ fn offered(ctx: &ScanCtx, col: &mut Collector, wanted: &HashMap<&str, &str>) -> 
         if !compressed(&name) {
             let Ok(file) = ctx.sys.open_real(&path) else { continue };
             read_list(&mut BufReader::new(file), wanted, &mut out);
-        } else if let Err(why) = unpack(&path, |reader| read_list(reader, wanted, &mut out)) {
+        } else if let Err(why) = unpack(ctx.sys, &path, |reader| read_list(reader, wanted, &mut out)) {
             col.note(format!("The compressed package list {name} could not be read: {why}"));
         }
     }
@@ -370,7 +397,7 @@ fn read_log(sys: &SysRoot, notes: &mut Vec<String>, path: &str) -> Option<String
         };
     }
     let mut text = Vec::new();
-    match unpack(&sys.path(path), |reader| {
+    match unpack(sys, &sys.path(path), |reader| {
         let _ = reader.read_to_end(&mut text);
     }) {
         Ok(()) => Some(String::from_utf8_lossy(&text).into_owned()),

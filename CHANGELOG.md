@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.40.17
+* **apt's unpacker is judged.** `APT::Compressor::<name>::Binary` names a program apt runs as root at
+  every update; one outside the system's folders, in a folder others can change, or that no package
+  ships is High (`PERS-APT-BIN`).
+* **The scanner no longer unpacks package lists and logs with apt's helper.** `apt-helper cat-file`
+  reads apt's settings, so such a line would have made the scanner itself run that program, as root
+  at night; and it inherited the caller's environment (`APT_CONFIG`). The files are now opened by the
+  scanner and given to gzip, xz, bzip2, zstd or lz4 from the system's folders, with a clean
+  environment.
+
 ## 0.40.16
 * **A file included twice in sshd_config is read twice.** The scanner read each included file once,
   wherever it first appeared; sshd reads it every time, and inside a `Match` block its settings apply

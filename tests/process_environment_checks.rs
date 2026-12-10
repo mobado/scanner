@@ -43,3 +43,23 @@ fn a_tool_run_by_the_scanner_does_not_see_the_callers_environment() {
     .expect("run");
     assert_eq!(out.stdout.trim(), "[][][C]");
 }
+
+#[test]
+fn a_packed_apt_log_is_unpacked_without_apts_helper() {
+    use scanner::modules::persistence::packages::explained_by_apt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/var/lib/dpkg/info/demo.md5sums", "0  usr/bin/demo\n");
+    // the run that installed it, in the older, packed log
+    let now = std::process::Command::new("date").arg("+%Y-%m-%d  %H:%M:%S").output().expect("date");
+    let now = String::from_utf8_lossy(&now.stdout).trim().to_string();
+    let log = format!("Start-Date: {now}\nCommandline: apt install demo\nInstall: demo:amd64 (1)\nEnd-Date: {now}\n");
+    write(root, "/var/log/apt/history.log", "");
+    write(root, "/var/log/apt/history.log.1", &log);
+    let packed =
+        std::process::Command::new("/usr/bin/gzip").arg(root.join("var/log/apt/history.log.1")).status().expect("gzip");
+    assert!(packed.success() && root.join("var/log/apt/history.log.1.gz").exists());
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    let explained = explained_by_apt(&SysRoot::new(root), since, &[("demo".to_string(), "1".to_string())]);
+    assert!(explained.contains("demo"), "the packed log was read: {explained:?}");
+}

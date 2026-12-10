@@ -636,6 +636,32 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
                             .verify(Verify::cmd("cat").arg(path)),
                     );
                 }
+            } else if lower.starts_with("apt::compressor::") && lower.ends_with("::binary") {
+                // the program apt unpacks its lists with, as root at every update
+                let program = (value.contains('/'))
+                    .then(|| walked(ctx, &if value.starts_with('/') { value.clone() } else { format!("/{value}") }));
+                let why = program.as_ref().and_then(|program| {
+                    let folder = program.rsplit_once('/').map_or("/", |(f, _)| if f.is_empty() { "/" } else { f });
+                    if outside_system_folders(ctx, program) {
+                        Some("outside the system's own folders".to_string())
+                    } else if let Some(why) = super::unsafe_library_folder(ctx, folder) {
+                        Some(format!("in {why}"))
+                    } else if has_dpkg && !owned_paths(ctx.sys, std::slice::from_ref(program)).contains(program) {
+                        Some("a file no installed package ships".to_string())
+                    } else {
+                        None
+                    }
+                });
+                if why.is_some() || has_dpkg && !from_package {
+                    col.push(
+                        Finding::new(if why.is_some() { Severity::High } else { Severity::Medium }, MODULE, "PERS-APT-BIN", format!("apt is told which program unpacks its lists: {key}"))
+                            .evidence(format!("{path}: {key} \"{value}\"{}", why.map(|w| format!("\n{w}")).unwrap_or_default()))
+                            .about([format!("{path}: {key} \"{value}\"")])
+                            .description("apt runs this program as root at every update to unpack the package lists. Debian sets none of these.")
+                            .verify(Verify::cmd("cat").arg(path))
+                            .verify(Verify::cmd("dpkg -S").arg(&value)),
+                    );
+                }
             } else if lower.starts_with("dir::bin") {
                 let outside = outside_system_folders(ctx, &value);
                 if outside || has_dpkg && !from_package {

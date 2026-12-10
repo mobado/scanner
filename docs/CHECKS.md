@@ -505,7 +505,7 @@ scan, and then compared with.
 | `PERS-APT-UNSIGNED` | Medium | A software source with `trusted=yes` or `allow-insecure=yes` |
 | `PERS-APT-THIRDPARTY` | Low | A software source whose host is not in `trusted_apt_hosts` (`*.debian.org`). Not reported: scanner's own source, exactly `https://mobado.github.io/scanner`, with no options that change the checks and `Signed-By: /usr/share/keyrings/scanner-archive-keyring.gpg`, when that key is the unchanged one the installed scanner package ships |
 | `PERS-APT-HOOK` | Critical–Medium | apt runs a suspicious command (hooks in `apt.conf`, `apt.conf.d` and the files they `#include`; names in any case), or any command from a file no package ships as it is (Medium) |
-| `PERS-APT-BIN` | High/Medium | `Dir::Bin::*` tells apt which program to run: outside the system's folders (High), or set by a file of no package |
+| `PERS-APT-BIN` | High/Medium | `Dir::Bin::*` or `APT::Compressor::*::Binary` tells apt which program to run: outside the system's folders, in a folder others can change, or (for the unpacker) a file no package ships (High), or set by a file of no package |
 | `PERS-APT-DIR` | High/Medium | `Dir` or one of apt's own `Dir::Etc::*` settings moves where apt finds its settings, sources or trusted keys (High outside `/etc/apt`; keys in a moved `Trusted`/`TrustedParts` are judged like those in `trusted.gpg.d`), or `DPkg::Path` names a folder others than root can change (High) |
 | `PERS-APT-INCLUDE` | High | `#include` in apt's configuration leads outside `/etc/apt`; the file is read too |
 | `PERS-HISTORY` | High–Low | Suspicious commands in a shell history (reverse shells, history switched off, logs deleted, download-and-run …); only those lines are shown |

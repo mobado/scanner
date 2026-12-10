@@ -678,3 +678,15 @@ fn files_of_the_folder_do_not_use_up_the_limit_but_too_many_included_ones_are_a_
     let found = rules(root);
     assert_eq!(found.iter().filter(|(r, s)| r == "PERS-INCLUDE-LIMIT" && *s == Severity::High).count(), 1, "{found:?}");
 }
+
+#[test]
+fn the_program_apt_unpacks_its_lists_with_is_judged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/apt/apt.conf.d/99z", "APT::Compressor::xz::Binary \"/var/tmp/x\";\n");
+    let found = rules(dir.path());
+    assert!(found.contains(&("PERS-APT-BIN".to_string(), Severity::High)), "{found:?}");
+    // a bare name, from a package's own file, is nothing
+    let stock = tempfile::tempdir().expect("tempdir");
+    write(stock.path(), "/etc/apt/apt.conf.d/99z", "APT::Compressor::xz::Binary \"xz\";\n");
+    assert!(!has(&rules(stock.path()), "PERS-APT-BIN"));
+}
