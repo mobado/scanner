@@ -166,16 +166,14 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
             .map(|n| format!("{dir}/{n}"))
             .collect();
         // the packages' folder: a file there that no package ships was put there by hand
-        let owned = if dir == "/usr/lib/udev/rules.d" && has_dpkg {
-            Some(crate::pkgverify::owned_paths(ctx.sys, &files))
-        } else {
-            None
-        };
+        // the rule files a package ships, as it ships them (checked against dpkg's checksums)
+        let owned = has_dpkg.then(|| crate::pkgverify::owned_paths(ctx.sys, &files));
         for path in files {
             let name = path.rsplit('/').next().unwrap_or("").to_string();
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);
-            if owned.as_ref().is_some_and(|owned| !owned.contains(&path)) {
+            let from_package = owned.as_ref().is_some_and(|owned| owned.contains(&path));
+            if dir == "/usr/lib/udev/rules.d" && owned.is_some() && !from_package {
                 col.push(
                     Finding::new(Severity::Medium, MODULE, "PERS-UDEV-UNOWNED", format!("A udev rule among the packages' that no package ships: {name}"))
                         .evidence(path.clone())
@@ -193,34 +191,159 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                 for (key, attr, _, command) in udev_rule_parts(t).into_iter().filter(|p| udev_command(&p.0, &p.1)) {
                     let issues = analyze_command(&command, ctx.cfg);
                     let program = command.split_whitespace().next().unwrap_or("");
-                    let odd = program.starts_with('/')
-                        && !["/usr/", "/lib/", "/bin/", "/sbin/", "/etc/udev/"].iter().any(|d| program.starts_with(d));
-                    let severity = match max_severity(&issues) {
-                        Some(s) if s >= Severity::High => Some(s),
-                        _ if odd => Some(Severity::Medium),
-                        _ => None,
+                    let (sev, why) = match max_severity(&issues) {
+                        Some(s) if s >= Severity::High => (s, format!("Suspicious: {}.", reasons(&issues))),
+                        _ => match judge_udev_program(ctx, program, from_package) {
+                            Some(judged) => judged,
+                            None => continue,
+                        },
                     };
-                    let Some(sev) = severity else { continue };
                     let shown = if attr.is_empty() { key.clone() } else { format!("{key}{{{attr}}}") };
                     col.push(
-                        Finding::new(sev, MODULE, "PERS-UDEV", format!("udev rule runs a suspicious command: {name}"))
-                            .evidence(format!("{path}:{lineno}: {}", clip(t, 300)))
-                            .about([format!("{path}: {t}")])
-                            .description(format!(
-                                "udev runs this ({shown}) as root when a device appears (also at every boot).{}",
-                                if issues.is_empty() {
-                                    " The program is outside the system folders.".to_string()
-                                } else {
-                                    format!(" Suspicious: {}.", reasons(&issues))
-                                }
-                            ))
-                            .verify(Verify::cmd("cat").arg(&path))
-                            .verify(Verify::cmd("dpkg -S").arg(&path)),
+                        Finding::new(
+                            sev,
+                            MODULE,
+                            "PERS-UDEV",
+                            format!(
+                                "udev rule runs {}: {name}",
+                                if sev >= Severity::High { "a suspicious command" } else { "a program of no package" }
+                            ),
+                        )
+                        .evidence(format!("{path}:{lineno}: {}", clip(t, 300)))
+                        .about([format!("{path}: {t}")])
+                        .description(format!(
+                            "udev runs this ({shown}) as root when a device appears (also at every boot). {why}"
+                        ))
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("dpkg -S").arg(&path))
+                        .verify(Verify::cmd("ls -l").arg(program)),
                     );
                 }
             }
         }
     }
+}
+
+/// What is wrong with the program a udev rule starts, when its command line itself is not
+/// suspicious: (severity, what is wrong, said plainly). `None` when it is safe: it belongs to root
+/// and nobody else can change it (nor the folders it is in), and it is a system program, a file of
+/// a package started by a package's own unchanged rule, or one of the scripts that console-setup
+/// writes, with nothing else in it (see `exceptions::CONSOLE_SETUP_SCRIPTS`).
+fn judge_udev_program(ctx: &ScanCtx, program: &str, rule_from_package: bool) -> Option<(Severity, String)> {
+    // a bare name is one of udev's own helpers in /usr/lib/udev
+    let path = if program.starts_with('/') { program.to_string() } else { format!("/usr/lib/udev/{program}") };
+    let real = super::system::walked(ctx, &path);
+    if let Ok(m) = ctx.sys.metadata(&real) {
+        let others =
+            crate::perms::group_or_others_write(m.mode()) && !(m.gid() == 0 && !crate::perms::others_write(m.mode()));
+        if others || ctx.sys.is_live() && m.uid() != 0 {
+            return Some((
+                Severity::High,
+                format!("{program} can be changed by others than root (owner {}:{}, mode {}): whoever can write it has their code run as root at every boot.", m.uid(), m.gid(), mode_string(m.mode())),
+            ));
+        }
+    }
+    let folder = real.rsplit_once('/').map_or("/", |(f, _)| if f.is_empty() { "/" } else { f });
+    if let Some(why) = super::unsafe_library_folder(ctx, folder) {
+        return Some((
+            Severity::High,
+            format!("{program} is in {why}: whoever can write there can put their own program in its place, run as root at every boot."),
+        ));
+    }
+    if ["/usr/", "/lib/", "/bin/", "/sbin/"].iter().any(|d| real.starts_with(d)) {
+        return None;
+    }
+    if crate::exceptions::CONSOLE_SETUP_SCRIPTS.contains(&real.as_str()) {
+        let text = ctx.sys.read_string(&real).unwrap_or_default();
+        let strange: Vec<&str> = text.lines().filter(|line| !console_setup_line(line)).collect();
+        if !strange.is_empty() {
+            return Some((
+                Severity::High,
+                format!("{program} is a script console-setup writes to set the console's font and keyboard, but it holds other commands too: {}. It runs as root at every boot.", clip(&strange.join(" | "), 300)),
+            ));
+        }
+        if rule_from_package {
+            return None;
+        }
+    } else if rule_from_package
+        && ctx.sys.exists("/var/lib/dpkg/status")
+        && crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&real)).contains(&real)
+    {
+        return None;
+    }
+    let place = if real.starts_with("/etc/") { "a file in /etc" } else { "a file outside the system's own folders" };
+    Some((
+        Severity::Medium,
+        format!(
+            "{program} is {place} that no installed package ships as it is{}. Check what it does and who put it there.",
+            if rule_from_package { "" } else { ", started by a rule no package ships as it is" }
+        ),
+    ))
+}
+
+/// Is the line one that setupcon writes into the console-setup scripts: setting the console's
+/// font or keyboard, the UTF-8 escape, its marker files in /run/console-setup, and the shell around
+/// them (`if`, `for`, `{ : ... }`), with input and output only to devices and those markers?
+pub fn console_setup_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') {
+        return true;
+    }
+    if t.contains('`') || t.contains("$(") || t.contains('|') || t.contains('&') {
+        return false;
+    }
+    // the only variables setupcon writes: the console a loop or the rule names
+    let t = t.replace("${i#/dev/vcs}", "N").replace("${1#vcs}", "N");
+    if t.contains('$') {
+        return false;
+    }
+    let unquote = |w: &str| w.trim_matches('\'').to_string();
+    let allowed_target = |w: &str| {
+        let w = unquote(w);
+        w.starts_with("/dev/") || w.starts_with("/run/console-setup/")
+    };
+    for segment in t.split(';') {
+        let mut words = Vec::new();
+        let mut parts = segment.split_whitespace().peekable();
+        while let Some(word) = parts.next() {
+            let redirect = word.trim_start_matches(|c: char| c.is_ascii_digit());
+            if let Some(rest) = redirect.strip_prefix('<').or_else(|| redirect.strip_prefix('>')) {
+                let target = if rest.is_empty() { parts.next().unwrap_or("") } else { rest };
+                if !allowed_target(target) {
+                    return false;
+                }
+                continue;
+            }
+            words.push(word);
+        }
+        let start = words.iter().position(|w| !["if", "then", "do", "else", "fi", "done", "{", ":", "}"].contains(w));
+        let Some(start) = start else { continue };
+        let (command, args) = (words[start], &words[start + 1..]);
+        let fine = match command {
+            "setfont" | "loadkeys" => args.iter().all(|a| {
+                let a = unquote(a);
+                a.starts_with('-') || a.starts_with("/usr/share/") || a.starts_with("/etc/console-setup/")
+            }),
+            "kbd_mode" => args.iter().all(|a| ["-u", "-a"].contains(&unquote(a).as_str())),
+            "printf" => true,
+            "mkdir" | "rm" => {
+                args.iter().all(|a| *a == "-p" || *a == "-f" || unquote(a).starts_with("/run/console-setup"))
+            }
+            "exit" => args.iter().all(|a| a.chars().all(|c| c.is_ascii_digit())),
+            "ls" => args.iter().all(|a| a.starts_with("/dev/")),
+            "[" => args.iter().all(|a| ["-f", "-e", "]"].contains(a) || a.starts_with("/run/console-setup/")),
+            "for" => {
+                args.len() >= 3 && args[0] == "i" && args[1] == "in" && args[2..].iter().all(|a| a.starts_with("/dev/"))
+            }
+            _ => false,
+        };
+        if !fine
+            || !(crate::exceptions::CONSOLE_SETUP_COMMANDS.contains(&command) || ["ls", "[", "for"].contains(&command))
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub fn check_keys_and_certificates(ctx: &ScanCtx, col: &mut Collector) {

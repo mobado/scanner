@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.40.19
+* **No false alarm for Debian's console-setup rule.** `PERS-UDEV` judged only where a rule's program
+  lies, so `90-console-setup.rules`, which runs a script setupcon writes into `/etc/console-setup`,
+  gave a Medium finding on nearly every Debian computer, saying wrongly that the program was outside
+  the system's folders. It now judges what the program is: nothing when it belongs to root and nobody
+  else can change it, and it is a system program, a package's own file started by a package's
+  unchanged rule, or one of console-setup's scripts with only font and keyboard commands in it. Such a
+  script with anything else in it, or a program others can change, is High; a program of no package
+  is Medium, and the finding says which.
+
 ## 0.40.18
 * **udev rules are read as udev reads them.** `RUN{program}+=`, spaces around the operator and lines
   continued with `\` passed unseen; each rule is now split into key, operator and value.

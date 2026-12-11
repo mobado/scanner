@@ -267,6 +267,25 @@ pub const SESSION_BUS_OWNERS: [(&str, &[&str]); 4] = [
 ];
 
 // ------------------------------------------------------------
+// Programs that packaged udev rules start (PERS-UDEV).
+
+/// Scripts that `setupcon` (console-setup) writes into /etc and that the package's own udev rule
+/// `90-console-setup.rules` runs as root when a console appears, at every boot. They are made on the
+/// computer, so no package lists them: they count as expected only when the rule file is the
+/// package's own and unchanged, the script belongs to root and nobody else can write it, and every
+/// line is one of [`CONSOLE_SETUP_COMMANDS`] in the shapes setupcon writes. Anything else in them
+/// is reported higher than an unknown program, since it runs as root at every boot.
+pub const CONSOLE_SETUP_SCRIPTS: [&str; 3] = [
+    "/etc/console-setup/cached_setup_font.sh",
+    "/etc/console-setup/cached_setup_terminal.sh",
+    "/etc/console-setup/cached_setup_keyboard.sh",
+];
+
+/// The commands setupcon writes into those scripts: the console's font and keyboard, the escape
+/// that switches it to UTF-8, and its own marker files in /run/console-setup.
+pub const CONSOLE_SETUP_COMMANDS: [&str; 7] = ["setfont", "loadkeys", "kbd_mode", "printf", "mkdir", "rm", "exit"];
+
+// ------------------------------------------------------------
 // Files in temporary folders (FS-TMP-EXEC): copies of files that packages ship.
 
 /// Where git keeps the hooks it copies into a new repository.
