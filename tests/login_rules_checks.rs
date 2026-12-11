@@ -854,3 +854,33 @@ fn a_udev_program_is_safe_only_when_a_package_ships_it() {
     );
     assert_eq!(scanner::modules::persistence::extra::run_programs("/bin/sh -c 'echo x'"), vec!["/bin/sh".to_string()]);
 }
+
+#[test]
+fn debians_own_udev_rules_with_substitutions_and_sh_ec_give_nothing() {
+    use scanner::modules::persistence::extra::run_programs;
+    assert!(run_programs("$env{REMOVE_CMD}").is_empty());
+    assert_eq!(run_programs("/bin/sh -ec 'D=$${DEVPATH#*/vio/}; echo $${D:-0}'"), vec!["/bin/sh".to_string()]);
+    // as in 50-udev-default.rules and 73-special-net-names.rules of a Debian 13 computer, with
+    // /bin/sh a link to dash and dash shipped by its package
+    use md5::{Digest, Md5};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let rule = "ACTION==\"remove\", ENV{REMOVE_CMD}!=\"\", RUN+=\"$env{REMOVE_CMD}\"\n\
+ACTION==\"add\", SUBSYSTEM==\"net\", NAME==\"\", DRIVERS==\"ibmveth\", PROGRAM=\"/bin/sh -ec 'D=$${DEVPATH#*/vio/}; D=$${D%%%%/*}; echo $${D:-0}'\", NAME=\"ibmveth$result\"\n";
+    write(root, "/usr/lib/udev/rules.d/50-udev-default.rules", rule);
+    write(root, "/usr/bin/dash", "dash");
+    fs::create_dir_all(root.join("bin")).expect("dir");
+    std::os::unix::fs::symlink("/usr/bin/dash", root.join("bin/sh")).expect("link");
+    let sum = |text: &str| -> String { Md5::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect() };
+    write(root, "/var/lib/dpkg/status", "Package: udev\nStatus: install ok installed\nVersion: 1\n\nPackage: dash\nStatus: install ok installed\nVersion: 1\n\n");
+    write(root, "/var/lib/dpkg/info/udev.list", "/usr/lib/udev/rules.d/50-udev-default.rules\n");
+    write(
+        root,
+        "/var/lib/dpkg/info/udev.md5sums",
+        &format!("{}  usr/lib/udev/rules.d/50-udev-default.rules\n", sum(rule)),
+    );
+    write(root, "/var/lib/dpkg/info/dash.list", "/usr/bin/dash\n");
+    write(root, "/var/lib/dpkg/info/dash.md5sums", &format!("{}  usr/bin/dash\n", sum("dash")));
+    let found = rules(root);
+    assert!(!has(&found, "PERS-UDEV") && !has(&found, "PERS-UDEV-UNOWNED"), "{found:?}");
+}

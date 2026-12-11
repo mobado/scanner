@@ -9,7 +9,8 @@
   which debsums does not see either. Such a program is now Medium wherever it lies.
 * **udev: a script run through an interpreter is judged.** With `RUN+="/bin/sh /var/lib/x/run.sh"` only
   `/bin/sh` was looked at; the script given to `sh`, `bash`, `python3`, `perl` and the like is judged
-  too (not after `-c`, whose text is judged as a command).
+  too (not after `-c`, also within `-ec`, whose text is judged as a command). A command that is a udev
+  substitution such as `$env{REMOVE_CMD}` names no file and is judged where the value is set.
 
 ## 0.40.19
 * **No false alarm for Debian's console-setup rule.** `PERS-UDEV` judged only where a rule's program

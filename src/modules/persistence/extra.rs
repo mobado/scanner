@@ -257,13 +257,22 @@ const INTERPRETERS: [&str; 10] = ["sh", "bash", "dash", "zsh", "python3", "pytho
 
 /// The programs a udev command runs: the program, and for an interpreter (`/bin/sh x.sh`,
 /// `python3 -u x.py`) also the script it is given, the first word that is not an option. With `-c`
-/// the text that follows is a command, judged as one already, and no script is named.
+/// (also within `-ec`) the text that follows is a command, judged as one already, and no script is
+/// named. A command that is a udev substitution (`$env{...}`) names no file, and gives nothing.
 pub fn run_programs(command: &str) -> Vec<String> {
     let words: Vec<&str> = command.split_whitespace().collect();
     let Some(first) = words.first() else { return Vec::new() };
+    // `$env{REMOVE_CMD}`, `%c`: a value udev fills in when it runs, set by another rule, which is
+    // judged where it is set; there is no file to look at here
+    if first.starts_with('$') || first.starts_with('%') {
+        return Vec::new();
+    }
     let mut out = vec![first.to_string()];
     let name = first.rsplit('/').next().unwrap_or(first);
-    if INTERPRETERS.contains(&name) && !words.contains(&"-c") {
+    // `-c` alone or among other short options (`sh -ec '...'`): what follows is a command
+    let text =
+        words[1..].iter().take_while(|w| w.starts_with('-')).any(|w| !w.starts_with("--") && w[1..].contains('c'));
+    if INTERPRETERS.contains(&name) && !text {
         if let Some(script) = words[1..].iter().find(|w| !w.starts_with('-') && !w.contains('=') && !w.starts_with('%'))
         {
             out.push(script.to_string());
