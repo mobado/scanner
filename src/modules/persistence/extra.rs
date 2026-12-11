@@ -3,7 +3,7 @@
 
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, clip, max_severity, mode_string, reasons, CmdIssue};
+use crate::modules::common::{analyze_command, clip, max_severity, mode_string, reasons};
 use crate::modules::{Collector, ScanCtx};
 use crate::procinfo::Account;
 use crate::verify::Verify;
@@ -63,24 +63,135 @@ pub fn collect_accounts(ctx: &ScanCtx, accounts: &[Account]) -> Vec<AccountEntry
     out
 }
 
-pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
-    for dir in ["/etc/udev/rules.d", "/usr/local/lib/udev/rules.d", "/run/udev/rules.d"] {
-        for name in ctx.sys.dir_names(dir) {
-            if !name.ends_with(".rules") {
-                continue;
+/// Lines of a rules file as udev reads them: a line that ends in `\` goes on with the next. Each is
+/// the number of the line it began on and its text.
+pub fn joined_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (i, raw) in text.lines().enumerate() {
+        let (start, mut joined) = pending.take().unwrap_or((i + 1, String::new()));
+        let part = raw.trim_end();
+        if let Some(before) = part.strip_suffix('\\') {
+            joined.push_str(before);
+            pending = Some((start, joined));
+        } else {
+            joined.push_str(part);
+            out.push((start, joined));
+        }
+    }
+    out.extend(pending);
+    out
+}
+
+/// The parts of a udev rule: (key, the word in `{...}` after it, operator, value). Spaces around the
+/// operator are allowed, as udev allows them.
+pub fn udev_rule_parts(rule: &str) -> Vec<(String, String, String, String)> {
+    let mut out = Vec::new();
+    let mut chars = rule.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace() || *c == ',') {
+            chars.next();
+        }
+        let mut key = String::new();
+        while let Some(c) = chars.peek().copied().filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
+            key.push(c);
+            chars.next();
+        }
+        if key.is_empty() {
+            break;
+        }
+        let mut attr = String::new();
+        if chars.peek() == Some(&'{') {
+            chars.next();
+            for c in chars.by_ref() {
+                if c == '}' {
+                    break;
+                }
+                attr.push(c);
             }
-            let path = format!("{dir}/{name}");
+        }
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let mut op = String::new();
+        while let Some(c) = chars.peek().copied().filter(|c| "=!+-:".contains(*c)) {
+            op.push(c);
+            chars.next();
+        }
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        if op.is_empty() || chars.peek() != Some(&'"') {
+            break;
+        }
+        chars.next();
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' if chars.peek() == Some(&'"') => {
+                    value.push('"');
+                    chars.next();
+                }
+                '"' => break,
+                c => value.push(c),
+            }
+        }
+        out.push((key, attr, op, value));
+    }
+    out
+}
+
+/// The command a rule part runs: `RUN` (but not `RUN{builtin}`), `PROGRAM` and `IMPORT{program}`.
+fn udev_command(key: &str, attr: &str) -> bool {
+    match key {
+        "RUN" => attr.is_empty() || attr == "program",
+        "PROGRAM" => true,
+        "IMPORT" => attr == "program",
+        _ => false,
+    }
+}
+
+/// Where udev reads rules, the packages' own folder last.
+const UDEV_RULES: [&str; 4] =
+    ["/etc/udev/rules.d", "/usr/local/lib/udev/rules.d", "/run/udev/rules.d", "/usr/lib/udev/rules.d"];
+
+pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
+    let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
+    for dir in UDEV_RULES {
+        let files: Vec<String> = ctx
+            .sys
+            .dir_names(dir)
+            .into_iter()
+            .filter(|n| n.ends_with(".rules"))
+            .map(|n| format!("{dir}/{n}"))
+            .collect();
+        // the packages' folder: a file there that no package ships was put there by hand
+        let owned = if dir == "/usr/lib/udev/rules.d" && has_dpkg {
+            Some(crate::pkgverify::owned_paths(ctx.sys, &files))
+        } else {
+            None
+        };
+        for path in files {
+            let name = path.rsplit('/').next().unwrap_or("").to_string();
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);
-            for (i, line) in text.lines().enumerate() {
-                let t = line.trim();
+            if owned.as_ref().is_some_and(|owned| !owned.contains(&path)) {
+                col.push(
+                    Finding::new(Severity::Medium, MODULE, "PERS-UDEV-UNOWNED", format!("A udev rule among the packages' that no package ships: {name}"))
+                        .evidence(path.clone())
+                        .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
+                        .description("Rules in /usr/lib/udev/rules.d come from packages. This one is listed by no installed package with its checksum, so it was put there another way; udev runs what it says as root when a device appears.")
+                        .verify(Verify::cmd("dpkg -S").arg(&path))
+                        .verify(Verify::cmd("cat").arg(&path)),
+                );
+            }
+            for (lineno, rule) in joined_lines(&text) {
+                let t = rule.trim();
                 if t.starts_with('#') {
                     continue;
                 }
-                for key in ["RUN+=\"", "RUN=\"", "PROGRAM=\"", "PROGRAM==\"", "IMPORT{program}=\""] {
-                    let Some(at) = t.find(key) else { continue };
-                    let command = t[at + key.len()..].split('"').next().unwrap_or("");
-                    let issues = analyze_command(command, ctx.cfg);
+                for (key, attr, _, command) in udev_rule_parts(t).into_iter().filter(|p| udev_command(&p.0, &p.1)) {
+                    let issues = analyze_command(&command, ctx.cfg);
                     let program = command.split_whitespace().next().unwrap_or("");
                     let odd = program.starts_with('/')
                         && !["/usr/", "/lib/", "/bin/", "/sbin/", "/etc/udev/"].iter().any(|d| program.starts_with(d));
@@ -89,18 +200,14 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                         _ if odd => Some(Severity::Medium),
                         _ => None,
                     };
-                    if let Some(sev) = severity {
-                        col.push(
-                            Finding::new(
-                                sev,
-                                MODULE,
-                                "PERS-UDEV",
-                                format!("udev rule runs a suspicious command: {name}"),
-                            )
-                            .evidence(format!("{path}:{}: {}", i + 1, clip(t, 300)))
+                    let Some(sev) = severity else { continue };
+                    let shown = if attr.is_empty() { key.clone() } else { format!("{key}{{{attr}}}") };
+                    col.push(
+                        Finding::new(sev, MODULE, "PERS-UDEV", format!("udev rule runs a suspicious command: {name}"))
+                            .evidence(format!("{path}:{lineno}: {}", clip(t, 300)))
                             .about([format!("{path}: {t}")])
                             .description(format!(
-                                "udev runs this as root when a device appears (also at every boot).{}",
+                                "udev runs this ({shown}) as root when a device appears (also at every boot).{}",
                                 if issues.is_empty() {
                                     " The program is outside the system folders.".to_string()
                                 } else {
@@ -109,52 +216,9 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                             ))
                             .verify(Verify::cmd("cat").arg(&path))
                             .verify(Verify::cmd("dpkg -S").arg(&path)),
-                        );
-                    }
+                    );
                 }
             }
-        }
-    }
-}
-
-pub fn check_at_jobs(ctx: &ScanCtx, col: &mut Collector) {
-    for name in ctx.sys.dir_names("/var/spool/cron/atjobs") {
-        if name.starts_with('.') {
-            continue;
-        }
-        let path = format!("/var/spool/cron/atjobs/{name}");
-        let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        record(ctx, col, &path);
-        let mut issues: Vec<CmdIssue> = Vec::new();
-        let mut lines = Vec::new();
-        for line in text.lines().map(|l| l.trim()) {
-            // the job file starts with the saved environment
-            if line.is_empty()
-                || ["#", "export ", "cd ", "umask ", "}"].iter().any(|p| line.starts_with(p))
-                || line.contains("; export ")
-            {
-                continue;
-            }
-            let found: Vec<CmdIssue> =
-                analyze_command(line, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
-            if !found.is_empty() {
-                lines.push(line.to_string());
-            }
-            for i in found {
-                if !issues.contains(&i) {
-                    issues.push(i);
-                }
-            }
-        }
-        if let Some(sev) = max_severity(&issues) {
-            col.push(
-                Finding::new(sev, MODULE, "PERS-AT-CMD", format!("Suspicious at job: {name}"))
-                    .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
-                    .about(lines.iter().map(|l| format!("{path}: {l}")))
-                    .description(format!("A queued job will run this later. Suspicious: {}.", reasons(&issues)))
-                    .verify("atq")
-                    .verify(Verify::cmd("cat").arg(&path)),
-            );
         }
     }
 }

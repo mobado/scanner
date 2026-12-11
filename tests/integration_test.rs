@@ -1145,7 +1145,8 @@ fn udev_at_jobs_keys_and_account_changes() {
     assert!(found(&report, "BASE-ACCOUNT-GROUP").evidence.contains("sudo"));
     found(&report, "BASE-ACCOUNT-PASSWORD");
     assert_eq!(found(&report, "PERS-UDEV").severity, Severity::Critical);
-    assert_eq!(found(&report, "PERS-AT-CMD").severity, Severity::Critical);
+    // the at job is judged by the check of cron and at (PERS-CRON-CMD), once
+    assert_eq!(found(&report, "PERS-CRON-CMD").severity, Severity::Critical);
     assert_eq!(found(&report, "PERS-KEY-PERMS").severity, Severity::High);
 }
 

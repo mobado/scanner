@@ -253,7 +253,7 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 83] = [
+pub const NEWLY_TRACKED: [(&str, &str); 88] = [
     ("/usr/lib/systemd/system/", "0.23.0"),
     ("/usr/lib/systemd/user/", "0.23.0"),
     ("/usr/local/lib/systemd/user/", "0.19.0"),
@@ -337,6 +337,11 @@ pub const NEWLY_TRACKED: [(&str, &str); 83] = [
     ("/etc/ssl/private/", "0.4.0"),
     ("/etc/ssh/ssh_host_", "0.4.0"),
     ("/var/spool/cron/atjobs/", "0.4.0"),
+    ("/usr/lib/udev/rules.d/", "0.40.18"),
+    ("/usr/local/lib/modprobe.d/", "0.40.18"),
+    ("/usr/lib/modprobe.d/", "0.40.18"),
+    ("/usr/local/lib/modules-load.d/", "0.40.18"),
+    ("/usr/lib/modules-load.d/", "0.40.18"),
 ];
 
 pub fn listener_keys(inv: &Inventory) -> Vec<ListenerKey> {

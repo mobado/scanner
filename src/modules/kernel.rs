@@ -215,33 +215,44 @@ fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
+/// Where modprobe reads its settings, the packages' own folder last.
+const MODPROBE_DIRS: [&str; 4] =
+    ["/etc/modprobe.d", "/run/modprobe.d", "/usr/local/lib/modprobe.d", "/usr/lib/modprobe.d"];
+
 fn check_modprobe_config(ctx: &ScanCtx, col: &mut Collector) {
-    for dir in ["/etc/modprobe.d", "/run/modprobe.d"] {
-        for name in ctx.sys.dir_names(dir) {
-            let path = format!("{dir}/{name}");
+    let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
+    for dir in MODPROBE_DIRS {
+        let files: Vec<String> = ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")).collect();
+        let owned = if has_dpkg { crate::pkgverify::owned_paths(ctx.sys, &files) } else { Default::default() };
+        for path in files {
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
-            for (i, line) in text.lines().enumerate() {
+            // kmod joins a line that ends in `\` with the next, and takes tabs as spaces
+            for (lineno, line) in crate::modules::persistence::extra::joined_lines(&text) {
+                let mut words = line.split_whitespace();
+                let (Some(kind @ ("install" | "remove")), Some(_module)) = (words.next(), words.next()) else {
+                    continue;
+                };
+                let command = words.collect::<Vec<_>>().join(" ");
+                let issues = analyze_command(&command, ctx.cfg);
+                let unowned = has_dpkg && !owned.contains(&path);
+                let severity = match max_severity(&issues) {
+                    Some(s) if s >= Severity::High => s,
+                    _ if unowned => Severity::Medium,
+                    _ => continue,
+                };
                 let t = line.trim();
-                let Some(rest) = t.strip_prefix("install ").or_else(|| t.strip_prefix("remove ")) else { continue };
-                let command = rest.split_once(char::is_whitespace).map(|(_, c)| c).unwrap_or("");
-                let issues = analyze_command(command, ctx.cfg);
-                if let Some(sev) = max_severity(&issues).filter(|s| *s >= Severity::High) {
-                    col.push(
-                        Finding::new(
-                            sev,
-                            MODULE,
-                            "KERN-MODPROBE-CMD",
-                            format!("Suspicious modprobe command in {path}"),
-                        )
-                        .evidence(format!("{path}:{}: {t}", i + 1))
+                col.push(
+                    Finding::new(severity, MODULE, "KERN-MODPROBE-CMD", format!("modprobe runs a command ({kind}) from {path}"))
+                        .evidence(format!("{path}:{lineno}: {t}"))
                         .about([format!("{path}: {t}")])
-                        .description(format!(
-                            "modprobe runs this command as root when the module is loaded. Suspicious: {}.",
-                            reasons(&issues)
-                        ))
-                        .verify(Verify::cmd("cat").arg(&path)),
-                    );
-                }
+                        .description(if issues.is_empty() {
+                            "modprobe runs this command as root when the module is loaded or removed (a USB stick put in loads modules). No installed package ships the file as it is; check that you wrote it.".to_string()
+                        } else {
+                            format!("modprobe runs this command as root when the module is loaded or removed. Suspicious: {}.", reasons(&issues))
+                        })
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("dpkg -S").arg(&path)),
+                );
             }
         }
     }

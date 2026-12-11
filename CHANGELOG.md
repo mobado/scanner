@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.40.18
+* **udev rules are read as udev reads them.** `RUN{program}+=`, spaces around the operator and lines
+  continued with `\` passed unseen; each rule is now split into key, operator and value.
+  `/usr/lib/udev/rules.d` is read too, and a file there that no package ships is `PERS-UDEV-UNOWNED`.
+* **modprobe:** `/usr/local/lib/modprobe.d` and `/usr/lib/modprobe.d` are read and kept in the
+  baseline, tabs and `\` continuations are understood, and an `install` or `remove` command in a file
+  no package ships is Medium even when it looks harmless. The `modules-load.d` folders under `/run`,
+  `/usr/local/lib` and `/usr/lib` are kept in the baseline as well.
+* The old check of `at` jobs is gone: the newer one (0.40.6) judges every line, and the same job no
+  longer gives two findings.
+
 ## 0.40.17
 * **apt's unpacker is judged.** `APT::Compressor::<name>::Binary` names a program apt runs as root at
   every update; one outside the system's folders, in a folder others can change, or that no package

@@ -346,7 +346,7 @@ every network, to one address, or only to this computer.
 | `KERN-SYSCTL` | Critical–Low | Dangerous settings: `kernel.modprobe`, `core_pattern`, `hotplug`, ASLR off, link protection off … |
 | `KERN-FUSE-ALLOW-OTHER` | Low | `/etc/fuse.conf` has `user_allow_other`: users may open their own FUSE file systems to others, root included |
 | `KERN-PTRACE-SCOPE` | Low | `kernel.yama.ptrace_scope = 0` (Debian's default): any program of a user can attach to the user's other programs and write code into their memory. Set it to 1 in `/etc/sysctl.d/`; `PROC-TRACED` reports a tracer that is attached at the time of the scan |
-| `KERN-MODPROBE-CMD` | Critical/High | A suspicious `install`/`remove` command in `modprobe.d` |
+| `KERN-MODPROBE-CMD` | Critical–Medium | An `install`/`remove` command in `modprobe.d` (`/etc`, `/run`, `/usr/local/lib`, `/usr/lib`; tabs and `\` continuations as kmod reads them): suspicious (High or more), or any in a file no package ships (Medium) |
 | `KERN-EBPF` / `KERN-EBPF-PINNED` | Medium/Low | Loaded eBPF programs that can watch system calls or traffic (Medium when the holder is unfamiliar or none; systemd's own file system filter is not listed); pinned objects in `/sys/fs/bpf`. Complete with root and the `bpftool` package, otherwise only programs held by processes |
 | `KERN-TAINTED` | High–Low | Why the kernel is "tainted", bit by bit; Medium when the module that caused it is no longer loaded, High after a forced removal |
 | `KERN-SECUREBOOT` | Medium/Low | Secure Boot off, or on without kernel lockdown (with `sig_enforce` and `modules_disabled`) |
@@ -487,7 +487,8 @@ scan, and then compared with.
 | `PERS-SESSION-SCRIPT` | Critical–Low | Network (NetworkManager) and sleep scripts: suspicious commands, or not installed by a package |
 | `PERS-POLKIT` | Critical–Low | polkit rules that no package installed (above all ones that allow actions without a password), polkit files in home folders |
 | `PERS-POLKIT-PERMS` / `PERS-SESSION-PERMS` | High | A polkit file or a session script that others than its owner can change: anyone could add their own rules or commands |
-| `PERS-UDEV` | Critical–Medium | A udev rule runs a suspicious command or a program outside the system folders |
+| `PERS-UDEV` | Critical–Medium | A udev rule runs a suspicious command or a program outside the system folders (`RUN`, `RUN{program}`, `PROGRAM`, `IMPORT{program}`, spaces around the operator and `\` continuations as udev reads them) |
+| `PERS-UDEV-UNOWNED` | Medium | A rules file in `/usr/lib/udev/rules.d`, the packages' folder, that no package ships |
 | `PERS-SYSTEMD-GENERATOR` | Critical/High | A systemd generator that no package installed |
 | `PERS-SYSTEMD-DROPIN` | Critical–Medium | A `*.d/*.conf` drop-in with a suspicious command, or one from no package that adds `Exec…=` or `LD_PRELOAD` to a unit |
 | `PERS-BINFMT` | Critical–Medium | A registered binary format (`binfmt_misc`) whose interpreter is in an odd place or from no package |
@@ -497,7 +498,6 @@ scan, and then compared with.
 | `PERS-INITRAMFS-HOOK` | Critical–Medium | A boot image (initramfs) hook or script that no package installed |
 | `PERS-INITRAMFS-UNKNOWN` | Medium | Scripts or programs inside a boot image that nothing on the system explains (full scan as root) |
 | `PERS-INITRAMFS-REBUILT` | Low | A boot image written without any package activity around that time |
-| `PERS-AT-CMD` | Critical/High | A queued `at` job with a suspicious command |
 | `PERS-CA-ADDED` | Low | A locally added certificate authority |
 | `PERS-KEY-PERMS` | High | A private SSH host or TLS key readable by others |
 | `PERS-UID0` | Critical | A second account with UID 0 |

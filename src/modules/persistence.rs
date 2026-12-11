@@ -71,7 +71,6 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     system::check_shell_files(ctx, col, &homes);
     system::check_accounts(ctx, col, accounts);
     extra::check_udev(ctx, col);
-    extra::check_at_jobs(ctx, col);
     extra::check_keys_and_certificates(ctx, col);
     rules::check_machine_rules(ctx, col, &homes);
     apt::check_apt(ctx, col);
@@ -125,7 +124,12 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
     for dir in [
         "/etc/modprobe.d",
         "/run/modprobe.d",
+        "/usr/local/lib/modprobe.d",
+        "/usr/lib/modprobe.d",
         "/etc/modules-load.d",
+        "/run/modules-load.d",
+        "/usr/local/lib/modules-load.d",
+        "/usr/lib/modules-load.d",
         "/etc/firewalld",
         "/etc/firewalld/zones",
         "/etc/firewalld/direct",
@@ -1196,6 +1200,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
     for job in &jobs {
         let path = format!("/var/spool/cron/atjobs/{job}");
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        record(ctx, col, &path);
         let mut issues: Vec<CmdIssue> = Vec::new();
         let mut lines = Vec::new();
         // `at` writes the environment it saved, then the job's commands: at's own lines are judged
