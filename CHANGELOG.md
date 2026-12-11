@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.21
+* owned_ttf_parser 0.25.3: 0.25.1 was yanked, which stopped the build, so 0.40.20 was not released.
+  ab_glyph 0.2.33 with it: 0.2.32 does not compile against owned_ttf_parser 0.25.3.
+  Contains everything listed under 0.40.20.
+
 ## 0.40.20
 * **udev: a comment ending in `\` no longer hides the next rule.** udev skips comment lines before it
   joins continued lines, so such a comment never takes the next line with it; the scanner joined them
