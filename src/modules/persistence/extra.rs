@@ -83,6 +83,31 @@ pub fn joined_lines(text: &str) -> Vec<(usize, String)> {
     out
 }
 
+/// Rules as udev reads them (systemd's udev-rules.c): a line whose first character that is not a
+/// space is `#` is skipped before lines are joined, so a comment never starts a continuation and
+/// never takes the next line with it, and one inside a continued rule is left out without ending
+/// it. Then a line that ends in `\` goes on with the next.
+pub fn udev_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (i, raw) in text.lines().enumerate() {
+        if raw.trim_start().starts_with('#') {
+            continue;
+        }
+        let (start, mut joined) = pending.take().unwrap_or((i + 1, String::new()));
+        let part = raw.trim_end();
+        if let Some(before) = part.strip_suffix('\\') {
+            joined.push_str(before);
+            pending = Some((start, joined));
+        } else {
+            joined.push_str(part);
+            out.push((start, joined));
+        }
+    }
+    out.extend(pending);
+    out
+}
+
 /// The parts of a udev rule: (key, the word in `{...}` after it, operator, value). Spaces around the
 /// operator are allowed, as udev allows them.
 pub fn udev_rule_parts(rule: &str) -> Vec<(String, String, String, String)> {
@@ -183,17 +208,20 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                         .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
-            for (lineno, rule) in joined_lines(&text) {
+            for (lineno, rule) in udev_lines(&text) {
                 let t = rule.trim();
-                if t.starts_with('#') {
-                    continue;
-                }
                 for (key, attr, _, command) in udev_rule_parts(t).into_iter().filter(|p| udev_command(&p.0, &p.1)) {
                     let issues = analyze_command(&command, ctx.cfg);
-                    let program = command.split_whitespace().next().unwrap_or("");
+                    let programs = run_programs(&command);
+                    let program = programs.last().cloned().unwrap_or_default();
                     let (sev, why) = match max_severity(&issues) {
                         Some(s) if s >= Severity::High => (s, format!("Suspicious: {}.", reasons(&issues))),
-                        _ => match judge_udev_program(ctx, program, from_package) {
+                        // the interpreter and the script it is given are both what runs
+                        _ => match programs
+                            .iter()
+                            .filter_map(|p| judge_udev_program(ctx, p, from_package))
+                            .max_by_key(|(severity, _)| *severity)
+                        {
                             Some(judged) => judged,
                             None => continue,
                         },
@@ -224,11 +252,33 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// What is wrong with the program a udev rule starts, when its command line itself is not
+/// Interpreters: what they run is the script they are given, not themselves.
+const INTERPRETERS: [&str; 10] = ["sh", "bash", "dash", "zsh", "python3", "python", "perl", "ruby", "node", "env"];
+
+/// The programs a udev command runs: the program, and for an interpreter (`/bin/sh x.sh`,
+/// `python3 -u x.py`) also the script it is given, the first word that is not an option. With `-c`
+/// the text that follows is a command, judged as one already, and no script is named.
+pub fn run_programs(command: &str) -> Vec<String> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let Some(first) = words.first() else { return Vec::new() };
+    let mut out = vec![first.to_string()];
+    let name = first.rsplit('/').next().unwrap_or(first);
+    if INTERPRETERS.contains(&name) && !words.contains(&"-c") {
+        if let Some(script) = words[1..].iter().find(|w| !w.starts_with('-') && !w.contains('=') && !w.starts_with('%'))
+        {
+            out.push(script.to_string());
+        }
+    }
+    out
+}
+
+/// What is wrong with a program a udev rule starts, when the command line itself is not
 /// suspicious: (severity, what is wrong, said plainly). `None` when it is safe: it belongs to root
-/// and nobody else can change it (nor the folders it is in), and it is a system program, a file of
-/// a package started by a package's own unchanged rule, or one of the scripts that console-setup
-/// writes, with nothing else in it (see `exceptions::CONSOLE_SETUP_SCRIPTS`).
+/// and nobody else can change it (nor the folders it is in), and it is a file that an installed
+/// package ships unchanged (udev's own helpers in /usr/lib/udev among them), or one of the scripts
+/// console-setup writes, with nothing else in it, started by the package's own unchanged rule (see
+/// `exceptions::CONSOLE_SETUP_SCRIPTS`). Where there is no package database to ask (a folder that
+/// is not a system), a file in the system's own folders, `/usr/local` apart, counts as safe.
 fn judge_udev_program(ctx: &ScanCtx, program: &str, rule_from_package: bool) -> Option<(Severity, String)> {
     // a bare name is one of udev's own helpers in /usr/lib/udev
     let path = if program.starts_with('/') { program.to_string() } else { format!("/usr/lib/udev/{program}") };
@@ -250,9 +300,6 @@ fn judge_udev_program(ctx: &ScanCtx, program: &str, rule_from_package: bool) -> 
             format!("{program} is in {why}: whoever can write there can put their own program in its place, run as root at every boot."),
         ));
     }
-    if ["/usr/", "/lib/", "/bin/", "/sbin/"].iter().any(|d| real.starts_with(d)) {
-        return None;
-    }
     if crate::exceptions::CONSOLE_SETUP_SCRIPTS.contains(&real.as_str()) {
         let text = ctx.sys.read_string(&real).unwrap_or_default();
         let strange: Vec<&str> = text.lines().filter(|line| !console_setup_line(line)).collect();
@@ -265,13 +312,26 @@ fn judge_udev_program(ctx: &ScanCtx, program: &str, rule_from_package: bool) -> 
         if rule_from_package {
             return None;
         }
-    } else if rule_from_package
-        && ctx.sys.exists("/var/lib/dpkg/status")
-        && crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&real)).contains(&real)
+    } else if ctx.sys.exists("/var/lib/dpkg/status") {
+        // the file as a package ships it, checked against dpkg's checksum: a new file among the
+        // system's own, which debsums does not see, is no package's
+        if crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&real)).contains(&real) {
+            return None;
+        }
+    } else if ["/usr/", "/lib/", "/bin/", "/sbin/"].iter().any(|d| real.starts_with(d))
+        && !real.starts_with("/usr/local/")
     {
         return None;
     }
-    let place = if real.starts_with("/etc/") { "a file in /etc" } else { "a file outside the system's own folders" };
+    let place = if real.starts_with("/etc/") {
+        "a file in /etc"
+    } else if real.starts_with("/usr/local/") {
+        "a file in /usr/local"
+    } else if ["/usr/", "/lib/", "/bin/", "/sbin/"].iter().any(|d| real.starts_with(d)) {
+        "a file among the system's own programs"
+    } else {
+        "a file outside the system's own folders"
+    };
     Some((
         Severity::Medium,
         format!(

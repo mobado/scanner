@@ -703,8 +703,10 @@ fn udev_rules_are_read_as_udev_reads_them() {
     );
     write(root, "/usr/lib/udev/rules.d/99-new.rules", "ACTION==\"add\", RUN+=\"/usr/bin/true\"\n");
     let found = rules(root);
-    assert_eq!(found.iter().filter(|(r, _)| r == "PERS-UDEV").count(), 3, "{found:?}");
+    assert_eq!(found.iter().filter(|(r, s)| r == "PERS-UDEV" && *s == Severity::High).count(), 3, "{found:?}");
     assert!(found.contains(&("PERS-UDEV-UNOWNED".to_string(), Severity::Medium)), "{found:?}");
+    // the dpkg database is empty here, so /usr/bin/true is no package's either
+    assert!(found.contains(&("PERS-UDEV".to_string(), Severity::Medium)), "{found:?}");
 }
 
 #[test]
@@ -811,4 +813,44 @@ fn a_console_setup_script_with_more_in_it_or_open_to_others_is_high() {
     write(other.path(), "/etc/mine/hook.sh", "#!/bin/sh\ntrue\n");
     let found = rules(other.path());
     assert!(found.contains(&("PERS-UDEV".to_string(), Severity::Medium)), "{found:?}");
+}
+
+#[test]
+fn udev_skips_a_comment_before_it_joins_lines() {
+    let lines = scanner::modules::persistence::extra::udev_lines(
+        "# an ordinary comment \\\nACTION==\"add\", RUN+=\"/var/tmp/x\"\nA==\"1\", \\\n# inside\n  RUN+=\"/var/tmp/y\"\n",
+    );
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].1.contains("/var/tmp/x") && lines[1].1.contains("/var/tmp/y"), "{lines:?}");
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(
+        dir.path(),
+        "/etc/udev/rules.d/99-x.rules",
+        "# an ordinary comment \\\nACTION==\"add\", RUN+=\"/var/tmp/x\"\n",
+    );
+    assert!(has(&rules(dir.path()), "PERS-UDEV"));
+}
+
+#[test]
+fn a_udev_program_is_safe_only_when_a_package_ships_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/var/lib/dpkg/status", "Package: base\nStatus: install ok installed\nVersion: 1\n\n");
+    write(root, "/var/lib/dpkg/info/base.list", "/usr/bin/true\n");
+    write(root, "/usr/bin/true", "");
+    write(root, "/usr/local/sbin/x", "#!/bin/sh\n");
+    write(root, "/usr/bin/x", "#!/bin/sh\n");
+    write(root, "/var/lib/x/run.sh", "#!/bin/sh\n");
+    write(
+        root,
+        "/etc/udev/rules.d/99-x.rules",
+        "ACTION==\"add\", RUN+=\"/usr/local/sbin/x\"\nACTION==\"add\", RUN+=\"/usr/bin/x\"\nACTION==\"add\", RUN+=\"/bin/sh /var/lib/x/run.sh\"\n",
+    );
+    let found = rules(root);
+    assert_eq!(found.iter().filter(|(r, s)| r == "PERS-UDEV" && *s == Severity::Medium).count(), 3, "{found:?}");
+    assert_eq!(
+        scanner::modules::persistence::extra::run_programs("/usr/bin/python3 -u /opt/x.py %k"),
+        vec!["/usr/bin/python3".to_string(), "/opt/x.py".to_string()]
+    );
+    assert_eq!(scanner::modules::persistence::extra::run_programs("/bin/sh -c 'echo x'"), vec!["/bin/sh".to_string()]);
 }

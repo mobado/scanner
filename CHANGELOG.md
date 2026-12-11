@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.40.20
+* **udev: a comment ending in `\` no longer hides the next rule.** udev skips comment lines before it
+  joins continued lines, so such a comment never takes the next line with it; the scanner joined them
+  and skipped the rule.
+* **udev: only a program a package ships unchanged is safe.** Every root-owned file under `/usr`,
+  `/lib`, `/bin` or `/sbin` passed, `/usr/local` and new files among the system's programs included,
+  which debsums does not see either. Such a program is now Medium wherever it lies.
+* **udev: a script run through an interpreter is judged.** With `RUN+="/bin/sh /var/lib/x/run.sh"` only
+  `/bin/sh` was looked at; the script given to `sh`, `bash`, `python3`, `perl` and the like is judged
+  too (not after `-c`, whose text is judged as a command).
+
 ## 0.40.19
 * **No false alarm for Debian's console-setup rule.** `PERS-UDEV` judged only where a rule's program
   lies, so `90-console-setup.rules`, which runs a script setupcon writes into `/etc/console-setup`,
