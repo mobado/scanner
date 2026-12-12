@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.40.23
+* **udev: the value of `$env{NAME}` is judged where it is set.** A rule runs `RUN+="$env{REMOVE_CMD}"`
+  and the value comes from another rule; 0.40.20 said that it was judged where it is set, but it was
+  not. Every `ENV{NAME}=` or `ENV{NAME}+=` of a variable that some rule runs as a command is now judged
+  as that command, in every rules file. Someone's own `ENV{REMOVE_CMD}="/var/tmp/x"` would have run as
+  root whenever a device was removed, unseen.
+* **udev: commands are split as udev splits them, and wrappers are followed.** `RUN+="/usr/bin/env
+  python3 /opt/x.py"`, options with values (`python3 -W ignore x.py`, `perl -I dir`, `node -r mod`),
+  single quotes round a name with a space, versioned names (`python3.13`) and programs that only start
+  another (`nohup`, `setsid`, `timeout`, `nice`, `ionice`, `stdbuf`, `flock`, `runuser`, `systemd-run`,
+  `busybox sh`) hid the script or program that really runs.
+* **udev: a program that could not be looked at is not "missing".** Only "no such file" means that
+  nothing runs; any other error is a Low finding that the program was not judged.
+
 ## 0.40.22
 * **udev: a program that is not there is not "a file no package ships".** A package's rule often names
   the program of a package that is only recommended (indi-dsi's rule runs `/sbin/fxload`); two Medium
@@ -25,7 +39,7 @@
 * **udev: a script run through an interpreter is judged.** With `RUN+="/bin/sh /var/lib/x/run.sh"` only
   `/bin/sh` was looked at; the script given to `sh`, `bash`, `python3`, `perl` and the like is judged
   too (not after `-c`, also within `-ec`, whose text is judged as a command). A command that is a udev
-  substitution such as `$env{REMOVE_CMD}` names no file and is judged where the value is set.
+  substitution such as `$env{REMOVE_CMD}` names no file.
 
 ## 0.40.19
 * **No false alarm for Debian's console-setup rule.** `PERS-UDEV` judged only where a rule's program

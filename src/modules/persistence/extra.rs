@@ -180,137 +180,168 @@ fn udev_command(key: &str, attr: &str) -> bool {
 const UDEV_RULES: [&str; 4] =
     ["/etc/udev/rules.d", "/usr/local/lib/udev/rules.d", "/run/udev/rules.d", "/usr/lib/udev/rules.d"];
 
-/// The rules of one file that run the same program.
+/// What one finding of a rule file is about: a program that some lines run, or the variable that
+/// another rule runs as a command.
 struct UdevGroup {
     program: String,
+    /// The variable (`ENV{NAME}`) this is the value of, if it is.
+    variable: Option<String>,
     severity: Severity,
     why: String,
     shown: String,
     lines: Vec<(usize, String)>,
 }
 
+/// A rules file that was read.
+struct RuleFile {
+    dir: &'static str,
+    path: String,
+    name: String,
+    text: String,
+    from_package: bool,
+}
+
+/// The programs a command runs, as udev finds them: the first by its path (a bare name is one of
+/// udev's own, in /usr/lib/udev); one it starts, by the system's folders.
+fn resolved_programs(ctx: &ScanCtx, command: &str) -> Vec<String> {
+    run_programs(command)
+        .into_iter()
+        .enumerate()
+        .map(|(n, word)| {
+            if n == 0 || word.contains('/') {
+                return word;
+            }
+            ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+                .iter()
+                .map(|d| format!("{d}/{word}"))
+                .find(|p| ctx.sys.exists(p))
+                .unwrap_or_else(|| format!("/usr/bin/{word}"))
+        })
+        .collect()
+}
+
+/// Judge the command of a rule (or the value of a variable another rule runs): (severity, what is
+/// wrong, the program shown), or `None` when it is safe.
+fn judge_command(ctx: &ScanCtx, command: &str, from_package: bool) -> Option<(Severity, String, String)> {
+    let issues = analyze_command(command, ctx.cfg);
+    let programs = resolved_programs(ctx, command);
+    let program = programs.last().cloned().unwrap_or_default();
+    match max_severity(&issues) {
+        Some(s) if s >= Severity::High => Some((s, format!("Suspicious: {}.", reasons(&issues)), program)),
+        // an interpreter and the script it is given, a wrapper and what it starts: all of it runs
+        _ => programs
+            .iter()
+            .filter_map(|p| judge_udev_program(ctx, p, from_package))
+            .max_by_key(|(severity, _)| *severity)
+            .map(|(severity, why)| (severity, why, program)),
+    }
+}
+
 pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
     let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
+    let mut files: Vec<RuleFile> = Vec::new();
     for dir in UDEV_RULES {
-        let files: Vec<String> = ctx
+        let paths: Vec<String> = ctx
             .sys
             .dir_names(dir)
             .into_iter()
             .filter(|n| n.ends_with(".rules"))
             .map(|n| format!("{dir}/{n}"))
             .collect();
-        // the packages' folder: a file there that no package ships was put there by hand
         // the rule files a package ships, as it ships them (checked against dpkg's checksums)
-        let owned = has_dpkg.then(|| crate::pkgverify::owned_paths(ctx.sys, &files));
-        for path in files {
-            let name = path.rsplit('/').next().unwrap_or("").to_string();
+        let owned = has_dpkg.then(|| crate::pkgverify::owned_paths(ctx.sys, &paths));
+        for path in paths {
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);
             let from_package = owned.as_ref().is_some_and(|owned| owned.contains(&path));
-            if dir == "/usr/lib/udev/rules.d" && owned.is_some() && !from_package {
-                col.push(
-                    Finding::new(Severity::Medium, MODULE, "PERS-UDEV-UNOWNED", format!("A udev rule among the packages' that no package ships: {name}"))
-                        .evidence(path.clone())
-                        .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
-                        .description("Rules in /usr/lib/udev/rules.d come from packages. This one is listed by no installed package with its checksum, so it was put there another way; udev runs what it says as root when a device appears.")
-                        .verify(Verify::cmd("dpkg -S").arg(&path))
-                        .verify(Verify::cmd("cat").arg(&path)),
-                );
-            }
-            // one finding for each program a file runs, with every line that runs it: the same
-            // thing is not to be approved once for each line
-            let mut groups: Vec<UdevGroup> = Vec::new();
-            for (lineno, rule) in udev_lines(&text) {
-                let t = rule.trim();
-                for (key, attr, _, command) in udev_rule_parts(t).into_iter().filter(|p| udev_command(&p.0, &p.1)) {
-                    let issues = analyze_command(&command, ctx.cfg);
-                    let programs = run_programs(&command);
-                    let program = programs.last().cloned().unwrap_or_default();
-                    let (sev, why) = match max_severity(&issues) {
-                        Some(s) if s >= Severity::High => (s, format!("Suspicious: {}.", reasons(&issues))),
-                        // the interpreter and the script it is given are both what runs
-                        _ => match programs
-                            .iter()
-                            .filter_map(|p| judge_udev_program(ctx, p, from_package))
-                            .max_by_key(|(severity, _)| *severity)
-                        {
-                            Some(judged) => judged,
-                            None => continue,
-                        },
-                    };
-                    let shown = if attr.is_empty() { key.clone() } else { format!("{key}{{{attr}}}") };
-                    let line = (lineno, t.to_string());
-                    match groups.iter_mut().find(|g| g.program == program) {
-                        Some(group) => {
-                            group.lines.push(line);
-                            if sev > group.severity {
-                                (group.severity, group.why, group.shown) = (sev, why, shown);
-                            }
-                        }
-                        None => groups.push(UdevGroup { program, severity: sev, why, shown, lines: vec![line] }),
-                    }
+            let name = path.rsplit('/').next().unwrap_or("").to_string();
+            files.push(RuleFile { dir, path, name, text, from_package });
+        }
+    }
+    // the packages' folder: a file there that no package ships was put there by hand
+    for file in files.iter().filter(|f| f.dir == "/usr/lib/udev/rules.d" && has_dpkg && !f.from_package) {
+        let (path, name) = (&file.path, &file.name);
+        col.push(
+            Finding::new(Severity::Medium, MODULE, "PERS-UDEV-UNOWNED", format!("A udev rule among the packages' that no package ships: {name}"))
+                .evidence(path.clone())
+                .about([format!("{path} content {}", crate::finding::fingerprint(&file.text))])
+                .description("Rules in /usr/lib/udev/rules.d come from packages. This one is listed by no installed package with its checksum, so it was put there another way; udev runs what it says as root when a device appears.")
+                .verify(Verify::cmd("dpkg -S").arg(path))
+                .verify(Verify::cmd("cat").arg(path)),
+        );
+    }
+    // the variables whose value some rule runs as a command (`RUN+="$env{REMOVE_CMD}"`): a rule that
+    // sets one of them decides what runs as root
+    let mut run_from: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for file in &files {
+        for (_, rule) in udev_lines(&file.text) {
+            for (key, attr, _, value) in udev_rule_parts(rule.trim()) {
+                if udev_command(&key, &attr) {
+                    run_from.extend(super::udev_command::env_names_in(&value));
                 }
             }
-            for group in groups {
-                let evidence: Vec<String> =
-                    group.lines.iter().map(|(n, t)| format!("{path}:{n}: {}", clip(t, 300))).collect();
-                col.push(
-                    Finding::new(
-                        group.severity,
-                        MODULE,
-                        "PERS-UDEV",
-                        format!(
-                            "udev rule runs {}: {name}",
-                            if group.severity >= Severity::High {
-                                "a suspicious command"
-                            } else {
-                                "a program of no package"
-                            }
-                        ),
-                    )
+        }
+    }
+    for file in &files {
+        let RuleFile { path, name, text, from_package, .. } = file;
+        // one finding for each program a file runs (or variable it sets), with every line that does:
+        // the same thing is not to be approved once for each line
+        let mut groups: Vec<UdevGroup> = Vec::new();
+        for (lineno, rule) in udev_lines(text) {
+            let t = rule.trim();
+            for (key, attr, op, value) in udev_rule_parts(t) {
+                let variable = (key == "ENV" && matches!(op.as_str(), "=" | "+=" | ":=") && run_from.contains(&attr))
+                    .then(|| attr.clone());
+                if !udev_command(&key, &attr) && variable.is_none() {
+                    continue;
+                }
+                let Some((sev, why, program)) = judge_command(ctx, &value, *from_package) else { continue };
+                let shown = if variable.is_some() {
+                    format!("ENV{{{attr}}}, which another rule runs")
+                } else if attr.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{key}{{{attr}}}")
+                };
+                let line = (lineno, t.to_string());
+                match groups.iter_mut().find(|g| g.program == program && g.variable == variable) {
+                    Some(group) => {
+                        group.lines.push(line);
+                        if sev > group.severity {
+                            (group.severity, group.why, group.shown) = (sev, why, shown);
+                        }
+                    }
+                    None => groups.push(UdevGroup { program, variable, severity: sev, why, shown, lines: vec![line] }),
+                }
+            }
+        }
+        for group in groups {
+            let evidence: Vec<String> =
+                group.lines.iter().map(|(n, t)| format!("{path}:{n}: {}", clip(t, 300))).collect();
+            let title = match &group.variable {
+                Some(variable) => format!("udev rule sets the command that another rule runs ({variable}): {name}"),
+                None => format!(
+                    "udev rule runs {}: {name}",
+                    if group.severity >= Severity::High { "a suspicious command" } else { "a program of no package" }
+                ),
+            };
+            col.push(
+                Finding::new(group.severity, MODULE, "PERS-UDEV", title)
                     .evidence(evidence.join("\n"))
                     .about(group.lines.iter().map(|(_, t)| format!("{path}: {t}")))
                     .description(format!(
                         "udev runs this ({}) as root when a device appears (also at every boot). {}",
                         group.shown, group.why
                     ))
-                    .verify(Verify::cmd("cat").arg(&path))
-                    .verify(Verify::cmd("dpkg -S").arg(&path))
+                    .verify(Verify::cmd("cat").arg(path))
+                    .verify(Verify::cmd("dpkg -S").arg(path))
                     .verify(Verify::cmd("ls -l").arg(&group.program)),
-                );
-            }
+            );
         }
     }
 }
 
-/// Interpreters: what they run is the script they are given, not themselves.
-const INTERPRETERS: [&str; 10] = ["sh", "bash", "dash", "zsh", "python3", "python", "perl", "ruby", "node", "env"];
-
-/// The programs a udev command runs: the program, and for an interpreter (`/bin/sh x.sh`,
-/// `python3 -u x.py`) also the script it is given, the first word that is not an option. With `-c`
-/// (also within `-ec`) the text that follows is a command, judged as one already, and no script is
-/// named. A command that is a udev substitution (`$env{...}`) names no file, and gives nothing.
-pub fn run_programs(command: &str) -> Vec<String> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let Some(first) = words.first() else { return Vec::new() };
-    // `$env{REMOVE_CMD}`, `%c`: a value udev fills in when it runs, set by another rule, which is
-    // judged where it is set; there is no file to look at here
-    if first.starts_with('$') || first.starts_with('%') {
-        return Vec::new();
-    }
-    let mut out = vec![first.to_string()];
-    let name = first.rsplit('/').next().unwrap_or(first);
-    // `-c` alone or among other short options (`sh -ec '...'`): what follows is a command
-    let text =
-        words[1..].iter().take_while(|w| w.starts_with('-')).any(|w| !w.starts_with("--") && w[1..].contains('c'));
-    if INTERPRETERS.contains(&name) && !text {
-        if let Some(script) = words[1..].iter().find(|w| !w.starts_with('-') && !w.contains('=') && !w.starts_with('%'))
-        {
-            out.push(script.to_string());
-        }
-    }
-    out
-}
+pub use super::udev_command::run_programs;
 
 /// What is wrong with a program a udev rule starts, when the command line itself is not
 /// suspicious: (severity, what is wrong, said plainly). `None` when it is safe: it belongs to root
@@ -341,16 +372,26 @@ fn judge_udev_program(ctx: &ScanCtx, program: &str, rule_from_package: bool) -> 
         ));
     }
     // a program that is not there runs nothing: a rule of a package often names the program of a
-    // package that is only recommended (the folder it would be in is judged above)
-    if ctx.sys.metadata(&real).is_err() {
-        return if rule_from_package {
-            None
-        } else {
-            Some((
+    // package that is only recommended (the folder it would be in is judged above). Another error
+    // is not "not there": then the program was not looked at
+    match ctx.sys.metadata(&real) {
+        Ok(_) => {}
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound) || e.raw_os_error() == Some(20) => {
+            return if rule_from_package {
+                None
+            } else {
+                Some((
+                    Severity::Low,
+                    format!("{program} does not exist, so nothing runs for this rule until someone puts a program there, which would then run as root."),
+                ))
+            };
+        }
+        Err(e) => {
+            return Some((
                 Severity::Low,
-                format!("{program} does not exist, so nothing runs for this rule until someone puts a program there, which would then run as root."),
-            ))
-        };
+                format!("{program} could not be looked at ({e}), so it was not judged. Check it by hand."),
+            ));
+        }
     }
     if crate::exceptions::CONSOLE_SETUP_SCRIPTS.contains(&real.as_str()) {
         let text = ctx.sys.read_string(&real).unwrap_or_default();

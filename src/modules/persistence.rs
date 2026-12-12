@@ -22,6 +22,7 @@ pub mod rules;
 pub mod ssh;
 pub mod startup;
 pub mod system;
+pub mod udev_command;
 
 use super::common::{
     analyze_command, analyze_user_command, clip, max_severity, mode_string, reasons, writable_by_others, CmdIssue,

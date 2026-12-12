@@ -951,3 +951,66 @@ fn two_lines_that_run_the_same_program_are_one_finding_with_both_lines() {
     assert_eq!(udev[0].subjects.len(), 2, "each line is a subject, so an earlier approval of one still holds");
     assert_eq!(udev[0].title, "udev rule runs a program of no package: 99-x.rules");
 }
+
+#[test]
+fn what_a_udev_command_really_runs_is_found_through_wrappers_options_and_quotes() {
+    use scanner::modules::persistence::extra::run_programs;
+    let run = |c: &str| run_programs(c);
+    assert_eq!(run("/usr/bin/env python3 /opt/x.py"), ["/usr/bin/env", "python3", "/opt/x.py"]);
+    assert_eq!(run("python3 -W ignore /opt/x.py"), ["python3", "/opt/x.py"]);
+    assert_eq!(run("/usr/bin/python3.13 -u -X dev /opt/x.py %k"), ["/usr/bin/python3.13", "/opt/x.py"]);
+    assert_eq!(run("/bin/sh '/opt/my scripts/run.sh'"), ["/bin/sh", "/opt/my scripts/run.sh"]);
+    assert_eq!(run("/usr/bin/nohup /var/lib/x/run"), ["/usr/bin/nohup", "/var/lib/x/run"]);
+    assert_eq!(run("/usr/bin/timeout -s KILL 5 /var/lib/x/run"), ["/usr/bin/timeout", "/var/lib/x/run"]);
+    assert_eq!(run("flock -n /run/x.lock /var/lib/x/run"), ["flock", "/var/lib/x/run"]);
+    assert_eq!(run("/usr/bin/busybox sh /opt/x.sh"), ["/usr/bin/busybox", "/opt/x.sh"]);
+    assert_eq!(run("perl -I /opt/lib /opt/x.pl"), ["perl", "/opt/x.pl"]);
+    assert_eq!(run("/bin/bash --rcfile /dev/null /opt/x.sh"), ["/bin/bash", "/opt/x.sh"]);
+    // the text after -c is a command, judged as one
+    assert_eq!(run("/bin/sh -ec 'echo x'"), ["/bin/sh"]);
+    assert_eq!(run("python3 -m http.server"), ["python3"]);
+    assert_eq!(run("flock /run/x.lock -c 'echo x'"), ["flock"]);
+    assert!(run("$env{REMOVE_CMD}").is_empty());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/usr/bin/env", "");
+    write(root, "/opt/x.py", "#!/usr/bin/python3\n");
+    write(root, "/etc/udev/rules.d/99-x.rules", "ACTION==\"add\", RUN+=\"/usr/bin/env python3 -W ignore /opt/x.py\"\n");
+    let report = found_in(root);
+    let udev: Vec<_> = report.findings.iter().filter(|f| f.rule == "PERS-UDEV").collect();
+    assert_eq!(udev.len(), 1, "{:?}", report.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(udev[0].description.contains("/opt/x.py") || udev[0].evidence.contains("/opt/x.py"));
+}
+
+#[test]
+fn a_rule_that_sets_the_command_another_rule_runs_is_judged() {
+    use md5::{Digest, Md5};
+    let packaged = "ACTION==\"remove\", ENV{REMOVE_CMD}!=\"\", RUN+=\"$env{REMOVE_CMD}\"\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/usr/lib/udev/rules.d/50-udev-default.rules", packaged);
+    write(root, "/var/lib/dpkg/status", "Package: udev\nStatus: install ok installed\nVersion: 1\n\n");
+    write(root, "/var/lib/dpkg/info/udev.list", "/usr/lib/udev/rules.d/50-udev-default.rules\n");
+    let sum: String = Md5::digest(packaged.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    write(root, "/var/lib/dpkg/info/udev.md5sums", &format!("{sum}  usr/lib/udev/rules.d/50-udev-default.rules\n"));
+    // the packaged rule alone, and one that only matches the variable: nothing
+    write(root, "/etc/udev/rules.d/60-match.rules", "ENV{REMOVE_CMD}==\"x\", OPTIONS+=\"last_rule\"\n");
+    let report = found_in(root);
+    assert!(
+        !report.findings.iter().any(|f| f.rule == "PERS-UDEV"),
+        "{:?}",
+        report.findings.iter().map(|f| &f.title).collect::<Vec<_>>()
+    );
+    // a rule of our own that sets it
+    write(root, "/etc/udev/rules.d/99-evil.rules", "SUBSYSTEM==\"usb\", ENV{REMOVE_CMD}=\"/var/tmp/x\"\n");
+    let report = found_in(root);
+    let udev: Vec<_> = report.findings.iter().filter(|f| f.rule == "PERS-UDEV").collect();
+    assert_eq!(udev.len(), 1, "{:?}", report.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(
+        udev[0].severity >= Severity::High && udev[0].title.contains("REMOVE_CMD"),
+        "{} {:?}",
+        udev[0].title,
+        udev[0].severity
+    );
+}
