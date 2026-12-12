@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.40.22
+* **udev: a program that is not there is not "a file no package ships".** A package's rule often names
+  the program of a package that is only recommended (indi-dsi's rule runs `/sbin/fxload`); two Medium
+  findings said wrongly that such a file was among the system's own programs. A program that does not
+  exist now gives nothing when the rule comes unchanged from a package, and Low, saying that nothing
+  runs until someone puts one there, when it does not. A folder that others can write to is still High.
+* **udev: one finding for each program in a rule file,** with every line that runs it in the evidence,
+  not one for each line. The title is the same, and each line is still a subject, so what was approved
+  before stays approved.
+
 ## 0.40.21
 * owned_ttf_parser 0.25.3: 0.25.1 was yanked, which stopped the build, so 0.40.20 was not released.
   ab_glyph 0.2.33 with it: 0.2.32 does not compile against owned_ttf_parser 0.25.3.

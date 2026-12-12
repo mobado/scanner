@@ -705,8 +705,8 @@ fn udev_rules_are_read_as_udev_reads_them() {
     let found = rules(root);
     assert_eq!(found.iter().filter(|(r, s)| r == "PERS-UDEV" && *s == Severity::High).count(), 3, "{found:?}");
     assert!(found.contains(&("PERS-UDEV-UNOWNED".to_string(), Severity::Medium)), "{found:?}");
-    // the dpkg database is empty here, so /usr/bin/true is no package's either
-    assert!(found.contains(&("PERS-UDEV".to_string(), Severity::Medium)), "{found:?}");
+    // /usr/bin/true is not in this folder at all, and the rule is no package's: Low
+    assert!(found.contains(&("PERS-UDEV".to_string(), Severity::Low)), "{found:?}");
 }
 
 #[test]
@@ -883,4 +883,71 @@ ACTION==\"add\", SUBSYSTEM==\"net\", NAME==\"\", DRIVERS==\"ibmveth\", PROGRAM=\
     write(root, "/var/lib/dpkg/info/dash.md5sums", &format!("{}  usr/bin/dash\n", sum("dash")));
     let found = rules(root);
     assert!(!has(&found, "PERS-UDEV") && !has(&found, "PERS-UDEV-UNOWNED"), "{found:?}");
+}
+
+/// The findings of a scan of the persistence module.
+fn found_in(root: &Path) -> scanner::Report {
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {})
+}
+
+#[test]
+fn a_udev_program_that_is_not_there_is_not_a_file_that_no_package_ships() {
+    use md5::{Digest, Md5};
+    let rule = "ATTR{idVendor}==\"0547\", RUN+=\"/sbin/fxload -t fx2 -D $tempnode -I /lib/firmware/x.hex\"\nATTR{idVendor}==\"0548\", RUN+=\"/sbin/fxload -t fx2 -D $tempnode -I /lib/firmware/x.hex\"\n";
+    // the rule comes from a package (with its checksum); the program of another package is not installed
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/usr/lib/udev/rules.d/99-meadedsi.rules", rule);
+    write(root, "/var/lib/dpkg/status", "Package: indi-dsi\nStatus: install ok installed\nVersion: 1\n\n");
+    write(root, "/var/lib/dpkg/info/indi-dsi.list", "/usr/lib/udev/rules.d/99-meadedsi.rules\n");
+    let sum: String = Md5::digest(rule.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    write(root, "/var/lib/dpkg/info/indi-dsi.md5sums", &format!("{sum}  usr/lib/udev/rules.d/99-meadedsi.rules\n"));
+    let report = found_in(root);
+    assert!(
+        !report.findings.iter().any(|f| f.rule == "PERS-UDEV"),
+        "{:?}",
+        report.findings.iter().map(|f| &f.title).collect::<Vec<_>>()
+    );
+
+    // the same rule of our own: Low, and it says the program is missing
+    let own = tempfile::tempdir().expect("tempdir");
+    write(own.path(), "/etc/udev/rules.d/99-mine.rules", rule);
+    let report = found_in(own.path());
+    let udev: Vec<_> = report.findings.iter().filter(|f| f.rule == "PERS-UDEV").collect();
+    assert_eq!(udev.len(), 1, "one finding for the program, not one for each line");
+    assert_eq!(udev[0].severity, Severity::Low);
+    assert!(
+        udev[0].description.contains("does not exist") && !udev[0].description.contains("is a file"),
+        "{}",
+        udev[0].description
+    );
+    assert!(udev[0].evidence.contains(":1:") && udev[0].evidence.contains(":2:"), "{}", udev[0].evidence);
+
+    // in a folder that an ordinary user can write to, a missing program is still High
+    let open = tempfile::tempdir().expect("tempdir");
+    write(open.path(), "/etc/udev/rules.d/99-open.rules", "ACTION==\"add\", RUN+=\"/opt/users/x\"\n");
+    fs::create_dir_all(open.path().join("opt/users")).expect("dir");
+    fs::set_permissions(open.path().join("opt/users"), fs::Permissions::from_mode(0o777)).expect("chmod");
+    let report = found_in(open.path());
+    assert!(report.findings.iter().any(|f| f.rule == "PERS-UDEV" && f.severity == Severity::High));
+}
+
+#[test]
+fn two_lines_that_run_the_same_program_are_one_finding_with_both_lines() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/usr/local/sbin/x", "#!/bin/sh\n");
+    write(
+        root,
+        "/etc/udev/rules.d/99-x.rules",
+        "ACTION==\"add\", ATTR{idProduct}==\"1\", RUN+=\"/usr/local/sbin/x\"\nACTION==\"add\", ATTR{idProduct}==\"2\", RUN+=\"/usr/local/sbin/x\"\n",
+    );
+    let report = found_in(root);
+    let udev: Vec<_> = report.findings.iter().filter(|f| f.rule == "PERS-UDEV").collect();
+    assert_eq!(udev.len(), 1);
+    assert_eq!(udev[0].severity, Severity::Medium);
+    assert!(udev[0].evidence.contains(":1:") && udev[0].evidence.contains(":2:"), "{}", udev[0].evidence);
+    assert_eq!(udev[0].subjects.len(), 2, "each line is a subject, so an earlier approval of one still holds");
+    assert_eq!(udev[0].title, "udev rule runs a program of no package: 99-x.rules");
 }

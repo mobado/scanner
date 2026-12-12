@@ -180,6 +180,15 @@ fn udev_command(key: &str, attr: &str) -> bool {
 const UDEV_RULES: [&str; 4] =
     ["/etc/udev/rules.d", "/usr/local/lib/udev/rules.d", "/run/udev/rules.d", "/usr/lib/udev/rules.d"];
 
+/// The rules of one file that run the same program.
+struct UdevGroup {
+    program: String,
+    severity: Severity,
+    why: String,
+    shown: String,
+    lines: Vec<(usize, String)>,
+}
+
 pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
     let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
     for dir in UDEV_RULES {
@@ -208,6 +217,9 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                         .verify(Verify::cmd("cat").arg(&path)),
                 );
             }
+            // one finding for each program a file runs, with every line that runs it: the same
+            // thing is not to be approved once for each line
+            let mut groups: Vec<UdevGroup> = Vec::new();
             for (lineno, rule) in udev_lines(&text) {
                 let t = rule.trim();
                 for (key, attr, _, command) in udev_rule_parts(t).into_iter().filter(|p| udev_command(&p.0, &p.1)) {
@@ -227,26 +239,45 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
                         },
                     };
                     let shown = if attr.is_empty() { key.clone() } else { format!("{key}{{{attr}}}") };
-                    col.push(
-                        Finding::new(
-                            sev,
-                            MODULE,
-                            "PERS-UDEV",
-                            format!(
-                                "udev rule runs {}: {name}",
-                                if sev >= Severity::High { "a suspicious command" } else { "a program of no package" }
-                            ),
-                        )
-                        .evidence(format!("{path}:{lineno}: {}", clip(t, 300)))
-                        .about([format!("{path}: {t}")])
-                        .description(format!(
-                            "udev runs this ({shown}) as root when a device appears (also at every boot). {why}"
-                        ))
-                        .verify(Verify::cmd("cat").arg(&path))
-                        .verify(Verify::cmd("dpkg -S").arg(&path))
-                        .verify(Verify::cmd("ls -l").arg(program)),
-                    );
+                    let line = (lineno, t.to_string());
+                    match groups.iter_mut().find(|g| g.program == program) {
+                        Some(group) => {
+                            group.lines.push(line);
+                            if sev > group.severity {
+                                (group.severity, group.why, group.shown) = (sev, why, shown);
+                            }
+                        }
+                        None => groups.push(UdevGroup { program, severity: sev, why, shown, lines: vec![line] }),
+                    }
                 }
+            }
+            for group in groups {
+                let evidence: Vec<String> =
+                    group.lines.iter().map(|(n, t)| format!("{path}:{n}: {}", clip(t, 300))).collect();
+                col.push(
+                    Finding::new(
+                        group.severity,
+                        MODULE,
+                        "PERS-UDEV",
+                        format!(
+                            "udev rule runs {}: {name}",
+                            if group.severity >= Severity::High {
+                                "a suspicious command"
+                            } else {
+                                "a program of no package"
+                            }
+                        ),
+                    )
+                    .evidence(evidence.join("\n"))
+                    .about(group.lines.iter().map(|(_, t)| format!("{path}: {t}")))
+                    .description(format!(
+                        "udev runs this ({}) as root when a device appears (also at every boot). {}",
+                        group.shown, group.why
+                    ))
+                    .verify(Verify::cmd("cat").arg(&path))
+                    .verify(Verify::cmd("dpkg -S").arg(&path))
+                    .verify(Verify::cmd("ls -l").arg(&group.program)),
+                );
             }
         }
     }
@@ -308,6 +339,18 @@ fn judge_udev_program(ctx: &ScanCtx, program: &str, rule_from_package: bool) -> 
             Severity::High,
             format!("{program} is in {why}: whoever can write there can put their own program in its place, run as root at every boot."),
         ));
+    }
+    // a program that is not there runs nothing: a rule of a package often names the program of a
+    // package that is only recommended (the folder it would be in is judged above)
+    if ctx.sys.metadata(&real).is_err() {
+        return if rule_from_package {
+            None
+        } else {
+            Some((
+                Severity::Low,
+                format!("{program} does not exist, so nothing runs for this rule until someone puts a program there, which would then run as root."),
+            ))
+        };
     }
     if crate::exceptions::CONSOLE_SETUP_SCRIPTS.contains(&real.as_str()) {
         let text = ctx.sys.read_string(&real).unwrap_or_default();
