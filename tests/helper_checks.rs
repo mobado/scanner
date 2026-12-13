@@ -760,3 +760,25 @@ fn the_password_dialog_says_what_the_read_helper_writes() {
     let man = fs::read_to_string("packaging/deb/scanner.1").expect("man page");
     assert!(man.contains("last-scan.json"));
 }
+
+#[test]
+fn a_request_that_names_a_tool_or_a_module_twice_is_refused() {
+    let twice = |request: &str| parse_request(request.as_bytes()).map(|_| ()).unwrap_err();
+    let tools = twice(r#"{"request":"scan","modules":[],"tools":["debsums","debsums"],"deep_pid_scan":false}"#);
+    assert!(tools.contains("twice"), "{tools}");
+    let modules = twice(r#"{"request":"scan","modules":["kernel","kernel"],"tools":[],"deep_pid_scan":false}"#);
+    assert!(modules.contains("twice"), "{modules}");
+    assert!(
+        parse_request(br#"{"request":"scan","modules":["kernel"],"tools":["debsums"],"deep_pid_scan":false}"#).is_ok()
+    );
+}
+
+#[test]
+fn all_the_tools_of_a_request_fit_in_the_helpers_time() {
+    use scanner::helper::{tool_time_cap, HELPER_LIMIT, TIME_LIMIT};
+    assert!(HELPER_LIMIT < TIME_LIMIT, "the helper ends before the window gives up");
+    for tools in 1..=8 {
+        let all = tool_time_cap(tools) * tools as u64;
+        assert!(all <= HELPER_LIMIT.as_secs() - 5 * 60 || tool_time_cap(tools) == 60, "{tools} tools: {all} s");
+    }
+}

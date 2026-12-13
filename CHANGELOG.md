@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.40.24
+* **The administrator helper stops itself on time.** The window gave the helper 45 minutes and then
+  tried to stop it, which a user's process may not do to root's (the error was ignored), and then
+  waited for it anyway, so the window hung until the helper was done, and the tools ran to their own
+  limit, up to 24 hours. The helper now has its own limit of 40 minutes, stops its tools and answers
+  with an error, ends by itself when the window that started it is gone, and a request keeps all its
+  tools within that time. The window does not wait for the helper after its own time is up.
+* A request to the helper that names a tool or a module twice is refused.
+
 ## 0.40.23
 * **udev: the value of `$env{NAME}` is judged where it is set.** A rule runs `RUN+="$env{REMOVE_CMD}"`
   and the value comes from another rule; 0.40.20 said that it was judged where it is set, but it was

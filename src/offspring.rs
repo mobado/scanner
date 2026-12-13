@@ -177,6 +177,17 @@ impl Run {
     }
 }
 
+/// Stop every tool that is running now, and everything they started (the helper's time is up, or
+/// the window that asked has gone).
+pub fn stop_all() {
+    let pids: Vec<u32> = running().iter().copied().collect();
+    for pid in pids {
+        if let Some(mark) = mark_of(pid) {
+            Run { pid, mark }.stop();
+        }
+    }
+}
+
 impl Drop for Run {
     /// The tool is finished: reap the orphans that have exited.
     fn drop(&mut self) {

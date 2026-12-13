@@ -228,6 +228,16 @@ narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it a
   several. A read outside `ProcInfo` carries a `// proc-unchecked: <why>` comment on the line or the
   one above, instead of a whole file being exempt.
 
+## Changed in 0.40.24
+
+* **The helper keeps its own time.** The window waits at most 45 minutes, but the helper is root's
+  and the window may not signal it, so a window that gave up could neither stop it nor (without
+  hanging) wait for it. The helper now stops its tools and answers with an error after 40 minutes,
+  and ends the same way when the window that started it has gone. All tools of a request together are
+  held within that time (`external_tool_timeout_secs` is cut to what each may have), and the window,
+  when its own 45 minutes pass, no longer waits for the helper.
+* A request that names a tool or a module twice is refused.
+
 ## Changed in 0.40.3
 
 * The window names what is hidden, as the reports do: the rules turned off though they can find

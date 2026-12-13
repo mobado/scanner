@@ -78,6 +78,18 @@ pub const MOST_REQUEST: usize = 2 * 1024 * 1024;
 pub const MOST_REPLY: usize = 128 * 1024 * 1024;
 /// How long the window waits for a reply (a full scan with every tool can take a while).
 pub const TIME_LIMIT: Duration = Duration::from_secs(45 * 60);
+/// How long the helper itself works, less than the window's wait. It is root's and the window may
+/// not signal it, so the window cannot stop it: when the time is up the helper stops its tools and
+/// answers with an error by itself.
+pub const HELPER_LIMIT: Duration = Duration::from_secs(40 * 60);
+/// What of the helper's time is kept for the modules; the tools share the rest.
+const TIME_FOR_MODULES: Duration = Duration::from_secs(5 * 60);
+
+/// The most seconds one tool may run in a scan of the helper with this many tools, so that all of
+/// them together fit in the helper's time (but at least a minute each).
+pub fn tool_time_cap(tools: usize) -> u64 {
+    ((HELPER_LIMIT - TIME_FOR_MODULES).as_secs() / tools.max(1) as u64).max(60)
+}
 /// The name of the automatic baseline in a scan request.
 pub const AUTOMATIC: &str = "baseline";
 /// The journal identifier of the helper's log lines.
@@ -299,8 +311,19 @@ pub fn check(request: &Request) -> Result<(), String> {
             for m in modules {
                 m.parse::<ModuleId>().map_err(|_| format!("there is no module called {m:?}"))?;
             }
+            // the same name twice would run the same thing twice, as root
+            let mut named = std::collections::BTreeSet::new();
+            for m in modules {
+                if !named.insert(m.as_str()) {
+                    return Err(format!("the module {m:?} is named twice"));
+                }
+            }
+            named.clear();
             for t in tools {
                 t.parse::<crate::external_tools::Tool>().map_err(|_| format!("there is no tool called {t:?}"))?;
+                if !named.insert(t.as_str()) {
+                    return Err(format!("the tool {t:?} is named twice"));
+                }
             }
             if baseline.as_deref().is_some_and(|name| !valid_name(name)) {
                 return Err(bad_name.into());
@@ -424,7 +447,11 @@ fn perform(request: &Request, places: &Places) -> Reply {
     match request {
         Request::Scan { modules, tools, deep_pid_scan, baseline } => {
             let cfg = match load_whitelist(places) {
-                Ok(cfg) => cfg,
+                Ok(mut cfg) => {
+                    // all the tools together within the helper's time
+                    cfg.external_tool_timeout_secs = cfg.external_tool_timeout_secs.min(tool_time_cap(tools.len()));
+                    cfg
+                }
                 Err(why) => return Reply::refused(why),
             };
             let compare = match baseline.as_deref() {
@@ -823,6 +850,9 @@ fn caller() -> Option<u32> {
     std::env::var("PKEXEC_UID").ok().filter(|v| (1..=10).contains(&v.len())).and_then(|v| v.parse().ok())
 }
 
+/// Set when the helper has begun to write its reply.
+static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `scanner --scan-helper=read|change`: only as root (through pkexec), with the request on a pipe,
 /// never typed in a terminal. Returns the exit code.
 pub fn serve_stdio(mode: Mode) -> u8 {
@@ -835,7 +865,10 @@ pub fn serve_stdio(mode: Mode) -> u8 {
         let mut bytes = Vec::new();
         match std::io::stdin().take(MOST_REQUEST as u64 + 1).read_to_end(&mut bytes) {
             Ok(_) => match parse_request(&bytes) {
-                Ok(request) => handle(&request, mode, caller(), &Places::system()),
+                Ok(request) => {
+                    watchdog(&ANSWERED);
+                    handle(&request, mode, caller(), &Places::system())
+                }
                 Err(why) => {
                     journal(&format!(
                         "request=unreadable mode={} caller_uid={} refused: {}",
@@ -849,6 +882,8 @@ pub fn serve_stdio(mode: Mode) -> u8 {
             Err(e) => Reply::refused(format!("the request could not be read: {e}")),
         }
     };
+    // from here the watchdog must not say anything more
+    ANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);
     let ok = reply.ok;
     let text = serde_json::to_string(&reply)
         .unwrap_or_else(|_| r#"{"ok":false,"error":"the reply could not be written"}"#.into());
@@ -899,18 +934,7 @@ pub fn call(request: &Request) -> Result<Reply, String> {
         text
     });
     let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() > TIME_LIMIT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("the helper did not answer in time".into());
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => return Err(e.to_string()),
-        }
-    };
+    let status = wait_until(&mut child, started, TIME_LIMIT)?;
     let bytes = reader.join().unwrap_or_default();
     let said = errors.join().unwrap_or_default();
     match status.code() {
@@ -937,10 +961,83 @@ pub fn call(request: &Request) -> Result<Reply, String> {
     }
 }
 
+/// Wait for the helper to end, at most until `limit` has passed since `started`. The helper is
+/// root's: a user's process may not signal it (`kill` fails with EPERM), so it is not waited for
+/// either after the time is up, or the window would hang until the helper is done. The helper
+/// stops itself at [`HELPER_LIMIT`], before this.
+fn wait_until(
+    child: &mut std::process::Child,
+    started: Instant,
+    limit: Duration,
+) -> Result<std::process::ExitStatus, String> {
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) if started.elapsed() > limit => {
+                // best effort; the answer, if one still comes, is not read
+                let _ = child.kill();
+                return Err("the helper did not answer in time".into());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+}
+
+/// The helper's own clock: when [`HELPER_LIMIT`] has passed, it stops its tools, says so and
+/// ends; the same when the process that started it has gone (the window was closed or crashed),
+/// since nobody is left to answer.
+fn watchdog(answered: &'static std::sync::atomic::AtomicBool) {
+    use std::sync::atomic::Ordering;
+    let parent = rustix::process::getppid();
+    let started = Instant::now();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(1));
+        if answered.load(Ordering::SeqCst) {
+            return;
+        }
+        let orphaned = rustix::process::getppid() != parent;
+        if !orphaned && started.elapsed() < HELPER_LIMIT {
+            continue;
+        }
+        crate::offspring::stop_all();
+        journal(&format!(
+            "stopped: {}",
+            if orphaned { "the window that asked has gone" } else { "its time of 40 minutes was up" }
+        ));
+        if !orphaned {
+            let _ = writeln!(
+                std::io::stdout(),
+                r#"{{"ok":false,"error":"the helper stopped its tools and itself after 40 minutes"}}"#
+            );
+            let _ = std::io::stdout().flush();
+        }
+        std::process::exit(1);
+    });
+}
+
 fn last_line(text: &str) -> String {
     text.lines()
         .rev()
         .find(|l| !l.trim().is_empty())
         .map(|l| format!(" ({})", crate::display::line(l.trim())))
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_does_not_wait_for_a_helper_it_cannot_stop() {
+        // a child that runs for a long time, and a limit that has passed: the answer is an error at
+        // once, and nothing waits for the child to end
+        let mut child = Command::new("sleep").arg("30").spawn().expect("start");
+        let began = Instant::now();
+        let answer = wait_until(&mut child, Instant::now() - Duration::from_secs(10), Duration::from_secs(1));
+        assert_eq!(answer.unwrap_err(), "the helper did not answer in time");
+        assert!(began.elapsed() < Duration::from_secs(5), "it waited");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
