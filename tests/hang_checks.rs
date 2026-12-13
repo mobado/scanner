@@ -276,3 +276,42 @@ fn mounts_are_known_by_their_ids() {
     let own = fs::read_to_string("/proc/self/mountinfo").expect("mountinfo");
     assert!(scanner::sys::mount_ids(&own).contains(&proc));
 }
+
+#[test]
+fn a_mount_table_is_known_cut_or_unavailable() {
+    use scanner::sys::{read_mount_table, TableState, LARGE_READ};
+    // a table that is read whole
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("mountinfo");
+    fs::write(&path, "30 1 8:1 / / rw - ext4 /dev/sda1 rw\n").expect("write");
+    let (text, state) = read_mount_table(fs::File::open(&path));
+    assert_eq!((state, text.lines().count()), (TableState::Known, 1));
+    // one that cannot be read: an empty table says nothing about FUSE
+    let (text, state) = read_mount_table(fs::File::open(dir.path().join("none")));
+    assert_eq!((state, text.is_empty()), (TableState::Unavailable, true));
+    // one that goes on past what is read
+    let (text, state) = read_mount_table(fs::File::open("/dev/zero"));
+    assert_eq!((state, text.len() as u64), (TableState::Incomplete, LARGE_READ));
+}
+
+#[test]
+fn a_file_in_a_fuse_file_system_is_not_opened_whatever_the_tables_say() {
+    // an ordinary file is no FUSE file system, and is opened
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/x", "x");
+    let sys = scanner::SysRoot::new(dir.path());
+    assert!(sys.read_string("/etc/x").is_ok());
+    let found = scanner::sys::find_file(&dir.path().join("etc/x")).expect("find");
+    assert!(!scanner::sys::is_fuse(&found));
+}
+
+#[test]
+fn a_listing_that_fails_is_not_an_empty_folder() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sys = scanner::SysRoot::new(dir.path());
+    fs::create_dir_all(dir.path().join("etc/empty")).expect("mkdir");
+    write(dir.path(), "/etc/file", "x");
+    assert_eq!(sys.dir_names_checked("/etc/empty").expect("listed"), Vec::<String>::new());
+    assert_eq!(sys.dir_names_checked("/etc/missing").expect_err("not there").kind(), std::io::ErrorKind::NotFound);
+    assert!(sys.dir_names_checked("/etc/file").is_err(), "a file is not a folder");
+}

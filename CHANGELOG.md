@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.40.25
+* **A program started by a name without a path is linked to the file it is.** `evil` in a cron line,
+  not `/usr/local/bin/evil`, was never tied to the process that runs the file, so the link
+  (`CORR-SAME-PROGRAM`) and the finding about a program of no package could be missing. The name is
+  now looked for where that way of starting looks: cron's `PATH=` above the line (else `/usr/bin:/bin`),
+  a unit's `ExecSearchPath=` (else systemd's `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin`), the
+  usual list for anything else. The first executable file is taken; a name found nowhere is not guessed,
+  and a note says so.
+* **A script in a mount namespace of its own is read as its user could read it,** with the groups the
+  process holds and the file's access list, not only when everyone may read it or the owner runs it.
+  And when its content cannot be reviewed (a FUSE file system, a table that could not be read, a user who
+  may not read it) the finding says "the content of ... could not be reviewed: own mount namespace, why"
+  instead of leaving it out.
+* **An empty mount table is not "no FUSE file systems".** A table is now read as whole, cut (at
+  256 MiB) or unavailable. Where it could not tell, the scanner does not step onto a FUSE file system,
+  does not read a process's view of its files, and the report says that mount tables were not read in
+  full. As a second guard that does not depend on any table, a file in a FUSE file system is never opened
+  for reading (`fstatfs`). Not tried with a real FUSE mount here (`scripts/fuse-test.sh` does).
+* **A folder that cannot be listed is not an empty folder** in the cron, PAM, sudoers, udev, modprobe,
+  `ld.so.conf.d` and `at` checks, and the baseline's files: a note says it could not be read.
+
 ## 0.40.24
 * **The administrator helper stops itself on time.** The window gave the helper 45 minutes and then
   tried to stop it, which a user's process may not do to root's (the error was ignored), and then

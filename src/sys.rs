@@ -66,6 +66,9 @@ struct Shared {
     root_runs: OnceLock<bool>,
     /// The FUSE file systems mounted by users, as last read from the root's mount table.
     fuse: Mutex<Option<(Instant, Arc<UserMounts>)>>,
+    /// The last mount table read (the root's, or the running system's) was not read in full: a
+    /// FUSE file system may be mounted that it does not show.
+    table_trouble: std::sync::atomic::AtomicBool,
     /// The running system's own mount table, by mount id, as last read: the ids of every mount,
     /// and the user FUSE mounts among them.
     host_mounts: Mutex<Option<HostMounts>>,
@@ -86,6 +89,43 @@ type FileState = (u64, u64, u64, i64, i64);
 /// FUSE file systems mounted by users other than root: (mount point, user id).
 type UserMounts = Vec<(PathBuf, u32)>;
 
+/// How much of a mount table was read: all of it, a part (cut at [`LARGE_READ`]), or none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TableState {
+    /// All of it: a mount that is not in it is not there.
+    Known,
+    /// Cut: mounts may be missing.
+    Incomplete,
+    /// Not readable: nothing is known.
+    Unavailable,
+}
+
+/// Read a mount table (`/proc/self/mountinfo`, `/proc/<pid>/mountinfo`) and say how much of it
+/// there was. An empty table is no proof that there are no FUSE file systems: it may be a table
+/// that could not be read.
+pub fn read_mount_table(opened: io::Result<fs::File>) -> (String, TableState) {
+    let Ok(file) = opened else { return (String::new(), TableState::Unavailable) };
+    let mut bytes = Vec::new();
+    if file.take(LARGE_READ + 1).read_to_end(&mut bytes).is_err() {
+        return (String::new(), TableState::Unavailable);
+    }
+    let state = if bytes.len() as u64 > LARGE_READ {
+        bytes.truncate(LARGE_READ as usize);
+        TableState::Incomplete
+    } else {
+        TableState::Known
+    };
+    (String::from_utf8_lossy(&bytes).into_owned(), state)
+}
+
+/// Is the file system under this handle FUSE? Asked of the kernel (`fstatfs`): only for a mount that
+/// is not known to be a user's, since a FUSE file system that lets root in may answer with a request
+/// to its program.
+pub fn is_fuse(file: &fs::File) -> bool {
+    const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
+    rustix::fs::fstatfs(file).is_ok_and(|s| s.f_type as u64 == FUSE_SUPER_MAGIC)
+}
+
 /// The running system's mounts: every id, and the user FUSE mounts by id (mount point, user id).
 #[derive(Debug, Default)]
 struct HostMounts {
@@ -105,6 +145,9 @@ pub struct ReadLog {
     pub refused: BTreeMap<String, Refusal>,
     /// Users' FUSE file systems that were skipped: mount point -> user.
     pub fuse: BTreeMap<String, String>,
+    /// Mount tables that could not be read in full (the system's, or one of a process): where the
+    /// table could not tell, a FUSE file system was not entered.
+    pub tables: BTreeSet<String>,
     /// Files that changed while they were being hashed, twice: their checksum was not used.
     pub unsteady: BTreeSet<String>,
     /// Names that are not valid UTF-8, found by any folder listing or walk: the system path as
@@ -305,7 +348,8 @@ impl SysRoot {
         match self.confined() {
             None => find_file(real),
             Some(root) => {
-                Ok(follow(Some(root), self.inside(real)?, self.own_folders(), true, &|_| false, &|_| false)?.found)
+                Ok(follow(Some(root), self.inside(real)?, self.own_folders(), true, &|_| false, &|_| false, &|| false)?
+                    .found)
             }
         }
     }
@@ -572,9 +616,13 @@ impl SysRoot {
         let fuse = self.user_fuse();
         let keep_out = |path: &Path| self.leave_alone(&fuse, path);
         let mounted = |id: u64| self.user_fuse_mount(id);
+        // the tables were read just above; when one could not tell, FUSE is not entered at all
+        let cautious = || self.shared.table_trouble.load(std::sync::atomic::Ordering::SeqCst);
         match self.confined() {
-            None => follow(None, real, self.own_folders(), follow_last, &keep_out, &mounted),
-            Some(root) => follow(Some(root), self.inside(real)?, self.own_folders(), follow_last, &keep_out, &mounted),
+            None => follow(None, real, self.own_folders(), follow_last, &keep_out, &mounted, &cautious),
+            Some(root) => {
+                follow(Some(root), self.inside(real)?, self.own_folders(), follow_last, &keep_out, &mounted, &cautious)
+            }
         }
     }
 
@@ -591,16 +639,30 @@ impl SysRoot {
             // mount is checked by its id as well, see `user_fuse_mount`)
             Some((when, mounts)) if when.elapsed() < Duration::from_secs(1) => mounts.clone(),
             _ => {
-                let mut table = String::new();
-                if let Ok(file) = self.find_raw(&self.path("/proc/self/mountinfo")).and_then(|f| read_found(&f)) {
-                    let _ = file.take(LARGE_READ).read_to_string(&mut table);
-                }
+                let (table, state) =
+                    read_mount_table(self.find_raw(&self.path("/proc/self/mountinfo")).and_then(|f| read_found(&f)));
+                self.table_read(state, "the system's mount table");
                 let mounts: Arc<UserMounts> = Arc::new(
                     user_fuse_mounts(&table).into_iter().map(|(point, user)| (self.path(point), user)).collect(),
                 );
                 *cache = Some((Instant::now(), mounts.clone()));
                 mounts
             }
+        }
+    }
+
+    /// Note a mount table that could not be read in full (see [`ReadLog::tables`]).
+    pub fn table_noted(&self, what: &str) {
+        self.log().tables.insert(what.to_string());
+    }
+
+    /// A mount table was read: when it is not whole, a FUSE file system may be mounted that it does
+    /// not show, so until it is read whole, a step onto another mount is only taken onto a file
+    /// system that is not FUSE (see [`is_fuse`]), and the report says so.
+    pub fn table_read(&self, state: TableState, what: &str) {
+        self.shared.table_trouble.store(state != TableState::Known, std::sync::atomic::Ordering::SeqCst);
+        if state != TableState::Known {
+            self.log().tables.insert(what.to_string());
         }
     }
 
@@ -612,10 +674,9 @@ impl SysRoot {
     fn user_fuse_mount(&self, id: u64) -> bool {
         let mut cache = self.shared.host_mounts.lock().unwrap_or_else(|broken| broken.into_inner());
         if !cache.as_ref().is_some_and(|known| known.ids.contains(&id) || known.elsewhere.contains(&id)) {
-            let mut table = String::new();
-            if let Ok(file) = find_file(Path::new("/proc/self/mountinfo")).and_then(|f| read_found(&f)) {
-                let _ = file.take(LARGE_READ).read_to_string(&mut table);
-            }
+            let (table, state) =
+                read_mount_table(find_file(Path::new("/proc/self/mountinfo")).and_then(|f| read_found(&f)));
+            self.table_read(state, "the running system's mount table");
             let fuse =
                 user_fuse_mounts_by_id(&table).into_iter().map(|(id, point, user)| (id, (point, user))).collect();
             let mut elsewhere = cache.take().map(|known| known.elsewhere).unwrap_or_default();
@@ -751,15 +812,42 @@ impl SysRoot {
     }
 
     fn list_os(&self, abs: &Path) -> Vec<OsString> {
+        self.list_checked(abs).unwrap_or_default()
+    }
+
+    /// The names in a folder, or why they could not be listed: a folder that is not there
+    /// (`NotFound`), may not be read by the scanner, is kept out (a user's FUSE file system) or is
+    /// not a folder. A listing that fails is not an empty folder.
+    fn list_checked(&self, abs: &Path) -> io::Result<Vec<OsString>> {
         // the folder is found and checked first, then exactly that folder is listed
-        let Ok((found, _)) = self.find_for_reading(&self.path(abs)) else { return Vec::new() };
+        let (found, _) = self.find_for_reading(&self.path(abs))?;
         let same = format!("/proc/self/fd/{}", found.as_raw_fd());
-        let mut names: Vec<OsString> = match fs::read_dir(same) {
-            Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name()).collect(),
-            Err(_) => Vec::new(),
-        };
+        let mut names: Vec<OsString> = fs::read_dir(same)?.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
         names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        names
+        Ok(names)
+    }
+
+    /// [`Self::dir_names`], with the error: `Err` for a folder that could not be listed, `Ok(empty)`
+    /// for one that is empty. A folder that is not there is the caller's to judge (`NotFound`).
+    pub fn dir_names_checked(&self, abs: impl AsRef<Path>) -> io::Result<Vec<String>> {
+        let abs = abs.as_ref();
+        let names = self.list_checked(abs)?;
+        for name in names.iter().filter(|name| name.to_str().is_none()) {
+            self.note_odd_name(&abs.join(name));
+        }
+        Ok(names.into_iter().filter_map(|name| name.into_string().ok()).collect())
+    }
+
+    /// May this user, who has these groups besides those of the passwd files, read the file `found`
+    /// by owner, group, mode and access list? (`false` for a file that cannot be asked.)
+    pub fn may_read_as(&self, found: &fs::File, user: u32, groups: &[u32]) -> bool {
+        let Ok(held) = Held::of(found) else { return false };
+        if user == 0 {
+            return true;
+        }
+        let (_, mut all) = self.person(user);
+        all.extend(groups.iter().copied());
+        held.permits(user, &all, 0o4)
     }
 
     /// The system path that a link at `link_abs` with `target` refers to, as text: an absolute
@@ -793,6 +881,11 @@ pub fn read_found(found: &fs::File) -> io::Result<fs::File> {
     if !found.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file"));
     }
+    // a second guard, not built on the tables: whatever a mount table said (or failed to say), a file
+    // in a FUSE file system is not opened, since its program decides when a read ends
+    if is_fuse(found) {
+        return Err(io::Error::other("in a FUSE file system: not opened"));
+    }
     // the kernel's link back to exactly the file the handle refers to
     let same = format!("/proc/self/fd/{}", found.as_raw_fd());
     Ok(fs::File::from(rustix::fs::open(same, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?))
@@ -824,6 +917,7 @@ fn follow(
     follow_last: bool,
     keep_out: &dyn Fn(&Path) -> bool,
     mounted: &dyn Fn(u64) -> bool,
+    cautious: &dyn Fn() -> bool,
 ) -> io::Result<Way> {
     use rustix::fs::{openat, readlinkat, Mode, OFlags, CWD};
     let step = OFlags::PATH | OFlags::CLOEXEC;
@@ -859,8 +953,9 @@ fn follow(
     // a step onto another mount is checked by its id, which needs no request to that file system:
     // a user FUSE mount that appeared since the table was read is caught before it is asked
     let entered = |from: &fs::File, to: &fs::File| {
-        let to = mount_of(to);
-        to.is_some() && to != mount_of(from) && to.is_some_and(mounted)
+        let id = mount_of(to);
+        // a mount the tables could not vouch for is not entered if it is FUSE: it is a program
+        id.is_some() && id != mount_of(from) && (id.is_some_and(mounted) || cautious() && is_fuse(to))
     };
     let (mut folders, mut choosers, mut links, mut through_link) = (Vec::new(), BTreeSet::new(), 0, false);
     while let Some(name) = names.pop_front() {

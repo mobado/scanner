@@ -222,7 +222,8 @@ const MODPROBE_DIRS: [&str; 4] =
 fn check_modprobe_config(ctx: &ScanCtx, col: &mut Collector) {
     let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
     for dir in MODPROBE_DIRS {
-        let files: Vec<String> = ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")).collect();
+        let files: Vec<String> =
+            crate::modules::persistence::listed(ctx, col, dir).into_iter().map(|n| format!("{dir}/{n}")).collect();
         let owned = if has_dpkg { crate::pkgverify::owned_paths(ctx.sys, &files) } else { Default::default() };
         for path in files {
             let Ok(text) = ctx.sys.read_string(&path) else { continue };

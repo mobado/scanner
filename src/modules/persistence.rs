@@ -135,7 +135,7 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
         "/etc/firewalld/zones",
         "/etc/firewalld/direct",
     ] {
-        for name in ctx.sys.dir_names(dir) {
+        for name in listed(ctx, col, dir) {
             record(ctx, col, &format!("{dir}/{name}"));
         }
     }
@@ -1041,7 +1041,7 @@ fn cron_variable_finding(cfg: &Config, col: &mut Collector, path: &str, line: &s
 fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
     // (path, has a user field, system file)
     let mut files: Vec<(String, bool, bool)> = vec![("/etc/crontab".into(), true, true)];
-    for n in ctx.sys.dir_names("/etc/cron.d") {
+    for n in listed(ctx, col, "/etc/cron.d") {
         files.push((format!("/etc/cron.d/{n}"), true, true));
     }
     let spool = ctx.sys.dir_names("/var/spool/cron/crontabs");
@@ -1137,19 +1137,17 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
 
     // a script is known by its name only when a package owns the file as it is: a script that no
     // package installed, or one a package installed and someone changed, only has its name
-    let periodic: Vec<String> = ["hourly", "daily", "weekly", "monthly", "yearly"]
-        .iter()
-        .flat_map(|period| {
-            let dir = format!("/etc/cron.{period}");
-            ctx.sys.dir_names(&dir).into_iter().map(move |name| format!("{dir}/{name}"))
-        })
-        .collect();
+    let mut periodic: Vec<String> = Vec::new();
+    for period in ["hourly", "daily", "weekly", "monthly", "yearly"] {
+        let dir = format!("/etc/cron.{period}");
+        periodic.extend(listed(ctx, col, &dir).into_iter().map(|name| format!("{dir}/{name}")));
+    }
     let owned = ctx.sys.exists("/var/lib/dpkg/status").then(|| crate::pkgverify::owned_paths(ctx.sys, &periodic));
     check_anacrontab(ctx, col);
 
     for period in ["hourly", "daily", "weekly", "monthly", "yearly"] {
         let dir = format!("/etc/cron.{period}");
-        for name in ctx.sys.dir_names(&dir) {
+        for name in listed(ctx, col, &dir) {
             let path = format!("{dir}/{name}");
             record(ctx, col, &path);
             check_perms(ctx, col, &path, "PERS-CRON-PERMS", "Cron script");
@@ -1196,7 +1194,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
     }
 
     let jobs: Vec<String> =
-        ctx.sys.dir_names("/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).collect();
+        listed(ctx, col, "/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).collect();
     // what each job runs: after the environment `at` saves, the commands the person typed
     for job in &jobs {
         let path = format!("/var/spool/cron/atjobs/{job}");
@@ -1277,6 +1275,24 @@ fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
             .verify(Verify::cmd("cat").arg(path))
             .verify("systemctl status rc-local.service"),
     );
+}
+
+/// The names in a folder that decides what is checked (cron, PAM, sudoers, udev, modprobe ...). A
+/// folder that cannot be listed is said so, in a note: it is not an empty folder, and the checks
+/// would otherwise find nothing in it and say nothing.
+pub(crate) fn listed(ctx: &ScanCtx, col: &mut Collector, dir: &str) -> Vec<String> {
+    match ctx.sys.dir_names_checked(dir) {
+        Ok(names) => names,
+        // not there (or a part of its path is no folder): nothing to list
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(20) => Vec::new(),
+        Err(e) => {
+            col.note(format!(
+                "{dir} could not be read as a list of files ({e}{}): it was not taken for an empty folder",
+                if e.kind() == std::io::ErrorKind::PermissionDenied { ", needs root" } else { "" }
+            ));
+            Vec::new()
+        }
+    }
 }
 
 /// The most files that `include` lines may bring in, in a configuration that follows them (PAM,
@@ -1368,7 +1384,7 @@ pub(super) fn unsafe_library_folder(ctx: &ScanCtx, dir: &str) -> Option<String> 
 /// also puts folders given on its command line in the cache, so the cache is compared with them.
 fn check_ld_conf(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/ld.so.conf".to_string()];
-    files.extend(ctx.sys.dir_names("/etc/ld.so.conf.d").into_iter().map(|n| format!("/etc/ld.so.conf.d/{n}")));
+    files.extend(listed(ctx, col, "/etc/ld.so.conf.d").into_iter().map(|n| format!("/etc/ld.so.conf.d/{n}")));
     let listed = files.len();
     let mut seen: HashSet<String> = files.iter().cloned().collect();
     let mut configured: Vec<String> = LIBRARY_DEFAULTS.iter().map(|d| d.to_string()).collect();

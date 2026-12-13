@@ -131,6 +131,69 @@ pub(super) fn run_by(command: &str) -> Vec<String> {
     run
 }
 
+/// Where cron looks for a program that is named without a path, unless the file sets `PATH=`.
+const CRON_PATH: &str = "/usr/bin:/bin";
+/// Where systemd looks for one, unless the unit sets `ExecSearchPath=`.
+const SYSTEMD_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin";
+/// Where a shell file, an autostart entry or anything else looks.
+const SHELL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// The folders a word without a `/` is looked for in when `file` starts it, at `line`: cron's
+/// `PATH=` set above the line in the same file (else Debian's), a unit's `ExecSearchPath=` (else
+/// systemd's fixed list), the usual list for the rest.
+pub(super) fn search_path(file: &str, text: &str, line: &str) -> String {
+    let name = basename(file);
+    if file == "/etc/crontab" || file.starts_with("/etc/cron.d/") || file.starts_with(CRONTABS) {
+        let mut path = CRON_PATH.to_string();
+        for above in text.lines().map(str::trim).take_while(|l| *l != line) {
+            if let Some((variable, value)) = persistence::cron_variable(above) {
+                if variable == "PATH" {
+                    path = value;
+                }
+            }
+        }
+        path
+    } else if file.contains("/systemd/") && (is_any_unit(name) || name.ends_with(".conf")) {
+        let set: Vec<String> = parse_unit(text)
+            .into_iter()
+            .filter(|(_, key, _)| key == "ExecSearchPath")
+            .flat_map(|(_, _, value)| {
+                value.split([':', ' ']).filter(|d| !d.is_empty()).map(str::to_string).collect::<Vec<_>>()
+            })
+            .collect();
+        if set.is_empty() {
+            SYSTEMD_PATH.to_string()
+        } else {
+            set.join(":")
+        }
+    } else {
+        SHELL_PATH.to_string()
+    }
+}
+
+/// Is this a command word to look for in the folders of a path: a plain name, not a shell word?
+pub(super) fn bare_name(word: &str) -> Option<&str> {
+    const SHELL_WORDS: [&str; 22] = [
+        "cd", "echo", "test", "[", "[[", "exit", "export", "set", "unset", "true", "false", "if", "then", "fi", "do",
+        "done", "for", "while", "case", "esac", "exec", "eval",
+    ];
+    (!word.is_empty()
+        && !word.contains('/')
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || "_.+-".contains(c))
+        && !word.starts_with(['-', '.'])
+        && !SHELL_WORDS.contains(&word))
+    .then_some(word)
+}
+
+/// The first executable file with this name in the folders of `path`, looked for as the system
+/// would, inside the root that is scanned.
+pub(super) fn found_in(ctx: &ScanCtx, name: &str, path: &str) -> Option<String> {
+    path.split(':')
+        .filter(|folder| folder.starts_with('/'))
+        .map(|folder| format!("{}/{name}", folder.trim_end_matches('/')))
+        .find(|file| ctx.sys.metadata(file).is_ok_and(|m| m.is_file() && crate::perms::executable(m.mode())))
+}
+
 /// The path a command word refers to.
 fn written_out(word: &str, home: Option<&str>, file: &str) -> Option<String> {
     let in_home = ["~/", "$HOME/", "${HOME}/", "%h/"]
@@ -144,7 +207,7 @@ fn written_out(word: &str, home: Option<&str>, file: &str) -> Option<String> {
 }
 
 /// The final target of the links that start at `path`.
-fn followed(ctx: &ScanCtx, path: &str) -> String {
+pub(super) fn followed(ctx: &ScanCtx, path: &str) -> String {
     let mut at = crate::pkgverify::tidy(path);
     for _ in 0..8 {
         let Some(target) = ctx.sys.read_link(&at) else { break };
@@ -157,18 +220,44 @@ fn followed(ctx: &ScanCtx, path: &str) -> String {
 /// baseline: the findings about it are raised, and where there is none, one is created.
 pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
     let own = crate::procinfo::own_exe(ctx.sys);
-    // (file, program) -> (the line, the home folder the file refers to)
-    let mut starts: BTreeMap<(String, String), (String, Option<String>)> = BTreeMap::new();
+    // (file, program) -> (the line, the home folder the file refers to, the word as written)
+    let mut starts: BTreeMap<(String, String), (String, Option<String>, String)> = BTreeMap::new();
+    // names no folder of their path has
+    let mut missing: BTreeSet<(String, String)> = BTreeSet::new();
     for file in col.inventory.persistence_files.keys() {
         let Ok(text) = ctx.sys.read_string_max(file, STARTER_BYTES) else { continue };
         let system_table = file == "/etc/crontab" || file.starts_with("/etc/cron.d/");
         for (line, command) in commands(file, &text) {
             let user = system_table.then(|| parse_cron_line(&line, true).and_then(|c| c.1)).flatten();
             let home = home_for(ctx, file, user.as_deref());
-            for program in run_by(&command).iter().filter_map(|word| written_out(word, home.as_deref(), file)) {
-                starts.entry((file.clone(), program)).or_insert_with(|| (line.clone(), home.clone()));
+            for word in run_by(&command) {
+                let program = match written_out(&word, home.as_deref(), file) {
+                    Some(program) => program,
+                    // a name without a path: found where the way it is started looks for it, or not
+                    // linked at all (a guess would link the wrong file)
+                    None => match bare_name(&word) {
+                        Some(name) => match found_in(ctx, name, &search_path(file, &text, &line)) {
+                            Some(found) => found,
+                            None => {
+                                missing.insert((file.clone(), name.to_string()));
+                                continue;
+                            }
+                        },
+                        None => continue,
+                    },
+                };
+                starts.entry((file.clone(), program)).or_insert_with(|| (line.clone(), home.clone(), word.clone()));
             }
         }
+    }
+    if !missing.is_empty() {
+        let shown: Vec<String> = missing.iter().take(8).map(|(file, name)| format!("{name} (in {file})")).collect();
+        col.note(format!(
+            "{} program name(s) in files that start things were not found in the folders they are looked for in, so what they start was not linked: {}{}",
+            missing.len(),
+            shown.join(", "),
+            if missing.len() > shown.len() { ", …" } else { "" }
+        ));
     }
     let targets: BTreeMap<&str, String> =
         starts.keys().map(|(_, program)| (program.as_str(), followed(ctx, program))).collect();
@@ -181,7 +270,7 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
         .filter(|path| ctx.sys.open(path).is_ok_and(|file| programs::starts_as(&file).0))
         .collect();
     let mut made = Vec::new();
-    for ((file, program), (line, home)) in &starts {
+    for ((file, program), (line, home, written)) in &starts {
         let Some(target) = targets.get(program.as_str()).filter(|t| compiled.contains(*t)) else { continue };
         let facts = programs::at(ctx.sys, target);
         let content = facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into());
@@ -194,7 +283,9 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
         } else {
             ""
         };
-        let ways = forms(program, home.as_deref(), file);
+        let mut ways = forms(program, home.as_deref(), file);
+        // the file may write it without a path
+        ways.push(written.clone());
         let about_it: Vec<usize> = (0..col.findings.len())
             .filter(|&at| {
                 let f = &col.findings[at];
@@ -233,7 +324,14 @@ fn reboot_programs(ctx: &ScanCtx, file: &str, line: &str) -> Vec<String> {
     let system = !file.starts_with(CRONTABS);
     let Some((_, user, command)) = parse_cron_line(line, system) else { return Vec::new() };
     let home = home_for(ctx, file, user.as_deref());
-    program_words(&command).iter().filter_map(|word| written_out(word, home.as_deref(), file)).collect()
+    let text = ctx.sys.read_string_max(file, STARTER_BYTES).unwrap_or_default();
+    program_words(&command)
+        .iter()
+        .filter_map(|word| {
+            written_out(word, home.as_deref(), file)
+                .or_else(|| found_in(ctx, bare_name(word)?, &search_path(file, &text, line)))
+        })
+        .collect()
 }
 
 /// An `@reboot` job that starts a compiled program of no package, in a place users can write to,

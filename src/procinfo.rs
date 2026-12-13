@@ -366,6 +366,9 @@ impl ProcInfo {
             Err(_) if ctx.sys.metadata(path).is_ok_and(|m| std::os::unix::fs::FileTypeExt::is_fifo(&m.file_type())) => {
                 piped()
             }
+            Err(e) if self.mounts.is_some() => {
+                format!("{shown} (the content of {path} could not be reviewed: own mount namespace, {e})")
+            }
             Err(_) => format!("{shown} (content not checked)"),
         }
     }
@@ -430,6 +433,9 @@ impl ProcInfo {
                 Some(format!("{shown} {}", self.fingerprint(ctx, file, &links)))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => looks.then(|| format!("{shown} (file not found)")),
+            // in a mount namespace of its own: the content was not looked at, and it says why
+            Err(e) if self.mounts.is_some() => looks
+                .then(|| format!("{shown} (the content of {shown} could not be reviewed: own mount namespace, {e})")),
             // a folder, or something this user may not read
             Err(_) => looks.then(|| format!("{shown} (content not checked)")),
         }
@@ -476,23 +482,45 @@ impl ProcInfo {
         Some(now - (uptime * 1e9) as i128 + i128::from(ticks) * i128::from(1_000_000_000 / TICKS))
     }
 
+    /// The groups the process holds, from its status (`Groups:`, and its group id), read as
+    /// [`Self::read_file`] reads, so that it is still the same process.
+    fn groups(&self, sys: &SysRoot) -> Vec<u32> {
+        let Some(status) = self.read_file(sys, "status") else { return Vec::new() };
+        let mut groups: Vec<u32> = Vec::new();
+        for line in status.lines() {
+            if let Some(list) = line.strip_prefix("Groups:") {
+                groups.extend(list.split_whitespace().filter_map(|g| g.parse::<u32>().ok()));
+            } else if let Some(ids) = line.strip_prefix("Gid:") {
+                // real, effective, saved, file system
+                groups.extend(ids.split_whitespace().filter_map(|g| g.parse::<u32>().ok()));
+            }
+        }
+        groups
+    }
+
     /// Open the file at `path` as this process sees it, if its user may read it.
     fn open_script(&self, sys: &SysRoot, path: &str) -> std::io::Result<std::fs::File> {
-        use std::os::unix::fs::MetadataExt;
         let reader = self.euid.unwrap_or(self.uid);
         let Some(mounts) = &self.mounts else { return sys.open_named_by(path, reader) };
         // in its own mount namespace the path can lead to a different file than here; it is looked
         // up there without following links, and only read if its owner is running it or everyone
         // may read it
-        let unread = || std::io::Error::other("not read in this mount namespace");
+        if mounts.table_unknown {
+            return Err(std::io::Error::other("its mount table could not be read in full"));
+        }
         if mounts.in_fuse(path) || sys.in_user_fuse(path) {
-            return Err(unread());
+            return Err(std::io::Error::other("it is in a FUSE file system"));
         }
         let found = mounts::find_in_process_root(sys, self.pid, path)
             .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
         let m = found.metadata()?;
-        if !m.is_file() || !(m.mode() & 0o004 != 0 || m.uid() == reader && m.mode() & 0o400 != 0) {
-            return Err(unread());
+        if !m.is_file() {
+            return Err(std::io::Error::other("it is not a regular file"));
+        }
+        // read by the process's user as the system reads it: owner, group (the groups the process
+        // holds, from its status) and access list, on the file that was found in the process's root
+        if !sys.may_read_as(&found, reader, &self.groups(sys)) {
+            return Err(std::io::Error::other("the process's user may not read it"));
         }
         crate::sys::read_found(&found)
     }

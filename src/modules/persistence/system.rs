@@ -141,7 +141,7 @@ fn always_true(args: &[String]) -> bool {
 
 pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
     let mut files: Vec<String> =
-        ctx.sys.dir_names("/etc/pam.d").into_iter().map(|n| format!("/etc/pam.d/{n}")).collect();
+        super::listed(ctx, col, "/etc/pam.d").into_iter().map(|n| format!("/etc/pam.d/{n}")).collect();
     files.push("/etc/pam.conf".into());
     let mut seen: HashSet<String> = files.iter().cloned().collect();
     let mut module_files: BTreeSet<String> = BTreeSet::new();
@@ -635,7 +635,7 @@ fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
 
 fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/sudoers".to_string()];
-    files.extend(ctx.sys.dir_names("/etc/sudoers.d").into_iter().map(|n| format!("/etc/sudoers.d/{n}")));
+    files.extend(super::listed(ctx, col, "/etc/sudoers.d").into_iter().map(|n| format!("/etc/sudoers.d/{n}")));
     let mut known: HashSet<String> = files.iter().cloned().collect();
     let listed = files.len();
     let mut seen = BTreeSet::new();

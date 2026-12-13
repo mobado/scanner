@@ -42,6 +42,10 @@ fn map(root: &Path, real: &str, shown: &str) -> String {
 
 /// The namespaces of a process: its mount namespace and its user namespace.
 fn spaces(root: &Path, who: &str, mount: u32, user: u32) {
+    // a process's mount table that can be read: an ordinary mount and nothing else
+    if who != "self" && who != "1" {
+        write(root, &format!("/proc/{who}/mountinfo"), "30 1 8:1 / / rw - ext4 /dev/sda1 rw\n");
+    }
     link(root, &format!("/proc/{who}/ns/mnt"), &format!("mnt:[{mount}]"));
     link(root, &format!("/proc/{who}/ns/user"), &format!("user:[{user}]"));
 }
@@ -399,4 +403,95 @@ fn a_pipe_in_place_of_a_file_does_not_stop_a_scan() {
         let options = scanner::ScanOptions::default();
         scanner::run_scan(&SysRoot::new(scanned), &Config::default(), &options, &|_| {})
     });
+}
+
+/// A shell run by a user in a mount namespace of its own, which runs `/opt/run.sh` of that
+/// namespace, a file that lies in `/ns50` here.
+fn shell_in_namespace(root: &Path, mode: u32, groups: &str) -> (String, ProcInfo) {
+    use std::os::unix::fs::PermissionsExt;
+    write(root, "/ns50/opt/run.sh", "#!/bin/sh\ntrue\n");
+    let script = root.join("ns50/opt/run.sh");
+    fs::set_permissions(&script, fs::Permissions::from_mode(mode)).expect("chmod");
+    let group = fs::metadata(&script).expect("metadata").gid();
+    write(root, "/proc/50/stat", "50 (sh) S 1 50 50 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 77 0 0\n");
+    write(
+        root,
+        "/proc/50/status",
+        &format!("Name:\tsh\nGid:\t7 7 7 7\nGroups:\t{}\n", groups.replace("GROUP", &group.to_string())),
+    );
+    spaces(root, "50", 150, 9);
+    link(root, "/proc/50/root", "/ns50");
+    let process = ProcInfo {
+        pid: 50,
+        ppid: 1,
+        uid: 2001,
+        state: 'S',
+        start_ticks: Some(77),
+        exe: Some("/bin/sh".into()),
+        cmdline: vec!["/bin/sh".into(), "/opt/run.sh".into()],
+        mounts: Some(Mounts { namespace: "mnt:[150]".into(), user_made: true, ..Mounts::default() }),
+        ..ProcInfo::default()
+    };
+    (group.to_string(), process)
+}
+
+fn subject_of(root: &Path, process: &ProcInfo) -> String {
+    let (cfg, sys) = (Config::default(), SysRoot::new(root));
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: anna(),
+    };
+    process.subject(&ctx)
+}
+
+#[test]
+fn a_script_only_the_group_may_read_is_read_for_a_process_in_the_group() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    host(root);
+    let (_, process) = shell_in_namespace(root, 0o640, "GROUP");
+    let seen = subject_of(root, &process);
+    assert!(seen.contains("sha256"), "the group of the process reads it: {seen}");
+    // a process that is not in the group: its user could not read it, so nothing is read
+    let other = tempfile::tempdir().expect("tempdir");
+    host(other.path());
+    let (_, process) = shell_in_namespace(other.path(), 0o640, "424242");
+    let seen = subject_of(other.path(), &process);
+    assert!(!seen.contains("sha256") && seen.contains("could not be reviewed: own mount namespace"), "{seen}");
+}
+
+#[test]
+fn a_script_nobody_in_the_process_may_read_says_it_was_not_reviewed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    host(root);
+    let (_, process) = shell_in_namespace(root, 0o000, "GROUP");
+    let seen = subject_of(root, &process);
+    assert!(!seen.contains("sha256") && seen.contains("could not be reviewed"), "{seen}");
+}
+
+#[test]
+fn a_mount_table_that_cannot_be_read_keeps_the_scanner_out_of_the_namespace() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    host(root);
+    let (_, mut process) = shell_in_namespace(root, 0o644, "GROUP");
+    let sys = SysRoot::new(root);
+    // a readable table: the script is read
+    process.mounts = examine(&sys, 50, "/bin/sh");
+    assert!(process.mounts.as_ref().is_some_and(|m| !m.table_unknown));
+    assert!(subject_of(root, &process).contains("sha256"));
+    // no table: an empty one would say that there is no FUSE file system, and nothing says that
+    fs::remove_file(root.join("proc/50/mountinfo")).expect("remove the table");
+    process.mounts = examine(&sys, 50, "/bin/sh");
+    assert!(process.mounts.as_ref().is_some_and(|m| m.table_unknown));
+    let seen = subject_of(root, &process);
+    assert!(!seen.contains("sha256") && seen.contains("could not be reviewed"), "{seen}");
+    // and the report is told that a table was not read
+    assert!(sys.take_read_log().tables.iter().any(|t| t.contains("process 50")));
 }

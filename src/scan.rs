@@ -421,6 +421,11 @@ fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
         ),
         count(log.fuse.len(), "FUSE file system left alone", "FUSE file systems left alone"),
         count(
+            log.tables.len(),
+            "mount table not read in full (FUSE file systems were not entered where it could not tell)",
+            "mount tables not read in full (FUSE file systems were not entered where they could not tell)",
+        ),
+        count(
             log.unsteady.len(),
             "file that kept changing while it was hashed",
             "files that kept changing while they were hashed",

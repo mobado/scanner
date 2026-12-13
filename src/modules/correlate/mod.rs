@@ -119,13 +119,30 @@ fn forms(program: &str, home: Option<&str>, file: &str) -> Vec<String> {
 }
 
 /// The lines of the starter files that start this program: (file, line).
-fn starters(program: &str, files: &[(String, String, Option<String>)]) -> Vec<(String, String)> {
+fn starters(ctx: &ScanCtx, program: &str, files: &[(String, String, Option<String>)]) -> Vec<(String, String)> {
     let mut found = Vec::new();
+    let name = basename(program);
     for (file, text, home) in files {
         let forms = forms(program, home.as_deref(), file);
+        // what each line runs, for the lines that name the program without a path
+        let mut commands: Option<BTreeMap<String, String>> = None;
         for line in text.lines().map(str::trim).filter(|l| !l.starts_with(['#', ';'])) {
             if forms.iter().any(|form| names(line, form)) {
                 found.push((file.clone(), clip(line, 200)));
+            } else if names(line, name) {
+                // "evil" in a line of a file that starts things: the file at the end of the path
+                // that way of starting looks in is the program, or it is not
+                let by_line = commands.get_or_insert_with(|| starts::commands(file, text).into_iter().collect());
+                let runs_it = by_line.get(line).is_some_and(|command| {
+                    run_by(command).iter().any(|word| {
+                        starts::bare_name(word) == Some(name)
+                            && starts::found_in(ctx, name, &starts::search_path(file, text, line))
+                                .is_some_and(|at| at == program || starts::followed(ctx, &at) == program)
+                    })
+                });
+                if runs_it {
+                    found.push((file.clone(), clip(line, 200)));
+                }
             }
         }
     }
@@ -551,7 +568,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
     let mut folds = Vec::new();
     for (program, group) in &processes {
         // something starts it automatically
-        let starts = starters(program, &files);
+        let starts = starters(ctx, program, &files);
         let sockets: BTreeSet<u64> = group.iter().flat_map(|p| p.socket_fds.iter().map(|(_, inode)| *inode)).collect();
         let its: Vec<&Connection> = col
             .inventory

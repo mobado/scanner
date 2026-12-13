@@ -114,6 +114,10 @@ pub struct Mounts {
     /// touched (see [`SysRoot::walk`]).
     #[serde(default)]
     pub fuse: Vec<String>,
+    /// The process's mount table could not be read in full: a FUSE file system may be mounted that
+    /// it does not show, so nothing in the process's view is read.
+    #[serde(default)]
+    pub table_unknown: bool,
 }
 
 /// One executable mapping in a `/proc/<pid>/maps` listing.
@@ -157,10 +161,16 @@ pub fn examine(sys: &SysRoot, pid: u32, exe: &str) -> Option<Mounts> {
     }
     // a namespace that cannot be read counts as made by the user
     let user_made = link(&pid.to_string(), "user") != link("1", "user").or_else(|| link("self", "user"));
-    // proc-unchecked: called from read_proc, whose final check covers it
-    let table = sys.read_string_max(format!("/proc/{pid}/mountinfo"), crate::sys::LARGE_READ).unwrap_or_default();
+    let (table, state) = crate::sys::read_mount_table(
+        // proc-unchecked: called from read_proc, whose final check covers it
+        sys.find(format!("/proc/{pid}/mountinfo")).and_then(|found| crate::sys::read_found(&found)),
+    );
+    let table_unknown = state != crate::sys::TableState::Known;
+    if table_unknown {
+        sys.table_noted(&format!("the mount table of process {pid}"));
+    }
     let fuse = crate::sys::user_fuse_mounts(&table).into_iter().map(|(point, _)| point).collect();
-    let mut mounts = Mounts { namespace, user_made, fuse, ..Default::default() };
+    let mut mounts = Mounts { namespace, user_made, fuse, table_unknown, ..Default::default() };
     judge_program(sys, pid, exe, &mut mounts);
     Some(mounts)
 }
@@ -235,7 +245,7 @@ fn here_at(sys: &SysRoot, path: &str) -> Option<FileId> {
 impl Mounts {
     /// Does the process see this path inside a FUSE file system mounted by a user?
     pub fn in_fuse(&self, path: &str) -> bool {
-        self.fuse.iter().any(|point| Path::new(path).starts_with(point))
+        self.table_unknown || self.fuse.iter().any(|point| Path::new(path).starts_with(point))
     }
 
     /// Is the mapped file `m` of process `pid` the file its path names?

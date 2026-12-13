@@ -241,9 +241,7 @@ pub fn check_udev(ctx: &ScanCtx, col: &mut Collector) {
     let has_dpkg = ctx.sys.exists("/var/lib/dpkg/status");
     let mut files: Vec<RuleFile> = Vec::new();
     for dir in UDEV_RULES {
-        let paths: Vec<String> = ctx
-            .sys
-            .dir_names(dir)
+        let paths: Vec<String> = super::listed(ctx, col, dir)
             .into_iter()
             .filter(|n| n.ends_with(".rules"))
             .map(|n| format!("{dir}/{n}"))
