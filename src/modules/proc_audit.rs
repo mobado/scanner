@@ -204,13 +204,18 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                             .any(|m| name.starts_with(m))
                     })
                     && beside.as_deref().is_some_and(|f| ctx.sys.exists(f));
-                mozilla || cfg.allowed_preload(Some(ctx.sys), beside.as_deref().unwrap_or(l))
+                mozilla || cfg.allowed_preload(Some(ctx.sys), Some(p), beside.as_deref().unwrap_or(l))
             })
         });
         if let Some(pre) = preload {
             let libs: Vec<&str> = pre.split([':', ' ']).filter(|l| !l.is_empty()).collect();
-            let risky =
-                libs.iter().any(|l| cfg.is_temp_path(l) || l.starts_with("/home/") || l.starts_with("/dev/shm"));
+            // as the loader walks each path: a `..` or a link cannot hide a temporary folder
+            let risky = libs.iter().any(|l| {
+                let walked = cfg.preload_path(Some(ctx.sys), l);
+                [*l, walked.as_str()]
+                    .iter()
+                    .any(|l| cfg.is_temp_path(l) || l.starts_with("/home/") || l.starts_with("/dev/shm"))
+            });
             let sev = if risky {
                 Severity::Critical
             } else if p.uid == 0 {

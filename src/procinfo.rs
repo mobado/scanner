@@ -586,6 +586,11 @@ impl ProcInfo {
         Some(crate::mapped::anonymous_rwx(&String::from_utf8_lossy(&maps)))
     }
 
+    /// Does the process run in a Flatpak: has its own root a `/.flatpak-info`?
+    pub fn in_flatpak(&self, sys: &SysRoot) -> bool {
+        crate::mounts::find_in_process_root(sys, self.pid, "/.flatpak-info").is_some() && self.is_still_there(sys)
+    }
+
     fn code_from_writable_places(&self, sys: &SysRoot) -> Option<(Vec<String>, String)> {
         // every running program has memory mappings, so an empty list means nothing was seen;
         // a list too long to read whole could hide a mapping in the part left out

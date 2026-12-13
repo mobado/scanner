@@ -339,7 +339,7 @@ pub fn judge_variable_on(
             "every Java program loads",
         ),
         "LD_AUDIT" => {
-            let known = value.split([':', ' ']).filter(|l| !l.is_empty()).all(|l| cfg.allowed_preload(sys, l));
+            let known = value.split([':', ' ']).filter(|l| !l.is_empty()).all(|l| cfg.allowed_preload(sys, None, l));
             (!known).then(|| (Severity::High, format!("every program loads the audit library {value}")))
         }
         "GCONV_PATH" => judged(value, Severity::Medium, "programs load text conversion code from"),

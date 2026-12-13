@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.40.28
+* **`LD_PRELOAD`/`LD_AUDIT` exceptions: a Flatpak's `/app/bin/../lib/...` is no longer a false alarm, and `/app/` is approved only for a process that runs in a Flatpak** (`/.flatpak-info` in its own root), never in a file of the computer. The path is walked before it is judged (`..` lexically under `/app/`, links and `..` for real elsewhere, so `/usr/lib/../../../tmp/x.so` is seen as `/tmp` and Critical), and a listed name matches exactly or followed by `.` or `-`, not as any part of a name.
+
 ## 0.40.27
 * Formatting only: 0.40.26's tag was set on a commit that `cargo fmt --check` refused, so no release was built from it. Its changes are in this release.
 

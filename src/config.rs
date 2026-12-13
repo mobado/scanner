@@ -990,17 +990,23 @@ impl Default for Config {
                 "libgtk3-nocsd",
                 "libjemalloc",
                 "libtcmalloc",
+                "libtcmalloc_minimal",
                 "libmimalloc",
                 "libfakeroot",
                 "libeatmydata",
                 "libstdbuf",
-                "vgpreload",
+                "vgpreload_memcheck-amd64-linux",
+                "vgpreload_core-amd64-linux",
+                "vgpreload_helgrind-amd64-linux",
+                "vgpreload_drd-amd64-linux",
+                "vgpreload_massif-amd64-linux",
                 "libgamemodeauto",
                 "libMangoHud",
                 "libvkbasalt",
                 "libsnoopy",
                 "libfaketime",
                 "libsteam",
+                "libsteam_api",
                 "steamclient",
             ]),
             common_remote_ports: vec![
@@ -1195,21 +1201,69 @@ impl Config {
         (f.module == crate::modules::desktop_session::MODULE).then(|| format!("{}|{rest}", f.rule))
     }
 
+    /// A preload path as it is loaded: under `/app/` (a Flatpak's own, read-only folder) `..` is
+    /// taken out lexically; anywhere else the path is followed for real, links and `..` as the kernel
+    /// walks them, so neither can lead out of a system folder. A path that does not exist is only
+    /// normalized.
+    pub fn preload_path(&self, sys: Option<&crate::sys::SysRoot>, path: &str) -> String {
+        let lexical = |path: &str| {
+            let mut parts: Vec<&str> = Vec::new();
+            for part in path.split('/') {
+                match part {
+                    "" | "." => {}
+                    ".." => {
+                        parts.pop();
+                    }
+                    other => parts.push(other),
+                }
+            }
+            format!("/{}", parts.join("/"))
+        };
+        if !path.starts_with('/') {
+            return path.to_string();
+        }
+        let tidy = lexical(path);
+        if tidy.starts_with("/app/") && path.starts_with("/app/") {
+            return tidy;
+        }
+        match sys.map(|sys| sys.canonicalize_real(&sys.path(path)).map(|real| sys.display(&real))) {
+            Some(Ok(real)) => real,
+            _ => tidy,
+        }
+    }
+
+    /// Is this the name of a library on the list: exactly, or the listed name followed by `.` or `-`
+    /// (`libzypak-preload` is `libzypak-preload-host.so`, `libjemalloc` is `libjemalloc.so.2`)?
+    fn preload_name_listed(&self, name: &str) -> bool {
+        self.allowed_ld_preload.iter().any(|a| {
+            name == a
+                || name.strip_prefix(a.as_str()).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('-'))
+        })
+    }
+
     /// May this LD_PRELOAD / LD_AUDIT entry be left unreported? Not by its name alone: a library
-    /// whose name is on the list must also lie where that library belongs. Either a system library
-    /// folder with a file an installed package owns (needs `sys`, to ask the package lists), a
-    /// Flatpak runtime (`/app/`), or Steam's overlay in Steam's own folders. A bare file name is
-    /// resolved by the loader through folders we do not know, so it is never approved.
-    pub fn allowed_preload(&self, sys: Option<&crate::sys::SysRoot>, path: &str) -> bool {
-        if !path.starts_with('/') || path.split('/').any(|part| part == "..") {
+    /// whose name is on the list must also lie where that library belongs, as the path is walked
+    /// ([`Self::preload_path`]). Either a system library folder with a file an installed package
+    /// owns (needs `sys`, to ask the package lists), a Flatpak's `/app/` (only for a process that
+    /// runs in a Flatpak: `process`; a computer has no `/app`), or Steam's overlay in Steam's own
+    /// folders. A bare file name is resolved by the loader through folders we do not know, so it is
+    /// never approved.
+    pub fn allowed_preload(
+        &self,
+        sys: Option<&crate::sys::SysRoot>,
+        process: Option<&crate::procinfo::ProcInfo>,
+        path: &str,
+    ) -> bool {
+        if !path.starts_with('/') {
             return false;
         }
+        let path = self.preload_path(sys, path);
         let name = path.rsplit('/').next().unwrap_or("");
-        if !self.allowed_ld_preload.iter().any(|a| name.contains(a.as_str())) {
+        if !self.preload_name_listed(name) {
             return false;
         }
         if path.starts_with("/app/") {
-            return true;
+            return matches!((sys, process), (Some(sys), Some(p)) if p.in_flatpak(sys));
         }
         let steam =
             name.starts_with("gameoverlayrenderer") || name.starts_with("libsteam") || name.starts_with("steamclient");
@@ -1221,13 +1275,10 @@ impl Config {
         {
             return true;
         }
-        let system = ["/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "/usr/libexec/", "/usr/local/lib/"]
-            .iter()
-            .any(|dir| path.starts_with(dir));
+        let system =
+            ["/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "/usr/libexec/"].iter().any(|dir| path.starts_with(dir));
         match sys {
-            Some(sys) if system && !path.starts_with("/usr/local/") => {
-                crate::pkgverify::owned_paths(sys, &[path.to_string()]).contains(path)
-            }
+            Some(sys) if system => crate::pkgverify::owned_paths(sys, std::slice::from_ref(&path)).contains(&path),
             _ => false,
         }
     }
