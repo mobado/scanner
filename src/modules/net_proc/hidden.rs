@@ -125,10 +125,10 @@ const SS_LOOKS: usize = 3;
 /// Compare up to [`SS_LOOKS`] times, `pause` apart. Each `look` returns the listeners `ss` shows that
 /// /proc/net lacks at that moment. Returns the listeners missing every time, and how many others
 /// were missing only some of the time (sockets opening and closing). `None` if a comparison failed.
-pub fn stays_hidden(
+pub fn stays_hidden<T: Ord + Clone>(
     pause: Duration,
-    mut look: impl FnMut() -> Option<BTreeSet<Listener>>,
-) -> Option<(BTreeSet<Listener>, usize)> {
+    mut look: impl FnMut() -> Option<BTreeSet<T>>,
+) -> Option<(BTreeSet<T>, usize)> {
     let mut hidden = look()?;
     let first = hidden.len();
     for _ in 1..SS_LOOKS {
@@ -201,6 +201,81 @@ pub(super) fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
                 .description("ss reads through netlink while /proc/net is read as a file. A rootkit that filters /proc can hide ports that are still visible through netlink. Sockets that only live for a moment are ruled out by comparing several times.")
                 .verify(Verify::cmd("ss -tulpne").pipe(Verify::cmd("grep").arg(format!(":{port} "))))
                 .verify(Verify::cmd("grep -i").arg(format!(":{port:04X} ")).arg(format!("/proc/net/{proto}")).arg(format!("/proc/net/{proto}6"))),
+        );
+    }
+}
+
+/// An established TCP connection as `ss -e` shows it: its socket inode and both ends as written.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Established {
+    pub inode: u64,
+    pub local: String,
+    pub peer: String,
+}
+
+/// The established connections in the output of `ss -H -n -t -e -a`. A line has its state word
+/// (`ESTAB`) first, or after the protocol column when that is shown; the local and the peer address
+/// are the third and fourth words after it. A line without the socket's inode is left out: it
+/// cannot be matched exactly.
+pub fn parse_ss_established(out: &str) -> BTreeSet<Established> {
+    let mut set = BTreeSet::new();
+    for line in out.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let Some(at) = f.iter().take(2).position(|w| w.starts_with("ESTAB")) else { continue };
+        let (Some(local), Some(peer)) = (f.get(at + 3), f.get(at + 4)) else { continue };
+        let Some(inode) = f.iter().skip(at + 5).find_map(|w| w.strip_prefix("ino:")?.parse::<u64>().ok()) else {
+            continue;
+        };
+        if inode != 0 {
+            set.insert(Established { inode, local: local.to_string(), peer: peer.to_string() });
+        }
+    }
+    set
+}
+
+/// What `ss` shows as established that no TCP socket of `/proc/net/tcp*` has the inode of.
+pub fn connections_missing_from_proc(ss: &BTreeSet<Established>, sockets: &[SocketEntry]) -> BTreeSet<Established> {
+    let inodes: BTreeSet<u64> = sockets.iter().filter(|s| s.proto.is_tcp()).map(|s| s.inode).collect();
+    ss.iter().filter(|c| !inodes.contains(&c.inode)).cloned().collect()
+}
+
+/// A connection that `ss` (netlink) shows and `/proc/net/tcp` does not, in three looks in a row: a
+/// rootkit that hides a connection from the files hides it from `netstat` and from this scan's own
+/// list, but often not from netlink.
+pub(super) fn check_ss_connections(ctx: &ScanCtx, col: &mut Collector) {
+    if !ctx.sys.is_live() {
+        return;
+    }
+    let Some(ss) = crate::external_tools::find_binary("ss") else { return };
+    let mut error = None;
+    let result = stays_hidden(Duration::from_secs(2), || {
+        let look = || -> Result<BTreeSet<Established>> {
+            let mut sockets = sockets_now(ctx)?;
+            let out = crate::external_tools::run_capture(&ss, &["-H", "-n", "-t", "-e", "-a"], 20)?;
+            if out.status != Some(0) {
+                return Err(ScanError::Tool { tool: "ss".into(), msg: out.reason() });
+            }
+            sockets.extend(sockets_now(ctx)?);
+            Ok(connections_missing_from_proc(&parse_ss_established(&out.stdout), &sockets))
+        };
+        look().map_err(|e| error = Some(e.to_string())).ok()
+    });
+    let Some((hidden, passing)) = result else {
+        col.note(format!("The comparison of connections between ss and /proc/net could not be made: {}", error.unwrap_or_default()));
+        return;
+    };
+    if passing > 0 {
+        col.note(format!("{passing} connection(s) differed between ss and /proc/net only for a moment – not reported"));
+    }
+    for c in &hidden {
+        let shown = format!("{} -> {}", c.local, c.peer);
+        col.push(
+            Finding::new(Severity::High, MODULE, "NET-HIDDEN-CONN", format!("Connection {shown} is visible in ss but not in /proc/net"))
+                .evidence(format!("ss (netlink) showed the established TCP connection {shown} (socket {}) in {SS_LOOKS} comparisons in a row, each time with no such socket in /proc/net/tcp or tcp6", c.inode))
+                .about([format!("tcp connection {shown}")])
+                .description("ss reads through netlink while /proc/net is read as a file. A rootkit that filters /proc/net/tcp hides its connections from netstat and from tools that read the file, but often not from netlink. Connections that only live for a moment are ruled out by comparing several times.")
+                .verify(Verify::cmd("ss -tpne").pipe(Verify::cmd("grep").arg(c.peer.clone())))
+                .verify(Verify::cmd("grep -c .").arg("/proc/net/tcp").arg("/proc/net/tcp6")),
         );
     }
 }

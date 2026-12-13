@@ -8,7 +8,7 @@ use crate::finding::{Finding, Severity};
 use crate::modules::common::{
     analyze_command, analyze_user_command, capped, clip, clip_id, max_severity, reasons, CmdIssue,
 };
-use crate::modules::secrets::{hide_secrets, is_proxy_variable, judge_proxy, judge_variable};
+use crate::modules::secrets::{hide_secrets, is_proxy_variable, judge_proxy, judge_variable_on};
 use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
@@ -336,7 +336,7 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
             }
             // a line that appends to an existing value ("$PYTHONPATH:/x") still adds the rest
-            if let Some((severity, why)) = judge_variable(ctx.cfg, name, value) {
+            if let Some((severity, why)) = judge_variable_on(Some(ctx.sys), ctx.cfg, name, value) {
                 worst = worst.max(Some(severity));
                 lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
             }

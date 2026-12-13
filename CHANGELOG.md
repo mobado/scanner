@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.40.26
+* **A connection is "incoming" only to a listener of its own protocol, family and address.** A program
+  that connects out over UDP from a port a TCP service listens on was excused as an answer to that
+  service. Now `tcp`/`tcp6` and `udp`/`udp6` are told apart, and the listener must be on the
+  connection's own local address or the wildcard of its family (an IPv6 wildcard also serves IPv4).
+* **A library on the `LD_PRELOAD`/`LD_AUDIT` exception list is excused only where it belongs** (`Config::allowed_preload`):
+  not by a part of its path any more, but by its file name together with its place: a system library
+  folder and a file an installed package owns, a Flatpak runtime (`/app/`), or Steam's overlay in
+  Steam's own folders. A bare file name (Firefox sets `LD_PRELOAD=libmozsandbox.so`) is looked for beside the program that runs and approved only if that file is where it belongs.
+* **New rule `NET-HIDDEN-CONN`:** an established TCP connection that `ss` (netlink) shows and
+  `/proc/net/tcp`/`tcp6` has no socket of (matched by inode, three looks in a row) is a connection
+  hidden from the files.
+* **New rule `PROC-ANON-EXEC`:** memory that is writable and executable at once and belongs to no file,
+  in a program that never builds code (sshd, cron, systemd, bash and a few more; not browsers, Java,
+  Python or anything with a JIT), is injected code.
+
 ## 0.40.25
 * **A program started by a name without a path is linked to the file it is.** `evil` in a cron line,
   not `/usr/local/bin/evil`, was never tied to the process that runs the file, so the link

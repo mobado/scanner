@@ -220,3 +220,90 @@ fn installed_programs_may_hold_raw_sockets_and_an_unseen_owner_may_not() {
     let unseen = one(&report, "NET-RAW-SOCKET");
     assert!(unseen.severity == Severity::High && unseen.title.starts_with("Something sends"), "{unseen:?}");
 }
+
+fn socket(
+    proto: &str,
+    local: &str,
+    port: u16,
+    remote: &str,
+    remote_port: u16,
+    listening: bool,
+) -> scanner::modules::net_proc::Connection {
+    scanner::modules::net_proc::Connection {
+        proto: proto.into(),
+        local_addr: local.into(),
+        local_port: port,
+        remote_addr: remote.into(),
+        remote_port,
+        state: if listening { "LISTEN".into() } else { "ESTABLISHED".into() },
+        listening,
+        uid: 1000,
+        inode: 1,
+        pid: None,
+        process: None,
+        cmdline: None,
+        exe: None,
+    }
+}
+
+#[test]
+fn a_connection_is_incoming_only_to_a_listener_of_its_own_protocol_family_and_address() {
+    use scanner::modules::netwatch::came_in_to;
+    let tcp_listener = socket("tcp", "0.0.0.0", 40000, "0.0.0.0", 0, true);
+    let udp_listener = socket("udp", "0.0.0.0", 5353, "0.0.0.0", 0, true);
+    let listeners = [&tcp_listener, &udp_listener];
+    // an answer to a service of ours
+    assert!(came_in_to(&listeners, &socket("tcp", "192.168.1.5", 40000, "203.0.113.9", 51234, false)));
+    // a program that connects out from a port that only another protocol listens on
+    assert!(!came_in_to(&listeners, &socket("udp", "192.168.1.5", 40000, "203.0.113.9", 4444, false)));
+    assert!(!came_in_to(&listeners, &socket("tcp", "192.168.1.5", 5353, "203.0.113.9", 4444, false)));
+    // a listener on one address does not serve another
+    let on_one = socket("tcp", "192.168.1.5", 8000, "0.0.0.0", 0, true);
+    assert!(came_in_to(&[&on_one], &socket("tcp", "192.168.1.5", 8000, "203.0.113.9", 1, false)));
+    assert!(!came_in_to(&[&on_one], &socket("tcp", "10.0.0.2", 8000, "203.0.113.9", 1, false)));
+    // IPv6: the wildcard serves both, an IPv4 wildcard only IPv4
+    let v6_any = socket("tcp6", "::", 9000, "::", 0, true);
+    assert!(came_in_to(&[&v6_any], &socket("tcp6", "::ffff:192.168.1.5", 9000, "::ffff:203.0.113.9", 1, false)));
+    assert!(came_in_to(&[&v6_any], &socket("tcp6", "2001:db8::5", 9000, "2001:db8::9", 1, false)));
+    let v4_any = socket("tcp", "0.0.0.0", 9100, "0.0.0.0", 0, true);
+    assert!(!came_in_to(&[&v4_any], &socket("tcp6", "2001:db8::5", 9100, "2001:db8::9", 1, false)));
+}
+
+/// A TCP listener on local port 40000 (any address).
+fn listener_40000() -> String {
+    "   9: 00000000:9C40 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 800 1 0 100 0 0 10 0\n"
+        .to_string()
+}
+
+#[test]
+fn an_outgoing_udp_connection_from_the_port_of_a_tcp_listener_is_still_unusual() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    program(root, MIRAI, 1);
+    process(root, 700, 0, MIRAI, "/bin/busybox", &[901]);
+    tcp(root, &[listener_40000()]);
+    // UDP from 10.0.0.20:40000 to the server
+    write(
+        root,
+        "/proc/net/udp",
+        format!("header\n   0: 1400000A:9C40 {SERVER}:115C 01 00000000:00000000 00:00000000 00000000     0        0 901 2 0 0\n"),
+    );
+    let report = scan(root);
+    let outbound = of(&report, "NET-OUTBOUND-UNUSUAL");
+    assert_eq!(outbound.len(), 1, "{:#?}", report.findings.iter().map(|f| (&f.rule, &f.title)).collect::<Vec<_>>());
+    assert!(outbound[0].evidence.contains("198.51.100.7"), "{:?}", outbound[0].evidence);
+}
+
+#[test]
+fn an_answer_over_tcp_to_a_tcp_listener_is_not_unusual() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    program(root, MIRAI, 1);
+    process(root, 700, 0, MIRAI, "/bin/busybox", &[901]);
+    // connection 0 leaves from local port 40000, which a TCP listener serves
+    tcp(root, &[listener_40000(), connection(0, SERVER, 51234, 901)]);
+    let report = scan(root);
+    assert!(of(&report, "NET-OUTBOUND-UNUSUAL").is_empty(), "{:#?}", of(&report, "NET-OUTBOUND-UNUSUAL"));
+}

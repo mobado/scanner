@@ -299,6 +299,7 @@ is hidden.
 | `NET-DELETED-SOCKET` | Medium/Critical | A deleted binary holds a network socket. The evidence lists its sockets, connections to other computers first (as does `NET-TMP-SOCKET`) |
 | `NET-LISTEN-UNKNOWN` | High–Info | A listening port that is not in the whitelist (one finding for each program file, however many processes run it). High, when the network can reach it, for a program in a home folder (no package installs there) and for a program of no package that root runs (a whitelisted program name does not hide one among the packages' programs). Low for Steam's client (`steam`/`steamwebhelper` in a Steam folder, started by Steam's main program) on Steam's ports (27000–27100, 4380); never hidden, as your programs can write to that folder |
 | `NET-ORPHAN-LISTEN` | High/Low | A listening socket without any owner process (Low when the NFS client explains it) |
+| `NET-HIDDEN-CONN` | High | `ss` (netlink, `-e` for the socket's inode) shows an established TCP connection that no socket of `/proc/net/tcp` or `tcp6` has the inode of, in three looks in a row (the files are read before and after `ss`; a connection that differs only for a moment is a note) |
 | `NET-SS-MISMATCH` | High | `ss` sees a listening socket that `/proc/net` hides, in three comparisons in a row (short-lived sockets only get a note). A TCP listener is compared by protocol, family, local address and port, so one hidden on `[::]:8080` is not covered by a visible one on `0.0.0.0:8080`, nor a second one on port 22 by sshd's; UDP is compared by port alone, since a socket that connected to a peer has another address |
 | `NET-HIDDEN-PID` | High | A PID the scheduler knows but `/proc` does not list |
 | `NET-KTHREAD-FAKE` | Critical | A normal process disguised as a kernel thread (`[kworker/…]`) |
@@ -401,6 +402,7 @@ scan, and then compared with.
 | `PROC-DELETED` | Low–Critical | The binary was deleted while running (several Low ones become one "restart needed" finding); Critical when it ran from a temporary folder such as `/dev/shm` |
 | `PROC-APP-SPAWN` | High/Medium | A document viewer started a shell or download tool, or a browser or mail program started one (browser helpers and `xdg-open` are skipped) |
 | `PROC-MEMFD` | Critical | A fileless process running from a memfd |
+| `PROC-ANON-EXEC` | High | A program that never generates code (sshd, cron, systemd, bash and a few more; not browsers, Java, Python, Node or anything with a JIT) has memory that is writable and executable at once and belongs to no file: injected shell code |
 | `PROC-LD-PRELOAD` | Medium–Critical | A process with `LD_PRELOAD` set (Firefox's sandbox, Flatpak etc. are whitelisted) |
 | `PROC-MALWARE-NAME` | Critical | A known malware name (miners …) |
 | `PROC-SHM-CWD` | Medium | A process works in `/dev/shm` |

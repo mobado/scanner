@@ -532,16 +532,45 @@ fn in_system_folder(exe: &str) -> bool {
     ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d))
 }
 
+/// A local address as the address it is: `::ffff:a.b.c.d` is IPv4.
+fn plain_address(text: &str) -> Option<IpAddr> {
+    let address: IpAddr = text.parse().ok()?;
+    Some(match address {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(address, IpAddr::V4),
+        v4 => v4,
+    })
+}
+
+/// Is this connection one that came in to a service of this computer: is there a listener of the
+/// same protocol (`tcp` and `tcp6` are one protocol, as `udp` and `udp6`), on the same local port,
+/// at the connection's own local address or at the wildcard of its address family? (An IPv6
+/// wildcard also serves IPv4, as a dual-stack socket does.) A port that only some other protocol
+/// listens on says nothing: a program may connect out from it.
+pub fn came_in_to(listeners: &[&Connection], c: &Connection) -> bool {
+    let protocol = |c: &Connection| c.proto.trim_end_matches('6').to_string();
+    let local = plain_address(&c.local_addr);
+    listeners.iter().any(|l| {
+        if protocol(l) != protocol(c) || l.local_port != c.local_port {
+            return false;
+        }
+        match (plain_address(&l.local_addr), local) {
+            (Some(at), Some(here)) if at == here => true,
+            (Some(at), Some(here)) if at.is_unspecified() => at.is_ipv4() == here.is_ipv4() || at.is_ipv6(),
+            _ => false,
+        }
+    })
+}
+
 fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<String>, of_no_package: &BTreeSet<String>) {
     let conns = col.inventory.connections.clone();
-    let listening: BTreeSet<u16> = conns.iter().filter(|c| c.listening).map(|c| c.local_port).collect();
+    let listeners: Vec<&Connection> = conns.iter().filter(|c| c.listening).collect();
     let mut unusual: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
     let mut dns: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
     for c in &conns {
         // an unanswered attempt counts for a program outside the system folders: a bot whose
         // server is gone keeps trying
         let trying = c.state == "SYN_SENT" && !c.exe.as_deref().is_some_and(in_system_folder);
-        if !(c.state == "ESTABLISHED" || trying) || listening.contains(&c.local_port) {
+        if !(c.state == "ESTABLISHED" || trying) || came_in_to(&listeners, c) {
             continue;
         }
         let Ok(remote) = c.remote_addr.parse::<IpAddr>() else { continue };

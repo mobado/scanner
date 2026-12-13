@@ -121,7 +121,7 @@ fn short_lived_sockets_are_not_reported_as_hidden() {
     assert_eq!(passing, 1);
 
     // a failed check reports nothing
-    assert!(stays_hidden(Duration::ZERO, || None).is_none());
+    assert!(stays_hidden(Duration::ZERO, || None::<BTreeSet<Listener>>).is_none());
 }
 
 // ------------------------------------------------------------ processes

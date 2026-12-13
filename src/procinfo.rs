@@ -578,6 +578,14 @@ impl ProcInfo {
         self.code_from_writable_places(sys).map(|(code, _)| code)
     }
 
+    /// The address ranges of this process that are writable and executable and belong to no file,
+    /// from its `maps` (see [`crate::mapped::anonymous_rwx`]). `None` when the list could not be
+    /// read whole.
+    pub fn anonymous_exec(&self, sys: &SysRoot) -> Option<Vec<String>> {
+        let maps = self.read_file_whole(sys, "maps", 64 * 1024 * 1024)?;
+        Some(crate::mapped::anonymous_rwx(&String::from_utf8_lossy(&maps)))
+    }
+
     fn code_from_writable_places(&self, sys: &SysRoot) -> Option<(Vec<String>, String)> {
         // every running program has memory mappings, so an empty list means nothing was seen;
         // a list too long to read whole could hide a mapping in the part left out

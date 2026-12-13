@@ -1195,6 +1195,40 @@ impl Config {
         (f.module == crate::modules::desktop_session::MODULE).then(|| format!("{}|{rest}", f.rule))
     }
 
+    /// May this LD_PRELOAD / LD_AUDIT entry be left unreported? Not by its name alone: a library
+    /// whose name is on the list must also lie where that library belongs. Either a system library
+    /// folder with a file an installed package owns (needs `sys`, to ask the package lists), a
+    /// Flatpak runtime (`/app/`), or Steam's overlay in Steam's own folders. A bare file name is
+    /// resolved by the loader through folders we do not know, so it is never approved.
+    pub fn allowed_preload(&self, sys: Option<&crate::sys::SysRoot>, path: &str) -> bool {
+        if !path.starts_with('/') || path.split('/').any(|part| part == "..") {
+            return false;
+        }
+        let name = path.rsplit('/').next().unwrap_or("");
+        if !self.allowed_ld_preload.iter().any(|a| name.contains(a.as_str())) {
+            return false;
+        }
+        if path.starts_with("/app/") {
+            return true;
+        }
+        let steam = name.starts_with("gameoverlayrenderer") || name.starts_with("libsteam") || name.starts_with("steamclient");
+        if steam
+            && ["/.steam/", "/.local/share/Steam/", "/.var/app/com.valvesoftware.Steam/"].iter().any(|at| path.contains(at))
+            && path.starts_with("/home/")
+        {
+            return true;
+        }
+        let system = ["/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "/usr/libexec/", "/usr/local/lib/"]
+            .iter()
+            .any(|dir| path.starts_with(dir));
+        match sys {
+            Some(sys) if system && !path.starts_with("/usr/local/") => {
+                crate::pkgverify::owned_paths(sys, &[path.to_string()]).contains(path)
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_temp_path(&self, path: &str) -> bool {
         self.temp_dirs.iter().any(|d| path == d || path.starts_with(&format!("{d}/")))
     }

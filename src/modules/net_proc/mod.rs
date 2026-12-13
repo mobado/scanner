@@ -102,6 +102,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_ps_view(ctx, col);
 
     check_ss_consistency(ctx, col);
+    check_ss_connections(ctx, col);
     check_hidden_processes(ctx, col);
     check_masquerade(ctx, col);
 }

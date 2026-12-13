@@ -32,6 +32,29 @@ pub fn odd_libraries(maps: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
+/// Programs that never generate code while they run: no JIT, no trampolines. A memory area that is
+/// both writable and executable and belongs to no file, in one of these, is shell code or an
+/// injected payload. (Browsers, Java, Python, Node, .NET, Qt QML, GL drivers, Wine and anything with
+/// a regular-expression JIT build such code on purpose, so they are not on this list.)
+pub const NEVER_GENERATE_CODE: [&str; 17] = [
+    "sshd", "cron", "atd", "systemd", "systemd-journald", "systemd-logind", "systemd-udevd", "systemd-resolved",
+    "systemd-timesyncd", "agetty", "login", "sudo", "rsyslogd", "chronyd", "dhclient", "bash", "dash",
+];
+
+/// The address ranges in a `/proc/<pid>/maps` listing that are writable and executable at once and
+/// belong to no file (and are not the stack, heap or another named area).
+pub fn anonymous_rwx(maps: &str) -> Vec<String> {
+    maps.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let (range, rights) = (words.next()?, words.next()?);
+            // address perms offset dev inode [path]: nothing after the inode is an anonymous area
+            let inode_and_after: Vec<&str> = words.skip(2).collect();
+            (rights.starts_with("rwx") && inode_and_after.len() == 1).then(|| range.to_string())
+        })
+        .collect()
+}
+
 /// Is an installed OpenGL/EGL library among the code a process runs (libglvnd's dispatcher, or a
 /// driver's own GL or EGL library)?
 pub fn loads_gl_driver(maps: &str) -> bool {

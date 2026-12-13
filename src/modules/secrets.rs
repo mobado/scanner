@@ -291,6 +291,16 @@ const LESS_FILTERS: [&str; 7] = [
 
 /// Variables that make programs load or run extra code: (severity, reason).
 pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity, String)> {
+    judge_variable_on(None, cfg, name, value)
+}
+
+/// As [`judge_variable`], with the system to ask which files a package owns.
+pub fn judge_variable_on(
+    sys: Option<&crate::sys::SysRoot>,
+    cfg: &Config,
+    name: &str,
+    value: &str,
+) -> Option<(Severity, String)> {
     if value.trim().is_empty() {
         return None;
     }
@@ -329,7 +339,7 @@ pub fn judge_variable(cfg: &Config, name: &str, value: &str) -> Option<(Severity
             "every Java program loads",
         ),
         "LD_AUDIT" => {
-            let known = cfg.allowed_ld_preload.iter().any(|a| value.contains(a.as_str()));
+            let known = value.split([':', ' ']).filter(|l| !l.is_empty()).all(|l| cfg.allowed_preload(sys, l));
             (!known).then(|| (Severity::High, format!("every program loads the audit library {value}")))
         }
         "GCONV_PATH" => judged(value, Severity::Medium, "programs load text conversion code from"),
@@ -474,7 +484,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
                 let shown = format!("{}={}", name.to_ascii_lowercase(), clip(&hide_secrets(value), 200));
                 holders.entry(shown.clone()).or_default().insert(p.uid);
                 proxies.entry(shown).or_insert((judge_proxy(value), BTreeSet::new())).1.insert(p.display_name());
-            } else if let Some((severity, why)) = judge_variable(ctx.cfg, name, value) {
+            } else if let Some((severity, why)) = judge_variable_on(Some(ctx.sys), ctx.cfg, name, value) {
                 holders.entry(format!("{name}={}", clip(&hide_secrets(value), 200))).or_default().insert(p.uid);
                 injected
                     .entry((name.to_string(), clip(&hide_secrets(value), 200)))

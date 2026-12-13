@@ -118,6 +118,20 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
 
+        let program = exe.strip_suffix(" (deleted)").unwrap_or(exe).rsplit('/').next().unwrap_or("");
+        if crate::mapped::NEVER_GENERATE_CODE.contains(&program) {
+            if let Some(areas) = p.anonymous_exec(ctx.sys).filter(|areas| !areas.is_empty()) {
+                col.push(
+                    Finding::new(Severity::High, MODULE, "PROC-ANON-EXEC", format!("Writable and executable memory in {program}: {}", p.display_name()))
+                        .evidence(format!("{}\nanonymous rwx memory: {}", evidence(p), areas.join(", ")))
+                        .about([p.subject(ctx)])
+                        .description("This program never builds code while it runs, yet part of its memory is writable and executable at once and belongs to no file. Injected shell code and payloads loaded into a process look like this.")
+                        .verify_all(verify(p))
+                        .verify(Verify::cmd("grep -E ' rwx[ps] '").arg(format!("/proc/{}/maps", p.pid))),
+                );
+            }
+        }
+
         if in_writable_place(exe) && !p.forged() && !is_appimage_mount(ctx.sys, exe) {
             writable.entry(p.exe.as_deref().unwrap_or(exe)).or_default().push(p);
         }
@@ -175,9 +189,23 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
 
         let preload = p.ld_preload.as_ref().filter(|pre| {
             // skip known harmless libraries (Firefox sandbox, Flatpak and so on)
-            !pre.split([':', ' '])
-                .filter(|l| !l.is_empty())
-                .all(|l| cfg.allowed_ld_preload.iter().any(|a| l.contains(a.as_str())))
+            !pre.split([':', ' ']).filter(|l| !l.is_empty()).all(|l| {
+                // a bare name (Firefox sets LD_PRELOAD=libmozsandbox.so) is looked for beside the
+                // program that runs, and is approved only if that file is where it belongs
+                let beside = (!l.contains('/'))
+                    .then(|| p.exe_path().and_then(|e| e.rsplit_once('/')).map(|(dir, _)| format!("{dir}/{l}")))
+                    .flatten();
+                // Mozilla's own sandbox library beside a Mozilla program, also one unpacked in a
+                // home folder (a downloaded Firefox): no package owns that
+                let mozilla = l == "libmozsandbox.so"
+                    && p.exe_path().and_then(|e| e.rsplit('/').next()).is_some_and(|name| {
+                        ["firefox", "plugin-container", "thunderbird", "librewolf", "waterfox"]
+                            .iter()
+                            .any(|m| name.starts_with(m))
+                    })
+                    && beside.as_deref().is_some_and(|f| ctx.sys.exists(f));
+                mozilla || cfg.allowed_preload(Some(ctx.sys), beside.as_deref().unwrap_or(l))
+            })
         });
         if let Some(pre) = preload {
             let libs: Vec<&str> = pre.split([':', ' ']).filter(|l| !l.is_empty()).collect();
