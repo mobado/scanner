@@ -261,7 +261,10 @@ pub(super) fn check_ss_connections(ctx: &ScanCtx, col: &mut Collector) {
         look().map_err(|e| error = Some(e.to_string())).ok()
     });
     let Some((hidden, passing)) = result else {
-        col.note(format!("The comparison of connections between ss and /proc/net could not be made: {}", error.unwrap_or_default()));
+        col.note(format!(
+            "The comparison of connections between ss and /proc/net could not be made: {}",
+            error.unwrap_or_default()
+        ));
         return;
     };
     if passing > 0 {

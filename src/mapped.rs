@@ -37,8 +37,23 @@ pub fn odd_libraries(maps: &str) -> Vec<String> {
 /// injected payload. (Browsers, Java, Python, Node, .NET, Qt QML, GL drivers, Wine and anything with
 /// a regular-expression JIT build such code on purpose, so they are not on this list.)
 pub const NEVER_GENERATE_CODE: [&str; 17] = [
-    "sshd", "cron", "atd", "systemd", "systemd-journald", "systemd-logind", "systemd-udevd", "systemd-resolved",
-    "systemd-timesyncd", "agetty", "login", "sudo", "rsyslogd", "chronyd", "dhclient", "bash", "dash",
+    "sshd",
+    "cron",
+    "atd",
+    "systemd",
+    "systemd-journald",
+    "systemd-logind",
+    "systemd-udevd",
+    "systemd-resolved",
+    "systemd-timesyncd",
+    "agetty",
+    "login",
+    "sudo",
+    "rsyslogd",
+    "chronyd",
+    "dhclient",
+    "bash",
+    "dash",
 ];
 
 /// The address ranges in a `/proc/<pid>/maps` listing that are writable and executable at once and

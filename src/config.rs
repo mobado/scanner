@@ -1211,9 +1211,12 @@ impl Config {
         if path.starts_with("/app/") {
             return true;
         }
-        let steam = name.starts_with("gameoverlayrenderer") || name.starts_with("libsteam") || name.starts_with("steamclient");
+        let steam =
+            name.starts_with("gameoverlayrenderer") || name.starts_with("libsteam") || name.starts_with("steamclient");
         if steam
-            && ["/.steam/", "/.local/share/Steam/", "/.var/app/com.valvesoftware.Steam/"].iter().any(|at| path.contains(at))
+            && ["/.steam/", "/.local/share/Steam/", "/.var/app/com.valvesoftware.Steam/"]
+                .iter()
+                .any(|at| path.contains(at))
             && path.starts_with("/home/")
         {
             return true;

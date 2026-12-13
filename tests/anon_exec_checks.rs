@@ -17,7 +17,11 @@ fn write(root: &Path, abs: &str, content: impl AsRef<[u8]>) {
 fn process(root: &Path, pid: u32, exe: &str, maps: &str) {
     let name = exe.rsplit('/').next().expect("name");
     write(root, exe, b"\x7fELF-program");
-    write(root, &format!("/proc/{pid}/stat"), format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"));
+    write(
+        root,
+        &format!("/proc/{pid}/stat"),
+        format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"),
+    );
     write(root, &format!("/proc/{pid}/status"), format!("Name:\t{name}\nPPid:\t1\nUid:\t0 0 0 0\n"));
     write(root, &format!("/proc/{pid}/cmdline"), format!("{exe}\0"));
     write(root, &format!("/proc/{pid}/maps"), maps);

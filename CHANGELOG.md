@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.40.27
+* Formatting only: 0.40.26's tag was set on a commit that `cargo fmt --check` refused, so no release was built from it. Its changes are in this release.
+
 ## 0.40.26
 * **A connection is "incoming" only to a listener of its own protocol, family and address.** A program
   that connects out over UDP from a port a TCP service listens on was excused as an answer to that

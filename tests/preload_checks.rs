@@ -64,10 +64,18 @@ fn a_bare_name_is_looked_for_beside_the_program() {
     write(
         root,
         "/var/lib/dpkg/info/f.md5sums",
-        &format!("{}  usr/lib/firefox-esr/firefox-esr\n{}  usr/lib/firefox-esr/libmozsandbox.so\n", md5("ELF"), md5("lib")),
+        &format!(
+            "{}  usr/lib/firefox-esr/firefox-esr\n{}  usr/lib/firefox-esr/libmozsandbox.so\n",
+            md5("ELF"),
+            md5("lib")
+        ),
     );
     let proc = |pid: u32, exe: &str, name: &str| {
-        write(root, &format!("/proc/{pid}/stat"), &format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"));
+        write(
+            root,
+            &format!("/proc/{pid}/stat"),
+            &format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"),
+        );
         write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{name}\nPPid:\t1\nUid:\t1000 1000 1000 1000\n"));
         write(root, &format!("/proc/{pid}/cmdline"), &format!("{exe}\0"));
         write(root, &format!("/proc/{pid}/environ"), "LD_PRELOAD=libmozsandbox.so\0");
@@ -103,5 +111,9 @@ fn a_downloaded_firefox_with_its_own_sandbox_library_is_not_reported() {
     symlink(exe, root.join("proc/500/exe")).expect("exe");
     let opts = ScanOptions { modules: vec![ModuleId::ProcAudit], ..ScanOptions::default() };
     let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
-    assert!(report.findings.iter().all(|f| f.rule != "PROC-LD-PRELOAD"), "{:?}", report.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(
+        report.findings.iter().all(|f| f.rule != "PROC-LD-PRELOAD"),
+        "{:?}",
+        report.findings.iter().map(|f| &f.title).collect::<Vec<_>>()
+    );
 }
