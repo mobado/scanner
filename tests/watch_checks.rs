@@ -20,6 +20,8 @@ fn watched(dir: &Path) -> Watched {
         whitelist_copy: dir.join("var/lib/scanner/whitelist-last-night.toml"),
         baseline: dir.join("var/lib/scanner/baseline.json"),
         baseline_record: dir.join("var/lib/scanner/baseline-last-night.sha256"),
+        // a test directory belongs to the one who runs it; what is tried here is only the files
+        guard: |_| None,
     }
 }
 
@@ -240,4 +242,67 @@ fn a_broad_change_is_marked_as_one_and_told_with_the_day_it_was_made() {
     };
     write(&w.whitelist, &one.to_toml().expect("toml"));
     assert!(!check(&w).0[0].title.contains("every future finding"));
+}
+
+/// The test version of the nightly rule: a folder that the group (or anyone) may write is one that
+/// someone other than root can change.
+fn group_writable(path: &Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = path.parent()?;
+    let mode = fs::metadata(folder).ok()?.permissions().mode();
+    (mode & 0o022 != 0).then(|| format!("{} can be changed by its group", folder.display()))
+}
+
+#[test]
+fn references_in_a_folder_others_can_change_are_not_read_or_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut w = watched(dir.path());
+    write(&w.whitelist, &Config::default().to_toml().expect("toml"));
+    write(&w.baseline, "{}");
+    record(&w, &snap(&w), None).expect("record");
+    // someone rewrites the reference to match a hidden change, in a folder the group may write
+    let hiding = Config { ignore_rules: vec!["NET-REVSHELL".into()], ..Config::default() };
+    write(&w.whitelist, &hiding.to_toml().expect("toml"));
+    write(&w.whitelist_copy, &hiding.to_toml().expect("toml"));
+    let folder = w.whitelist_copy.parent().expect("folder").to_path_buf();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o775)).expect("chmod");
+    w.guard = group_writable;
+    let (found, _) = check(&w);
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].rule, "CFG-WATCH-UNSAFE");
+    assert_eq!(found[0].severity, Severity::High);
+    assert!(found[0].evidence.contains("can be changed by its group"), "{}", found[0].evidence);
+    assert!(!can_be_hidden("CFG-WATCH-UNSAFE"));
+    // nothing new is stored
+    let before = fs::read_to_string(&w.whitelist_copy).expect("read");
+    let snapshot = snap(&w);
+    assert!(record(&w, &snapshot, Some("abc")).is_err());
+    assert_eq!(fs::read_to_string(&w.whitelist_copy).expect("read"), before);
+    assert!(!fs::read_to_string(&w.baseline_record).expect("read").contains("abc"));
+    // the same folder, made safe, works as it does today
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).expect("chmod");
+    assert!(check(&w).0.is_empty());
+    record(&w, &snap(&w), None).expect("record");
+}
+
+#[test]
+fn a_reference_that_is_a_link_is_not_followed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let w = watched(dir.path());
+    write(&w.whitelist, &Config::default().to_toml().expect("toml"));
+    write(&w.baseline, "{}");
+    // the copy is a link to some other file with different content: it is not read, so there is no
+    // earlier night to compare with
+    write(&dir.path().join("elsewhere"), "ignore_rules = [\"X\"]\n");
+    std::os::unix::fs::symlink(dir.path().join("elsewhere"), &w.whitelist_copy).expect("link");
+    assert!(check(&w).0.is_empty());
+    // a whitelist that is a link reads as no whitelist
+    fs::remove_file(&w.whitelist_copy).expect("remove link");
+    record(&w, &snap(&w), None).expect("record");
+    let real = dir.path().join("real-whitelist");
+    write(&real, &Config::default().to_toml().expect("toml"));
+    fs::remove_file(&w.whitelist).expect("remove");
+    std::os::unix::fs::symlink(&real, &w.whitelist).expect("link");
+    assert_eq!(snap(&w).whitelist, None);
 }

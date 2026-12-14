@@ -1116,6 +1116,29 @@ impl Config {
     /// Load from a file: `.json` as JSON, anything else as TOML. Missing fields get their default.
     /// A file larger than [`MOST_BYTES`] is refused.
     pub fn load(path: &Path) -> Result<Self, ScanError> {
+        Self::load_checked(path).map(|(cfg, _)| cfg)
+    }
+
+    /// The top-level keys of a whitelist that this version does not know (a misspelt name, or one
+    /// from a newer version): they are ignored, so what the person meant to set is not set.
+    pub fn unknown_keys(text: &str, is_json: bool) -> Vec<String> {
+        let known: std::collections::BTreeSet<String> = match serde_json::to_value(Config::default()) {
+            Ok(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+            _ => return Vec::new(),
+        };
+        let found: Vec<String> = if is_json {
+            match serde_json::from_str::<serde_json::Value>(text) {
+                Ok(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+                _ => Vec::new(),
+            }
+        } else {
+            toml::from_str::<toml::Table>(text).map(|table| table.keys().cloned().collect()).unwrap_or_default()
+        };
+        found.into_iter().filter(|key| !known.contains(key)).collect()
+    }
+
+    /// [`Self::load`], and the warnings about the file: one for each key it does not know.
+    pub fn load_checked(path: &Path) -> Result<(Self, Vec<String>), ScanError> {
         use std::io::Read;
         let mut text = String::new();
         std::fs::File::open(path)
@@ -1129,6 +1152,10 @@ impl Config {
             )));
         }
         let is_json = path.extension().map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false);
+        let warnings: Vec<String> = Self::unknown_keys(&text, is_json)
+            .into_iter()
+            .map(|key| format!("unknown key '{key}' in {} is ignored", path.display()))
+            .collect();
         let parsed: Result<Config, String> = if is_json {
             serde_json::from_str(&text).map_err(|e| e.to_string())
         } else {
@@ -1143,7 +1170,7 @@ impl Config {
         if let Ok(seen) = crate::config_update::read_record(path) {
             crate::config_update::merge(&mut cfg, &seen);
         }
-        Ok(cfg)
+        Ok((cfg, warnings))
     }
 
     pub fn to_toml(&self) -> Result<String, ScanError> {
@@ -1567,9 +1594,14 @@ pub fn distrust(path: &Path) -> Option<String> {
 
 /// Load a whitelist for a scan; as root, only one that nobody but root can change.
 pub fn load_whitelist(path: &Path) -> Result<Config, ScanError> {
+    load_whitelist_checked(path).map(|(cfg, _)| cfg)
+}
+
+/// [`load_whitelist`], with the warnings about the file (see [`Config::load_checked`]).
+pub fn load_whitelist_checked(path: &Path) -> Result<(Config, Vec<String>), ScanError> {
     match distrust(path) {
         Some(why) => Err(ScanError::Config(why)),
-        None => Config::load(path),
+        None => Config::load_checked(path),
     }
 }
 

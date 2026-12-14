@@ -258,9 +258,13 @@ fn load_config(path: &Option<PathBuf>) -> Result<(Config, Option<PathBuf>, Optio
     let chosen = path.clone().or_else(scanner::config::default_whitelist_path);
     match chosen {
         Some(p) => {
-            let cfg = scanner::config::load_whitelist(&p)
+            let (cfg, warnings) = scanner::config::load_whitelist_checked(&p)
                 .with_context(|| format!("could not read the whitelist {}", p.display()))?;
-            Ok((cfg, Some(p), None))
+            let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+            if let Some(w) = &warning {
+                eprintln!("scanner: {}", shown(w));
+            }
+            Ok((cfg, Some(p), warning))
         }
         None => Ok((Config::default(), None, None)),
     }

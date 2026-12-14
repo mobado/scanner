@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.40.31
+* **The nightly run's references are used only from a place nobody but root can change** (`watch.rs`): the folder of the whitelist copy and the baseline record is judged by the rule the nightly run uses for what it saves (`saving::writer`); if someone else can change it, the references are neither read nor written, and the new High finding `CFG-WATCH-UNSAFE` ("Nightly integrity references are in a folder others can change"), which the whitelist cannot hide, names the folder and why. The watched files are read without following a link at their end.
+* **An unknown key in the whitelist is warned about** ("unknown key 'allowed_ld_preloads' in /etc/scanner/whitelist.toml is ignored") in the report instead of being ignored silently; the rest of the file is used.
+
 ## 0.40.30
 * **A program the scanner starts must be one nobody but root can change.** `find_binary` (every program started by name: `ss`, `ps`, `debsums`, `lynis`, `journalctl` ...) and the programs started by path (unpackers, `mkdir`/`tee`, `logger`, `pkexec`) are checked with `trust::changeable_by_others`; one that someone else can change, in the file or in a folder above it, along links, is not run, and the new High finding `SCAN-TOOL-CHANGEABLE` ("System program changeable by non-root") gives the path and the reason.
 * **A step onto a mount that is not in the mount table is refused when the table is in doubt, without asking the file system** (no `fstatfs` any more at that step; `is_fuse` stays only as `read_found`'s own guard), and a file without a mount id (`STATX_MNT_ID` is always given since Linux 5.8) is treated as such an unknown mount.

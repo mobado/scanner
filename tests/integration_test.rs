@@ -1568,3 +1568,20 @@ fn on_the_running_system_a_process_without_a_start_time_is_not_taken_for_the_sam
     assert!(!me.is_still_there(&sys), "no start time on the running system means not the same process");
     assert!(me.read_file(&sys, "status").is_none());
 }
+
+#[test]
+fn a_misspelt_whitelist_key_is_warned_about_and_the_rest_is_used() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("whitelist.toml");
+    fs::write(&path, "allowed_ld_preloads = [\"libx\"]\nignore_rules = [\"INT-CLOCK\"]\n").expect("write");
+    let (cfg, warnings) = scanner::config::Config::load_checked(&path).expect("load");
+    assert_eq!(cfg.ignore_rules, ["INT-CLOCK"]);
+    assert_eq!(warnings, [format!("unknown key 'allowed_ld_preloads' in {} is ignored", path.display())]);
+    // a whitelist with only known keys gives none
+    fs::write(&path, "ignore_rules = [\"INT-CLOCK\"]\n").expect("write");
+    assert!(scanner::config::Config::load_checked(&path).expect("load").1.is_empty());
+    // and the same for JSON
+    let json = dir.path().join("whitelist.json");
+    fs::write(&json, "{\"allowed_ld_preloadz\": [], \"ignore_rules\": []}").expect("write");
+    assert_eq!(scanner::config::Config::load_checked(&json).expect("load").1.len(), 1);
+}

@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 pub const MODULE: &str = "integrity";
 pub const WHITELIST_CHANGED: &str = "CFG-WHITELIST-CHANGED";
 pub const BASELINE_CHANGED: &str = "CFG-BASELINE-CHANGED";
+pub const UNSAFE: &str = "CFG-WATCH-UNSAFE";
 /// The baseline record when there was no baseline.
 const NONE: &str = "none";
 
@@ -40,6 +41,20 @@ pub struct Watched {
     pub baseline: PathBuf,
     /// SHA-256 of the baseline as the last nightly run left it (or "none").
     pub baseline_record: PathBuf,
+    /// Why a file of the watch must not be trusted or written (`None`: it may be). The system
+    /// one asks [`crate::saving::writer`], as the nightly run does for what it saves: someone other
+    /// than root can change the file or a folder above it.
+    pub guard: fn(&Path) -> Option<String>,
+}
+
+/// The rule of the nightly run (`saving::writer`): as root, a file in a place that someone else can
+/// change is not read or written as root.
+pub fn root_only(path: &Path) -> Option<String> {
+    match crate::saving::writer(path) {
+        Ok(None) => None,
+        Ok(Some(user)) => Some(format!("{} can be changed by user id {}", path.display(), user.uid)),
+        Err(e) => Some(e.to_string()),
+    }
 }
 
 impl Watched {
@@ -49,16 +64,49 @@ impl Watched {
             whitelist_copy: PathBuf::from("/var/lib/scanner/whitelist-last-night.toml"),
             baseline: PathBuf::from(crate::autobaseline::DEFAULT_PATH),
             baseline_record: PathBuf::from("/var/lib/scanner/baseline-last-night.sha256"),
+            guard: root_only,
         }
+    }
+
+    /// Why the references (the copy of the whitelist and the baseline's record) must not be read
+    /// or written: the first of the two files, with its folders, that someone other than root can
+    /// change.
+    pub fn unsafe_references(&self) -> Option<String> {
+        [&self.whitelist_copy, &self.baseline_record, &self.baseline].into_iter().find_map(|p| (self.guard)(p))
     }
 }
 
+/// A regular file opened without following a link at its end (`O_NOFOLLOW`): a link planted in
+/// place of it is not read, and neither is a pipe or a device.
+fn open_plain(path: &Path) -> io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags};
+    let file = std::fs::File::from(rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file"));
+    }
+    Ok(file)
+}
+
+/// The most that is read of any watched file.
+const MOST: u64 = 1 << 30;
+
+fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    open_plain(path)?.take(MOST).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn read(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok()
+    read_bytes(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn digest(path: &Path) -> String {
-    match std::fs::read(path) {
+    match read_bytes(path) {
         Ok(bytes) => format!("{:x}", Sha256::digest(&bytes)),
         Err(_) => NONE.to_string(),
     }
@@ -78,6 +126,11 @@ pub struct Snapshot {
 pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
     let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline) };
     let mut out = Vec::new();
+    // references that someone else can change are not to be believed: they are not read
+    if let Some(why) = w.unsafe_references() {
+        out.push(unsafe_finding(w, &why));
+        return (out, snapshot);
+    }
     if let Some(before) = read(&w.whitelist_copy) {
         // a missing whitelist is stored as an empty copy
         if snapshot.whitelist.as_deref().unwrap_or("") != before {
@@ -106,6 +159,18 @@ pub fn while_running(w: &Watched, snapshot: &Snapshot, written: Option<&str>) ->
         out.push(baseline_finding(w, expected, &baseline_now, true));
     }
     out
+}
+
+fn unsafe_finding(w: &Watched, why: &str) -> Finding {
+    let folder = w.whitelist_copy.parent().unwrap_or(Path::new("/")).display().to_string();
+    Finding::new(Severity::High, MODULE, UNSAFE, "Nightly integrity references are in a folder others can change")
+        .evidence(format!(
+            "{folder}: {why}\nThe copies of the whitelist and the baseline that the nightly run compares with were not read, and no new ones were written."
+        ))
+        .about([folder.clone()])
+        .description("The nightly scan compares the whitelist and the baseline with what it saw the night before, stored in this folder. Someone other than root can change the folder or the files in it, so what they say cannot be believed and was not used; nothing new was stored either, since root would be writing where someone else decides. Whoever can change them can also make their own changes to the whitelist look unchanged.")
+        .verify(Verify::cmd("ls -ld").arg(folder.clone()))
+        .verify(Verify::cmd("namei -l").arg(folder))
 }
 
 fn parse(text: &str) -> Config {
@@ -184,6 +249,12 @@ fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Fin
 /// a change made during the run is then still reported the next night. Written atomically and
 /// readable by root only.
 pub fn record(w: &Watched, snapshot: &Snapshot, written: Option<&str>) -> io::Result<()> {
+    if let Some(why) = w.unsafe_references() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("not written, because {why} (reported as {UNSAFE})"),
+        ));
+    }
     write(&w.whitelist_copy, snapshot.whitelist.as_deref().unwrap_or(""))?;
     write(&w.baseline_record, &format!("{}\n", written.unwrap_or(&snapshot.baseline)))
 }
