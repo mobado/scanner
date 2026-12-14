@@ -1002,6 +1002,7 @@ class Summary(Scripts):
         r"^  new connection (tcp|tcp6|udp|udp6|raw|raw6) [A-Z_]{1,12} (listening on port \d+|to [0-9a-f.:]{3,45} port \d+ \((public|private or reserved) address\)) by a program \([A-Za-z0-9 ,._-]{1,80}\), its command line is (empty|its own file|a system path|something else)$",
         r"^  new in [a-z_]{1,30}: [A-Za-z0-9 ,._:-]{1,300}$",
         r"^  files made or changed on the disk while it ran: [A-Za-z0-9 ,._:-]{1,300}$",
+        r"^  files under apt and dpkg folders (left out as the machine's own work \(the sample ran as the ordinary user and none of its processes became root\)|kept in the list above \(the sample may have had root\)): [A-Za-z0-9 ,._:/-]{1,300}$",
         r"^  the program complained: \d+ lines( \([a-z ,]{1,200}\))?$",
         r"^  crashes the kernel saw: \d+( \([a-z ,]{1,200}\))?$",
         r"^  processes of the sample's user left after the run: [A-Za-z0-9 ,._:-]{1,300}$",
@@ -1143,7 +1144,12 @@ class Summary(Scripts):
         # what apt's daily timer changed while a sample that did nothing ran (a run of 30 samples)
         apt_noise = (f"LAB: starting {HASH} as anna\nLAB: files made or changed since the start:\n/var/backups/apt.extended_states.0\n"
                      "/var/lib/apt/periodic/upgrade-stamp\n/var/lib/apt/daily_lock\nLAB: processes and sockets after 180 s:\nroot 1 0 /sbin/init\nLAB: done\n")
+        # the same files when the sample ran as root, or something of it became root: kept
+        as_root = apt_noise.replace(" as anna", " as root")
+        became_root = apt_noise.replace("root 1 0 /sbin/init", "anna 20 1 /home/anna/x\nroot 21 20 /bin/sh")
         for console, findings, expected in [
+            (as_root, about_the_file, "verdict: the sample did something the scanner did not report"),
+            (became_root, about_the_file, "verdict: the sample did something the scanner did not report"),
             (apt_noise, about_the_file, "verdict: the sample left nothing behind"),
             (quiet, about_the_file, "verdict: the sample left nothing behind"),
             (own_copy, about_the_file, "verdict: the sample left nothing behind"),
@@ -1157,6 +1163,22 @@ class Summary(Scripts):
             self.only_allowed(text)
             self.assertIn(expected, text)
             time.sleep(1.1)
+
+    def test_apt_files_are_left_out_only_when_the_sample_cannot_have_made_them_and_the_summary_says_so(self):
+        files = "/var/backups/apt.extended_states.0\n/var/lib/apt/daily_lock\n/var/lib/dpkg/info/x.postinst\n"
+        def log(user, processes):
+            return (f"LAB: starting {HASH} as {user}\nLAB: files made or changed since the start:\n{files}"
+                    f"LAB: processes and sockets after 180 s:\n{processes}LAB: done\n")
+        quiet = "root 1 0 /sbin/init\n"
+        made, _, left_out, kept = summarize.activity(log("anna", quiet))
+        self.assertEqual((made, kept), ({}, {}))
+        self.assertEqual(left_out, {"/var/backups/": 1, "/var/lib/apt/": 1, "/var/lib/dpkg/": 1})
+        for text in [log("root", quiet), log("anna", quiet + "anna 20 1 /home/anna/x\nroot 21 20 /bin/sh\n"),
+                     log("anna", quiet + "anna 20 1 /home/anna/x\nroot 21 20 /bin/sh\n")[:-len("LAB: done\n")].replace("LAB: processes and sockets after 180 s:\n", ""),]:
+            made, _, left_out, kept = summarize.activity(text)
+            self.assertEqual(left_out, {}, text)
+            self.assertEqual(sum(kept.values()), 3, text)
+            self.assertEqual(sum(made.values()), 3, text)
 
     def test_a_report_that_is_broken_or_too_deep_or_missing_gives_no_findings_and_no_text(self):
         folder = self.root / "results"

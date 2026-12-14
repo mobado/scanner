@@ -276,30 +276,72 @@ def console_lines(log):
             kinds = sorted({meaning for needle, meaning in words if needle in body})
             kinds += sorted({f"missing {lib}" for lib in re.findall(r"\b(lib[A-Za-z0-9_+-]{1,40}\.so(?:\.[0-9]{1,4}){0,3}): cannot open shared object", body)})[:5]
             out.append("  " + what.format(len([line for line in body.splitlines() if line.strip()])) + (f" ({', '.join(kinds)})" if kinds else ""))
-    made, left = activity(text)
+    made, left, left_out, kept = activity(text)
     if made is not None:
         out.append("  files made or changed on the disk while it ran: " + (", ".join(f"{n} in {k}" for k, n in sorted(made.items())) or "none"))
+    listing = lambda counts: ", ".join(f"{n} in {folder}" for folder, n in sorted(counts.items()))
+    if left_out:
+        out.append("  files under apt and dpkg folders left out as the machine's own work (the sample ran as the ordinary user and none of its processes became root): " + listing(left_out))
+    if kept:
+        out.append("  files under apt and dpkg folders kept in the list above (the sample may have had root): " + listing(kept))
     if left is not None:
         out.append("  processes of the sample's user left after the run: " + (", ".join(f"{n} from {k}" for k, n in sorted(left.items())) or "none"))
     return out
 
 
 # Folders only root can write to, that the machine's own timers (apt's daily jobs) change while a
-# sample runs: a sample that runs as an ordinary user cannot have made a file here, so a file here is
-# not what the sample did. (Seen in a run of 30 samples: apt's stamps and backup made one sample look
-# like "did something the scanner did not report".) A sample that gains root shows in other ways.
+# sample runs. Such a file is left out of "what the sample made" only when the sample cannot have
+# made it: it started as the ordinary user, the list of processes after the run is there, and none
+# of its descendants is root. Otherwise (it ran as root, a process of it became root, or the list
+# is missing) every one of these files is kept and counted, because the lab must not be blind in
+# exactly the case that matters: a sample with root that changes a package script, swaps a .deb or
+# touches a timer stamp. The summary says which folders were left out, and how many files.
 ROOT_ONLY_BACKGROUND = ("/var/backups/", "/var/lib/apt/", "/var/lib/dpkg/", "/var/cache/apt/", "/var/lib/systemd/timers/")
+
+
+def sample_had_root(text):
+    """Could the sample have had root? True unless it started as the ordinary user and the process
+    list after the run shows no root process below any process of that user."""
+    started = re.search(r"^LAB: starting [0-9a-f]{64} as (anna|root)\b", text, re.M)
+    after = re.search(r"^LAB: processes and sockets after \d+ s:\n(.*?)(?=^» |^LAB: |\Z)", text, re.S | re.M)
+    if not started or started.group(1) != "anna" or not after:
+        return True
+    rows = {}
+    for line in after.group(1).splitlines():
+        fields = line.split(None, 3)
+        if len(fields) == 4 and fields[1].isdigit() and fields[2].isdigit():
+            rows[int(fields[1])] = (fields[0], int(fields[2]))
+    for pid, (user, _) in rows.items():
+        if user == "anna":
+            continue
+        up, seen = rows.get(pid, (None, 0))[1], set()
+        while up in rows and up not in seen:
+            if rows[up][0] == "anna":
+                return True
+            seen.add(up)
+            up = rows[up][1]
+    return False
 
 
 def activity(text):
     """({class: number} of the files made while it ran, {class: number} of the processes of its
-    user left after it), each None when the log does not say."""
+    user left after it, {folder: number} of the files left out as the machine's own work and
+    {folder: number} of those kept although they are in such a folder), each None when the log does
+    not say."""
     made = left = None
+    left_out, kept = {}, {}
+    root = sample_had_root(text)
     block = re.search(r"^LAB: files made or changed since the start:\n(.*?)(?=^LAB: |\Z)", text, re.S | re.M)
     if block:
         made = {}
         for line in block.group(1).splitlines():
-            if PATH.fullmatch(line) and not line.startswith(ROOT_ONLY_BACKGROUND):
+            if PATH.fullmatch(line):
+                folder = next((f for f in ROOT_ONLY_BACKGROUND if line.startswith(f)), None)
+                if folder and not root:
+                    left_out[folder] = left_out.get(folder, 0) + 1
+                    continue
+                if folder:
+                    kept[folder] = kept.get(folder, 0) + 1
                 kind = described(line)
                 made[kind] = made.get(kind, 0) + 1
     after = re.search(r"^LAB: processes and sockets after \d+ s:\n(.*?)(?=^» |^LAB: |\Z)", text, re.S | re.M)
@@ -311,7 +353,7 @@ def activity(text):
                 command = fields[3].removeprefix("\\_ ").split(" ")[0]
                 kind = described(command) if command.startswith("/") else "a command that is no path"
                 left[kind] = left.get(kind, 0) + 1
-    return made, left
+    return made, left, left_out, kept
 
 
 # what is said of the downloaded file itself, whatever it does
@@ -326,7 +368,7 @@ def own_copy_only(made):
 
 def verdict(new, connections, log):
     """Did the sample do anything that lasted, and did the scanner say so?"""
-    made, left = activity(log.decode("utf-8", "replace").replace("\r", ""))
+    made, left, _, _ = activity(log.decode("utf-8", "replace").replace("\r", ""))
     if own_copy_only(made):
         made = {}
     worst = [str(f.get("severity", "")).lower() for f in new if not (isinstance(f.get("rule"), str) and f["rule"] in ABOUT_THE_FILE)]
