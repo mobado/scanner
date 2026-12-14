@@ -284,6 +284,13 @@ def console_lines(log):
     return out
 
 
+# Folders only root can write to, that the machine's own timers (apt's daily jobs) change while a
+# sample runs: a sample that runs as an ordinary user cannot have made a file here, so a file here is
+# not what the sample did. (Seen in a run of 30 samples: apt's stamps and backup made one sample look
+# like "did something the scanner did not report".) A sample that gains root shows in other ways.
+ROOT_ONLY_BACKGROUND = ("/var/backups/", "/var/lib/apt/", "/var/lib/dpkg/", "/var/cache/apt/", "/var/lib/systemd/timers/")
+
+
 def activity(text):
     """({class: number} of the files made while it ran, {class: number} of the processes of its
     user left after it), each None when the log does not say."""
@@ -292,7 +299,7 @@ def activity(text):
     if block:
         made = {}
         for line in block.group(1).splitlines():
-            if PATH.fullmatch(line):
+            if PATH.fullmatch(line) and not line.startswith(ROOT_ONLY_BACKGROUND):
                 kind = described(line)
                 made[kind] = made.get(kind, 0) + 1
     after = re.search(r"^LAB: processes and sockets after \d+ s:\n(.*?)(?=^» |^LAB: |\Z)", text, re.S | re.M)

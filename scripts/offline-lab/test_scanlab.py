@@ -1140,7 +1140,11 @@ class Summary(Scripts):
         # lab itself put in the download folder
         own_copy = f"LAB: starting {HASH} as anna\nLAB: crashes the kernel saw:\nx[1]: segfault at 0\nLAB: files made or changed since the start:\n/home/anna/Downloads/{HASH}\nLAB: processes and sockets after 180 s:\nroot 1 0 /sbin/init\nLAB: done\n"
         about_the_file = [{"rule": "BASE-HOME-PROGRAM-NEW", "severity": "medium", "title": "a"}, {"rule": "FS-DOWNLOAD-PROGRAM", "severity": "info", "title": "b"}]
+        # what apt's daily timer changed while a sample that did nothing ran (a run of 30 samples)
+        apt_noise = (f"LAB: starting {HASH} as anna\nLAB: files made or changed since the start:\n/var/backups/apt.extended_states.0\n"
+                     "/var/lib/apt/periodic/upgrade-stamp\n/var/lib/apt/daily_lock\nLAB: processes and sockets after 180 s:\nroot 1 0 /sbin/init\nLAB: done\n")
         for console, findings, expected in [
+            (apt_noise, about_the_file, "verdict: the sample left nothing behind"),
             (quiet, about_the_file, "verdict: the sample left nothing behind"),
             (own_copy, about_the_file, "verdict: the sample left nothing behind"),
             (busy, about_the_file, "verdict: the sample did something the scanner did not report"),
