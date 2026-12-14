@@ -175,6 +175,27 @@ pub fn examine(sys: &SysRoot, pid: u32, exe: &str) -> Option<Mounts> {
     Some(mounts)
 }
 
+/// Where in its file system a mount whose source is a Flatpak installation starts: the installation
+/// under `/var/lib` (the file system may also start at `/var` or at `/var/lib`), or a user's own.
+fn is_flatpak_install(root: &str) -> bool {
+    ["/var/lib/flatpak/app/", "/lib/flatpak/app/", "/flatpak/app/"].iter().any(|at| root.starts_with(at))
+        || root.contains("/.local/share/flatpak/app/")
+}
+
+/// Is `/app` in the mount table of this process (`/proc/<pid>/mountinfo`) a mount of a Flatpak
+/// installation? The 4th field of a line is the place in the file system that the mount shows, the
+/// 5th where it is mounted.
+pub fn app_is_from_flatpak(sys: &SysRoot, pid: u32) -> bool {
+    // proc-unchecked: the caller checks the process after, see ProcInfo::in_flatpak
+    let Ok(found) = sys.find(format!("/proc/{pid}/mountinfo")) else { return false };
+    let (table, state) = crate::sys::read_mount_table(crate::sys::read_found(&found));
+    state == crate::sys::TableState::Known
+        && table.lines().any(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            fields.get(4) == Some(&"/app") && fields.get(3).is_some_and(|root| is_flatpak_install(root))
+        })
+}
+
 /// Work out what the program file of a process with its own mount namespace really is.
 pub fn judge_program(sys: &SysRoot, pid: u32, exe: &str, mounts: &mut Mounts) {
     let (path, deleted) = match exe.strip_suffix(" (deleted)") {

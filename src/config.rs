@@ -1122,7 +1122,9 @@ impl Config {
     /// The top-level keys of a whitelist that this version does not know (a misspelt name, or one
     /// from a newer version): they are ignored, so what the person meant to set is not set.
     pub fn unknown_keys(text: &str, is_json: bool) -> Vec<String> {
-        let known: std::collections::BTreeSet<String> = match serde_json::to_value(Config::default()) {
+        // a field that is left out when empty (`approved_findings`) is in the list only with an entry
+        let all = Config { approved_findings: vec![Approval::default()], ..Config::default() };
+        let known: std::collections::BTreeSet<String> = match serde_json::to_value(all) {
             Ok(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
             _ => return Vec::new(),
         };

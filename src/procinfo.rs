@@ -587,8 +587,14 @@ impl ProcInfo {
     }
 
     /// Does the process run in a Flatpak: has its own root a `/.flatpak-info`?
+    ///
+    /// A `/.flatpak-info` is a file anyone can make in a root of their own, so it is not enough: the
+    /// process's `/app` must be mounted, according to its own mount table, from a Flatpak
+    /// installation (`/var/lib/flatpak/app/` or `~/.local/share/flatpak/app/`).
     pub fn in_flatpak(&self, sys: &SysRoot) -> bool {
-        crate::mounts::find_in_process_root(sys, self.pid, "/.flatpak-info").is_some() && self.is_still_there(sys)
+        crate::mounts::find_in_process_root(sys, self.pid, "/.flatpak-info").is_some()
+            && crate::mounts::app_is_from_flatpak(sys, self.pid)
+            && self.is_still_there(sys)
     }
 
     fn code_from_writable_places(&self, sys: &SysRoot) -> Option<(Vec<String>, String)> {

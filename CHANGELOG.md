@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.40.32
+* **`approved_findings` is no longer called an unknown whitelist key** (the list is left out of the default settings when empty, so it was missing from the known keys); a misspelt key still gets the warning.
+* **`NET-OUTBOUND-SWEEP` is High only when at least half of the program's connections on that port are unanswered attempts** (`SYN_SENT`, as in a search for computers to break into); otherwise Medium, and Low for a program of `/usr`, `/opt` or `/snap`.
+* **A process is in a Flatpak only if its own `/app` is mounted from a Flatpak installation** (`/var/lib/flatpak/app/` or `~/.local/share/flatpak/app/`, by its mount table), not merely because it has a `/.flatpak-info`, which anyone can put in a root of their own.
+* **Every external tool starts in `/`**, not in the folder the scanner was started in.
+* **More systemd specifiers are filled in the file names of `EnvironmentFile=`:** `%n %N %p %P %i %I %H` for every unit and `%h %u %U %t %S %C %L %E` (and `%%`) for a system unit, so a unit that names its file with them is read instead of noted as unreadable.
+
 ## 0.40.31
 * **The nightly run's references are used only from a place nobody but root can change** (`watch.rs`): the folder of the whitelist copy and the baseline record is judged by the rule the nightly run uses for what it saves (`saving::writer`); if someone else can change it, the references are neither read nor written, and the new High finding `CFG-WATCH-UNSAFE` ("Nightly integrity references are in a folder others can change"), which the whitelist cannot hide, names the folder and why. The watched files are read without following a link at their end.
 * **An unknown key in the whitelist is warned about** ("unknown key 'allowed_ld_preloads' in /etc/scanner/whitelist.toml is ignored") in the report instead of being ignored silently; the rest of the file is used.

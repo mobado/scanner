@@ -417,6 +417,53 @@ fn expand_glob(ctx: &ScanCtx, col: &mut Collector, pattern: &str) -> Vec<String>
     found
 }
 
+/// Fill in the specifiers of systemd (`%n`, `%N`, `%p`, `%P`, `%i`, `%I`, `%H`, `%h`, `%u`, `%U`,
+/// `%t`, `%S`, `%C`, `%L`, `%E`, `%%`) in `text` for the unit `name` (the full name, with its
+/// instance if it has one). The ones about the manager (`%h`, `%u`, `%U`, `%t`, `%S`, `%C`, `%L`,
+/// `%E`) are given for a system unit only: a user's unit has other values. A specifier that is
+/// not known or not given is left as it is, so that the caller sees that something is unfilled.
+pub fn fill_specifiers(text: &str, name: &str, hostname: &str, system: bool) -> String {
+    let (stem, _suffix) = name.rsplit_once('.').unwrap_or((name, ""));
+    let (prefix, instance) = stem.split_once('@').unwrap_or((stem, ""));
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let Some(spec) = chars.next() else {
+            out.push('%');
+            break;
+        };
+        let given: Option<&str> = match spec {
+            '%' => Some("%"),
+            'n' => Some(name),
+            'N' => Some(stem),
+            'p' | 'P' => Some(prefix),
+            'i' | 'I' => (!instance.is_empty()).then_some(instance),
+            'H' => Some(hostname),
+            'h' => system.then_some("/root"),
+            'u' => system.then_some("root"),
+            'U' => system.then_some("0"),
+            't' => system.then_some("/run"),
+            'S' => system.then_some("/var/lib"),
+            'C' => system.then_some("/var/cache"),
+            'L' => system.then_some("/var/log"),
+            'E' => system.then_some("/etc"),
+            _ => None,
+        };
+        match given {
+            Some(value) => out.push_str(value),
+            None => {
+                out.push('%');
+                out.push(spec);
+            }
+        }
+    }
+    out
+}
+
 /// What a unit sets in its environment, from `Environment=` and from the files `EnvironmentFile=`
 /// names (wildcards expanded, `%i` and `%I` filled in with each instance enabled or running): a service that
 /// loads `LD_PRELOAD` or code from where anyone can write. The same for a unit file and a drop-in,
@@ -457,18 +504,30 @@ pub(crate) fn environment_findings(
         }
         let mut patterns = vec![named.to_string()];
         if named.contains('%') {
-            // a template: %i and %I are each instance that is enabled
+            let hostname = ["/proc/sys/kernel/hostname", "/etc/hostname"]
+                .iter()
+                .find_map(|f| ctx.sys.read_string(f).ok())
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "localhost".to_string());
+            // the manager's own values hold for a system unit, not for one of a user's
+            let system = !source.contains("/systemd/user/") && !source.contains("/.config/systemd/");
+            // a template: %i, %I, %n, %N ... are filled in for each instance that is enabled
             let (stem, suffix) = unit.split_once("@.").map(|(s, x)| (s.to_string(), x.to_string())).unwrap_or_default();
-            let instances: Vec<String> = enabled
+            let names: Vec<String> = if stem.is_empty() {
+                vec![unit.to_string()]
+            } else {
+                enabled
+                    .iter()
+                    .filter_map(|n| {
+                        n.strip_prefix(&format!("{stem}@"))?.strip_suffix(&format!(".{suffix}"))?;
+                        Some(n.clone())
+                    })
+                    .collect()
+            };
+            patterns = names
                 .iter()
-                .filter_map(|n| {
-                    n.strip_prefix(&format!("{stem}@"))?.strip_suffix(&format!(".{suffix}")).map(str::to_string)
-                })
-                .filter(|_| !stem.is_empty())
-                .collect();
-            patterns = instances
-                .iter()
-                .map(|i| named.replace("%i", i).replace("%I", i).replace("%N", &format!("{stem}@{i}")))
+                .map(|name| fill_specifiers(named, name, &hostname, system))
                 .filter(|p| !p.contains('%'))
                 .collect();
             if patterns.is_empty() {

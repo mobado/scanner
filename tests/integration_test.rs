@@ -1585,3 +1585,17 @@ fn a_misspelt_whitelist_key_is_warned_about_and_the_rest_is_used() {
     fs::write(&json, "{\"allowed_ld_preloadz\": [], \"ignore_rules\": []}").expect("write");
     assert_eq!(scanner::config::Config::load_checked(&json).expect("load").1.len(), 1);
 }
+
+#[test]
+fn approved_findings_is_a_known_whitelist_key() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("whitelist.toml");
+    fs::write(&path, "[[approved_findings]]\nrule = \"PERS-CRON\"\ntitle = \"a cron job\"\n").expect("write");
+    let (cfg, warnings) = scanner::config::Config::load_checked(&path).expect("load");
+    assert_eq!(cfg.approved_findings.len(), 1);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // a misspelt key still warns, next to it
+    fs::write(&path, "approved_finding = []\n[[approved_findings]]\nrule = \"PERS-CRON\"\ntitle = \"a\"\n")
+        .expect("write");
+    assert_eq!(scanner::config::Config::load_checked(&path).expect("load").1.len(), 1);
+}

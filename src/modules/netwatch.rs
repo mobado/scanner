@@ -591,11 +591,24 @@ fn check_sweeps(ctx: &ScanCtx, col: &mut Collector, conns: &[Connection]) {
             .iter()
             .filter(|c| c.process.as_deref().unwrap_or("unknown") == name && c.remote_port == port)
             .collect();
-        let installed = mine.iter().all(|c| c.exe.as_deref().is_some_and(in_system_folder));
+        // a program of the system's own folders (a Flatpak's /app is not one)
+        let installed = mine
+            .iter()
+            .all(|c| c.exe.as_deref().is_some_and(|e| ["/usr/", "/opt/", "/snap/"].iter().any(|d| e.starts_with(d))));
+        // unanswered attempts are what a search for computers to break into looks like; many
+        // answered connections to many addresses on one port (a file-sharing program) do not
+        let trying = mine.iter().filter(|c| c.state == "SYN_SENT").count() * 2 >= mine.len();
+        let severity = if installed {
+            Severity::Low
+        } else if trying {
+            Severity::High
+        } else {
+            Severity::Medium
+        };
         let sample: Vec<String> = hosts.iter().take(5).map(|h| h.to_string()).collect();
         col.push(
             Finding::new(
-                if installed { Severity::Low } else { Severity::High },
+                severity,
                 MODULE,
                 "NET-OUTBOUND-SWEEP",
                 format!("{name} connects to {} different internet addresses on port {port}", hosts.len()),

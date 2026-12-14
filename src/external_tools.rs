@@ -332,6 +332,8 @@ fn run(
     }
     command
         .args(args)
+        // never the folder the scanner was started in: a tool must not find files of someone's there
+        .current_dir("/")
         .envs(env.unwrap_or_default().iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

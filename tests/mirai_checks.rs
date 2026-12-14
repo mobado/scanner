@@ -346,3 +346,32 @@ fn a_few_ssh_connections_or_an_installed_program_are_not_a_high_sweep() {
     let report = scan(root);
     assert_eq!(one(&report, "NET-OUTBOUND-SWEEP").severity, Severity::Low);
 }
+
+/// `count` connections in `state` to different addresses on `port`, from one program.
+fn sweep_rows(root: &Path, count: u8, port: u16, state: &str, exe: &str) {
+    process(root, 710, 1000, exe, exe, &(1..=u64::from(count)).map(|n| 5000 + n).collect::<Vec<_>>());
+    let rows: Vec<String> = (1..=count)
+        .map(|n| {
+            format!("   {n}: 1400000A:{:04X} {n:02X}8FA133:{port:04X} {state} 00000000:00000000 00:00000000 00000000  1000        0 {} 1 0 100 0 0 10 0\n", 41_000 + u16::from(n), 5000 + u64::from(n))
+        })
+        .collect();
+    tcp(root, &rows);
+}
+
+#[test]
+fn a_sweep_is_high_only_when_most_attempts_go_unanswered() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    // answered connections to many peers on one port, from a program of a Flatpak: Medium
+    sweep_rows(root, 25, 6881, "01", "/app/bin/x");
+    let report = scan(root);
+    assert_eq!(one(&report, "NET-OUTBOUND-SWEEP").severity, Severity::Medium);
+    // 25 unanswered attempts on port 22 from a program in /tmp: High
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    sweep_rows(root, 25, 22, "02", "/tmp/x");
+    let report = scan(root);
+    assert_eq!(one(&report, "NET-OUTBOUND-SWEEP").severity, Severity::High);
+}

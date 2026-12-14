@@ -141,6 +141,11 @@ fn discord(root: &Path, pid: u32, flatpak: bool) {
     fs::create_dir_all(root.join(format!("proc/{pid}/root"))).expect("root");
     if flatpak {
         write(root, &format!("/proc/{pid}/root/.flatpak-info"), "[Application]\nname=com.discordapp.Discord\n");
+        write(
+            root,
+            &format!("/proc/{pid}/mountinfo"),
+            &mountinfo("/var/lib/flatpak/app/com.discordapp.Discord/x86_64/stable/abc/files"),
+        );
     }
 }
 
@@ -193,4 +198,30 @@ fn a_dotdot_path_out_of_a_system_folder_is_critical_in_tmp() {
     let found = preload_titles(root);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].1, scanner::Severity::Critical);
+}
+
+fn mountinfo(source: &str) -> String {
+    format!("25 1 8:1 / / rw - ext4 /dev/sda1 rw\n36 25 8:1 {source} /app ro,nosuid - ext4 /dev/sda1 rw\n")
+}
+
+#[test]
+fn a_flatpak_info_alone_does_not_make_a_flatpak() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    // a /.flatpak-info in a root of its own, and an /app from anywhere
+    discord(root, 720, true);
+    write(root, "/proc/720/mountinfo", &mountinfo("/home/anna/evil/files"));
+    let found = preload_titles(root);
+    assert_eq!(found.len(), 1, "{found:?}");
+    // from a user's own Flatpak installation: a Flatpak
+    write(
+        root,
+        "/proc/720/mountinfo",
+        &mountinfo("/home/anna/.local/share/flatpak/app/com.discordapp.Discord/x86_64/stable/abc/files"),
+    );
+    assert!(preload_titles(root).is_empty());
+    // and no /app mount at all is none
+    write(root, "/proc/720/mountinfo", "25 1 8:1 / / rw - ext4 /dev/sda1 rw\n");
+    assert_eq!(preload_titles(root).len(), 1);
 }
