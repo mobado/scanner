@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.30
+* **A program the scanner starts must be one nobody but root can change.** `find_binary` (every program started by name: `ss`, `ps`, `debsums`, `lynis`, `journalctl` ...) and the programs started by path (unpackers, `mkdir`/`tee`, `logger`, `pkexec`) are checked with `trust::changeable_by_others`; one that someone else can change, in the file or in a folder above it, along links, is not run, and the new High finding `SCAN-TOOL-CHANGEABLE` ("System program changeable by non-root") gives the path and the reason.
+* **A step onto a mount that is not in the mount table is refused when the table is in doubt, without asking the file system** (no `fstatfs` any more at that step; `is_fuse` stays only as `read_found`'s own guard), and a file without a mount id (`STATX_MNT_ID` is always given since Linux 5.8) is treated as such an unknown mount.
+* **Every program is started through one function, `external_tools::trusted_command`,** which finds it, requires that nobody but root can change it and sets PATH and the language; clippy forbids `Command::new` anywhere else (`clippy.toml`; sudo, pkexec and the scanner itself are the commented exceptions). The helper's `available()` now also checks `/usr/bin/scanner`, the file the wrappers run as root, and a test reads the wrappers to keep the list and the scripts from drifting apart.
+
 ## 0.40.29
 * **New rule `NET-OUTBOUND-SWEEP`:** one program that connects, or tries to, to 20 or more different internet addresses on the same port (not 53, 80, 443, 853) is a sweep, as a worm or botnet looking for computers to break into: High for a program outside the system folders, Low for an installed one. Found with the offline lab's 30-sample run: an XorDDoS sample tried SSH on about 1000 addresses and was reported only as one Medium finding, because port 22 is a usual port.
 * **A folder with more than 200,000 names is no longer collected whole** (`walk.rs`, `MAX_NAMES_PER_DIR`): the first 200,000 are taken up, the rest of that folder is left, the walk goes on in the other folders, and a Medium finding `SCAN-DIR-TOO-BIG` names the folder (the report's gaps count it too).

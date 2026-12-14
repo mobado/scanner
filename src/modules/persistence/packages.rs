@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, SystemTime};
 
 /// How the baseline list marks a Debian package that the sources no longer carry.
@@ -194,11 +194,10 @@ fn unpack(
         .find(|(ending, _)| name.ends_with(ending))
         .map(|(_, program)| *program)
         .ok_or_else(|| "not a packed kind the scanner knows".to_string())?;
-    if !Path::new(program).is_file() {
-        return Err(format!("{program} is not installed"));
-    }
+    let mut command = crate::external_tools::trusted_command(program)
+        .map_err(|_| format!("{program} is not installed, or can be changed by someone other than root"))?;
     let file = sys.open_real(path).map_err(|e| e.to_string())?;
-    let mut child = Command::new(program)
+    let mut child = command
         .args(["-d", "-c"])
         .env_clear()
         .env("PATH", crate::external_tools::system_path())

@@ -277,6 +277,8 @@ fn real_main(cli: Cli) -> Result<u8> {
         // neither reads nor writes through a link planted there
         if let Some(user) = scanner::saving::writer(path)? {
             use std::os::unix::process::CommandExt;
+            // the scanner itself, started again as the user who owns the file
+            #[allow(clippy::disallowed_methods)]
             let status = std::process::Command::new("/proc/self/exe")
                 .arg("--update-config")
                 .arg(std::path::absolute(path)?)

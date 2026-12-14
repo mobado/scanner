@@ -78,17 +78,111 @@ pub fn system_path() -> String {
     SYSTEM_DIRS.join(":")
 }
 
-/// Find a program in the system folders. The caller's PATH is ignored: it may start with a folder
-/// in the home folder (`~/.local/bin`), where any program of the user could put a fake `ss` that
-/// hides its own connections.
-pub fn find_binary(name: &str) -> Option<PathBuf> {
+/// What a search for a program in the system folders found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Located {
+    /// The program, which only root can change (the file and every folder above it, along links).
+    Trusted(PathBuf),
+    /// A program that someone other than root can change, and why: it is not run.
+    Changeable {
+        path: PathBuf,
+        why: String,
+    },
+    Missing,
+}
+
+/// Look for `name` in `dirs`: the first executable file, which must be one that nobody but root can
+/// change ([`crate::trust::changeable_by_others`]).
+pub fn locate_in(dirs: &[&str], name: &str) -> Located {
     use std::os::unix::fs::PermissionsExt;
     if name.contains('/') {
+        return Located::Missing;
+    }
+    let found = dirs.iter().map(|d| Path::new(d).join(name)).find(|p| {
+        std::fs::metadata(p).map(|m| m.is_file() && crate::perms::executable(m.permissions().mode())).unwrap_or(false)
+    });
+    match found {
+        None => Located::Missing,
+        Some(path) => match crate::trust::changeable_by_others(&path) {
+            None => Located::Trusted(path),
+            Some(why) => Located::Changeable { path, why },
+        },
+    }
+}
+
+/// Programs found but not run because someone other than root can change them: name -> (path, why).
+/// The scan makes a finding of each at its end ([`take_changeable`]).
+static CHANGEABLE: Mutex<std::collections::BTreeMap<String, (PathBuf, String)>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+pub fn note_changeable(name: &str, path: PathBuf, why: String) {
+    CHANGEABLE.lock().unwrap_or_else(|broken| broken.into_inner()).insert(name.to_string(), (path, why));
+}
+
+/// The programs found changeable by others since the last call: (path, why).
+pub fn take_changeable() -> Vec<(PathBuf, String)> {
+    std::mem::take(&mut *CHANGEABLE.lock().unwrap_or_else(|broken| broken.into_inner())).into_values().collect()
+}
+
+/// Find a program in the system folders. The caller's PATH is ignored: it may start with a folder
+/// in the home folder (`~/.local/bin`), where any program of the user could put a fake `ss` that
+/// hides its own connections. A program that someone other than root can change is not returned
+/// (and the scan reports it); every program the scanner starts by name comes through here.
+pub fn find_binary(name: &str) -> Option<PathBuf> {
+    match locate_in(&SYSTEM_DIRS, name) {
+        Located::Trusted(path) => Some(path),
+        Located::Changeable { path, why } => {
+            note_changeable(name, path, why);
+            None
+        }
+        Located::Missing => None,
+    }
+}
+
+/// The one way the scanner starts a program (clippy forbids `Command::new` elsewhere). `program` is
+/// a name, looked for in the system folders ([`find_binary`]), or an absolute path the scanner
+/// knows, which must be a regular file. Either way nobody but root may be able to change it: if
+/// someone can, nothing is started and the scan reports the program (`SCAN-TOOL-CHANGEABLE`). The
+/// command has the scanner's environment: PATH is the system folders only, and the language is C.
+#[allow(clippy::disallowed_methods)] // the one place a program is started
+pub fn trusted_command(program: &str) -> Result<Command, String> {
+    let path = if program.starts_with('/') {
+        trusted_program(program)
+            .ok_or_else(|| format!("{program} is not installed, or can be changed by someone other than root"))?
+    } else {
+        find_binary(program)
+            .ok_or_else(|| format!("{program} is not installed, or can be changed by someone other than root"))?
+    };
+    let mut command = Command::new(path);
+    command.env("PATH", system_path()).env("LC_ALL", "C").env("LANG", "C");
+    Ok(command)
+}
+
+/// The command for the program an administrator set up to be told of alarms. It is not one of the
+/// system's own: its owner decides where it is, and `nightly::alert_program` has already required,
+/// when this runs as root, that nobody but root can change it. Same environment as
+/// [`trusted_command`].
+#[allow(clippy::disallowed_methods)] // vetted by the caller, see above
+fn vetted_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env("PATH", system_path()).env("LC_ALL", "C").env("LANG", "C");
+    command
+}
+
+/// Is this program (an absolute path the scanner knows, such as `/usr/bin/gzip`) a regular file
+/// that only root can change? Returns the path when it may be run.
+pub fn trusted_program(program: &str) -> Option<PathBuf> {
+    let path = Path::new(program);
+    if !path.is_file() {
         return None;
     }
-    SYSTEM_DIRS.iter().map(|d| Path::new(d).join(name)).find(|p| {
-        std::fs::metadata(p).map(|m| m.is_file() && crate::perms::executable(m.permissions().mode())).unwrap_or(false)
-    })
+    match crate::trust::changeable_by_others(path) {
+        None => Some(path.to_path_buf()),
+        Some(why) => {
+            note_changeable(program, path.to_path_buf(), why);
+            None
+        }
+    }
 }
 
 pub fn availability() -> Vec<(Tool, Option<PathBuf>)> {
@@ -206,12 +300,12 @@ pub fn run_with_env(
     env: &[(&str, &str)],
     timeout_secs: u64,
 ) -> Result<CmdOutput, ScanError> {
-    run(program, args, Some(env), timeout_secs, OUTPUT_LIMIT)
+    run(program, args, Some(env), timeout_secs, OUTPUT_LIMIT, true)
 }
 
 /// [`run_capture`] with its own output limit.
 pub fn run_limited(program: &Path, args: &[&str], timeout_secs: u64, limit: usize) -> Result<CmdOutput, ScanError> {
-    run(program, args, None, timeout_secs, limit)
+    run(program, args, None, timeout_secs, limit, false)
 }
 
 fn run(
@@ -220,21 +314,24 @@ fn run(
     env: Option<&[(&str, &str)]>,
     timeout_secs: u64,
     limit: usize,
+    vetted: bool,
 ) -> Result<CmdOutput, ScanError> {
     let tool = program.display().to_string();
-    let mut command = Command::new(program);
+    let mut command = if vetted {
+        vetted_command(program)
+    } else {
+        trusted_command(&tool).map_err(|msg| ScanError::Tool { tool: tool.clone(), msg })?
+    };
     // a tool gets nothing from the caller's environment (`env` is `None`): a variable of it (PERL5OPT
     // for debsums, which is Perl, BASH_ENV for lynis, a shell script) could make it give a wrong
     // answer
     if env.is_none() {
         command.env_clear().envs(std::env::var_os("HOME").map(|home| ("HOME", home)));
+        // what `trusted_command` set was cleared with the rest
+        command.env("PATH", system_path()).env("LC_ALL", "C").env("LANG", "C");
     }
     command
         .args(args)
-        // tools such as lynis start other programs by name
-        .env("PATH", system_path())
-        .env("LC_ALL", "C")
-        .env("LANG", "C")
         .envs(env.unwrap_or_default().iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

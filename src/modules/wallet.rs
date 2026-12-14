@@ -16,7 +16,7 @@ use crate::verify::Verify;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -179,7 +179,8 @@ fn listen(
     let mut args = vec!["--address".to_string(), address.to_string(), "--profile".to_string()];
     args.extend(MATCHES.iter().map(|m| m.to_string()));
     let (program, args) = as_user(ctx, uid, gid, find_binary("dbus-monitor")?, args)?;
-    let mut child = Command::new(program)
+    let mut child = crate::external_tools::trusted_command(&program.to_string_lossy())
+        .ok()?
         .args(args)
         .env("LC_ALL", "C")
         .stdin(Stdio::null())

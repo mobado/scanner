@@ -1,6 +1,7 @@
 //! The root helper (scanner --scan-helper=read|change): every request is validated before anything
 //! is done, each mode accepts only its own requests, and files are written whole, only where they
 //! should be.
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::config::Config;
 use scanner::helper::{handle, parse_request, Mode, Places, Request};
@@ -780,5 +781,36 @@ fn all_the_tools_of_a_request_fit_in_the_helpers_time() {
     for tools in 1..=8 {
         let all = tool_time_cap(tools) * tools as u64;
         assert!(all <= HELPER_LIMIT.as_secs() - 5 * 60 || tool_time_cap(tools) == 60, "{tools} tools: {all} s");
+    }
+}
+
+/// The programs the helper runs as root are the ones `available()` checks: the wrappers exec the
+/// scanner, so the list must name it, and nothing the wrappers run may be left out of it.
+#[test]
+fn the_list_of_the_helpers_programs_names_what_the_wrappers_run() {
+    let listed = scanner::helper::helper_programs();
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/deb");
+    let wrappers: Vec<_> = fs::read_dir(&folder)
+        .expect("packaging/deb")
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with("scan-helper-"))
+        .collect();
+    assert!(wrappers.len() >= 2, "both wrappers");
+    for wrapper in wrappers {
+        let text = fs::read_to_string(wrapper.path()).expect("wrapper");
+        let run = text
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("exec "))
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("{} has no exec line", wrapper.path().display()));
+        assert!(
+            listed.contains(&run),
+            "{} runs {run}, which available() does not check: {listed:?}",
+            wrapper.path().display()
+        );
+    }
+    // and each wrapper is itself in the list, as the file that pkexec runs
+    for wrapper in [scanner::helper::Mode::Read.wrapper(), scanner::helper::Mode::Change.wrapper()] {
+        assert!(listed.contains(&wrapper), "{wrapper}");
     }
 }

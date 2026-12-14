@@ -292,6 +292,22 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     }
 
     let tools_run = run_tools(sys, cfg, opts, &mut col, progress);
+    // programs that were not run because someone other than root can change them
+    for (path, why) in external_tools::take_changeable() {
+        col.push(
+            Finding::new(
+                Severity::High,
+                crate::modules::integrity::MODULE,
+                "SCAN-TOOL-CHANGEABLE",
+                format!("System program changeable by non-root: {}", path.display()),
+            )
+            .evidence(format!("{} was not run: {why}", path.display()))
+            .about([path.display().to_string()])
+            .description("The scanner starts programs such as ss, ps and debsums to check the system, and only runs one that nobody but root can change. This one (or a folder above it) can be changed by someone else, so what it would have said cannot be trusted, and the checks that need it were skipped. A program placed or replaced here is also a way to hide from the scanner.")
+            .verify(crate::verify::Verify::cmd("ls -ld").arg(path.display().to_string()))
+            .verify(crate::verify::Verify::cmd("namei -l").arg(path.display().to_string())),
+        );
+    }
 
     let compared = compare_baseline(sys, cfg, opts, &modules_run, &mut col, progress);
     let Compared { baseline_compared, baseline_made, upgraded_files, updated_packages, new_since_baseline } = compared;

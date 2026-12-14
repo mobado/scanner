@@ -99,6 +99,8 @@ fn with_askpass(cmd: &mut Command, exe: &Path) {
 
 /// Ask for the password once. Returns true if sudo accepted it.
 fn validate(sudo: &Path, exe: &Path, askpass: bool, terminal: bool) -> bool {
+    // sudo: judged by `trust::sudo_problem` before any of these runs
+    #[allow(clippy::disallowed_methods)]
     let mut v = Command::new(sudo);
     if askpass {
         with_askpass(&mut v, exe);
@@ -113,6 +115,7 @@ fn validate(sudo: &Path, exe: &Path, askpass: bool, terminal: bool) -> bool {
 /// The command that starts the root process. It uses the cached credentials if sudo accepts
 /// them (`sudo -n true` succeeds); otherwise sudo asks once more.
 fn root_command(sudo: &Path, exe: &Path, args: &[OsString], askpass: bool) -> Command {
+    #[allow(clippy::disallowed_methods)] // sudo, see `validate`
     let cached = Command::new(sudo)
         .args(["-n", "true"])
         .stdin(Stdio::null())
@@ -121,6 +124,7 @@ fn root_command(sudo: &Path, exe: &Path, args: &[OsString], askpass: bool) -> Co
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
+    #[allow(clippy::disallowed_methods)] // sudo, see `validate`
     let mut cmd = Command::new(sudo);
     if cached {
         cmd.arg("-n");

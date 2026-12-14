@@ -1,6 +1,7 @@
 //! The paths in /proc/<pid>/exe and maps are those of the process's own mount namespace, which any
 //! user can set up with bwrap. Files are compared by what the kernel knows about them.
 //! (`scripts/namespace-test.sh` tests the same with real namespaces.)
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::config::Config;
 use scanner::modules::secrets::judge_reader;

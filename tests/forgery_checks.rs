@@ -1,5 +1,6 @@
 //! What another program writes must not pass for something else: log lines, names in reports and
 //! commands to copy, a program named after another one, a service in a folder nobody checks.
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::baseline::{self, Baseline, ListenerKey};
 use scanner::display;

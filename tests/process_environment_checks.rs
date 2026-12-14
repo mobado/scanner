@@ -1,5 +1,6 @@
 //! A process that runs another program is not the one that was read, and the tools the scanner runs
 //! do not inherit what could change their answers. Made-up files in a temporary folder.
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::procinfo::read_proc;
 use scanner::SysRoot;

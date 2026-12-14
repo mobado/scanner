@@ -1,5 +1,6 @@
 //! The nightly scan's result must reach the user: a summary everyone can read, a desktop
 //! notification, the full report for root, and removal of old reports.
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use jiff::{SignedDuration, Timestamp};
 use scanner::clock;

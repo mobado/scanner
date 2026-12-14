@@ -714,7 +714,8 @@ pub fn apply(request: &Request, cfg: &mut Config) {
 
 /// Write one line to the journal as `scanner-helper`.
 fn journal(line: &str) {
-    let _ = Command::new("/usr/bin/logger")
+    let Ok(mut logger) = crate::external_tools::trusted_command("/usr/bin/logger") else { return };
+    let _ = logger
         .args(["--id", "-t", JOURNAL_ID, "-p", "authpriv.notice", "--"])
         .arg(line)
         .env_clear()
@@ -896,9 +897,15 @@ pub fn serve_stdio(mode: Mode) -> u8 {
     }
 }
 
-/// Is the helper installed: pkexec and both wrappers, all files that only root can change?
+/// The programs the helper depends on: pkexec, both wrappers, and the scanner itself, which is what
+/// the wrappers run as root (`exec /usr/bin/scanner ...`).
+pub fn helper_programs() -> [&'static str; 4] {
+    [PKEXEC, Mode::Read.wrapper(), Mode::Change.wrapper(), "/usr/bin/scanner"]
+}
+
+/// Is the helper installed: pkexec, both wrappers and the scanner, all files that only root can change?
 pub fn available() -> bool {
-    [PKEXEC, Mode::Read.wrapper(), Mode::Change.wrapper()]
+    helper_programs()
         .iter()
         .all(|p| Path::new(p).is_file() && crate::trust::changeable_by_others(Path::new(p)).is_none())
 }
@@ -910,6 +917,11 @@ pub fn call(request: &Request) -> Result<Reply, String> {
     if !available() {
         return Err("pkexec or the scanner's helper is not installed (apt install pkexec polkitd)".into());
     }
+    if let Some(why) = crate::trust::changeable_by_others(Path::new(PKEXEC)) {
+        return Err(format!("pkexec is not run: {why}"));
+    }
+    // pkexec: checked just above (`changeable_by_others`), and it must be run by its own path
+    #[allow(clippy::disallowed_methods)]
     let mut child = Command::new(PKEXEC)
         .arg(request.mode().wrapper())
         .stdin(Stdio::piped())
@@ -1032,6 +1044,7 @@ mod tests {
     fn the_window_does_not_wait_for_a_helper_it_cannot_stop() {
         // a child that runs for a long time, and a limit that has passed: the answer is an error at
         // once, and nothing waits for the child to end
+        #[allow(clippy::disallowed_methods)] // a test starts a child of its own
         let mut child = Command::new("sleep").arg("30").spawn().expect("start");
         let began = Instant::now();
         let answer = wait_until(&mut child, Instant::now() - Duration::from_secs(10), Duration::from_secs(1));

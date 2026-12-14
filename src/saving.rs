@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// The nogroup group id, for a writer whose folder belongs to the root group.
 const NOGROUP: u32 = 65534;
@@ -125,7 +125,8 @@ pub fn save_as(user: User, path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option<&[u8]>) -> io::Result<()> {
-    let mut child = Command::new(program)
+    let mut command = crate::external_tools::trusted_command(program).map_err(io::Error::other)?;
+    let mut child = command
         .args(options)
         .arg("--")
         .arg(path)

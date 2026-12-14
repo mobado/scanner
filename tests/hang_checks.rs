@@ -1,6 +1,7 @@
 //! Nothing may hold up a scan forever: tools that leave processes behind, nightly runs that did not
 //! finish, and file systems whose answers a user controls. (`scripts/fuse-test.sh` tests the last
 //! with a real FUSE mount that never answers.)
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::external_tools::{run_capture, run_limited};
 use scanner::sys::user_fuse_mounts;

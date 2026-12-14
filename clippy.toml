@@ -1,0 +1,5 @@
+# Every program the scanner starts goes through external_tools::trusted_command, which finds it in
+# the system folders and starts it only if nobody but root can change it.
+disallowed-methods = [
+    { path = "std::process::Command::new", reason = "use external_tools::trusted_command" },
+]

@@ -118,9 +118,9 @@ pub fn read_mount_table(opened: io::Result<fs::File>) -> (String, TableState) {
     (String::from_utf8_lossy(&bytes).into_owned(), state)
 }
 
-/// Is the file system under this handle FUSE? Asked of the kernel (`fstatfs`): only for a mount that
-/// is not known to be a user's, since a FUSE file system that lets root in may answer with a request
-/// to its program.
+/// Is the file system under this handle FUSE? Asked of the kernel (`fstatfs`). Only [`read_found`] asks, as
+/// a guard that depends on no mount table: a FUSE file system that lets root in may answer with a
+/// request to its program, so a step onto a mount is never decided by this.
 pub fn is_fuse(file: &fs::File) -> bool {
     const FUSE_SUPER_MAGIC: u64 = 0x6573_5546;
     rustix::fs::fstatfs(file).is_ok_and(|s| s.f_type as u64 == FUSE_SUPER_MAGIC)
@@ -349,10 +349,16 @@ impl SysRoot {
     fn find_raw(&self, real: &Path) -> io::Result<fs::File> {
         match self.confined() {
             None => find_file(real),
-            Some(root) => {
-                Ok(follow(Some(root), self.inside(real)?, self.own_folders(), true, &|_| false, &|_| false, &|| false)?
-                    .found)
-            }
+            Some(root) => Ok(follow(
+                Some(root),
+                self.inside(real)?,
+                self.own_folders(),
+                true,
+                &|_| false,
+                &|_| Some(false),
+                &|| false,
+            )?
+            .found),
         }
     }
 
@@ -579,7 +585,7 @@ impl SysRoot {
     /// request to that file system (see [`mount_of`]).
     pub(crate) fn entered_user_fuse(&self, from: &fs::File, to: &fs::File) -> bool {
         let to = mount_of(to);
-        to.is_some() && to != mount_of(from) && to.is_some_and(|id| self.user_fuse_mount(id))
+        to.is_some() && to != mount_of(from) && to.is_some_and(|id| self.user_fuse_mount(id) == Some(true))
     }
 
     pub(crate) fn trail_below(&self, up: &Arc<Trail>, folder: &fs::File, meta: &fs::Metadata) -> Arc<Trail> {
@@ -660,7 +666,7 @@ impl SysRoot {
 
     /// A mount table was read: when it is not whole, a FUSE file system may be mounted that it does
     /// not show, so until it is read whole, a step onto another mount is only taken onto a file
-    /// system that is not FUSE (see [`is_fuse`]), and the report says so.
+    /// system the table shows, and the report says so.
     pub fn table_read(&self, state: TableState, what: &str) {
         self.shared.table_trouble.store(state != TableState::Known, std::sync::atomic::Ordering::SeqCst);
         if state != TableState::Known {
@@ -673,7 +679,10 @@ impl SysRoot {
     /// its own mount table is read for this. A mount it does not know yet (mounted since it was
     /// read) makes it be read again at once, so a mount that appears during the scan is recognised
     /// before anything in it is asked. A user FUSE mount is noted.
-    fn user_fuse_mount(&self, id: u64) -> bool {
+    ///
+    /// `Some(true)`: a user's FUSE mount; `Some(false)`: a mount the table shows, not one of those;
+    /// `None`: a mount that is not in the table at all.
+    fn user_fuse_mount(&self, id: u64) -> Option<bool> {
         let mut cache = self.shared.host_mounts.lock().unwrap_or_else(|broken| broken.into_inner());
         if !cache.as_ref().is_some_and(|known| known.ids.contains(&id) || known.elsewhere.contains(&id)) {
             let (table, state) =
@@ -688,11 +697,13 @@ impl SysRoot {
             }
             *cache = Some(HostMounts { ids, fuse, elsewhere });
         }
-        let Some((point, user)) = cache.as_ref().and_then(|known| known.fuse.get(&id)).cloned() else { return false };
+        let Some((point, user)) = cache.as_ref().and_then(|known| known.fuse.get(&id)).cloned() else {
+            return cache.as_ref().is_some_and(|known| known.ids.contains(&id)).then_some(false);
+        };
         drop(cache);
         let name = self.person(user).0;
         self.log().fuse.insert(point, name);
-        true
+        Some(true)
     }
 
     /// Is `real` inside one of these mounts? Then it is noted, and nothing there is touched.
@@ -923,7 +934,7 @@ fn follow(
     system: &[(u64, u64)],
     follow_last: bool,
     keep_out: &dyn Fn(&Path) -> bool,
-    mounted: &dyn Fn(u64) -> bool,
+    mounted: &dyn Fn(u64) -> Option<bool>,
     cautious: &dyn Fn() -> bool,
 ) -> io::Result<Way> {
     use rustix::fs::{openat, readlinkat, Mode, OFlags, CWD};
@@ -959,10 +970,19 @@ fn follow(
     let kept_out = || io::Error::other("in a FUSE file system that somebody mounted");
     // a step onto another mount is checked by its id, which needs no request to that file system:
     // a user FUSE mount that appeared since the table was read is caught before it is asked
+    // A mount that is not in the table is not entered while the table is not to be trusted
+    // (`cautious()`): it may be a FUSE file system the table does not show, and nothing is asked of
+    // it to find out. Nothing is a mount without an id: the kernel gives `STATX_MNT_ID` for every
+    // file since Linux 5.8, so no id means an unknown mount, treated the same way.
     let entered = |from: &fs::File, to: &fs::File| {
-        let id = mount_of(to);
-        // a mount the tables could not vouch for is not entered if it is FUSE: it is a program
-        id.is_some() && id != mount_of(from) && (id.is_some_and(mounted) || cautious() && is_fuse(to))
+        let Some(id) = mount_of(to) else { return cautious() };
+        if Some(id) == mount_of(from) {
+            return false;
+        }
+        match mounted(id) {
+            Some(fuse) => fuse,
+            None => cautious(),
+        }
     };
     let (mut folders, mut choosers, mut links, mut through_link) = (Vec::new(), BTreeSet::new(), 0, false);
     while let Some(name) = names.pop_front() {
@@ -1420,4 +1440,27 @@ pub fn parse_acl(data: &[u8]) -> Option<Vec<AclEntry>> {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod mount_steps {
+    use super::*;
+
+    /// A step onto a mount that is not in the table is refused while the table is not to be
+    /// trusted, and taken when it is.
+    #[test]
+    fn a_mount_missing_from_the_table_is_entered_only_when_the_table_is_trusted() {
+        let proc = Path::new("/proc/self/status");
+        let unknown = |_: u64| None;
+        let refused = follow(None, proc, &[], false, &|_| false, &unknown, &|| true);
+        assert!(refused.is_err(), "a step onto an unknown mount, with the table in doubt");
+        let allowed = follow(None, proc, &[], false, &|_| false, &unknown, &|| false);
+        assert!(allowed.is_ok(), "{:?}", allowed.err());
+        // a mount the table shows (not FUSE) is entered whatever the doubt
+        let shown = follow(None, proc, &[], false, &|_| false, &|_| Some(false), &|| true);
+        assert!(shown.is_ok(), "{:?}", shown.err());
+        // and a user's FUSE mount never
+        let fuse = follow(None, proc, &[], false, &|_| false, &|_| Some(true), &|| false);
+        assert!(fuse.is_err());
+    }
 }

@@ -1,6 +1,7 @@
 //! What a finding is about: a new subject in a finding with the same name is reported as new, and
 //! shows an approved finding again. Made-up files in a temporary folder; nothing on the real system
 //! is read or changed, except for processes one test starts itself.
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::config::{approval_mark, Config};
 use scanner::nightly::{read_summary, run_alert, write_summary};

@@ -1,6 +1,7 @@
 //! Firewall rules, tool-written Python lines, boot files and boot options, program capabilities,
 //! proxies, retired packages, editors, search limits and compressed package lists. Made-up files in
 //! a temporary folder; nothing on the real system is read or changed.
+#![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::baseline::{self, Baseline};
 use scanner::config::Config;

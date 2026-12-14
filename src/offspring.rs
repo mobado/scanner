@@ -207,6 +207,7 @@ mod tests {
 
     #[test]
     fn only_the_very_process_that_was_seen_is_held() {
+        #[allow(clippy::disallowed_methods)] // a test starts a child of its own
         let mut command = Command::new("sleep");
         command.arg("60");
         let (mut child, run) = start(&mut command).expect("start");
