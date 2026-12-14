@@ -19,7 +19,6 @@ use crate::modules::persistence::packages::{explained_by_apt, written_during_apt
 use crate::sys::SysRoot;
 use crate::sys::{Unproven, LARGE_READ};
 use crate::verify::Verify;
-use md5::{Digest, Md5};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
@@ -55,24 +54,6 @@ fn dpkg_names(path: &str) -> Vec<String> {
         v.push(format!("usr/{rel}"));
     }
     v
-}
-
-/// The MD5 of an open file's contents, as dpkg records it. `None` if it cannot be read or is
-/// larger than any packaged file (4 GB).
-fn md5_of_file(file: std::fs::File) -> Option<String> {
-    const MOST: u64 = 4 << 30;
-    let mut reader = std::io::Read::take(file, MOST + 1);
-    let mut hasher = Md5::new();
-    let (mut buf, mut total) = (vec![0u8; 64 * 1024], 0u64);
-    loop {
-        let n = std::io::Read::read(&mut reader, &mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        total += n as u64;
-        hasher.update(&buf[..n]);
-    }
-    (total <= MOST).then(|| hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// For each requested path: the (package, md5) records dpkg has for it.
@@ -201,8 +182,9 @@ fn verify_files(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) -> H
             let verdict = match records.get(path) {
                 None => Verdict::NotPackaged,
                 Some(list) => {
-                    // program files can be large: hashed in chunks, never held in memory
-                    let actual = sys.open(path).ok().and_then(md5_of_file);
+                    // program files can be large: hashed in chunks, never held in memory, once per
+                    // file state, and none over 4 GiB (see SysRoot::md5_once)
+                    let actual = sys.md5_once(path);
                     match list.iter().find(|(_, sum)| Some(sum) == actual.as_ref()) {
                         None => Verdict::Differs { package: list[0].0.clone() },
                         Some((pkg, _)) => {

@@ -307,3 +307,42 @@ fn an_answer_over_tcp_to_a_tcp_listener_is_not_unusual() {
     let report = scan(root);
     assert!(of(&report, "NET-OUTBOUND-UNUSUAL").is_empty(), "{:#?}", of(&report, "NET-OUTBOUND-UNUSUAL"));
 }
+
+/// `count` unanswered attempts to 51.161.143.1..count, port 22, from one program.
+fn ssh_sweep(root: &Path, count: u8, exe: &str) {
+    program(root, exe, 2);
+    process(root, 710, 1000, exe, exe, &(1..=u64::from(count)).map(|n| 5000 + n).collect::<Vec<_>>());
+    let rows: Vec<String> = (1..=count)
+        .map(|n| {
+            format!("   {n}: 1400000A:{:04X} {n:02X}8FA133:0016 02 00000000:00000000 00:00000000 00000000  1000        0 {} 1 0 100 0 0 10 0\n", 41_000 + u16::from(n), 5000 + u64::from(n))
+        })
+        .collect();
+    tcp(root, &rows);
+}
+
+#[test]
+fn a_program_trying_ssh_on_many_addresses_is_a_sweep() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    ssh_sweep(root, 30, "/home/anna/Downloads/xor.x86");
+    let report = scan(root);
+    let sweep = one(&report, "NET-OUTBOUND-SWEEP");
+    assert_eq!(sweep.severity, Severity::High, "{sweep:?}");
+    assert!(sweep.title.contains("30 different internet addresses on port 22"), "{}", sweep.title);
+}
+
+#[test]
+fn a_few_ssh_connections_or_an_installed_program_are_not_a_high_sweep() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    ssh_sweep(root, 5, "/home/anna/Downloads/xor.x86");
+    assert!(of(&scan(root), "NET-OUTBOUND-SWEEP").is_empty());
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    ssh_sweep(root, 30, "/usr/bin/python3.13");
+    let report = scan(root);
+    assert_eq!(one(&report, "NET-OUTBOUND-SWEEP").severity, Severity::Low);
+}

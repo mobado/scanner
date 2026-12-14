@@ -32,6 +32,11 @@ use std::sync::Arc;
 /// The maximum number of folders a walk holds open (the start folder is always one of them).
 pub const OPEN: usize = 10;
 
+/// The most names of one folder a walk takes up. A folder with more (a user can make millions) is
+/// left unfinished: the rest of its names is never collected or read, the walk goes on in other
+/// folders, and the folder is noted in the read log ([`crate::sys::ReadLog::big_dirs`]).
+pub const MAX_NAMES_PER_DIR: usize = 200_000;
+
 /// One file or folder found by a walk, identified by a handle on exactly that object.
 #[derive(Debug)]
 pub struct Entry {
@@ -111,6 +116,8 @@ struct Folder {
     /// The path to its contents, including this folder.
     trail: Arc<Trail>,
     level: Level,
+    /// How many of its names were taken so far.
+    taken: usize,
 }
 
 /// A folder to enter when the walk continues.
@@ -186,7 +193,8 @@ impl<'a> Walk<'a> {
         while self.levels.iter().filter(|f| f.handle.is_some()).count() >= OPEN {
             let Some(folder) = self.levels.iter_mut().skip(1).find(|f| f.handle.is_some()) else { return };
             if let Level::Open(list) = &mut folder.level {
-                let names: Vec<io::Result<OsString>> = list.map(|listed| listed.map(|e| e.file_name())).collect();
+                let names: Vec<io::Result<OsString>> =
+                    list.take(MAX_NAMES_PER_DIR + 1).map(|listed| listed.map(|e| e.file_name())).collect();
                 folder.level = Level::Names(names.into_iter());
             }
             folder.handle = None;
@@ -202,8 +210,10 @@ impl<'a> Walk<'a> {
         let list = fs::read_dir(format!("/proc/self/fd/{}", next.handle.as_raw_fd()))?;
         let level = match &mut self.order {
             Some(order) => {
-                let (mut names, errors): (Vec<_>, Vec<_>) =
-                    list.map(|listed| listed.map(|e| e.file_name())).partition(|r| r.is_ok());
+                let (mut names, errors): (Vec<_>, Vec<_>) = list
+                    .take(MAX_NAMES_PER_DIR + 1)
+                    .map(|listed| listed.map(|e| e.file_name()))
+                    .partition(|r| r.is_ok());
                 names.sort_by(|a, b| match (a, b) {
                     (Ok(a), Ok(b)) => order(a, b),
                     _ => Ordering::Equal,
@@ -221,6 +231,7 @@ impl<'a> Walk<'a> {
             handle: Some(Arc::new(next.handle)),
             trail: next.trail,
             level,
+            taken: 0,
         });
         Ok(())
     }
@@ -301,6 +312,13 @@ impl Iterator for Walk<'_> {
                 Some(Err(e)) => return Some(Err(e)),
                 Some(Ok(name)) => name,
             };
+            top.taken += 1;
+            if top.taken > MAX_NAMES_PER_DIR {
+                // the rest of this folder is left; the walk goes on elsewhere
+                self.sys.note_big_dir(&self.sys.system_path(&top.path));
+                self.levels.pop();
+                continue;
+            }
             let (path, depth, trail) = (top.path.join(&name), top.depth, top.trail.clone());
             // checked before anything is asked about it
             if (self.keep_out)(&path) {

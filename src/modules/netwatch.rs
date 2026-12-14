@@ -561,8 +561,61 @@ pub fn came_in_to(listeners: &[&Connection], c: &Connection) -> bool {
     })
 }
 
+/// How many different internet addresses one program must be connecting to, on one port, for it to
+/// be a sweep.
+const SWEEP_HOSTS: usize = 20;
+
+/// Programs that connect, or try to connect, to many different internet addresses on the same
+/// port: (program name, port, addresses). That is how a worm or a botnet looks for computers to
+/// break into (hundreds of SSH ports at once), whatever the port is: port 22 is a usual port for one
+/// computer and not for a hundred. Web and DNS ports are left out (a browser has many).
+pub fn sweeps(conns: &[Connection]) -> Vec<(String, u16, BTreeSet<IpAddr>)> {
+    let mut by: BTreeMap<(String, u16), BTreeSet<IpAddr>> = BTreeMap::new();
+    for c in conns {
+        let outgoing = c.state == "ESTABLISHED" || c.state == "SYN_SENT";
+        let Some(remote) = c.remote_addr.parse::<IpAddr>().ok().filter(is_public) else { continue };
+        if !outgoing || [53, 80, 443, 853].contains(&c.remote_port) {
+            continue;
+        }
+        by.entry((c.process.clone().unwrap_or_else(|| "unknown".into()), c.remote_port)).or_default().insert(remote);
+    }
+    by.into_iter()
+        .filter(|(_, hosts)| hosts.len() >= SWEEP_HOSTS)
+        .map(|((name, port), hosts)| (name, port, hosts))
+        .collect()
+}
+
+fn check_sweeps(ctx: &ScanCtx, col: &mut Collector, conns: &[Connection]) {
+    for (name, port, hosts) in sweeps(conns) {
+        let mine: Vec<&Connection> = conns
+            .iter()
+            .filter(|c| c.process.as_deref().unwrap_or("unknown") == name && c.remote_port == port)
+            .collect();
+        let installed = mine.iter().all(|c| c.exe.as_deref().is_some_and(in_system_folder));
+        let sample: Vec<String> = hosts.iter().take(5).map(|h| h.to_string()).collect();
+        col.push(
+            Finding::new(
+                if installed { Severity::Low } else { Severity::High },
+                MODULE,
+                "NET-OUTBOUND-SWEEP",
+                format!("{name} connects to {} different internet addresses on port {port}", hosts.len()),
+            )
+            .evidence(format!("{} addresses, for example {}\n{}", hosts.len(), sample.join(", "), mine.iter().take(6).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
+            .about(mine.iter().map(|c| format!("{} sweeps port {port}", whose(ctx, c, &name))))
+            .description(if installed {
+                "A program of the system connects to many internet addresses on one port. Scanners, mirror tools and peer-to-peer programs do; so does malware looking for computers to break into."
+            } else {
+                "A program from outside the system folders connects, or tries to connect, to many different internet addresses on the same port. That is how a worm or a botnet looks for computers to break into, for example by trying SSH on hundreds of addresses."
+            })
+            .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep -F --").arg(&name)))
+            .verify(Verify::cmd("ss -tn state syn-sent").pipe(Verify::cmd("wc -l"))),
+        );
+    }
+}
+
 fn check_outbound(ctx: &ScanCtx, col: &mut Collector, resolvers: &BTreeSet<String>, of_no_package: &BTreeSet<String>) {
     let conns = col.inventory.connections.clone();
+    check_sweeps(ctx, col, &conns);
     let listeners: Vec<&Connection> = conns.iter().filter(|c| c.listening).collect();
     let mut unusual: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();
     let mut dns: BTreeMap<String, Vec<&Connection>> = BTreeMap::new();

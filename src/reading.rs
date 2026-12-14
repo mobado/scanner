@@ -20,6 +20,7 @@ pub struct Reported {
     fuse: BTreeSet<String>,
     unsteady: BTreeSet<String>,
     odd_names: BTreeSet<String>,
+    big_dirs: BTreeSet<String>,
 }
 
 /// What a file whose name is not text holds, checked here, since the checks that go by name left it
@@ -90,6 +91,20 @@ impl Reported {
             }
         }
         add_notes(module, notes, col);
+        for dir in log.big_dirs.into_iter().filter(|dir| self.big_dirs.insert(dir.clone())) {
+            col.push(
+                Finding::new(Severity::Medium, module, "SCAN-DIR-TOO-BIG", format!("A folder was not searched in full: {dir}"))
+                    .evidence(format!(
+                        "{dir} holds more than {} names; the scan took up the first {} of them and went on in the other folders",
+                        crate::walk::MAX_NAMES_PER_DIR,
+                        crate::walk::MAX_NAMES_PER_DIR
+                    ))
+                    .about([dir.clone()])
+                    .description("A folder with this many files is not normal on a system. Someone may have filled it so that what is hidden among the files is never reached, or a program has made a mess. What is in the rest of the folder was not looked at.")
+                    .verify(Verify::cmd("ls -f").arg(&dir).pipe(Verify::cmd("wc -l")))
+                    .verify(Verify::cmd("ls -ld").arg(&dir)),
+            );
+        }
         let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
         let odd: Vec<(String, std::path::PathBuf)> =
             log.odd_names.into_iter().filter(|(shown, _)| self.odd_names.insert(shown.clone())).collect();

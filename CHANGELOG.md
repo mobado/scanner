@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.29
+* **New rule `NET-OUTBOUND-SWEEP`:** one program that connects, or tries to, to 20 or more different internet addresses on the same port (not 53, 80, 443, 853) is a sweep, as a worm or botnet looking for computers to break into: High for a program outside the system folders, Low for an installed one. Found with the offline lab's 30-sample run: an XorDDoS sample tried SSH on about 1000 addresses and was reported only as one Medium finding, because port 22 is a usual port.
+* **A folder with more than 200,000 names is no longer collected whole** (`walk.rs`, `MAX_NAMES_PER_DIR`): the first 200,000 are taken up, the rest of that folder is left, the walk goes on in the other folders, and a Medium finding `SCAN-DIR-TOO-BIG` names the folder (the report's gaps count it too).
+* **The checksum of a packaged file is made by `SysRoot::md5_once`** (hashed once per file state, never over 4 GiB) in the package verification, instead of a second copy of the same code (`md5_of_file`, removed).
+* **`run_tool` says whether the tool was run**, and the report lists under "External tools" only those that were (a missing tool or one that could not be started was listed as run).
+
 ## 0.40.28
 * **`LD_PRELOAD`/`LD_AUDIT` exceptions: a Flatpak's `/app/bin/../lib/...` is no longer a false alarm, and `/app/` is approved only for a process that runs in a Flatpak** (`/.flatpak-info` in its own root), never in a file of the computer. The path is walked before it is judged (`..` lexically under `/app/`, links and `..` for real elsewhere, so `/usr/lib/../../../tmp/x.so` is seen as `/tmp` and Critical), and a listed name matches exactly or followed by `.` or `-`, not as any part of a name.
 

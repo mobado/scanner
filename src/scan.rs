@@ -431,6 +431,11 @@ fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
             "files that kept changing while they were hashed",
         ),
         count(log.odd_names.len(), "name that is not text left out", "names that are not text left out"),
+        count(
+            log.big_dirs.len(),
+            "folder with too many names searched only in part",
+            "folders with too many names searched only in part",
+        ),
     ]
     .into_iter()
     .flatten()
@@ -515,8 +520,9 @@ fn run_tools(
         if sys.is_live() {
             for t in &opts.tools {
                 progress(&format!("Running external tool {} …", t.binary()));
-                external_tools::run_tool(*t, cfg, col);
-                tools_run.push(t.binary().to_string());
+                if external_tools::run_tool(*t, cfg, col) {
+                    tools_run.push(t.binary().to_string());
+                }
             }
         } else {
             col.note("External tools only run against the live system (the root is not /)");

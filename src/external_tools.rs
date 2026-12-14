@@ -309,10 +309,12 @@ fn run(
 }
 
 /// Run a tool if it is installed and add its findings to `col`.
-pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
+/// Returns whether the tool was run (false: it is missing, had no folder for its report, or could
+/// not be started).
+pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
     let Some(bin) = find_binary(tool.binary()) else {
         col.note(format!("{} is missing – skipped (install with: apt install {})", tool.binary(), tool.binary()));
-        return;
+        return false;
     };
     // Lynis writes its log and report to /var/log unless told otherwise: the scanner gives it a
     // private folder of its own instead, read afterwards and removed, so a scan (also one through
@@ -328,7 +330,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
                         "lynis was not run: no private folder for its report in {} ({e})",
                         base.display()
                     ));
-                    return;
+                    return false;
                 }
             }
         }
@@ -351,7 +353,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
         Ok(o) => o,
         Err(e) => {
             col.note(e.to_string());
-            return;
+            return false;
         }
     };
     if out.timed_out {
@@ -379,6 +381,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) {
     };
     col.note(format!("{} ran ({}) and gave {} finding(s)", tool.binary(), bin.display(), findings.len()));
     col.findings.extend(findings);
+    true
 }
 
 fn debsums_severity(path: &str) -> Severity {

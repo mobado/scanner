@@ -153,6 +153,8 @@ pub struct ReadLog {
     /// Names that are not valid UTF-8, found by any folder listing or walk: the system path as
     /// shown (odd bytes as `\xNN`, see [`shown_name`]) -> the system path itself, to read it.
     pub odd_names: BTreeMap<String, PathBuf>,
+    /// Folders with more names than a walk takes up ([`crate::walk::MAX_NAMES_PER_DIR`]), as shown.
+    pub big_dirs: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -790,6 +792,11 @@ impl SysRoot {
             self.note_odd_name(&abs.join(name));
         }
         names
+    }
+
+    /// Note a folder a walk did not finish because it holds too many names.
+    pub fn note_big_dir(&self, abs: &Path) {
+        self.log().big_dirs.insert(shown_name(abs));
     }
 
     /// Note a system path that is not valid UTF-8 in the read log (see [`ReadLog::odd_names`]).
