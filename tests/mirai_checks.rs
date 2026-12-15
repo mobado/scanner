@@ -375,3 +375,67 @@ fn a_sweep_is_high_only_when_most_attempts_go_unanswered() {
     let report = scan(root);
     assert_eq!(one(&report, "NET-OUTBOUND-SWEEP").severity, Severity::High);
 }
+
+/// Connection rows in `state` on `port`: the remote address of host `n` is `n:02X` then `tail`
+/// (little-endian: 51.161.143.n is `8FA133`; 10.1.1.n is `01010A`), the socket inode `base + n`.
+fn rows(hosts: std::ops::RangeInclusive<u8>, tail: &str, port: u16, state: &str, base: u64) -> Vec<String> {
+    hosts
+        .map(|n| {
+            format!("   {n}: 1400000A:{:04X} {n:02X}{tail}:{port:04X} {state} 00000000:00000000 00:00000000 00000000  1000        0 {} 1 0 100 0 0 10 0\n", 41_000 + u16::from(n) + (base as u16 % 1000), base + u64::from(n))
+        })
+        .collect()
+}
+
+fn inodes(hosts: std::ops::RangeInclusive<u8>, base: u64) -> Vec<u64> {
+    hosts.map(|n| base + u64::from(n)).collect()
+}
+
+#[test]
+fn two_programs_of_one_name_do_not_add_up_to_a_sweep() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    process(root, 710, 1000, "/tmp/a/x", "/tmp/a/x", &inodes(1..=12, 5000));
+    process(root, 711, 1000, "/tmp/b/x", "/tmp/b/x", &inodes(13..=24, 6000));
+    let all = [rows(1..=12, "8FA133", 22, "02", 5000), rows(13..=24, "8FA133", 22, "02", 6000)].concat();
+    tcp(root, &all);
+    assert!(of(&scan(root), "NET-OUTBOUND-SWEEP").is_empty());
+}
+
+#[test]
+fn one_program_under_four_names_is_one_sweep() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    let mut all = Vec::new();
+    for (k, name) in ["alpha", "beta", "gamma", "delta"].iter().enumerate() {
+        let pid = 710 + k as u32;
+        let (from, to) = (1 + 6 * k as u8, 6 + 6 * k as u8);
+        process(root, pid, 1000, "/tmp/x", "/tmp/x", &inodes(from..=to, 5000));
+        write(
+            root,
+            &format!("/proc/{pid}/stat"),
+            format!("{pid} ({name}) S 1 {pid} {pid} 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 5000 0 0\n"),
+        );
+        all.extend(rows(from..=to, "8FA133", 22, "02", 5000));
+    }
+    tcp(root, &all);
+    let report = scan(root);
+    let sweep = one(&report, "NET-OUTBOUND-SWEEP");
+    assert_eq!(sweep.severity, Severity::High);
+    // the four processes are one program: the 24 addresses of all of them are counted together
+    assert!(sweep.title.contains("24 different internet addresses"), "{}", sweep.title);
+}
+
+#[test]
+fn private_connections_on_the_same_port_do_not_hide_a_sweep() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    let mut all = inodes(1..=25, 5000);
+    all.extend(inodes(1..=40, 7000));
+    process(root, 710, 1000, "/tmp/x", "/tmp/x", &all);
+    let rows = [rows(1..=25, "8FA133", 22, "02", 5000), rows(1..=40, "01010A", 22, "01", 7000)].concat();
+    tcp(root, &rows);
+    assert_eq!(one(&scan(root), "NET-OUTBOUND-SWEEP").severity, Severity::High);
+}

@@ -35,6 +35,7 @@ use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
 pub use ssh::{parse_authorized_key, AuthKey};
 pub use system::{pam_lines, parse_pam_line};
@@ -317,26 +318,27 @@ pub(super) fn is_any_unit(name: &str) -> bool {
     UNIT_ENDINGS.iter().any(|e| name.ends_with(e))
 }
 
-const STANDARD_UNIT_DIRS: [&str; 8] = [
-    "/etc/systemd/",
-    "/usr/lib/systemd/",
-    "/lib/systemd/",
-    "/run/systemd/",
-    "/usr/local/lib/systemd/",
-    "/dev/null",
-    "/usr/share/",
-    "/var/lib/systemd/",
-];
+/// Is the unit file that a link leads to in one of the places `check_systemd` goes through, or
+/// `/dev/null` (masked)? The target is followed for real (links and `..` all along the chain, as
+/// the kernel does), and its folder must be exactly one of `places` (also followed): not "begins
+/// with", so that `/usr/lib/systemd/../../../tmp/x.service` is `/tmp`, and `/usr/share/misc` or
+/// `~/.config/systemd-evil` are not systemd's. A target that cannot be followed is not approved.
+fn unit_place_ok(ctx: &ScanCtx, target: &str, places: &HashSet<PathBuf>) -> bool {
+    if target == "/dev/null" {
+        return true;
+    }
+    let Ok(real) = ctx.sys.canonicalize_real(&ctx.sys.path(target)) else { return false };
+    let real = PathBuf::from(ctx.sys.display(&real));
+    real == Path::new("/dev/null") || real.parent().is_some_and(|folder| places.contains(folder))
+}
 
-/// Is a unit file that a link leads to in a place systemd's own units live?
-fn unit_place_ok(target: &str, homes: &[(String, u32, String)]) -> bool {
-    STANDARD_UNIT_DIRS.iter().any(|d| target.starts_with(d))
-        || target.starts_with("/etc/xdg/systemd/")
-        || homes.iter().any(|(_, uid, h)| {
-            target.starts_with(&format!("{h}/.config/systemd"))
-                || target.starts_with(&format!("{h}/.local/share/systemd"))
-                || target.starts_with(&format!("/run/user/{uid}/systemd/"))
-        })
+/// The target of a link as it is for real, for reading what it leads to (the written target, with
+/// `..` taken out, when it cannot be followed).
+fn followed(ctx: &ScanCtx, target: &str) -> String {
+    ctx.sys
+        .canonicalize_real(&ctx.sys.path(target))
+        .map(|real| ctx.sys.display(&real))
+        .unwrap_or_else(|_| crate::pkgverify::tidy(target))
 }
 
 /// A `NAME=value` setting of a service's environment, without comment lines and the quotes around
@@ -614,6 +616,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         ("/run/systemd/user".into(), "user", true),
         ("/usr/local/lib/systemd/user".into(), "user", true),
         ("/usr/local/share/systemd/user".into(), "user", true),
+        ("/usr/share/systemd/user".into(), "user", false),
         ("/usr/lib/systemd/user".into(), "user", false),
     ];
     for (_, uid, home) in homes {
@@ -624,6 +627,13 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         dirs.push((format!("/run/user/{uid}/systemd/user.control"), "user", true));
         dirs.push((format!("/run/user/{uid}/systemd/user"), "user", true));
     }
+
+    // the folders a unit link may lead into, as they are for real
+    let places: HashSet<PathBuf> = dirs
+        .iter()
+        .filter_map(|(dir, _, _)| ctx.sys.canonicalize_real(&ctx.sys.path(dir)).ok())
+        .map(|real| PathBuf::from(ctx.sys.display(&real)))
+        .collect();
 
     // step 1: find unit files and enabled units (links in *.wants/*.requires)
     let mut enabled: HashSet<String> = HashSet::new();
@@ -665,15 +675,15 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 };
                 switched_on.insert(abs.clone(), target);
             }
-            if !is_unit_name(&name) {
-                continue;
-            }
             if in_wants {
-                enabled.insert(name.clone());
+                if is_unit_name(&name) {
+                    enabled.insert(name.clone());
+                }
+                // every kind of unit (a .mount or .target can start things too), not only four
                 if e.path_is_symlink() {
                     if let Some(t) = ctx.sys.read_link(&abs) {
                         let target = ctx.sys.resolve_link_target(&abs, &t);
-                        let ok_place = unit_place_ok(&target, homes);
+                        let ok_place = unit_place_ok(ctx, &target, &places);
                         if !ok_place {
                             col.push(
                                 Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Enabled unit points to an unusual location: {name}"))
@@ -683,10 +693,14 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                                     .verify(Verify::cmd("ls -l").arg(&abs))
                                     .verify(Verify::cmd("systemctl cat").arg(&name)),
                             );
-                            units.push(UnitRef { abs: target, name: name.clone(), scope, local: true });
+                            // what it leads to is read in any case
+                            units.push(UnitRef { abs: followed(ctx, &target), name: name.clone(), scope, local: true });
                         }
                     }
                 }
+                continue;
+            }
+            if !is_unit_name(&name) {
                 continue;
             }
             if e.depth() == 1 {
@@ -713,7 +727,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 if target == "/dev/null" {
                     continue; // masked unit
                 }
-                if u.local && !unit_place_ok(&target, homes) {
+                if u.local && !unit_place_ok(ctx, &target, &places) {
                     col.push(
                         Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Unit file is a link to an unusual location: {}", u.name))
                             .evidence(format!("{} -> {t}", u.abs))

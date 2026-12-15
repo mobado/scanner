@@ -565,39 +565,68 @@ pub fn came_in_to(listeners: &[&Connection], c: &Connection) -> bool {
 /// be a sweep.
 const SWEEP_HOSTS: usize = 20;
 
+/// One program that connects to many internet addresses on one port.
+#[derive(Debug)]
+pub struct Sweep<'a> {
+    /// The names its processes go by (a program can change its own name).
+    pub names: BTreeSet<String>,
+    pub port: u16,
+    pub hosts: BTreeSet<IpAddr>,
+    /// Exactly the connections that were counted: to a public address, `ESTABLISHED` or `SYN_SENT`.
+    pub counted: Vec<&'a Connection>,
+}
+
 /// Programs that connect, or try to connect, to many different internet addresses on the same
-/// port: (program name, port, addresses). That is how a worm or a botnet looks for computers to
-/// break into (hundreds of SSH ports at once), whatever the port is: port 22 is a usual port for one
-/// computer and not for a hundred. Web and DNS ports are left out (a browser has many).
-pub fn sweeps(conns: &[Connection]) -> Vec<(String, u16, BTreeSet<IpAddr>)> {
-    let mut by: BTreeMap<(String, u16), BTreeSet<IpAddr>> = BTreeMap::new();
+/// port. That is how a worm or a botnet looks for computers to break into (hundreds of SSH ports at
+/// once), whatever the port is: port 22 is a usual port for one computer and not for a hundred. Web
+/// and DNS ports are left out (a browser has many). They are grouped by the program file, not by
+/// the name of the process, which the program can change: by the file's device and inode (`identity`)
+/// or, where that is not known, its path; a connection with no known program by its process id.
+pub fn sweeps<'a>(conns: &'a [Connection], identity: &dyn Fn(&Connection) -> Option<(u64, u64)>) -> Vec<Sweep<'a>> {
+    let mut by: BTreeMap<(String, u16), Vec<&Connection>> = BTreeMap::new();
     for c in conns {
         let outgoing = c.state == "ESTABLISHED" || c.state == "SYN_SENT";
-        let Some(remote) = c.remote_addr.parse::<IpAddr>().ok().filter(is_public) else { continue };
-        if !outgoing || [53, 80, 443, 853].contains(&c.remote_port) {
+        if c.remote_addr.parse::<IpAddr>().ok().filter(is_public).is_none()
+            || !outgoing
+            || [53, 80, 443, 853].contains(&c.remote_port)
+        {
             continue;
         }
-        by.entry((c.process.clone().unwrap_or_else(|| "unknown".into()), c.remote_port)).or_default().insert(remote);
+        let program = match (&c.exe, c.pid) {
+            (Some(exe), _) => match identity(c) {
+                Some((dev, inode)) => format!("file {dev}:{inode}"),
+                None => format!("path {exe}"),
+            },
+            (None, Some(pid)) => format!("process {pid}"),
+            (None, None) => "unknown".to_string(),
+        };
+        by.entry((program, c.remote_port)).or_default().push(c);
     }
     by.into_iter()
-        .filter(|(_, hosts)| hosts.len() >= SWEEP_HOSTS)
-        .map(|((name, port), hosts)| (name, port, hosts))
+        .filter_map(|((_, port), counted)| {
+            let hosts: BTreeSet<IpAddr> = counted.iter().filter_map(|c| c.remote_addr.parse().ok()).collect();
+            let names = counted.iter().map(|c| c.process.clone().unwrap_or_else(|| "unknown".into())).collect();
+            (hosts.len() >= SWEEP_HOSTS).then_some(Sweep { names, port, hosts, counted })
+        })
         .collect()
 }
 
 fn check_sweeps(ctx: &ScanCtx, col: &mut Collector, conns: &[Connection]) {
-    for (name, port, hosts) in sweeps(conns) {
-        let mine: Vec<&Connection> = conns
-            .iter()
-            .filter(|c| c.process.as_deref().unwrap_or("unknown") == name && c.remote_port == port)
-            .collect();
+    // the file the program runs, as the system knows it: the same file under any name
+    let identity = |c: &Connection| {
+        let meta = ctx.sys.metadata(c.exe.as_deref()?).ok()?;
+        Some((meta.dev(), meta.ino()))
+    };
+    for sweep in sweeps(conns, &identity) {
+        let Sweep { names, port, hosts, counted } = sweep;
+        let name = names.iter().cloned().collect::<Vec<_>>().join(", ");
         // a program of the system's own folders (a Flatpak's /app is not one)
-        let installed = mine
+        let installed = counted
             .iter()
             .all(|c| c.exe.as_deref().is_some_and(|e| ["/usr/", "/opt/", "/snap/"].iter().any(|d| e.starts_with(d))));
         // unanswered attempts are what a search for computers to break into looks like; many
         // answered connections to many addresses on one port (a file-sharing program) do not
-        let trying = mine.iter().filter(|c| c.state == "SYN_SENT").count() * 2 >= mine.len();
+        let trying = counted.iter().filter(|c| c.state == "SYN_SENT").count() * 2 >= counted.len();
         let severity = if installed {
             Severity::Low
         } else if trying {
@@ -613,14 +642,14 @@ fn check_sweeps(ctx: &ScanCtx, col: &mut Collector, conns: &[Connection]) {
                 "NET-OUTBOUND-SWEEP",
                 format!("{name} connects to {} different internet addresses on port {port}", hosts.len()),
             )
-            .evidence(format!("{} addresses, for example {}\n{}", hosts.len(), sample.join(", "), mine.iter().take(6).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
-            .about(mine.iter().map(|c| format!("{} sweeps port {port}", whose(ctx, c, &name))))
+            .evidence(format!("{} addresses, for example {}\n{}", hosts.len(), sample.join(", "), counted.iter().take(6).map(|c| describe(c)).collect::<Vec<_>>().join("\n")))
+            .about(counted.iter().map(|c| format!("{} sweeps port {port}", whose(ctx, c, c.process.as_deref().unwrap_or("unknown")))))
             .description(if installed {
                 "A program of the system connects to many internet addresses on one port. Scanners, mirror tools and peer-to-peer programs do; so does malware looking for computers to break into."
             } else {
                 "A program from outside the system folders connects, or tries to connect, to many different internet addresses on the same port. That is how a worm or a botnet looks for computers to break into, for example by trying SSH on hundreds of addresses."
             })
-            .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep -F --").arg(&name)))
+            .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep -F --").arg(names.iter().next().cloned().unwrap_or_default())))
             .verify(Verify::cmd("ss -tn state syn-sent").pipe(Verify::cmd("wc -l"))),
         );
     }
