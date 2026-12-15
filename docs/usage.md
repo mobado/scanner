@@ -83,7 +83,7 @@ to pass other programs off as installed ones with bubblewrap, and
 `sh scripts/fuse-test.sh target/release/scanner` scans past a FUSE file system that never
 answers.
 
-**Exit codes:** `0` no high/critical findings · `1` at least one high · `2` at least one critical · `3` error.
+**Exit codes:** `0` no high/critical findings · `1` at least one high · `2` at least one critical · `3` error, or a scan that found nothing serious but was incomplete (a core module failed, or the baseline could not be read: the verdict says "Scan incomplete").
 
 Every finding has *evidence* (paths, command lines, file lines) and *concrete
 commands for manual verification*, e.g. `ls -l /proc/1234/exe`, `dpkg -S`,

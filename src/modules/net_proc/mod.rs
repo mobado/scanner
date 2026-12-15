@@ -43,7 +43,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     }
     let unreadable_fds = procs.iter().filter(|p| !p.fds_readable).count();
     if unreadable_fds > 0 && !ctx.privileged {
-        col.note(format!(
+        col.gap(format!(
             "{unreadable_fds} processes' fd directories could not be read – run as root to map all sockets to processes"
         ));
     }

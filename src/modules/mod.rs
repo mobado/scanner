@@ -139,6 +139,8 @@ pub struct Collector {
     pub findings: Vec<Finding>,
     /// What was skipped or could not be read.
     pub notes: Vec<String>,
+    /// What a check could not look at (also in the notes): the module's outcome is then `limited`.
+    pub gaps: Vec<String>,
     pub inventory: Inventory,
     /// Programs that several findings point to, with what belongs to each.
     pub linked: Vec<correlate::Linked>,
@@ -154,5 +156,13 @@ impl Collector {
 
     pub fn note(&mut self, s: impl Into<String>) {
         self.notes.push(s.into());
+    }
+
+    /// A note about something a check could not look at: it is told like any note, and the module
+    /// that made it is `limited` (not `complete`). Use [`Self::note`] for anything else.
+    pub fn gap(&mut self, s: impl Into<String>) {
+        let s = s.into();
+        self.gaps.push(s.clone());
+        self.notes.push(s);
     }
 }

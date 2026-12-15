@@ -25,7 +25,7 @@ use std::process::ExitCode;
     about = "Read-only intrusion and backdoor scanner for Debian 13 (Trixie)",
     long_about = "Read-only intrusion and backdoor scanner for Debian 13 (Trixie).\n\
 The scanner only reads – it never changes anything on the system. Run as root for full coverage.\n\n\
-Exit codes: 0 = no high/critical findings, 1 = at least one high, 2 = at least one critical, 3 = error."
+Exit codes: 0 = no high/critical findings, 1 = at least one high, 2 = at least one critical, 3 = error, or nothing serious found but the scan was incomplete."
 )]
 struct Cli {
     /// Write the report as JSON instead of readable text

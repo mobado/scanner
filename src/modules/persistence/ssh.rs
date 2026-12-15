@@ -814,7 +814,7 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                 Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 Err(e) => {
                     if e.is_permission_denied() {
-                        col.note(format!("{path} could not be read (needs root)"));
+                        col.gap(format!("{path} could not be read (needs root)"));
                     }
                     continue;
                 }

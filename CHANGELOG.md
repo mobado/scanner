@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.40.36
+* **The nightly scan no longer hangs on a bus listener it cannot kill** (`wallet.rs`): the listener runs under `timeout -k 2` as the same user (so the service needs no CAP_KILL), and nothing waits for it without a limit (a few seconds after the kill, then it is left and noted). Every other program started as another user already runs under the time limit of `run_capture`.
+* **An incomplete scan is never "ok":** when a core module (`net_proc`, `proc_audit`, `fs_perms`, `persistence`, `desktop_session`) failed, or the baseline could not be read, and nothing serious was found, the verdict is "Scan incomplete" (in the window, the HTML report and the notice), the exit code is 3, and the nightly summary has `incomplete: true`. Findings still come first (exit codes 1 and 2).
+* **A module is `limited` because it says so (`Collector::gap`), not because a note's words look like it:** the notes about what could not be looked at (`NOT CHECKED`, `Incomplete:`, ...) are made with `gap`; `is_gap` is gone.
+* **The package puts the nightly timer back as it was:** `prerm` notes whether `scanner-diff.timer` was on (or deliberately off), `postinst` switches it on again if it was, leaves it off if it was, and a package that comes back is not a first installation; the CI job checks both after remove and install.
+* **More invisible characters are shown as escapes:** all of Unicode's Default_Ignorable_Code_Point (soft hyphen, joiners, variation selectors, tag characters ...) in a table of their own; JSON writes those beyond the first plane as surrogate pairs.
+
 ## 0.40.35
 * **Switching on ufw is one Info finding, not a list of "new" rules:** when nothing refused incoming connections at the baseline and now something does, `BASE-FIREWALL-ON` ("Firewall turned on since the baseline") says so with the new policy, and the accept rules of ufw's own `before.rules` and `before6.rules` (unchanged from the package, by dpkg's records) are no longer counted as new; a rule of your own (`ufw allow 8080`) is still `BASE-FIREWALL-RULE`.
 

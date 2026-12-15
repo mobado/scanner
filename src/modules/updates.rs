@@ -184,7 +184,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_reboot_required(ctx, col);
 
     let Some(apt) = crate::external_tools::find_binary("apt-get") else {
-        col.note("updates: apt-get was not found – pending updates were not checked");
+        col.gap("updates: apt-get was not found – pending updates were not checked");
         return;
     };
     let out = match crate::external_tools::run_capture(&apt, &["-s", "-o", "Debug::NoLocking=true", "upgrade"], 90) {

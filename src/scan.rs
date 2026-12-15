@@ -310,7 +310,14 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     }
 
     let compared = compare_baseline(sys, cfg, opts, &modules_run, &mut col, progress);
-    let Compared { baseline_compared, baseline_made, upgraded_files, updated_packages, new_since_baseline } = compared;
+    let Compared {
+        baseline_compared,
+        baseline_made,
+        upgraded_files,
+        updated_packages,
+        new_since_baseline,
+        baseline_unreadable,
+    } = compared;
 
     progress("Linking the findings …");
     correlate::raise_unpackaged_starts(&ctx, &mut col);
@@ -378,6 +385,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         processes_age_secs,
         tools_run,
         baseline_compared,
+        baseline_unreadable,
         new_since_baseline,
         baseline_auto_saved: None,
         upgraded_files,
@@ -458,13 +466,6 @@ fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
     .collect()
 }
 
-/// Does a note say that something was not looked at?
-fn is_gap(note: &str) -> bool {
-    ["not checked", "could not be read", "was not run", "were not checked", "was stopped after", "is missing – skipped"]
-        .iter()
-        .any(|words| note.contains(words))
-}
-
 /// Run one module, so that an internal error in it loses only its own checks, and say how it went:
 /// complete, limited (what it could not look at) or failed.
 fn run_module(
@@ -474,7 +475,7 @@ fn run_module(
     reads: &mut crate::reading::Reported,
 ) -> crate::report::ModuleStatus {
     let began = Instant::now();
-    let notes_before = col.notes.len();
+    let gaps_before = col.gaps.len();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match m {
         ModuleId::NetProc => net_proc::run(ctx, col),
         ModuleId::ProcAudit => proc_audit::run(ctx, col),
@@ -487,18 +488,15 @@ fn run_module(
         ModuleId::Services => services::run(ctx, col),
         ModuleId::Integrity => integrity::run(ctx, col),
     }));
+    // searches that stopped at their limit, and tools that did not finish
     for note in crate::modules::common::take_cut_short() {
-        col.note(format!("{}: {note}", m.id()));
+        col.gap(format!("{}: {note}", m.id()));
     }
     let log = ctx.sys.take_read_log();
     let mut gaps = gaps_of(&log);
     reads.report(m.id(), log, col, ctx.sys, ctx.cfg);
-    gaps.extend(
-        col.notes[notes_before.min(col.notes.len())..]
-            .iter()
-            .filter(|n| is_gap(n))
-            .map(|n| crate::modules::common::clip(n, 200)),
-    );
+    // what the module itself said it could not look at (`Collector::gap`), not guessed from text
+    gaps.extend(col.gaps[gaps_before.min(col.gaps.len())..].iter().map(|n| crate::modules::common::clip(n, 200)));
     let duration_ms = began.elapsed().as_millis();
     let module = m.id().to_string();
     match ran {
@@ -562,6 +560,8 @@ struct Compared {
     upgraded_files: Vec<String>,
     updated_packages: Vec<String>,
     new_since_baseline: Vec<String>,
+    /// A baseline was named and could not be read.
+    baseline_unreadable: bool,
 }
 
 /// Compare with the baseline the options name, if any: its findings and notes go into `col`, and
@@ -579,6 +579,7 @@ fn compare_baseline(
     let mut upgraded_files = Vec::new();
     let mut updated_packages = Vec::new();
     let mut new_since_baseline = Vec::new();
+    let mut baseline_unreadable = false;
     if let Some(path) = &opts.baseline_compare {
         progress("Comparing against the baseline …");
         match Baseline::load(path) {
@@ -632,11 +633,21 @@ fn compare_baseline(
                     b.hostname
                 )));
             }
-            Err(e) => col.note(format!("The baseline could not be read: {e}")),
+            Err(e) => {
+                baseline_unreadable = true;
+                col.note(format!("The baseline could not be read: {e}"));
+            }
         }
     }
 
-    Compared { baseline_compared, baseline_made, upgraded_files, updated_packages, new_since_baseline }
+    Compared {
+        baseline_compared,
+        baseline_made,
+        upgraded_files,
+        updated_packages,
+        new_since_baseline,
+        baseline_unreadable,
+    }
 }
 
 /// Two identical findings (same rule, title and evidence) become one, with the subjects of both.

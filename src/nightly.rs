@@ -80,6 +80,9 @@ pub struct Summary {
     /// Single findings the whitelist hides or has approved.
     #[serde(default)]
     pub hidden_findings: usize,
+    /// The scan was incomplete: a core module failed or the baseline could not be read.
+    #[serde(default)]
+    pub incomplete: bool,
 }
 
 impl Summary {
@@ -90,6 +93,7 @@ impl Summary {
             VerdictLevel::Minor => "notice",
             VerdictLevel::Attention => "attention",
             VerdictLevel::Alarm => "alarm",
+            VerdictLevel::Incomplete => "incomplete",
         };
         Summary {
             time: clock::local(clock::now(), clock::ISO),
@@ -105,6 +109,7 @@ impl Summary {
             new_high: s.high,
             hidden_rules: report.hidden.rules,
             hidden_findings: report.hidden.findings,
+            incomplete: report.incomplete().is_some(),
         }
     }
 
@@ -150,6 +155,9 @@ impl Summary {
     /// One line for the window.
     pub fn headline(&self, now: Timestamp) -> String {
         let mut line = format!("Nightly scan {}: {}", self.when(), self.counts());
+        if self.incomplete {
+            line.push_str(" · scan incomplete");
+        }
         if self.previous_unfinished {
             line.push_str(" · the one before it did not finish");
         }
@@ -400,7 +408,7 @@ impl AlertCall {
 /// `unfinished` means the run's mark is still there.
 pub fn alert_call(summary: Option<&Summary>, unfinished: bool, now: Timestamp, always: bool) -> Option<AlertCall> {
     match summary.filter(|s| s.is_of_this_run(now)) {
-        Some(s) if !unfinished => (always || s.critical + s.high > 0).then(|| {
+        Some(s) if !unfinished => (always || s.critical + s.high > 0 || s.incomplete).then(|| {
             AlertCall::new(&s.verdict, [s.critical, s.high, s.medium, s.low, s.info], s.new_critical, s.new_high)
         }),
         _ => Some(AlertCall::new("failed", [0; 5], 0, 0)),
@@ -526,11 +534,16 @@ pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> 
         });
     }
     let serious = summary.critical + summary.high > 0;
-    if !serious && !summary.previous_unfinished {
+    if !serious && !summary.previous_unfinished && !summary.incomplete {
         return None;
     }
-    let title =
-        if serious { format!("Nightly scan: {}", summary.counts()) } else { "A nightly scan did not finish".into() };
+    let title = if serious {
+        format!("Nightly scan: {}{}", summary.counts(), if summary.incomplete { " (scan incomplete)" } else { "" })
+    } else if summary.incomplete {
+        "Nightly scan incomplete".into()
+    } else {
+        "A nightly scan did not finish".into()
+    };
     let unfinished =
         if summary.previous_unfinished { "The nightly scan before the one of this time did not finish. " } else { "" };
     // hidden rules and findings are mentioned too, so a short list is not mistaken for everything

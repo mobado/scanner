@@ -1,10 +1,20 @@
 #!/bin/sh
 set -e
 
-# Stop and disable the nightly timer and the notification before the files go away.
+# Before the files go away: note whether the nightly timer is switched on (a choice to have it off
+# is kept too), then stop and disable the timer and the notification. postinst puts the timer back
+# as it was when the package comes back.
 if [ "$1" = "remove" ] && command -v systemctl >/dev/null 2>&1; then
+    install -d -m 0700 /var/lib/scanner 2>/dev/null || true
+    if systemctl is-enabled --quiet scanner-diff.timer >/dev/null 2>&1; then
+        echo enabled >/var/lib/scanner/timer-state 2>/dev/null || true
+    else
+        echo disabled >/var/lib/scanner/timer-state 2>/dev/null || true
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl disable --now scanner-diff.timer >/dev/null 2>&1 || true
+    else
+        systemctl disable scanner-diff.timer >/dev/null 2>&1 || true
     fi
     systemctl --global disable scanner-notify.path scanner-notify.timer >/dev/null 2>&1 || true
 fi

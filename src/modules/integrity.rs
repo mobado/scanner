@@ -220,7 +220,7 @@ fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
     match crate::external_tools::run_capture(&journalctl, &["--verify", "-q"], limit) {
         Ok(o) => {
             if o.timed_out {
-                col.note(format!("integrity: verifying the journal was stopped after {limit} s (journal_verify_secs); run 'sudo journalctl --verify' to check all of it"));
+                col.gap(format!("integrity: verifying the journal was stopped after {limit} s (journal_verify_secs); run 'sudo journalctl --verify' to check all of it"));
             }
             let failed: Vec<&str> =
                 o.stderr.lines().chain(o.stdout.lines()).filter(|l| l.starts_with("FAIL")).take(10).collect();

@@ -66,6 +66,7 @@ fn the_summary_holds_numbers_only_and_everyone_may_read_it() {
             "hidden_findings",
             "hidden_rules",
             "high",
+            "incomplete",
             "info",
             "low",
             "medium",

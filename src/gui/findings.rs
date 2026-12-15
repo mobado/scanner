@@ -189,6 +189,7 @@ impl ScannerApp {
             VerdictLevel::Minor => (sev_color(Severity::Low), "ℹ"),
             VerdictLevel::Attention => (sev_color(Severity::High), "⚠"),
             VerdictLevel::Alarm => (sev_color(Severity::Critical), "✖"),
+            VerdictLevel::Incomplete => (sev_color(Severity::High), "⚠"),
         };
         egui::Frame::new()
             .fill(col.linear_multiply(0.14))

@@ -247,7 +247,7 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
         let out = match crate::external_tools::run_checked(&program, &args, 15) {
             Ok(out) => out,
             Err(why) => {
-                col.note(format!("Recording: NOT CHECKED – the sound server of user {uid} could not be asked ({why})"));
+                col.gap(format!("Recording: NOT CHECKED – the sound server of user {uid} could not be asked ({why})"));
                 continue;
             }
         };
@@ -403,7 +403,7 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
     let Some(busctl) = crate::external_tools::find_binary("busctl") else { return };
     for (uid, gid, address) in wallet::sessions(ctx) {
         if let Err(why) = wallet::reach_bus(ctx, uid, gid, &address) {
-            col.note(format!(
+            col.gap(format!(
                 "Portal permissions: NOT CHECKED – the session bus of user {uid} could not be asked ({why})"
             ));
             continue;

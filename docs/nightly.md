@@ -26,7 +26,9 @@ person. Listing every eBPF program would also need `CAP_SYS_ADMIN`, nearly all o
 add it to `CapabilityBoundingSet` if you want it. A check that could not ask is listed in the notes as
 **NOT CHECKED**, so that an empty check does not look like a clean one.
 `PrivateTmp=no` is deliberate: otherwise the service would not see the real `/tmp`.
-Critical findings give exit code 2 and the service is marked as failed. For e-mail or other
+Critical findings give exit code 2 and the service is marked as failed. A scan that found nothing serious
+but could not look at everything (a core module failed, or the baseline could not be read) gives exit
+code 3, also marked as failed, and the summary says `incomplete`: an incomplete scan is never "ok". For e-mail or other
 alerts, also about High findings, make `/etc/scanner/alert` (see below).
 
 A run may take at most two hours (`TimeoutStartSec=2h`; `RuntimeMaxSec=` has no effect on a

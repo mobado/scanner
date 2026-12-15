@@ -117,6 +117,13 @@ jobs:
              dpkg --verify scanner
              apt-get remove -y scanner && test ! -e $s && test -e $s.removed.disabled
              apt-get install -y /dist/*.deb && test -e $s && test ! -e $s.removed.disabled
+             # the nightly timer is as it was: on stays on, and a timer that was switched off stays off
+             apt-get install -y systemd
+             systemctl enable scanner-diff.timer && systemctl is-enabled --quiet scanner-diff.timer
+             apt-get remove -y scanner && ! systemctl is-enabled --quiet scanner-diff.timer
+             apt-get install -y /dist/*.deb && systemctl is-enabled --quiet scanner-diff.timer
+             systemctl disable scanner-diff.timer
+             apt-get remove -y scanner && apt-get install -y /dist/*.deb && ! systemctl is-enabled --quiet scanner-diff.timer
              apt-get purge -y scanner && test ! -e $s && test ! -e $s.removed.disabled'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

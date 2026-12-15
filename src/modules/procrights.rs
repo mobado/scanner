@@ -107,6 +107,6 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
     if !unread.is_empty() {
-        col.note(format!("Rights of running programs: NOT CHECKED for {} process(es) of other users whose program file can only be read as root: {}", unread.len(), clip(&unread.join(", "), 400)));
+        col.gap(format!("Rights of running programs: NOT CHECKED for {} process(es) of other users whose program file can only be read as root: {}", unread.len(), clip(&unread.join(", "), 400)));
     }
 }

@@ -239,7 +239,7 @@ fn offered(ctx: &ScanCtx, col: &mut Collector, wanted: &HashMap<&str, &str>) -> 
             let Ok(file) = ctx.sys.open_real(&path) else { continue };
             read_list(&mut BufReader::new(file), wanted, &mut out);
         } else if let Err(why) = unpack(ctx.sys, &path, |reader| read_list(reader, wanted, &mut out)) {
-            col.note(format!("The compressed package list {name} could not be read: {why}"));
+            col.gap(format!("The compressed package list {name} could not be read: {why}"));
         }
     }
     Some(out)
@@ -544,7 +544,7 @@ fn apt_records(ctx: &ScanCtx, col: &mut Collector, wanted: &[&Installed]) -> Apt
         }
     }
     for note in notes {
-        col.note(note);
+        col.gap(note);
     }
     records
 }

@@ -163,7 +163,7 @@ pub(super) fn check_ss_consistency(ctx: &ScanCtx, col: &mut Collector) {
     let ss = match crate::external_tools::find_binary("ss") {
         Some(p) => p,
         None => {
-            col.note("ss is missing – the comparison between ss and /proc/net was skipped");
+            col.gap("ss is missing – the comparison between ss and /proc/net was skipped");
             return;
         }
     };
@@ -359,7 +359,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                 hidden.retain(|p| !again.contains(p) && sched_again.contains(p));
             }
         }
-        None => col.note("/proc/sched_debug and /sys/kernel/debug/sched/debug could not be read (needs root and debugfs) – the scheduler comparison was skipped"),
+        None => col.gap("/proc/sched_debug and /sys/kernel/debug/sched/debug could not be read (needs root and debugfs) – the scheduler comparison was skipped"),
     }
 
     if ctx.deep_pid_scan {

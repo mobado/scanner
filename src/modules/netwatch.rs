@@ -460,7 +460,7 @@ fn check_nat(ctx: &ScanCtx, col: &mut Collector) {
     }
     let (saved, failed) = super::firewall::legacy_saved(ctx);
     for why in &failed {
-        col.note(format!("Port forwarding: NOT CHECKED for the old firewall ({why})"));
+        col.gap(format!("Port forwarding: NOT CHECKED for the old firewall ({why})"));
     }
     let rules: Vec<String> = saved.iter().flat_map(|(_, saved)| iptables_redirects(saved)).collect();
     if !rules.is_empty() {
@@ -476,7 +476,7 @@ fn check_nat(ctx: &ScanCtx, col: &mut Collector) {
     let ruleset = match crate::external_tools::run_checked(&nft, &["list", "ruleset"], 30) {
         Ok(text) => text,
         Err(why) => {
-            col.note(format!("Port forwarding: NOT CHECKED – nft could not list the firewall rules ({why}; this needs root with network administration rights)"));
+            col.gap(format!("Port forwarding: NOT CHECKED – nft could not list the firewall rules ({why}; this needs root with network administration rights)"));
             return;
         }
     };

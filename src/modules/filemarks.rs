@@ -191,7 +191,7 @@ pub(crate) fn check_capabilities(ctx: &ScanCtx, col: &mut Collector, path: &str,
         Ok(caps) => caps,
         Err(why) => {
             // an unchecked program is reported as such, never as one without capabilities
-            col.note(format!("{MODULE}: the capabilities of {path} were not checked: {why}"));
+            col.gap(format!("{MODULE}: the capabilities of {path} were not checked: {why}"));
             return;
         }
     };
@@ -258,7 +258,7 @@ pub(crate) fn check_immutable(col: &mut Collector, path: &str, entry: &Entry) {
         Ok(false) => {}
         // without root many such files cannot be opened, which says nothing; as root it is a gap
         Err(why) if crate::sys::is_root() => {
-            col.note(format!("{MODULE}: whether {path} is locked was not checked: {why}"))
+            col.gap(format!("{MODULE}: whether {path} is locked was not checked: {why}"))
         }
         Err(_) => {}
     }

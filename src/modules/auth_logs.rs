@@ -262,7 +262,7 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
         match crate::external_tools::run_capture(&journalctl, &args, 120) {
             Ok(o) => {
                 if o.timed_out {
-                    col.note("auth_logs: reading the journal was stopped after 120 s; some lines are missing");
+                    col.gap("auth_logs: reading the journal was stopped after 120 s; some lines are missing");
                 }
                 o.stdout.lines().filter_map(journal::parse_entry).collect::<Vec<_>>()
             }
@@ -321,7 +321,7 @@ fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
                 lines.extend(text.lines().map(|l| l.to_string()));
                 used.push(path);
             }
-            Err(e) if e.is_permission_denied() => col.note(format!("auth_logs: {path} could not be read (needs root)")),
+            Err(e) if e.is_permission_denied() => col.gap(format!("auth_logs: {path} could not be read (needs root)")),
             Err(_) => {}
         }
     }

@@ -19,6 +19,7 @@ impl Report {
             VerdictLevel::Minor => "#4a9ad4",
             VerdictLevel::Attention => "#f07a3a",
             VerdictLevel::Alarm => "#e03e52",
+            VerdictLevel::Incomplete => "#d9a21b",
         };
         let mut o = String::new();
         o.push_str(

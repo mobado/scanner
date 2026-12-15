@@ -259,7 +259,7 @@ pub(crate) fn check_loaded(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     if !unread.is_empty() {
-        col.note(format!("Code in key programs: NOT CHECKED for {} process(es) whose memory maps could not be read (other users' without root, or they ended): {}", unread.len(), clip(&unread.join(", "), 400)));
+        col.gap(format!("Code in key programs: NOT CHECKED for {} process(es) whose memory maps could not be read (other users' without root, or they ended): {}", unread.len(), clip(&unread.join(", "), 400)));
     }
 }
 

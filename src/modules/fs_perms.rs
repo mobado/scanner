@@ -172,7 +172,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         col.note(format!("{ww_extra} more world-writable files in system locations were not reported (limit 50)"));
     }
     if errors > 0 {
-        col.note(format!(
+        col.gap(format!(
             "{errors} files/directories could not be read during the file system walk{}",
             if ctx.privileged { "" } else { " (run as root)" }
         ));

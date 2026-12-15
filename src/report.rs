@@ -108,7 +108,16 @@ pub enum VerdictLevel {
     Minor,
     Attention,
     Alarm,
+    /// The scan could not look at all it should (a core module failed, or the baseline could not
+    /// be read) and found nothing serious in what it did look at: not to be taken for "clean".
+    Incomplete,
 }
+
+/// The modules whose failure makes a scan incomplete: what the verdict mostly rests on.
+pub const CORE_MODULES: [&str; 5] = ["net_proc", "proc_audit", "fs_perms", "persistence", "desktop_session"];
+
+/// The exit code of a scan that is incomplete and found nothing serious (1 and 2 are findings).
+pub const EXIT_INCOMPLETE: u8 = 3;
 
 #[derive(Debug, Clone)]
 pub struct Verdict {
@@ -159,6 +168,9 @@ pub struct Report {
     pub processes_age_secs: Option<u64>,
     pub tools_run: Vec<String>,
     pub baseline_compared: Option<String>,
+    /// A baseline was named for the comparison and could not be read.
+    #[serde(default)]
+    pub baseline_unreadable: bool,
     /// Files of newly watched kinds that were made or changed after the compared baseline: the
     /// automatic baseline does not take them in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -248,12 +260,35 @@ impl Report {
         r
     }
 
-    /// 0 = nothing serious, 1 = at least one High, 2 = at least one Critical.
+    /// Why the scan is incomplete, if it is: a core module failed, or the baseline could not be
+    /// read. Not the same as a module that was limited (something not looked at, said in its notes).
+    pub fn incomplete(&self) -> Option<String> {
+        let failed: Vec<&str> = self
+            .module_status
+            .iter()
+            .filter(|s| s.outcome == "failed" && CORE_MODULES.contains(&s.module.as_str()))
+            .map(|s| s.module.as_str())
+            .collect();
+        let mut why = Vec::new();
+        if !failed.is_empty() {
+            why.push(format!("the checks of {} failed", failed.join(", ")));
+        }
+        if self.baseline_unreadable {
+            why.push("the baseline could not be read".to_string());
+        }
+        (!why.is_empty()).then(|| why.join("; "))
+    }
+
+    /// 0 = nothing serious, 1 = at least one High, 2 = at least one Critical, 3 = nothing serious
+    /// found but the scan was incomplete ([`Self::incomplete`]): a code of its own, so that an alarm
+    /// program and the notice can tell it from findings.
     pub fn exit_code(&self) -> u8 {
         if self.summary.critical > 0 {
             2
         } else if self.summary.high > 0 {
             1
+        } else if self.incomplete().is_some() {
+            EXIT_INCOMPLETE
         } else {
             0
         }
@@ -287,6 +322,7 @@ impl Report {
             VerdictLevel::Minor => "NOTICE",
             VerdictLevel::Attention => "ATTENTION",
             VerdictLevel::Alarm => "ALARM",
+            VerdictLevel::Incomplete => "INCOMPLETE",
         };
         let s = &self.summary;
         let warnings: String = self.warnings.iter().map(|w| format!(" – {}", crate::display::line(w))).collect();
@@ -362,7 +398,21 @@ impl Report {
         } else {
             ""
         };
-        Verdict { level, headline, detail: format!("{detail}{updates}{not_root}") }
+        // nothing serious found, but not everything was looked at: never "clean"
+        if let (Some(why), VerdictLevel::Clean | VerdictLevel::Minor) = (self.incomplete(), level) {
+            return Verdict {
+                level: VerdictLevel::Incomplete,
+                headline: "Scan incomplete – this is not a clean result".to_string(),
+                detail: format!(
+                    "{why}. What was looked at showed nothing serious, but the rest was not looked at. Run the scan again, and read the notes for why it failed.{updates}{not_root}"
+                ),
+            };
+        }
+        let also = match self.incomplete() {
+            Some(why) if level != VerdictLevel::Clean => format!(" The scan was also incomplete: {why}."),
+            _ => String::new(),
+        };
+        Verdict { level, headline, detail: format!("{detail}{updates}{not_root}{also}") }
     }
 
     /// Readable terminal report. `color` enables ANSI colours.

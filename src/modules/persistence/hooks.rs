@@ -907,7 +907,7 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
         return;
     }
     let Some(lister) = crate::external_tools::find_binary("lsinitramfs") else {
-        col.note("lsinitramfs is missing – the contents of the boot images were not checked");
+        col.gap("lsinitramfs is missing – the contents of the boot images were not checked");
         return;
     };
     let applets: HashSet<String> = ["/usr/lib/initramfs-tools/bin/busybox", "/usr/bin/busybox"]

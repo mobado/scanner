@@ -52,7 +52,7 @@ fn check_fuse_conf(ctx: &ScanCtx, col: &mut Collector) {
 
 fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
     let Ok(text) = ctx.sys.read_string("/proc/modules") else {
-        col.note("kernel: /proc/modules could not be read – module checks skipped");
+        col.gap("kernel: /proc/modules could not be read – module checks skipped");
         return;
     };
     let loaded = parse_modules(&text);

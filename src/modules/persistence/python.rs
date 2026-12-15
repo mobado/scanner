@@ -474,12 +474,12 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let places: Vec<String> = folders.into_iter().chain(files.iter().cloned()).collect();
     check_writable(ctx, col, homes, &accounts, &places);
     for list in &accounts.unread_lists {
-        col.note(format!(
+        col.gap(format!(
             "{MODULE}: {list} could not be read, so groups that others may be in were not checked for Python's folders"
         ));
     }
     for place in accounts.unread_acls.borrow().iter() {
-        col.note(format!(
+        col.gap(format!(
             "{MODULE}: the access list of {place} could not be read, so whether others can change it was not checked"
         ));
     }

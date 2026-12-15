@@ -7,11 +7,36 @@
 
 use std::fmt::Write as _;
 
-/// A character that is not displayed as itself: control characters, and characters that change
-/// the text direction, break lines or have zero width.
+/// Unicode's Default_Ignorable_Code_Point characters: shown as nothing (soft hyphen, joiners and
+/// fillers, variation selectors, the tag characters ...), so text can hide in them.
+const DEFAULT_IGNORABLE: [(u32, u32); 17] = [
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x061C, 0x061C),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+];
+
+/// A character that is not displayed as itself: control characters, line and paragraph separators,
+/// and the characters that change the text direction, break lines or have no width of their own
+/// (Unicode's Default_Ignorable_Code_Point, see [`DEFAULT_IGNORABLE`]).
 pub fn is_hidden(c: char) -> bool {
+    let code = u32::from(c);
     c.is_control()
-        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        || matches!(c, '\u{2028}' | '\u{2029}')
+        || DEFAULT_IGNORABLE.iter().any(|&(from, to)| (from..=to).contains(&code))
 }
 
 fn write_out(out: &mut String, c: char) {
@@ -22,8 +47,11 @@ fn write_out(out: &mut String, c: char) {
         c if u32::from(c) <= 0xff => {
             let _ = write!(out, "\\x{:02x}", u32::from(c));
         }
-        c => {
+        c if u32::from(c) <= 0xffff => {
             let _ = write!(out, "\\u{:04x}", u32::from(c));
+        }
+        c => {
+            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
         }
     }
 }
@@ -56,7 +84,11 @@ pub fn json(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
         if c != '\n' && is_hidden(c) {
-            let _ = write!(out, "\\u{:04x}", u32::from(c));
+            // JSON writes a character beyond the first plane as two escapes (a surrogate pair)
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                let _ = write!(out, "\\u{:04x}", unit);
+            }
         } else {
             out.push(c);
         }

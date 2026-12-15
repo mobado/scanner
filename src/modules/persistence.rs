@@ -58,7 +58,7 @@ pub struct UnitSummary {
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let accounts = &ctx.accounts;
     if accounts.is_empty() {
-        col.note("/etc/passwd could not be read – per-user checks will be incomplete");
+        col.gap("/etc/passwd could not be read – per-user checks will be incomplete");
     }
     let homes = home_dirs(ctx, accounts);
 
@@ -615,7 +615,7 @@ pub(crate) fn environment_findings(
                 .filter(|p| !p.contains('%'))
                 .collect();
             if patterns.is_empty() {
-                col.note(format!("{source}: EnvironmentFile={named} could not be read: it names an instance or a specifier (%) that no enabled unit fills in"));
+                col.gap(format!("{source}: EnvironmentFile={named} could not be read: it names an instance or a specifier (%) that no enabled unit fills in"));
                 continue;
             }
         }
@@ -1208,7 +1208,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
     }
     let spool = ctx.sys.dir_names("/var/spool/cron/crontabs");
     if spool.is_empty() && ctx.sys.exists("/var/spool/cron/crontabs") && !ctx.privileged {
-        col.note("/var/spool/cron/crontabs could not be read (needs root)");
+        col.gap("/var/spool/cron/crontabs could not be read (needs root)");
     }
     for n in spool {
         files.push((format!("/var/spool/cron/crontabs/{n}"), false, false));
@@ -1448,7 +1448,7 @@ pub(crate) fn listed(ctx: &ScanCtx, col: &mut Collector, dir: &str) -> Vec<Strin
         // not there (or a part of its path is no folder): nothing to list
         Err(e) if e.kind() == std::io::ErrorKind::NotFound || e.raw_os_error() == Some(20) => Vec::new(),
         Err(e) => {
-            col.note(format!(
+            col.gap(format!(
                 "{dir} could not be read as a list of files ({e}{}): it was not taken for an empty folder",
                 if e.kind() == std::io::ErrorKind::PermissionDenied { ", needs root" } else { "" }
             ));

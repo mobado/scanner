@@ -422,7 +422,7 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
     let (live, unread) = match loaded_rules(ctx) {
         Ok(rules) => (rules, false),
         Err(why) => {
-            col.note(format!("Firewall: NOT CHECKED – the loaded rules could not be read ({why}; this needs root with network administration rights). Only the settings files were looked at, and the rules are not compared with the baseline."));
+            col.gap(format!("Firewall: NOT CHECKED – the loaded rules could not be read ({why}; this needs root with network administration rights). Only the settings files were looked at, and the rules are not compared with the baseline."));
             (None, true)
         }
     };

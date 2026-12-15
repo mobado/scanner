@@ -168,6 +168,9 @@ fn caller(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, sender: &str) -> Opt
     read_proc(ctx.sys, pid)
 }
 
+/// How long to wait for a listener to end after it was told to stop.
+const STOP_WAIT: Duration = Duration::from_secs(3);
+
 /// Listen on one bus for `secs` seconds: program (if still known) -> the calls it made.
 fn listen(
     ctx: &ScanCtx,
@@ -178,7 +181,27 @@ fn listen(
 ) -> Option<Vec<(Option<ProcInfo>, BTreeSet<String>)>> {
     let mut args = vec!["--address".to_string(), address.to_string(), "--profile".to_string()];
     args.extend(MATCHES.iter().map(|m| m.to_string()));
-    let (program, args) = as_user(ctx, uid, gid, find_binary("dbus-monitor")?, args)?;
+    listen_with(ctx, uid, gid, address, secs, find_binary("dbus-monitor")?, args)
+}
+
+/// [`listen`] with the listener's program and arguments given (the tests use a program that sleeps).
+///
+/// The listener runs as the user's own, and the scan may have no right to signal a process of
+/// another user (the nightly service has no CAP_KILL). So the time limit is made by `timeout`,
+/// which runs as that same user, next to the listener: it stops it after `secs` seconds and kills
+/// it two seconds later. Whatever happens, nothing here waits without a limit.
+pub fn listen_with(
+    ctx: &ScanCtx,
+    uid: u32,
+    gid: u32,
+    address: &str,
+    secs: u64,
+    monitor: PathBuf,
+    monitor_args: Vec<String>,
+) -> Option<Vec<(Option<ProcInfo>, BTreeSet<String>)>> {
+    let mut limited = vec!["-k".to_string(), "2".to_string(), secs.to_string(), monitor.display().to_string()];
+    limited.extend(monitor_args);
+    let (program, args) = as_user(ctx, uid, gid, find_binary("timeout")?, limited)?;
     let mut child = crate::external_tools::trusted_command(&program.to_string_lossy())
         .ok()?
         .args(args)
@@ -214,8 +237,17 @@ fn listen(
         entry.1.insert(format!("{interface}.{member}"));
     }
     let failed = !heard_anything && matches!(child.try_wait(), Ok(Some(_)));
+    // may be refused (another user's process); `timeout` ends it in any case
     let _ = child.kill();
-    let _ = child.wait();
+    let until = Instant::now() + STOP_WAIT;
+    while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    if matches!(child.try_wait(), Ok(None)) {
+        crate::modules::common::note_later(format!(
+            "Incomplete: the listener on {address} did not end when it was told to; it was left running and not waited for"
+        ));
+    }
     (!failed).then(|| calls.into_values().collect())
 }
 
@@ -280,7 +312,7 @@ pub(crate) fn check_owners(ctx: &ScanCtx, col: &mut Collector) {
     }
     for (uid, gid, address) in sessions(ctx) {
         if let Err(why) = reach_bus(ctx, uid, gid, &address) {
-            col.note(format!("Session bus of user {uid}: NOT CHECKED – it could not be asked ({why}), so who answers as the wallet and the desktop portal was not looked at"));
+            col.gap(format!("Session bus of user {uid}: NOT CHECKED – it could not be asked ({why}), so who answers as the wallet and the desktop portal was not looked at"));
             continue;
         }
         let mut usual = Vec::new();

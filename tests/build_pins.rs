@@ -86,3 +86,15 @@ fn the_package_is_built_with_the_rust_that_checks_it_in_a_pinned_image() {
     }
     assert_eq!(dependabot.matches("default-days: 7").count(), 3);
 }
+
+/// The nightly timer comes back as it was when the package was removed: prerm notes it, postinst
+/// reads and clears the note, and a package that comes back is not a first installation.
+#[test]
+fn the_nightly_timer_comes_back_as_it_was() {
+    let (prerm, postinst) = (read("packaging/deb/prerm"), read("packaging/deb/postinst"));
+    assert!(prerm.contains("is-enabled") && prerm.contains("/var/lib/scanner/timer-state"));
+    assert!(postinst.contains("/var/lib/scanner/timer-state") && postinst.contains("rm -f \"$state\""));
+    assert!(postinst.contains("systemctl enable scanner-diff.timer"));
+    // the first-installation branch is not taken for a package that comes back
+    assert!(postinst.contains("[ -z \"${2:-}\" ] && [ -z \"$remembered\" ]"));
+}

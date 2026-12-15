@@ -2,7 +2,8 @@
 # Install: see docs/nightly.md, section "Regular diff runs".
 #
 # Exit codes: 0 = nothing serious, 1 = at least one high finding (counts as success),
-#             2 = at least one critical finding (the service is marked "failed"), 3 = error.
+#             2 = at least one critical finding (the service is marked "failed"), 3 = error, or nothing serious
+#             found but the scan was incomplete (a core module failed, or the baseline could not be read).
 # For e-mail or other alerts on High and Critical findings, make /etc/scanner/alert (see below).
 
 [Unit]

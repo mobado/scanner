@@ -22,12 +22,27 @@ case "$1" in
                 systemctl --global enable scanner-notify.path scanner-notify.timer >/dev/null 2>&1 || true
             fi
         fi
+        # The nightly timer as it was when the package was removed (prerm noted it): switched on
+        # again if it was on, left off if it was off, a choice that is kept either way.
+        state=/var/lib/scanner/timer-state
+        remembered=
+        if [ -f "$state" ] && command -v systemctl >/dev/null 2>&1; then
+            remembered=$(cat "$state" 2>/dev/null || true)
+            if [ "$remembered" = "enabled" ]; then
+                systemctl enable scanner-diff.timer >/dev/null 2>&1 || true
+            fi
+            rm -f "$state"
+        fi
         if [ -d /run/systemd/system ]; then
             systemctl daemon-reload >/dev/null 2>&1 || true
+            if [ "$remembered" = "enabled" ]; then
+                systemctl start scanner-diff.timer >/dev/null 2>&1 || true
+            fi
             # First installation only: switch the nightly check on and let it run once now.
             # That first run saves the baseline of this machine by itself (when the scan is
-            # clean), so nobody has to do it by hand. Upgrades keep your choices.
-            if [ -z "${2:-}" ]; then
+            # clean), so nobody has to do it by hand. Upgrades keep your choices, and so does
+            # a package that was removed and comes back.
+            if [ -z "${2:-}" ] && [ -z "$remembered" ]; then
                 systemctl enable scanner-diff.timer >/dev/null 2>&1 || true
                 systemctl start scanner-diff.timer >/dev/null 2>&1 || true
                 systemctl start --no-block scanner-diff.service >/dev/null 2>&1 || true
