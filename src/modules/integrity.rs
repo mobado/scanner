@@ -222,14 +222,54 @@ fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
             if o.timed_out {
                 col.gap(format!("integrity: verifying the journal was stopped after {limit} s (journal_verify_secs); run 'sudo journalctl --verify' to check all of it"));
             }
-            let failed: Vec<&str> =
-                o.stderr.lines().chain(o.stdout.lines()).filter(|l| l.starts_with("FAIL")).take(10).collect();
-            if !failed.is_empty() {
-                col.push(journal_finding(&failed));
+            let fails: Vec<&str> = o.stderr.lines().chain(o.stdout.lines()).filter(|l| l.starts_with("FAIL")).collect();
+            let (damaged, blocked) = split_journal_fails(&fails);
+            if let Some(reason) = blocked.first() {
+                // The files could not be opened (a read-only service sandbox, no permission): nothing
+                // is known about them, so this is a gap and not a damaged journal.
+                col.gap(format!(
+                    "journal: NOT CHECKED \u{2013} journalctl --verify could not open the files ({reason})"
+                ));
+            }
+            if !damaged.is_empty() {
+                let shown: Vec<&str> = damaged.into_iter().take(10).collect();
+                col.push(journal_finding(&shown));
             }
         }
         Err(e) => col.note(format!("integrity: journalctl --verify could not run: {e}")),
     }
+}
+
+/// The reason in a "FAIL: <file> (<reason>)" line: the last parenthesis group, if any.
+fn journal_fail_reason(line: &str) -> Option<&str> {
+    let line = line.trim_end();
+    let inner = line.strip_suffix(')')?;
+    let start = inner.rfind('(')?;
+    Some(inner[start + 1..].trim())
+}
+
+/// Whether the reason says the file could not be opened (about access), not that it is damaged.
+fn is_access_reason(reason: &str) -> bool {
+    let r = reason.to_ascii_lowercase();
+    ["read-only file system", "permission denied", "operation not permitted"].iter().any(|a| r.contains(a))
+}
+
+/// Split "FAIL" lines of `journalctl --verify` into damaged files and the reasons (first of each
+/// kind, in order, without repeats) why files could not be opened at all.
+pub fn split_journal_fails<'a>(fails: &[&'a str]) -> (Vec<&'a str>, Vec<String>) {
+    let mut damaged = Vec::new();
+    let mut blocked: Vec<String> = Vec::new();
+    for line in fails {
+        match journal_fail_reason(line) {
+            Some(reason) if is_access_reason(reason) => {
+                if !blocked.iter().any(|b| b == reason) {
+                    blocked.push(reason.to_string());
+                }
+            }
+            _ => damaged.push(*line),
+        }
+    }
+    (damaged, blocked)
 }
 
 /// The finding for "FAIL: /var/log/journal/..." lines. journald itself renames a file that was not

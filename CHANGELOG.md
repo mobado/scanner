@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.40.37
+* **`INT-JOURNAL-CORRUPT` is no longer a false alarm in the nightly scan:** only `FAIL` lines whose reason shows damage ("Bad message", "Invalid argument", ...) count; lines about access ("Read-only file system", "Permission denied", "Operation not permitted") give no finding but a gap ("journal: NOT CHECKED"), so the module is `limited`. The service stays fully read-only (no `ReadWritePaths`).
+
 ## 0.40.36
 * **The nightly scan no longer hangs on a bus listener it cannot kill** (`wallet.rs`): the listener runs under `timeout -k 2` as the same user (so the service needs no CAP_KILL), and nothing waits for it without a limit (a few seconds after the kill, then it is left and noted). Every other program started as another user already runs under the time limit of `run_capture`.
 * **An incomplete scan is never "ok":** when a core module (`net_proc`, `proc_audit`, `fs_perms`, `persistence`, `desktop_session`) failed, or the baseline could not be read, and nothing serious was found, the verdict is "Scan incomplete" (in the window, the HTML report and the notice), the exit code is 3, and the nightly summary has `incomplete: true`. Findings still come first (exit codes 1 and 2).
@@ -208,7 +211,7 @@
   baseline did not watch yet is added by itself only if it has not changed since the baseline was
   made (its change time cannot be set back without root and a clock change). One made or changed
   after it is reported as new (Medium) and held out of the automatic baseline.
-* **A quote in an SSH key's option no longer hides the key.** sshd reads `\"` inside a quoted value as a
+* **A quote in an SSH key's option no longer hides the key.** sshd reads `"` inside a quoted value as a
   quote character; the scanner closed the quoting there and skipped the whole line, with its key. A
   line that is no comment and cannot be read is now reported, and a `cert-authority` entry is High.
 * **apt: names in any case, `#include`, `Dir::Bin::*`.** `dpkg::post-invoke` passed unseen; included

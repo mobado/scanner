@@ -5,7 +5,7 @@
 use scanner::config::Config;
 use scanner::external_tools::parse_lynis;
 use scanner::modules::auth_logs::closed_password_boxes;
-use scanner::modules::integrity::journal_finding;
+use scanner::modules::integrity::{journal_finding, split_journal_fails};
 use scanner::modules::kernelstate::complain_profiles;
 use scanner::second_look::explain_apt_check;
 use scanner::{run_scan, ModuleId, ScanOptions, Severity, SysRoot};
@@ -44,6 +44,31 @@ fn journal_leftovers_are_low() {
         journal_finding(&[leftover, "FAIL: /var/log/journal/ec94/system.journal (Bad message)"]).severity,
         Severity::Medium
     );
+}
+
+#[test]
+fn a_read_only_journal_is_a_gap_not_damage() {
+    let fails = [
+        "FAIL: /var/log/journal/ec94/system.journal (Read-only file system)",
+        "FAIL: /var/log/journal/ec94/user-1000.journal (Read-only file system)",
+        "FAIL: /var/log/journal/ec94/other.journal (Permission denied)",
+    ];
+    let (damaged, blocked) = split_journal_fails(&fails);
+    assert!(damaged.is_empty());
+    assert_eq!(blocked, ["Read-only file system", "Permission denied"]);
+}
+
+#[test]
+fn a_damaged_journal_file_is_still_a_finding() {
+    let fails = [
+        "FAIL: /var/log/journal/ec94/system.journal (Read-only file system)",
+        "FAIL: /var/log/journal/ec94/user-1000.journal (Bad message)",
+        "FAIL: /var/log/journal/ec94/x.journal (Invalid argument)",
+    ];
+    let (damaged, blocked) = split_journal_fails(&fails);
+    assert_eq!(damaged, &fails[1..]);
+    assert_eq!(blocked, ["Read-only file system"]);
+    assert_eq!(journal_finding(&damaged).severity, Severity::Medium);
 }
 
 #[test]
