@@ -113,8 +113,23 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
                 .verify("ufw status verbose"),
         );
     }
+    // a firewall that was not there, now switched on: the computer got more closed, not less
+    if both("net_proc")
+        && base.boot.get("firewall").map(String::as_str) == Some("off")
+        && inv.boot.get("firewall").map(String::as_str) == Some("on")
+    {
+        out.push(
+            Finding::new(Severity::Info, MODULE, "BASE-FIREWALL-ON", "Firewall turned on since the baseline")
+                .evidence(format!("firewall: off → on\nincoming policy: connections are refused unless a rule lets them in (before: nothing refused them)\n(compared with {src})"))
+                .description("Nothing refused incoming connections when the baseline was made, and now something does. The rules that ufw brings with it are not listed as new; rules of your own (ufw allow ...) still are.")
+                .verify("ufw status verbose")
+                .verify("nft list ruleset"),
+        );
+    }
     if let (true, Some(old), Some(new)) = (both("net_proc"), &base.firewall_rules, &inv.firewall_rules) {
-        let known: BTreeSet<String> = old.iter().map(|r| comparable_rule(r)).collect();
+        let mut known: BTreeSet<String> = old.iter().map(|r| comparable_rule(r)).collect();
+        // the rules of ufw's own files, as the package ships them, are nothing the person added
+        known.extend(inv.firewall_packaged.iter().flatten().map(|r| comparable_rule(r)));
         for (into, severity, title) in [
             (true, Severity::Medium, "New firewall rule(s) that let traffic in since the baseline"),
             (false, Severity::Low, "New firewall rule(s) that accept forwarded or other traffic since the baseline"),

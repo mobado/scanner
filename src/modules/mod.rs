@@ -122,6 +122,10 @@ pub struct Inventory {
     /// Loaded firewall rules that accept traffic, without counters; `None` when they were not read.
     #[serde(default)]
     pub firewall_rules: Option<Vec<String>>,
+    /// Of those, the rules that are in ufw's own `before.rules` and `before6.rules`, which dpkg
+    /// checks against the package (both unchanged); `None` when they are not.
+    #[serde(default)]
+    pub firewall_packaged: Option<Vec<String>>,
     /// USB keyboards and Thunderbolt devices; `None` when the machine's buses were not read.
     #[serde(default)]
     pub peripherals: Option<Vec<String>>,

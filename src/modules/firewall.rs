@@ -398,6 +398,26 @@ fn open_ports(col: &Collector) -> String {
     }
 }
 
+/// The chain a rule of the baseline's form belongs to: the last word before the colon.
+fn chain_of(rule: &str) -> &str {
+    rule.split_once(": ").and_then(|(head, _)| head.split_whitespace().last()).unwrap_or("")
+}
+
+/// The accept rules that ufw's own files give: those in its `before` chains, when `before.rules`
+/// and `before6.rules` are as the package ships them (checked by dpkg's records). A person's own
+/// rule (`ufw allow 22`) is in another chain, and an edited file counts for nothing.
+pub fn packaged_rules(ctx: &ScanCtx, accepts: &BTreeSet<String>) -> Option<Vec<String>> {
+    use crate::pkgverify::{verify_paths, Verdict};
+    let files = ["/etc/ufw/before.rules".to_string(), "/etc/ufw/before6.rules".to_string()];
+    let verdicts = verify_paths(ctx.sys, &files, std::time::SystemTime::UNIX_EPOCH);
+    let unchanged = files
+        .iter()
+        .all(|f| matches!(verdicts.get(f), Some(Verdict::Upgraded { .. } | Verdict::MatchesButNoUpgrade { .. })));
+    unchanged.then(|| {
+        accepts.iter().filter(|r| matches!(chain_of(r), "ufw-before-input" | "ufw6-before-input")).cloned().collect()
+    })
+}
+
 pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
     let (live, unread) = match loaded_rules(ctx) {
         Ok(rules) => (rules, false),
@@ -408,6 +428,7 @@ pub(crate) fn run(ctx: &ScanCtx, col: &mut Collector) {
     };
     if let Some(rules) = &live {
         col.inventory.firewall_rules = Some(rules.accepts.iter().cloned().collect());
+        col.inventory.firewall_packaged = packaged_rules(ctx, &rules.accepts);
         if !rules.public_allows.is_empty() {
             col.push(
                 Finding::new(Severity::Medium, MODULE, "NET-FIREWALL-ALLOW", "The firewall lets certain internet addresses in")

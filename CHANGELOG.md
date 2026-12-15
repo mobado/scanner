@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.40.35
+* **Switching on ufw is one Info finding, not a list of "new" rules:** when nothing refused incoming connections at the baseline and now something does, `BASE-FIREWALL-ON` ("Firewall turned on since the baseline") says so with the new policy, and the accept rules of ufw's own `before.rules` and `before6.rules` (unchanged from the package, by dpkg's records) are no longer counted as new; a rule of your own (`ufw allow 8080`) is still `BASE-FIREWALL-RULE`.
+
 ## 0.40.34
 * **An enable link left behind by a removed package is no longer High:** a `*.wants` link whose target file is not there but whose folder is a unit folder (also `/lib/` as `/usr/lib/`) gives at most a Low `PERS-SYSTEMD-DANGLING`; a missing target anywhere else is `PERS-SYSTEMD-LINK` as before, and so is any other reason the target cannot be followed.
 * **`%I` and `%P` in `EnvironmentFile=` are the unescaped forms** (as `systemd-escape -u`: `-` is `/`, `\xNN` the character); `%i` and `%p` stay as written.
