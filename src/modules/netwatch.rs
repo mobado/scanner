@@ -612,11 +612,10 @@ pub fn sweeps<'a>(conns: &'a [Connection], identity: &dyn Fn(&Connection) -> Opt
 }
 
 fn check_sweeps(ctx: &ScanCtx, col: &mut Collector, conns: &[Connection]) {
-    // the file the program runs, as the system knows it: the same file under any name
-    let identity = |c: &Connection| {
-        let meta = ctx.sys.metadata(c.exe.as_deref()?).ok()?;
-        Some((meta.dev(), meta.ino()))
-    };
+    // the file the process runs, as the scan read it from `/proc/<pid>/exe` (also for a process in
+    // a container or a namespace of its own, where the path means something else): the same file
+    // under any name
+    let identity = |c: &Connection| ctx.processes.iter().find(|p| Some(p.pid) == c.pid)?.exe_id;
     for sweep in sweeps(conns, &identity) {
         let Sweep { names, port, hosts, counted } = sweep;
         let name = names.iter().cloned().collect::<Vec<_>>().join(", ");

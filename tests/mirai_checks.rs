@@ -439,3 +439,24 @@ fn private_connections_on_the_same_port_do_not_hide_a_sweep() {
     tcp(root, &rows);
     assert_eq!(one(&scan(root), "NET-OUTBOUND-SWEEP").severity, Severity::High);
 }
+
+#[test]
+fn one_file_under_two_paths_is_one_program_by_the_identity_the_scan_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    // a program and a second path to the very same file (a link, as a container or namespace may show)
+    program(root, "/tmp/a/x", 3);
+    process(root, 710, 1000, "/tmp/a/x", "/tmp/a/x", &inodes(1..=12, 5000));
+    fs::create_dir_all(root.join("tmp/b")).expect("mkdir");
+    symlink("../a/x", root.join("tmp/b/x")).expect("link");
+    process(root, 711, 1000, "/tmp/b/x", "/tmp/b/x", &inodes(13..=24, 6000));
+    let all = [rows(1..=12, "8FA133", 22, "02", 5000), rows(13..=24, "8FA133", 22, "02", 6000)].concat();
+    tcp(root, &all);
+    let report = scan(root);
+    assert!(
+        one(&report, "NET-OUTBOUND-SWEEP").title.contains("24 different"),
+        "{:?}",
+        of(&report, "NET-OUTBOUND-SWEEP")
+    );
+}

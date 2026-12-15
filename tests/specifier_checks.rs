@@ -17,4 +17,8 @@ fn specifiers_are_filled_in_for_a_system_unit() {
     assert_eq!(fill("/etc/%p", name, false), "/etc/app");
     // no instance: %i is not filled; an unknown specifier stays
     assert_eq!(fill("%i %z", "plain.service", true), "%i %z");
+    // %i and %p as they are written, %I and %P unescaped (systemd-escape -u): "-" is "/", \xNN a character
+    assert_eq!(fill("%i|%I", "app@a-b.service", true), "a-b|a/b");
+    assert_eq!(fill("%i|%I", "app@a\\x2db.service", true), "a\\x2db|a-b");
+    assert_eq!(fill("%p|%P", "my-app@x.service", true), "my-app|my/app");
 }

@@ -468,6 +468,7 @@ scan, and then compared with.
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
+| `PERS-SYSTEMD-DANGLING` | Low | An enable link in a `*.wants` folder leads to a unit file in a unit folder that is not there (left behind when a package with a service was removed): nothing starts; `PERS-SYSTEMD-LINK` is for a target anywhere else |
 | `PERS-SYSTEMD-EXEC` | Critical–Medium | A systemd unit/timer starts a suspicious command |
 | `PERS-SYSTEMD-LOCAL` / `-USER` / `-LINK` / `-PERMS` | Low–High | A locally made unit, a user unit (also one that lasts until logout), a link to an odd place, loose permissions. Looked in: `/etc`, `/run`, `/usr/local/lib` and `/usr/lib` `systemd/{system,user}`, the `system.control` folders of `systemctl set-property`, `/etc/xdg/systemd/user`, `/usr/local/share/systemd/user`, `~/.config/systemd/user` and `user.control`, `~/.local/share/systemd/user` and `/run/user/<uid>/systemd/user` (and `user.control`). Units under `/run/user`, `/run/systemd/user` and `/run/systemd/system.control` are judged but not kept in the baseline |
 | `PERS-CRON-CMD` / `-REBOOT` / `-USER` / `-UNKNOWN` / `-PERMS` | Critical–Low | Suspicious cron jobs and unknown cron files. A person's own crontab is `-USER` Low (root's is Medium) and a job at every boot `-REBOOT` Medium; each is High when it starts a compiled program of no package (see `PERS-STARTS-UNOWNED`), which your own scripts are not |

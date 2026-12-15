@@ -111,3 +111,34 @@ fn a_unit_in_usr_share_systemd_user_is_found() {
         "{all:#?}"
     );
 }
+
+#[test]
+fn a_link_left_behind_by_a_removed_package_is_low_not_high() {
+    let dir = machine();
+    let root = dir.path();
+    fs::create_dir_all(root.join("usr/lib/systemd/system")).expect("mkdir");
+    // the unit file is gone, the enable link stays (apt remove)
+    link(root, "/usr/lib/systemd/system/borta.service", "/etc/systemd/system/multi-user.target.wants/borta.service");
+    // the same through /lib (merged /usr)
+    link(root, "/lib/systemd/system/borta2.service", "/etc/systemd/system/multi-user.target.wants/borta2.service");
+    let all = found(root);
+    assert_eq!(links(&all), 0, "{all:#?}");
+    let dangling: Vec<_> = all.iter().filter(|(rule, _, _)| rule == "PERS-SYSTEMD-DANGLING").collect();
+    assert_eq!(dangling.len(), 2, "{all:#?}");
+}
+
+#[test]
+fn a_link_to_a_missing_file_elsewhere_is_still_a_link_finding() {
+    let dir = machine();
+    let root = dir.path();
+    link(root, "/tmp/borta.service", "/etc/systemd/system/multi-user.target.wants/borta.service");
+    // and the written path cannot hide where it is
+    link(
+        root,
+        "/usr/lib/systemd/system/../../../../tmp/borta2.service",
+        "/etc/systemd/system/multi-user.target.wants/borta2.service",
+    );
+    let all = found(root);
+    assert_eq!(links(&all), 2, "{all:#?}");
+    assert!(!all.iter().any(|(rule, _, _)| rule == "PERS-SYSTEMD-DANGLING"));
+}

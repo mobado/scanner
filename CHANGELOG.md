@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.40.34
+* **An enable link left behind by a removed package is no longer High:** a `*.wants` link whose target file is not there but whose folder is a unit folder (also `/lib/` as `/usr/lib/`) gives at most a Low `PERS-SYSTEMD-DANGLING`; a missing target anywhere else is `PERS-SYSTEMD-LINK` as before, and so is any other reason the target cannot be followed.
+* **`%I` and `%P` in `EnvironmentFile=` are the unescaped forms** (as `systemd-escape -u`: `-` is `/`, `\xNN` the character); `%i` and `%p` stay as written.
+* **`NET-OUTBOUND-SWEEP` takes the program file from the scan's own reading of the process (`exe_id`, the device and inode of `/proc/<pid>/exe`),** so processes in containers and namespaces count towards the right file.
+
 ## 0.40.33
 * **A unit link is judged by where it leads for real** (`unit_place_ok`): the target is followed (links and `..` all along the chain) and its folder must be exactly one of the folders `check_systemd` goes through, compared as paths, not as the beginning of a text. `/usr/lib/systemd/../../../tmp/evil.service`, `/usr/share/misc/`, `/var/lib/systemd/` and `~/.config/systemd-evil/` are no longer taken for systemd's own places; a link that cannot be followed is not approved; what a refused link leads to is always read; every kind of unit (also `.mount`, `.target` ...) is checked, and `/usr/share/systemd/user` is searched.
 * **`NET-OUTBOUND-SWEEP` counts a program by its file, not by the name of its process** (which the program can change): by the file's device and inode, else its path, and a connection with no known program by process id; and it counts exactly the public `ESTABLISHED` and `SYN_SENT` connections, so private ones on the same port neither hide a sweep nor dilute the share of unanswered attempts.

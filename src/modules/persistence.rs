@@ -318,18 +318,68 @@ pub(super) fn is_any_unit(name: &str) -> bool {
     UNIT_ENDINGS.iter().any(|e| name.ends_with(e))
 }
 
-/// Is the unit file that a link leads to in one of the places `check_systemd` goes through, or
-/// `/dev/null` (masked)? The target is followed for real (links and `..` all along the chain, as
-/// the kernel does), and its folder must be exactly one of `places` (also followed): not "begins
-/// with", so that `/usr/lib/systemd/../../../tmp/x.service` is `/tmp`, and `/usr/share/misc` or
-/// `~/.config/systemd-evil` are not systemd's. A target that cannot be followed is not approved.
-fn unit_place_ok(ctx: &ScanCtx, target: &str, places: &HashSet<PathBuf>) -> bool {
+/// Where the unit file a link leads to is, for what is said about the link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// In one of the places `check_systemd` goes through, or `/dev/null` (masked).
+    Ok,
+    /// The file is not there (a package was removed and its enable links were left), but its folder
+    /// is one of the places: nothing to read, and nothing unusual.
+    Gone,
+    /// Anywhere else, or where it cannot be told.
+    Odd,
+}
+
+/// Where the unit file that a link leads to is. The target is followed for real (links and `..`
+/// all along the chain, as the kernel does), and its folder must be exactly one of `places` (also
+/// followed): not "begins with", so that `/usr/lib/systemd/../../../tmp/x.service` is `/tmp`, and
+/// `/usr/share/misc` or `~/.config/systemd-evil` are not systemd's. A target that is not there
+/// is placed by its written path (`..` taken out, `/lib/` as `/usr/lib/`): in a unit folder it is a
+/// link left behind, otherwise as unusual as ever. Any other reason it cannot be followed (no right
+/// to look) is not approved.
+fn unit_place(ctx: &ScanCtx, target: &str, places: &HashSet<PathBuf>) -> Place {
     if target == "/dev/null" {
-        return true;
+        return Place::Ok;
     }
-    let Ok(real) = ctx.sys.canonicalize_real(&ctx.sys.path(target)) else { return false };
-    let real = PathBuf::from(ctx.sys.display(&real));
-    real == Path::new("/dev/null") || real.parent().is_some_and(|folder| places.contains(folder))
+    match ctx.sys.canonicalize_real(&ctx.sys.path(target)) {
+        Ok(real) => {
+            let real = PathBuf::from(ctx.sys.display(&real));
+            if real == Path::new("/dev/null") || real.parent().is_some_and(|folder| places.contains(folder)) {
+                Place::Ok
+            } else {
+                Place::Odd
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let written = crate::pkgverify::tidy(target);
+            // merged /usr: /lib is /usr/lib
+            let written = match written.strip_prefix("/lib/") {
+                Some(rest) => format!("/usr/lib/{rest}"),
+                None => written,
+            };
+            if Path::new(&written).parent().is_some_and(|folder| places.contains(folder)) {
+                Place::Gone
+            } else {
+                Place::Odd
+            }
+        }
+        Err(_) => Place::Odd,
+    }
+}
+
+/// The finding for an enable link that leads to a unit file that is not there.
+fn dangling_finding(link: &str, written: &str, name: &str) -> Finding {
+    Finding::new(
+        Severity::Low,
+        MODULE,
+        "PERS-SYSTEMD-DANGLING",
+        format!("Enabled unit link leads to a unit file that does not exist: {name}"),
+    )
+    .evidence(format!("{link} -> {written}"))
+    .about([format!("{link} -> {written}")])
+    .description("The unit is enabled by a link that was left behind when the package with the unit was removed (apt remove keeps them). It starts nothing, but it would start the unit if a file came back there.")
+    .verify(Verify::cmd("ls -l").arg(link))
+    .verify("systemctl list-unit-files --state=not-found")
 }
 
 /// The target of a link as it is for real, for reading what it leads to (the written target, with
@@ -419,7 +469,36 @@ fn expand_glob(ctx: &ScanCtx, col: &mut Collector, pattern: &str) -> Vec<String>
     found
 }
 
-/// Fill in the specifiers of systemd (`%n`, `%N`, `%p`, `%P`, `%i`, `%I`, `%H`, `%h`, `%u`, `%U`,
+/// A name as `systemd-escape -u` gives it back: `-` is `/`, and `\xNN` is the character with that
+/// code.
+fn unescape_unit(name: &str) -> String {
+    let bytes = name.as_bytes();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'-' {
+            out.push(b'/');
+            at += 1;
+        } else if bytes[at] == b'\\' && bytes.get(at + 1) == Some(&b'x') {
+            match name.get(at + 2..at + 4).and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                Some(byte) => {
+                    out.push(byte);
+                    at += 4;
+                }
+                None => {
+                    out.push(bytes[at]);
+                    at += 1;
+                }
+            }
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Fill in the specifiers of systemd (`%n`, `%N`, `%p`, `%P`, `%i`, `%I` (`%P` and `%I` are the unescaped forms), `%H`, `%h`, `%u`, `%U`,
 /// `%t`, `%S`, `%C`, `%L`, `%E`, `%%`) in `text` for the unit `name` (the full name, with its
 /// instance if it has one). The ones about the manager (`%h`, `%u`, `%U`, `%t`, `%S`, `%C`, `%L`,
 /// `%E`) are given for a system unit only: a user's unit has other values. A specifier that is
@@ -427,6 +506,7 @@ fn expand_glob(ctx: &ScanCtx, col: &mut Collector, pattern: &str) -> Vec<String>
 pub fn fill_specifiers(text: &str, name: &str, hostname: &str, system: bool) -> String {
     let (stem, _suffix) = name.rsplit_once('.').unwrap_or((name, ""));
     let (prefix, instance) = stem.split_once('@').unwrap_or((stem, ""));
+    let (unescaped_prefix, unescaped_instance) = (unescape_unit(prefix), unescape_unit(instance));
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
@@ -442,8 +522,10 @@ pub fn fill_specifiers(text: &str, name: &str, hostname: &str, system: bool) -> 
             '%' => Some("%"),
             'n' => Some(name),
             'N' => Some(stem),
-            'p' | 'P' => Some(prefix),
-            'i' | 'I' => (!instance.is_empty()).then_some(instance),
+            'p' => Some(prefix),
+            'P' => Some(unescaped_prefix.as_str()),
+            'i' => (!instance.is_empty()).then_some(instance),
+            'I' => (!instance.is_empty()).then_some(unescaped_instance.as_str()),
             'H' => Some(hostname),
             'h' => system.then_some("/root"),
             'u' => system.then_some("root"),
@@ -683,8 +765,11 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 if e.path_is_symlink() {
                     if let Some(t) = ctx.sys.read_link(&abs) {
                         let target = ctx.sys.resolve_link_target(&abs, &t);
-                        let ok_place = unit_place_ok(ctx, &target, &places);
-                        if !ok_place {
+                        let place = unit_place(ctx, &target, &places);
+                        if place == Place::Gone {
+                            col.push(dangling_finding(&abs, &t, &name));
+                        }
+                        if place == Place::Odd {
                             col.push(
                                 Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Enabled unit points to an unusual location: {name}"))
                                     .evidence(format!("{abs} -> {t}"))
@@ -727,7 +812,11 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                 if target == "/dev/null" {
                     continue; // masked unit
                 }
-                if u.local && !unit_place_ok(ctx, &target, &places) {
+                let place = unit_place(ctx, &target, &places);
+                if u.local && place == Place::Gone {
+                    col.push(dangling_finding(&u.abs, &t, &u.name));
+                }
+                if u.local && place == Place::Odd {
                     col.push(
                         Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Unit file is a link to an unusual location: {}", u.name))
                             .evidence(format!("{} -> {t}", u.abs))
