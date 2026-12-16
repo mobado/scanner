@@ -211,6 +211,10 @@ pub fn run_scan_guarded(
     let mut report = run_scan(sys, cfg, &opts, progress);
     report.notes.extend(refused);
     report.notes.extend(held_note);
+    if let Some(why) = no_baseline_after_failed_steps(&report).filter(|_| keep) {
+        keep = false;
+        report.notes.push(why);
+    }
     if let (true, Some(read)) = (keep, baseline_read) {
         let now = crate::watch::digest(&crate::autobaseline::default_path());
         if now != read {
@@ -360,7 +364,14 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         );
     }
 
-    let compared = compare_baseline(sys, cfg, opts, &modules_run, &mut col, progress);
+    // the steps after the modules each run on their own: one that goes wrong inside loses only its own
+    // work, and the findings of the modules are in the report
+    let mut failed_steps: Vec<String> = Vec::new();
+    let mut compared = None;
+    guarded_step("the comparison with the baseline", &mut col, &mut failed_steps, |col| {
+        compared = Some(compare_baseline(sys, cfg, opts, &modules_run, col, progress));
+    });
+    let compared = compared.unwrap_or_default();
     let Compared {
         baseline_compared,
         baseline_made,
@@ -371,16 +382,20 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     } = compared;
 
     progress("Linking the findings …");
-    correlate::raise_unpackaged_starts(&ctx, &mut col);
-    if let Some(made) = baseline_made {
-        correlate::raise_new_reboot_jobs(&ctx, &mut col, made);
-    }
-    correlate::link(&ctx, &mut col);
-    // files that only a package's file list claims, as noticed by any of the checks above
-    crate::pkgverify::report_false_listings(sys, &mut col.findings);
+    guarded_step("the linking of findings", &mut col, &mut failed_steps, |col| {
+        correlate::raise_unpackaged_starts(&ctx, col);
+        if let Some(made) = baseline_made {
+            correlate::raise_new_reboot_jobs(&ctx, col, made);
+        }
+        correlate::link(&ctx, col);
+        // files that only a package's file list claims, as noticed by any of the checks above
+        crate::pkgverify::report_false_listings(sys, &mut col.findings);
+    });
 
     progress("Adding context to the findings …");
-    crate::context::add(sys, &processes, &mut col);
+    guarded_step("the context of findings", &mut col, &mut failed_steps, |col| {
+        crate::context::add(sys, &processes, col)
+    });
     // names from the system may contain characters that fool a terminal or the reader
     col.findings.iter_mut().for_each(Finding::make_visible);
     col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
@@ -440,6 +455,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         tools_run,
         baseline_compared,
         baseline_unreadable,
+        failed_steps,
         new_since_baseline,
         baseline_auto_saved: None,
         upgraded_files,
@@ -608,6 +624,29 @@ fn run_tools(
     }
 
     tools_run
+}
+
+/// Run one step after the modules so that a panic inside it loses only that step: the findings as
+/// they were before it are put back, the step is named in `failed`, and a gap says so.
+pub fn guarded_step(name: &str, col: &mut Collector, failed: &mut Vec<String>, step: impl FnOnce(&mut Collector)) {
+    let before = col.findings.clone();
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(col)));
+    if ran.is_err() {
+        col.findings = before;
+        failed.push(name.to_string());
+        col.gap(format!("scan: NOT CHECKED \u{2013} {name} failed inside; the findings of the modules are kept, and what the step would have added is missing"));
+    }
+}
+
+/// Why no automatic baseline is saved or updated from this report, when a step after the modules
+/// failed: a baseline made from an incomplete picture would take its gaps for normal.
+pub fn no_baseline_after_failed_steps(report: &Report) -> Option<String> {
+    (!report.failed_steps.is_empty()).then(|| {
+        format!(
+            "The automatic baseline was not saved or updated in this run, because {} failed: a baseline made now would take what is missing for normal.",
+            report.failed_steps.join(", ")
+        )
+    })
 }
 
 /// What comparing with a baseline gave.

@@ -769,3 +769,53 @@ mod acknowledging {
         }
     }
 }
+
+// ------------------------------------------------------------------ TASK-11
+
+mod a_step_that_panics {
+    use super::*;
+    use scanner::finding::Finding;
+    use scanner::modules::Collector;
+    use scanner::report::Report;
+    use scanner::scan::{guarded_step, no_baseline_after_failed_steps};
+
+    #[test]
+    fn leaves_the_findings_that_were_there_and_makes_the_report_incomplete() {
+        let mut col = Collector::default();
+        col.push(Finding::new(Severity::Medium, "fs_perms", "FS-HOME-HIDDEN-PROGRAM", "found before"));
+        let mut failed = Vec::new();
+        // a step that adds a finding and then goes wrong
+        guarded_step("the correlation of findings", &mut col, &mut failed, |col| {
+            col.push(Finding::new(Severity::Critical, "correlate", "CORR-SAME-PROGRAM", "half made"));
+            panic!("a made-up bug in a step");
+        });
+        assert_eq!(failed, ["the correlation of findings"]);
+        let titles: Vec<&str> = col.findings.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, ["found before"], "what was there stays, what the step half made goes");
+        assert!(col.gaps.iter().any(|g| g.contains("the correlation of findings")), "{:?}", col.gaps);
+
+        // the report says the scan was not complete, and its exit code is 3 when nothing serious was found
+        let mut report = Report { failed_steps: failed.clone(), ..Report::default() };
+        report.finalize();
+        assert!(report.incomplete().is_some_and(|why| why.contains("the correlation of findings")));
+        assert_eq!(report.exit_code(), 3);
+        // and no automatic baseline is saved or updated from it
+        assert!(no_baseline_after_failed_steps(&report).is_some_and(|why| why.contains("not saved")));
+        assert!(no_baseline_after_failed_steps(&Report::default()).is_none());
+    }
+
+    #[test]
+    fn a_step_that_goes_well_changes_nothing_in_the_way() {
+        let mut col = Collector::default();
+        let mut failed = Vec::new();
+        guarded_step("context", &mut col, &mut failed, |col| {
+            col.push(Finding::new(Severity::Low, "fs_perms", "FS-DOWNLOAD-PROGRAM", "made by the step"));
+        });
+        assert!(failed.is_empty());
+        assert_eq!(col.findings.len(), 1);
+        // a normal scan has no failed steps, in the report either
+        let report = scan(tempfile::tempdir().expect("tempdir").path(), &[ModuleId::Persistence], None);
+        assert!(report.failed_steps.is_empty());
+        assert!(!report.to_json().expect("json").contains("failed_steps"));
+    }
+}

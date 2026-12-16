@@ -171,6 +171,11 @@ pub struct Report {
     /// A baseline was named for the comparison and could not be read.
     #[serde(default)]
     pub baseline_unreadable: bool,
+    /// Steps after the modules (the comparison with the baseline, the correlation of findings, the
+    /// context lines) that failed inside: the findings from before the step are kept, and the scan
+    /// is incomplete.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_steps: Vec<String>,
     /// Files of newly watched kinds that were made or changed after the compared baseline: the
     /// automatic baseline does not take them in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -284,6 +289,9 @@ impl Report {
         }
         if self.baseline_unreadable {
             why.push("the baseline could not be read".to_string());
+        }
+        if !self.failed_steps.is_empty() {
+            why.push(format!("{} failed", self.failed_steps.join(", ")));
         }
         (!why.is_empty()).then(|| why.join("; "))
     }
