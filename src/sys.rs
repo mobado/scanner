@@ -54,6 +54,24 @@ pub enum Unproven {
     NoSuchPackage,
 }
 
+/// How many bytes of files that root does not own a scan hashes in all. A user can make files of
+/// any size almost for free (sparse files); without a total, enough of them would use up the whole
+/// time the nightly service has. Files that root owns are never counted: only root can make those.
+pub const HASH_BUDGET: u64 = 16 << 30;
+
+#[derive(Debug)]
+struct HashBudget {
+    start: u64,
+    left: u64,
+    used: u64,
+}
+
+impl Default for HashBudget {
+    fn default() -> Self {
+        HashBudget { start: HASH_BUDGET, left: HASH_BUDGET, used: 0 }
+    }
+}
+
 /// State shared by every copy of a [`SysRoot`].
 #[derive(Debug, Default)]
 struct Shared {
@@ -74,6 +92,8 @@ struct Shared {
     host_mounts: Mutex<Option<HostMounts>>,
     /// The root with every link in its own path resolved, as the kernel names the files in it.
     canonical_root: OnceLock<PathBuf>,
+    /// What a scan may still hash of files that root does not own (see [`HASH_BUDGET`]).
+    hash_budget: Mutex<HashBudget>,
     /// Hashes made by [`SysRoot::sha256_once`], keyed by the file's state.
     hashes: Mutex<BTreeMap<(FileState, u64), String>>,
     /// The same for [`SysRoot::md5_once`], the checksum dpkg records.
@@ -162,6 +182,8 @@ pub struct ReadLog {
     /// Files that could not be read to compare them with the checksum their package records: they
     /// were not counted as the package's.
     pub unread: BTreeSet<String>,
+    /// Files that were not hashed because the scan's budget for files of users was used up.
+    pub unhashed: BTreeSet<String>,
     /// Files that a package ships as regular files (it records a checksum for them) and that are
     /// links now: path -> package.
     pub replaced_by_link: BTreeMap<String, String>,
@@ -407,6 +429,20 @@ impl SysRoot {
             self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).get(&(state, covered))
         {
             return Some((known.clone(), whole));
+        }
+        // a file that root does not own is paid for from the scan's budget; when it is used up, the
+        // file is not hashed, and noted
+        if std::os::unix::fs::MetadataExt::uid(&m) != 0 {
+            let mut budget = self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner());
+            if budget.left < covered {
+                drop(budget);
+                if let Ok(place) = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+                    self.log().unhashed.insert(self.display(&place));
+                }
+                return None;
+            }
+            budget.left -= covered;
+            budget.used += covered;
         }
         let (hash, state) = self.steady(file, |reader| sha256_of(reader.take(max_bytes)))?;
         let whole = state.2 <= max_bytes;
@@ -847,7 +883,27 @@ impl SysRoot {
     }
 
     /// Forget dpkg's records: the next question reads them again. Called when a scan starts.
+    /// Change how many bytes of files that root does not own a scan may hash in all (tests use a
+    /// small number). The next scan starts with the new amount.
+    pub fn set_hash_budget(&self, bytes: u64) {
+        let mut budget = self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner());
+        budget.start = bytes;
+        budget.left = bytes;
+        budget.used = 0;
+    }
+
+    /// How many bytes of files that root does not own this scan has hashed so far.
+    pub fn hashed_bytes(&self) -> u64 {
+        self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner()).used
+    }
+
     pub fn reset_dpkg_index(&self) {
+        // a scan starts with the whole budget for hashing what users own
+        {
+            let mut budget = self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner());
+            budget.left = budget.start;
+            budget.used = 0;
+        }
         *self.shared.dpkg.lock().unwrap_or_else(|broken| broken.into_inner()) = None;
     }
 

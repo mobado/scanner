@@ -124,6 +124,22 @@ impl Reported {
                 .verify(Verify::cmd("debsums -s").arg(&package)),
             );
         }
+        if !log.unhashed.is_empty() {
+            let files: Vec<String> = log.unhashed.iter().take(10).cloned().collect();
+            let count = log.unhashed.len();
+            col.gap(format!(
+                "{module}: NOT CHECKED \u{2013} {count} file(s) of users were not hashed, because the scan had already hashed as much of such files as it may ({} GB): {}",
+                crate::sys::HASH_BUDGET >> 30,
+                clip(&files.join(", "), 400)
+            ));
+            col.push(
+                Finding::new(Severity::Medium, module, "SCAN-DIR-TOO-BIG", format!("The scan stopped hashing files of users after {} GB", crate::sys::HASH_BUDGET >> 30))
+                    .evidence(format!("{count} file(s) were not hashed, for example:\n{}", files.join("\n")))
+                    .about(log.unhashed.iter().cloned())
+                    .description("A scan hashes at most this much of the files that root does not own: someone who can make many large files, even sparse ones, could otherwise keep it busy for hours. These files stay in the report, as SUID or startup files, with their content marked as not read; look at them, and at who made so many.")
+                    .verify(Verify::cmd("ls -l").arg(files.first().map_or("/", String::as_str))),
+            );
+        }
         if !log.unread.is_empty() {
             let files: Vec<String> = log.unread.iter().take(20).cloned().collect();
             col.gap(format!(

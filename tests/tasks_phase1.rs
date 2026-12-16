@@ -359,3 +359,49 @@ fn disguised_files_and_suspicious_scripts_are_counted_apart_in_a_download_folder
     assert_eq!(more_scripts.subjects.len(), 5);
     assert!(disguised.iter().any(|f| f.title.starts_with("More ") && f.subjects.len() == 5));
 }
+
+// ------------------------------------------------------------------ TASK-06
+
+#[test]
+fn files_of_a_user_are_hashed_within_a_total_budget() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let own = fs::metadata(root).expect("meta");
+    // the files belong to the test user, who is not root: they count against the budget
+    assert_ne!(std::os::unix::fs::MetadataExt::uid(&own), 0, "the test is for a user who is not root");
+    for n in 0..20 {
+        sparse(root, &format!("/usr/local/bin/s{n:02}"), 10 * 1024 * 1024);
+        fs::set_permissions(root.join(format!("usr/local/bin/s{n:02}")), fs::Permissions::from_mode(0o4755))
+            .expect("chmod");
+        sparse(root, &format!("/etc/systemd/system/u{n:02}.service"), 2 * 1024 * 1024);
+    }
+    let sys = SysRoot::new(root);
+    sys.set_hash_budget(60 * 1024 * 1024);
+    let opts = ScanOptions { modules: vec![ModuleId::FsPerms, ModuleId::Persistence], ..ScanOptions::default() };
+    let report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    // no more was read than the budget allows
+    assert!(sys.hashed_bytes() <= 60 * 1024 * 1024, "{} bytes", sys.hashed_bytes());
+    // the scan finished, and says what it did not do
+    assert!(report.notes.iter().any(|n| n.contains("NOT CHECKED") && n.contains("hash")), "{:?}", report.notes);
+    let big = report
+        .findings
+        .iter()
+        .find(|f| f.rule == "SCAN-DIR-TOO-BIG" && f.severity == Severity::Medium && f.title.contains("hash"));
+    assert!(big.is_some(), "{:?}", report.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    // every SUID file is still a finding, hashed or not, and still in the inventory
+    for n in 0..20 {
+        let path = format!("/usr/local/bin/s{n:02}");
+        assert!(report.inventory.suid.iter().any(|e| e.path == path), "{path} is in the inventory");
+        assert!(
+            report.findings.iter().any(|f| f.rule.starts_with("FS-SUID") && f.title.contains(&path)),
+            "{path} is a finding"
+        );
+    }
+    // the units are kept too, as what could not be hashed
+    assert_eq!(report.inventory.persistence_files.keys().filter(|p| p.ends_with(".service")).count(), 20);
+    assert!(report.inventory.persistence_files.values().any(|v| v == "unreadable"));
+    // a second scan with the same root starts with the whole budget
+    let again = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    assert!(again.notes.iter().any(|n| n.contains("NOT CHECKED") && n.contains("hash")));
+    assert!(sys.hashed_bytes() <= 60 * 1024 * 1024, "{} bytes in the second scan", sys.hashed_bytes());
+}
