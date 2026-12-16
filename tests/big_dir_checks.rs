@@ -33,7 +33,8 @@ fn a_huge_folder_is_cut_reported_and_the_walk_goes_on() {
     let opts = ScanOptions { modules: vec![ModuleId::FsPerms], ..ScanOptions::default() };
     let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
     let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "SCAN-DIR-TOO-BIG").collect();
-    assert_eq!(found.len(), 1, "{:?}", report.findings.iter().map(|f| &f.rule).collect::<Vec<_>>());
-    assert_eq!(found[0].severity, Severity::Medium);
-    assert!(found[0].title.contains("var/tmp/huge"), "{}", found[0].title);
+    // the folder that was cut, and /var/tmp as a whole, whose own file budget ran out
+    assert_eq!(found.len(), 2, "{:?}", report.findings.iter().map(|f| &f.rule).collect::<Vec<_>>());
+    assert!(found.iter().all(|f| f.severity == Severity::Medium));
+    assert!(found.iter().any(|f| f.title.contains("var/tmp/huge")), "{found:?}");
 }

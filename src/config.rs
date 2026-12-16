@@ -196,6 +196,10 @@ pub fn approval_mark(subject: &str) -> String {
     format!("sha256:{}", crate::finding::fingerprint(subject))
 }
 
+/// Built-in whitelist entries for the ports of applications (KDE Connect, Tailscale): they excuse
+/// a listening program only when a package owns it.
+pub const PACKAGE_ONLY_PORTS: [&str; 3] = ["tcp/1714-1764", "udp/1714-1764", "udp/41641"];
+
 fn s(list: &[&str]) -> Vec<String> {
     list.iter().map(|x| x.to_string()).collect()
 }
@@ -1184,6 +1188,11 @@ impl Config {
         self.allowed_suid.iter().any(|p| glob_match(p, path))
     }
 
+    /// Is the path allowed only by a pattern with `*` (no entry names the file itself)?
+    pub fn is_suid_allowed_by_wildcard_only(&self, path: &str) -> bool {
+        self.is_suid_allowed(path) && !self.allowed_suid.iter().any(|p| p == path)
+    }
+
     /// Is the path in `allowed_capability_files`?
     pub fn is_capability_allowed(&self, path: &str) -> bool {
         self.allowed_capability_files.iter().any(|p| glob_match(p, path))
@@ -1197,19 +1206,33 @@ impl Config {
     }
 
     pub fn is_listen_allowed(&self, proto: &str, port: u16) -> bool {
-        self.allowed_listen_ports.iter().any(|entry| {
-            let Some((p, ports)) = entry.split_once('/') else { return false };
-            if p != proto {
-                return false;
-            }
-            match ports.split_once('-') {
-                Some((lo, hi)) => match (lo.trim().parse::<u16>(), hi.trim().parse::<u16>()) {
-                    (Ok(lo), Ok(hi)) => (lo..=hi).contains(&port),
-                    _ => false,
-                },
-                None => ports.trim().parse::<u16>() == Ok(port),
-            }
-        })
+        self.listen_allowed(proto, port, true)
+    }
+
+    /// [`Self::is_listen_allowed`] for a listening program. The built-in ports of applications
+    /// ([`PACKAGE_ONLY_PORTS`]) hold only when the program belongs to a package (`packaged`): a
+    /// program in a home folder is not KDE Connect because it listens on KDE Connect's port. A port
+    /// the person added to the whitelist holds for every program, as before.
+    pub fn is_listen_allowed_for(&self, proto: &str, port: u16, packaged: bool) -> bool {
+        self.listen_allowed(proto, port, packaged)
+    }
+
+    fn listen_allowed(&self, proto: &str, port: u16, packaged: bool) -> bool {
+        self.allowed_listen_ports.iter().filter(|entry| packaged || !PACKAGE_ONLY_PORTS.contains(&entry.as_str())).any(
+            |entry| {
+                let Some((p, ports)) = entry.split_once('/') else { return false };
+                if p != proto {
+                    return false;
+                }
+                match ports.split_once('-') {
+                    Some((lo, hi)) => match (lo.trim().parse::<u16>(), hi.trim().parse::<u16>()) {
+                        (Ok(lo), Ok(hi)) => (lo..=hi).contains(&port),
+                        _ => false,
+                    },
+                    None => ports.trim().parse::<u16>() == Ok(port),
+                }
+            },
+        )
     }
 
     /// Is this a trusted program for listening ports? Only when its program file is under /usr.

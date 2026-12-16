@@ -78,6 +78,10 @@ struct Shared {
     hashes: Mutex<BTreeMap<FileState, String>>,
     /// The same for [`SysRoot::md5_once`], the checksum dpkg records.
     md5s: Mutex<BTreeMap<FileState, String>>,
+    /// dpkg's records, read once per scan (see [`crate::dpkg_index`]) and when it was read.
+    dpkg: Mutex<Option<(Instant, Arc<crate::dpkg_index::DpkgIndex>)>>,
+    /// How many times the index was built (for tests).
+    dpkg_builds: std::sync::atomic::AtomicUsize,
     /// Files that only a package's file list claims, as noticed during the scan:
     /// path -> (the package, why the list is the only evidence).
     false_listings: Mutex<BTreeMap<String, (String, Unproven)>>,
@@ -803,6 +807,31 @@ impl SysRoot {
             self.note_odd_name(&abs.join(name));
         }
         names
+    }
+
+    /// dpkg's records as of this scan: built on the first question and kept until the scan ends
+    /// ([`Self::reset_dpkg_index`]) or two minutes pass (a long-lived window does not go stale).
+    pub fn dpkg_index(&self) -> Arc<crate::dpkg_index::DpkgIndex> {
+        let mut slot = self.shared.dpkg.lock().unwrap_or_else(|broken| broken.into_inner());
+        if let Some((at, index)) = slot.as_ref() {
+            if at.elapsed() < Duration::from_secs(120) {
+                return index.clone();
+            }
+        }
+        self.shared.dpkg_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let index = Arc::new(crate::dpkg_index::DpkgIndex::build(self));
+        *slot = Some((Instant::now(), index.clone()));
+        index
+    }
+
+    /// Forget dpkg's records: the next question reads them again. Called when a scan starts.
+    pub fn reset_dpkg_index(&self) {
+        *self.shared.dpkg.lock().unwrap_or_else(|broken| broken.into_inner()) = None;
+    }
+
+    /// How many times dpkg's records were read in full since this root was made.
+    pub fn dpkg_index_builds(&self) -> usize {
+        self.shared.dpkg_builds.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Note a folder a walk did not finish because it holds too many names.

@@ -165,6 +165,7 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
                 let path = key.trim_start_matches("efi_file ");
                 out.push(
                     Finding::new(Severity::Medium, MODULE, "BASE-EFI-FILE-CHANGED", format!("A boot file built on this computer changed since the baseline: {path}"))
+                        .path(path)
                         .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {before}\n(compared with {src})"))
                         .about([format!("{path} sha256 {hash}")])
                         .description("grub-install writes this file again after a GRUB update. If GRUB was not updated, something else changed what starts before the operating system.")
@@ -265,6 +266,7 @@ fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
         };
         out.push(
             Finding::new(if packed(now) { Severity::High } else { Severity::Medium }, MODULE, rule, title)
+                .path(path)
                 .evidence(format!("{path}\n{now}\n(compared with {src})"))
                 .about([format!("{path} {now}")])
                 .description("A program lies where you keep your own files, and it was not there, or was different, when the baseline was made. Downloads, builds and updates of your own do this; so does malware. Check that you know it, and look the hash up on VirusTotal or MalwareBazaar if not.")
@@ -332,6 +334,7 @@ fn compare_local_programs(
         };
         out.push(
             Finding::new(if now.contains("packed with UPX") { Severity::High } else { Severity::Medium }, MODULE, rule, title)
+                .path(path)
                 .evidence(format!("{path}\n{now}\n(compared with {src})"))
                 .about([format!("{path} {now}")])
                 .description("/usr/local holds what was installed by hand, outside apt. Check that you or an administrator put it there.")
@@ -440,6 +443,7 @@ pub fn compare_with(
             match old.get(path) {
                 None => out.push(
                     Finding::new(Severity::Critical, MODULE, "BASE-SUID-NEW", format!("New SUID/SGID file since the baseline: {path}"))
+                        .path(path)
                         .evidence(format!("{ev}\n(missing from {src})"))
                         .about([&ev])
                         .description("The file got SUID/SGID after the baseline was created. Unless it comes from a known package installation, this is a strong sign of a root backdoor.")
@@ -447,6 +451,7 @@ pub fn compare_with(
                 ),
                 Some(o) if o.sha256.is_some() && e.sha256.is_some() && o.sha256 != e.sha256 => out.push(
                     Finding::new(Severity::Critical, MODULE, "BASE-SUID-CHANGED", format!("SUID/SGID file content changed: {path}"))
+                        .path(path)
                         .evidence(format!("{ev}\npreviously sha256 {}", o.sha256.as_deref().unwrap_or("?")))
                         .about([&ev])
                         .description("The content of a SUID/SGID file has changed since the baseline. After a package update that is expected (check with debsums); otherwise the binary may have been replaced.")
@@ -455,6 +460,7 @@ pub fn compare_with(
                 ),
                 Some(o) if o.mode != e.mode || o.uid != e.uid || o.gid != e.gid => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-SUID-PERMS", format!("SUID/SGID file permissions changed: {path}"))
+                        .path(path)
                         .evidence(format!("now: {} {}:{}  before: {} {}:{}", e.mode, e.uid, e.gid, o.mode, o.uid, o.gid))
                         .about([format!("{path} mode {} owner {}:{}", e.mode, e.uid, e.gid)])
                         .description("Permissions or owner have changed since the baseline.")
@@ -471,6 +477,7 @@ pub fn compare_with(
                     "BASE-SUID-REMOVED",
                     format!("SUID/SGID file gone since the baseline: {path}"),
                 )
+                .path(path)
                 .evidence(format!("{path} was in {src}"))
                 .description("The file was removed or lost SUID/SGID – usually an uninstall.")
                 .verify(Verify::cmd("ls -l").arg(path)),
@@ -585,6 +592,7 @@ pub fn compare_with(
             match base.persistence_files.get(path) {
                 None => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-NEW", format!("New persistence file since the baseline: {path}"))
+                        .path(path)
                         .evidence(format!("{path} sha256 {hash}\n(missing from {src})"))
                         .about([format!("{path} sha256 {hash}")])
                         .description("A file that controls automatic execution (systemd, cron, ssh, pam, shell files …) has appeared.")
@@ -593,6 +601,7 @@ pub fn compare_with(
                 ),
                 Some(old) if old != hash => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-CHANGED", format!("Persistence file changed since the baseline: {path}"))
+                        .path(path)
                         .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {old}"))
                         .about([format!("{path} sha256 {hash}")])
                         .description("The file controls automatic execution or login and has changed. Check the change.")
@@ -615,6 +624,7 @@ pub fn compare_with(
                     "BASE-PERSIST-REMOVED",
                     format!("Persistence file gone since the baseline: {path}"),
                 )
+                .path(path)
                 .evidence(format!("{path} was in {src}"))
                 .description("The file has been removed since the baseline.")
                 .verify(Verify::cmd("ls -l").arg(path)),

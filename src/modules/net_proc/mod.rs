@@ -259,7 +259,7 @@ fn check_socket_owner(
     let exposed = s.is_listening()
         && !ip_is_loopback(&s.local.ip())
         && !ip_is_link_local(&s.local.ip())
-        && !cfg.is_listen_allowed(s.proto.family(), s.local.port())
+        && !cfg.is_listen_allowed_for(s.proto.family(), s.local.port(), packaged_program(p, of_no_package))
         && !is_shell;
     let service = exposed.then(|| local_only_service(&names, &p.cmdline_str(), s.local.port())).flatten();
     if let Some((what, severity)) = service {
@@ -303,7 +303,7 @@ fn check_socket_owner(
                 col,
             );
         } else if first_owner_of_listener
-            && !cfg.is_listen_allowed(s.proto.family(), s.local.port())
+            && !cfg.is_listen_allowed_for(s.proto.family(), s.local.port(), packaged_program(p, of_no_package))
             // a trusted name means nothing for a program of no package placed among the system's programs
             && !(cfg.is_listen_process_allowed(&p.display_name(), p.exe_path()) && !poses(p, of_no_package))
             && !(p.is_program(&["dnsmasq"]) && p.exe_path().map(|e| e.starts_with("/usr/")).unwrap_or(false) && p.cmdline_str().contains("--conf-file=/var/lib/libvirt/dnsmasq/"))
@@ -394,6 +394,15 @@ fn check_socket_owner(
             col,
         );
     }
+}
+
+/// Does a package own the program that runs (dpkg, or the Flatpak and Snap folders)? Programs in
+/// a home folder, in /opt that no package lists, or in /tmp never do.
+fn packaged_program(p: &ProcInfo, of_no_package: &BTreeSet<String>) -> bool {
+    p.exe_path().is_some_and(|e| {
+        (correlate::among_packaged_programs(e) || e.starts_with("/app/") || e.starts_with("/snap/"))
+            && !of_no_package.contains(e)
+    })
 }
 
 /// Is the program among the packages' programs without belonging to any package?

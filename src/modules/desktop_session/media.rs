@@ -242,7 +242,7 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
     let mut normal = BTreeSet::new();
     for (uid, gid, _) in wallet::sessions(ctx) {
         let args = vec![format!("XDG_RUNTIME_DIR=/run/user/{uid}"), dump.display().to_string()];
-        let Some((program, args)) = wallet::as_user(ctx, uid, gid, env.clone(), args) else { continue };
+        let Some((program, args)) = wallet::as_user_limited(ctx, uid, gid, env.clone(), args, 15) else { continue };
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let out = match crate::external_tools::run_checked(&program, &args, 15) {
             Ok(out) => out,
@@ -424,7 +424,7 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
             .map(|s| s.to_string())
             .collect();
             all.extend(args.iter().map(|s| s.to_string()));
-            let (program, all) = wallet::as_user(ctx, uid, gid, busctl.clone(), all)?;
+            let (program, all) = wallet::as_user_limited(ctx, uid, gid, busctl.clone(), all, 10)?;
             let all: Vec<&str> = all.iter().map(String::as_str).collect();
             crate::external_tools::run_capture(&program, &all, 10)
                 .ok()

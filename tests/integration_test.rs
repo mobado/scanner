@@ -1599,3 +1599,37 @@ fn approved_findings_is_a_known_whitelist_key() {
         .expect("write");
     assert_eq!(scanner::config::Config::load_checked(&path).expect("load").1.len(), 1);
 }
+
+#[test]
+fn a_file_name_that_looks_like_evidence_does_not_borrow_a_packaged_files_verdict() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    write(&root, "/etc/sudoers.d/README", "package readme\n");
+    suid(&root, "/usr/bin/ping", "ping");
+    let sys = SysRoot::new(&root);
+    let o = opts(&[ModuleId::FsPerms, ModuleId::Persistence]);
+    let mut first = run_scan(&sys, &Config::default(), &o, &|_| {});
+    first.generated_at = "2026-01-01 00:00:00 +0000".into();
+    let base = dir.path().join("baseline.json");
+    Baseline::from_report(&first).save(&base).expect("save");
+
+    // new files whose names carry the words the evidence text is split on; the packaged files they
+    // start with are exactly what their packages ship, and apt installed them after the baseline
+    write(&root, "/etc/sudoers.d/README sha256 x", "evil ALL=(ALL) NOPASSWD: ALL\n");
+    suid(&root, "/usr/bin/ping mode 4755", "backdoor");
+    write(&root, "/var/lib/dpkg/info/sudo.md5sums", &format!("{}  etc/sudoers.d/README\n", md5_of("package readme\n")));
+    write(&root, "/var/lib/dpkg/info/iputils-ping.md5sums", &format!("{}  usr/bin/ping\n", md5_of("ping")));
+    write(
+        &root,
+        "/var/log/dpkg.log",
+        "2026-06-01 10:00:00 upgrade sudo:amd64 1 2\n2026-06-01 10:00:01 upgrade iputils-ping:amd64 1 2\n",
+    );
+
+    let o = ScanOptions { baseline_compare: Some(base), ..o };
+    let report = run_scan(&sys, &Config::default(), &o, &|_| {});
+    let persist =
+        report.findings.iter().find(|f| f.rule == "BASE-PERSIST-NEW" && f.evidence.contains("README sha256 x"));
+    assert_eq!(persist.expect("new sudoers file").severity, Severity::High);
+    let suid = report.findings.iter().find(|f| f.rule == "BASE-SUID-NEW" && f.evidence.contains("ping mode 4755"));
+    assert_eq!(suid.expect("new SUID file").severity, Severity::Critical);
+}

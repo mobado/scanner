@@ -129,6 +129,31 @@ pub(crate) fn as_user(
     Some((setpriv, all))
 }
 
+/// [`as_user`] for a program that is run with a time limit of `secs` seconds. A program that runs
+/// as another user cannot always be stopped by the scan (the nightly service has no CAP_KILL), so
+/// `timeout -k 2 <secs>` runs next to it as that same user: it stops the program and, two seconds
+/// later, kills it. Without `timeout` the program runs without that help.
+pub(crate) fn as_user_limited(
+    ctx: &ScanCtx,
+    uid: u32,
+    gid: u32,
+    program: PathBuf,
+    args: Vec<String>,
+    secs: u64,
+) -> Option<(PathBuf, Vec<String>)> {
+    if !ctx.privileged || uid == 0 {
+        return Some((program, args));
+    }
+    match find_binary("timeout") {
+        Some(timeout) => {
+            let mut limited = vec!["-k".to_string(), "2".to_string(), secs.to_string(), program.display().to_string()];
+            limited.extend(args);
+            as_user(ctx, uid, gid, timeout, limited)
+        }
+        None => as_user(ctx, uid, gid, program, args),
+    }
+}
+
 /// Can the user's session bus be reached at all? Otherwise, why not: a check that could not connect
 /// must not look like one that found nothing.
 pub(crate) fn reach_bus(ctx: &ScanCtx, uid: u32, gid: u32, address: &str) -> Result<(), String> {
@@ -142,7 +167,7 @@ pub(crate) fn reach_bus(ctx: &ScanCtx, uid: u32, gid: u32, address: &str) -> Res
         "org.freedesktop.DBus".into(),
         "GetId".into(),
     ];
-    let (program, args) = as_user(ctx, uid, gid, busctl, args).ok_or("setpriv is not installed")?;
+    let (program, args) = as_user_limited(ctx, uid, gid, busctl, args, 5).ok_or("setpriv is not installed")?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     crate::external_tools::run_checked(&program, &args, 5).map(|_| ())
 }
@@ -160,7 +185,7 @@ fn caller(ctx: &ScanCtx, uid: u32, gid: u32, address: &str, sender: &str) -> Opt
     ];
     let mut all = vec![format!("--address={address}")];
     all.extend(args.iter().map(|a| a.to_string()));
-    let (program, args) = as_user(ctx, uid, gid, find_binary("busctl")?, all)?;
+    let (program, args) = as_user_limited(ctx, uid, gid, find_binary("busctl")?, all, 5)?;
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = run_capture(&program, &args, 5).ok()?;
     // "u 1234"

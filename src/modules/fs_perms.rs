@@ -272,10 +272,10 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         );
         return;
     }
-    if whitelisted {
-        return;
-    }
-    if e.suid && e.uid == 0 && filemarks::runs_any_command(&e.path) {
+    // before the whitelist: a wildcard entry (/opt/*/chrome-sandbox) must not excuse a shell that
+    // someone copied to such a name
+    // (a whitelisted file is looked at whoever owns it: the whitelist must not hide a shell)
+    if e.suid && (e.uid == 0 || whitelisted) && filemarks::is_interpreter_file(ctx.sys, &e.path, e.sha256.as_deref()) {
         col.push(
             Finding::new(Severity::Critical, MODULE, "FS-SUID-SHELL", format!("SUID shell or interpreter: {}", e.path))
                 .evidence(ev)
@@ -283,6 +283,23 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
                 .description("This program can run any command, and with SUID root it does so as root for every user. Debian never installs it that way; it is one of the most common backdoors. Remove the bit with chmod u-s and find out who set it.")
                 .verify_all(verify),
         );
+        return;
+    }
+    if whitelisted {
+        // a wildcard entry covers whatever file has such a name; under /opt, where packages are the
+        // exception, a file that no package owns is looked at
+        if ctx.cfg.is_suid_allowed_by_wildcard_only(&e.path)
+            && e.path.starts_with("/opt/")
+            && !crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&e.path)).contains(&e.path)
+        {
+            col.push(
+                Finding::new(Severity::Medium, MODULE, "FS-SUID-UNKNOWN", format!("{kind} file not in the whitelist: {}", e.path))
+                    .evidence(ev)
+                    .about([&about])
+                    .description("The file has SUID/SGID and lies under /opt, but no package owns it; it matches only a wildcard entry of the whitelist (such as /opt/*/chrome-sandbox). Programs unpacked by hand in /opt often ship such a helper, but anyone can give a file that name. Check where it came from, and add its exact path to allowed_suid if it is yours.")
+                    .verify_all(verify),
+            );
+        }
         return;
     }
     if e.suid && e.uid != 0 {

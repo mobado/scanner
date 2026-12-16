@@ -14,12 +14,11 @@
 use crate::baseline::{FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REPLACED, UNIT_ENABLED};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::debianfs;
 use crate::modules::persistence::packages::{explained_by_apt, written_during_apt};
 use crate::sys::SysRoot;
 use crate::sys::{Unproven, LARGE_READ};
 use crate::verify::Verify;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
@@ -58,43 +57,17 @@ fn dpkg_names(path: &str) -> Vec<String> {
 
 /// For each requested path: the (package, md5) records dpkg has for it.
 fn package_records(sys: &SysRoot, paths: &[String]) -> HashMap<String, Vec<(String, String)>> {
-    let mut wanted: HashMap<String, String> = HashMap::new(); // dpkg name → path
-    for p in paths {
-        for n in dpkg_names(p) {
-            wanted.insert(n, p.clone());
-        }
-    }
+    let index = sys.dpkg_index();
     let mut out: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for file in sys.dir_names("/var/lib/dpkg/info") {
-        let Some(pkg) = file.strip_suffix(".md5sums") else { continue };
-        let Ok(text) = sys.read_string(format!("/var/lib/dpkg/info/{file}")) else { continue };
-        for line in text.lines() {
-            let Some((sum, name)) = line.split_once("  ") else { continue };
-            if let Some(path) = wanted.get(name.trim_start_matches("./")) {
-                out.entry(path.clone()).or_default().push((pkg.to_string(), sum.to_string()));
+    for p in paths {
+        for name in dpkg_names(p) {
+            if let Some(records) = index.sums.get(&name) {
+                out.entry(p.clone()).or_default().extend(records.iter().cloned());
             }
         }
-    }
-    // configuration files (conffiles) have their checksum in the status file
-    if let Ok(status) = sys.read_string_max("/var/lib/dpkg/status", LARGE_READ) {
-        let mut pkg = String::new();
-        let mut in_conf = false;
-        for line in status.lines() {
-            if let Some(name) = line.strip_prefix("Package: ") {
-                pkg = name.trim().to_string();
-                in_conf = false;
-            } else if line.starts_with("Conffiles:") {
-                in_conf = true;
-            } else if in_conf && line.starts_with(' ') {
-                let mut f = line.split_whitespace();
-                if let (Some(path), Some(sum)) = (f.next(), f.next()) {
-                    if paths.iter().any(|p| p == path) && f.next() != Some("obsolete") {
-                        out.entry(path.to_string()).or_default().push((pkg.clone(), sum.to_string()));
-                    }
-                }
-            } else {
-                in_conf = false;
-            }
+        // configuration files (conffiles) have their checksum in the status file
+        if let Some(records) = index.conffile_sums.get(p) {
+            out.entry(p.clone()).or_default().extend(records.iter().cloned());
         }
     }
     out
@@ -261,57 +234,48 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
     if paths.is_empty() {
         return HashMap::new();
     }
-    let mut wanted: HashMap<String, Vec<&String>> = HashMap::new(); // dpkg name → paths
-    let diverted = sys.read_string("/var/lib/dpkg/diversions").map(|t| debianfs::diversions(&t)).unwrap_or_default();
+    let index = sys.dpkg_index();
+    let (known, settings) = (&index.known, &index.settings);
+    let with_sums = &index.with_sums;
+    // path -> the dpkg names it goes by (a diverted file has a different name than its package knows)
+    let mut names_of: HashMap<&String, Vec<String>> = HashMap::new();
     for p in paths {
-        // a diverted file has a different name than its package knows
         let names = dpkg_names(p);
-        let known = diverted
+        let diverted = index
+            .diversions
             .iter()
             .filter(|(_, to, _)| dpkg_names(to).iter().any(|n| names.contains(n)))
             .map(|(from, _, _)| from.as_str());
-        for name in names.iter().cloned().chain(known.flat_map(dpkg_names)) {
-            let entry = wanted.entry(name).or_default();
-            if !entry.contains(&p) {
-                entry.push(p);
+        let mut all: Vec<String> = Vec::new();
+        for name in names.iter().cloned().chain(diverted.flat_map(dpkg_names)) {
+            if !all.contains(&name) {
+                all.push(name);
             }
         }
+        names_of.insert(p, all);
     }
-    let files = sys.dir_names("/var/lib/dpkg/info");
-    let (known, settings) = status(sys);
     // path -> the packages that list it, and lists of names dpkg does not know as packages
     let mut listed: HashMap<&String, Vec<String>> = HashMap::new();
     let mut unknown: HashMap<&String, String> = HashMap::new();
-    for file in &files {
-        let Some(pkg) = file.strip_suffix(".list") else { continue };
-        let Ok(text) = sys.read_string(format!("/var/lib/dpkg/info/{file}")) else { continue };
-        // without a status file there is nothing to check a list against
-        let installed = known.is_empty() || known.contains(bare(pkg));
-        for line in text.lines() {
-            for path in wanted.get(line.trim_start_matches('/')).into_iter().flatten() {
-                if !installed {
-                    unknown.insert(path, pkg.to_string());
-                    continue;
-                }
-                let by = listed.entry(path).or_default();
-                if !by.iter().any(|p| p == pkg) {
-                    by.push(pkg.to_string());
-                }
+    for (path, names) in &names_of {
+        for pkg in names.iter().filter_map(|n| index.listed.get(n)).flatten() {
+            // without a status file there is nothing to check a list against
+            if !(known.is_empty() || known.contains(bare(pkg))) {
+                unknown.insert(path, pkg.to_string());
+                continue;
+            }
+            let by = listed.entry(path).or_default();
+            if !by.iter().any(|p| p == pkg) {
+                by.push(pkg.to_string());
             }
         }
     }
     // the checksums the listing packages record for these files
-    let listing: BTreeSet<&String> = listed.values().flatten().collect();
-    let with_sums: HashSet<&str> = files.iter().filter_map(|f| f.strip_suffix(".md5sums")).collect();
     let mut recorded: HashMap<&String, Vec<(String, String)>> = HashMap::new();
-    for pkg in listing.iter().filter(|p| with_sums.contains(p.as_str())) {
-        let Ok(text) = sys.read_string(format!("/var/lib/dpkg/info/{pkg}.md5sums")) else { continue };
-        for line in text.lines() {
-            let Some((sum, name)) = line.split_once("  ") else { continue };
-            for path in wanted.get(name.trim_start_matches("./")).into_iter().flatten() {
-                if listed.get(path).is_some_and(|by| by.contains(pkg)) {
-                    recorded.entry(path).or_default().push(((*pkg).clone(), sum.to_string()));
-                }
+    for (path, by) in &listed {
+        for (pkg, sum) in names_of[path].iter().filter_map(|n| index.sums.get(n)).flatten() {
+            if by.contains(pkg) {
+                recorded.entry(path).or_default().push((pkg.clone(), sum.clone()));
             }
         }
     }
@@ -395,37 +359,6 @@ fn leads_to(sys: &SysRoot, path: &str) -> Option<String> {
     (at != path).then_some(at)
 }
 
-/// What dpkg's status file says: the packages it knows, and their conffiles as (package, path).
-fn status(sys: &SysRoot) -> (HashSet<String>, HashSet<(String, String)>) {
-    let (mut known, mut settings) = (HashSet::new(), HashSet::new());
-    let Ok(text) = sys.read_string_max("/var/lib/dpkg/status", LARGE_READ) else { return (known, settings) };
-    let (mut package, mut inside) = (String::new(), false);
-    for line in text.lines() {
-        if let Some(name) = line.strip_prefix("Package: ") {
-            package = name.trim().to_string();
-            known.insert(package.clone());
-            inside = false;
-        } else if line.starts_with("Conffiles:") {
-            inside = true;
-        } else if inside && line.starts_with(' ') {
-            // only in /etc: a "conffile" among the programs would excuse its content
-            if let Some(path) = line.split_whitespace().next().filter(|p| p.starts_with("/etc/")) {
-                settings.insert((package.clone(), path.to_string()));
-            }
-        } else {
-            inside = false;
-        }
-    }
-    // while dpkg is working, the newest entries wait in a journal before they reach the status file
-    if !known.is_empty() {
-        for name in sys.dir_names("/var/lib/dpkg/updates") {
-            let Ok(text) = sys.read_string(format!("/var/lib/dpkg/updates/{name}")) else { continue };
-            known.extend(text.lines().filter_map(|l| l.strip_prefix("Package: ")).map(|n| n.trim().to_string()));
-        }
-    }
-    (known, settings)
-}
-
 /// The package that owns each path, judged by content (see [`owners`]).
 pub fn packages_of(sys: &SysRoot, paths: &[String]) -> HashMap<String, String> {
     owners(sys, paths, Check::Content)
@@ -495,13 +428,6 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
             .verify(Verify::cmd("sha256sum").arg(first)),
         );
     }
-}
-
-/// The path a baseline finding is about (the start of its evidence).
-fn path_of(f: &Finding) -> Option<String> {
-    let first = f.evidence.lines().next()?;
-    let end = [" mode ", " sha256 "].iter().filter_map(|s| first.find(s)).min().unwrap_or(first.len());
-    first.starts_with('/').then(|| first[..end].trim().to_string())
 }
 
 /// The result of `apply`.
@@ -596,7 +522,7 @@ fn explain_boot_files(sys: &SysRoot, findings: &mut [Finding], created: SystemTi
     }
     let ops = log_operations(sys, created);
     for f in findings.iter_mut().filter(|f| f.rule == "BASE-EFI-FILE-CHANGED") {
-        let Some(path) = path_of(f) else { continue };
+        let Some(path) = f.path.clone() else { continue };
         let file = crate::procinfo::basename(&path).to_ascii_lowercase();
         // the packages whose installation rewrites this file
         let writers: &[&str] = if file.starts_with("grub") {
@@ -673,7 +599,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     explain_enabled_units(sys, findings, created, &mut applied);
     explain_file_lists(sys, findings, created, &mut applied);
     let paths: Vec<String> =
-        findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(path_of).collect();
+        findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(|f| f.path.clone()).collect();
     if paths.is_empty() {
         return applied;
     }
@@ -701,7 +627,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
         false
     };
     for mut f in findings.drain(..) {
-        let Some(path) = path_of(&f).filter(|_| CHECKED.contains(&f.rule.as_str())) else {
+        let Some(path) = f.path.clone().filter(|_| CHECKED.contains(&f.rule.as_str())) else {
             kept.push(f);
             continue;
         };

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.40.38
+* **A baseline finding is never read back out of its evidence text:** `Finding` has a machine-readable `path` (set on the file findings of the baseline comparison: SUID/SGID, persistence, boot files, programs in home folders and /usr/local); `pkgverify::apply` reads only that, and `path_of` is gone. A new file named `/etc/sudoers.d/README sha256 x` or `/usr/bin/ping mode 4755` can no longer borrow the verdict of the packaged file its name starts with.
+* **dpkg's records are read once per scan** (`dpkg_index`, kept in `SysRoot` until the next scan starts): `owners`, `owned_paths`, `packages_of`, `verify_paths` and `package_records` share one index of the package lists, checksums, diversions and status. A process's `LD_PRELOAD` is judged by its distinct entries, at most 64 of them, the rest noted.
+* **The journal is read newest first** (`--reverse`), so an output that is too big loses the oldest lines, not the newest.
+* **`AUTH-SSH-SUCCESS-AFTER-FAIL` counts the failures in the hour before a login,** since the last login from the same address, and reports every such login; typing mistakes spread over weeks give nothing.
+* **Every temporary folder has its own file budget** (`check_temp_programs`): 50,000 files in /tmp no longer hide a program in /dev/shm. A folder whose budget runs out is a gap and a Medium `SCAN-DIR-TOO-BIG`.
+* **The built-in ports of applications (KDE Connect 1714-1764, Tailscale 41641) excuse a listening program only when a package owns it;** ports you added to the whitelist hold for every program as before.
+* **`FS-SUID-SHELL` is judged before the whitelist,** by name, `#!` or content equal to a shell or interpreter of the system, so a copy of bash named `/opt/x/chrome-sandbox` is Critical. A file under /opt that only a wildcard entry excuses and no package owns is at least Medium (`FS-SUID-UNKNOWN`).
+* **Small:** `busctl` and `pw-dump` run as the user under `timeout -k 2` like the listener; "Dold process" and "namn" are English, and a test looks for å, ä and ö in finding text; `apt-repo.yml` accepts only an attestation from `ci.yml` for the version tag of the file itself.
+
 ## 0.40.37
 * **`INT-JOURNAL-CORRUPT` is no longer a false alarm in the nightly scan:** only `FAIL` lines whose reason shows damage ("Bad message", "Invalid argument", ...) count; lines about access ("Read-only file system", "Permission denied", "Operation not permitted") give no finding but a gap ("journal: NOT CHECKED"), so the module is `limited`. The service stays fully read-only (no `ReadWritePaths`).
 

@@ -123,6 +123,10 @@ pub struct Finding {
     /// Title of the Critical finding that builds on this one; this one is listed under it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_of: Option<String>,
+    /// The file the finding is about, as a machine-readable value (set by the baseline comparison).
+    /// Code that needs the file reads this, never the evidence text, which a file name can shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 /// Marks a subject that cannot identify what it refers to: a process that has already exited,
@@ -181,7 +185,14 @@ impl Finding {
             approved_as: None,
             lowered_from: None,
             part_of: None,
+            path: None,
         }
+    }
+
+    /// Set the file the finding is about.
+    pub fn path(mut self, path: impl AsRef<str>) -> Self {
+        self.path = Some(path.as_ref().to_string());
+        self
     }
 
     /// Add subjects. Give all of them, including those the evidence leaves out.

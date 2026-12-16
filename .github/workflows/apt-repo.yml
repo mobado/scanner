@@ -82,8 +82,14 @@ jobs:
           done < tags
           echo "published: $(tr '\n' ' ' < tags)"
           for deb in repo/pool/main/*.deb; do
-            # fails for any file that this repository's CI did not build
-            gh attestation verify "$deb" --repo "$REPO" > /dev/null
+            # fails for any file that this repository's CI did not build: the attestation must come
+            # from the release job of ci.yml, run for the version tag of this very file (scanner_<version>_<arch>.deb)
+            name="$(basename "$deb")"
+            version="${name#scanner_}"
+            version="${version%%_*}"
+            gh attestation verify "$deb" --repo "$REPO" \
+              --signer-workflow "$REPO/.github/workflows/ci.yml" \
+              --source-ref "refs/tags/v$version" > /dev/null
             echo "verified: $deb"
           done
 

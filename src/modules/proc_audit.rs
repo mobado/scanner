@@ -187,9 +187,15 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             );
         }
 
-        let preload = p.ld_preload.as_ref().filter(|pre| {
+        // each entry is judged once, and at most PRELOAD_ENTRIES of them: a process can name the same
+        // library thousands of times to make the scan slow
+        let (entries, dropped) = preload_entries(p.ld_preload.as_deref().unwrap_or(""));
+        if dropped > 0 {
+            col.note(format!("proc_audit: {} more LD_PRELOAD entries of process {} were not judged", dropped, p.pid));
+        }
+        let preload = p.ld_preload.as_ref().filter(|_| {
             // skip known harmless libraries (Firefox sandbox, Flatpak and so on)
-            !pre.split([':', ' ']).filter(|l| !l.is_empty()).all(|l| {
+            !entries.iter().all(|&l| {
                 // a bare name (Firefox sets LD_PRELOAD=libmozsandbox.so) is looked for beside the
                 // program that runs, and is approved only if that file is where it belongs
                 let beside = (!l.contains('/'))
@@ -208,7 +214,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             })
         });
         if let Some(pre) = preload {
-            let libs: Vec<&str> = pre.split([':', ' ']).filter(|l| !l.is_empty()).collect();
+            let libs: Vec<&str> = entries.clone();
             // as the loader walks each path: a `..` or a link cannot hide a temporary folder
             let risky = libs.iter().any(|l| {
                 let walked = cfg.preload_path(Some(ctx.sys), l);
@@ -225,7 +231,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             };
             col.push(
                 Finding::new(sev, MODULE, "PROC-LD-PRELOAD", format!("Process runs with LD_PRELOAD: {}", p.display_name()))
-                    .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), pre))
+                    .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), entries.join(":")))
                     .about(libs.iter().map(|lib| format!("{} loads {lib}", p.subject(ctx))))
                     .description("LD_PRELOAD loads a library before all others and is used by user-mode rootkits to hide files and processes.")
                     .verify(Verify::cmd("tr '\\0' '\\n' <").arg(format!("/proc/{}/environ", p.pid)).pipe(Verify::cmd("grep LD_PRELOAD")))
@@ -444,4 +450,22 @@ fn group_restart_needed(col: &mut Collector, from: usize) {
         .verify("ls -l /proc/*/exe 2>/dev/null | grep deleted"),
     );
     col.findings.extend(keep);
+}
+
+/// The most distinct LD_PRELOAD entries of one process that are judged.
+const PRELOAD_ENTRIES: usize = 64;
+
+/// The distinct entries of an LD_PRELOAD value, in order, up to [`PRELOAD_ENTRIES`], and how many
+/// distinct ones were left out.
+pub fn preload_entries(value: &str) -> (Vec<&str>, usize) {
+    let mut seen = std::collections::HashSet::new();
+    let mut unique: Vec<&str> = Vec::new();
+    for entry in value.split([':', ' ']).filter(|l| !l.is_empty()) {
+        if seen.insert(entry) {
+            unique.push(entry);
+        }
+    }
+    let dropped = unique.len().saturating_sub(PRELOAD_ENTRIES);
+    unique.truncate(PRELOAD_ENTRIES);
+    (unique, dropped)
 }

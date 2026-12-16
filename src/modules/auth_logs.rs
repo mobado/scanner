@@ -18,6 +18,17 @@ pub const MODULE: &str = "auth_logs";
 /// The number of failed attempts from one address before a successful login that makes it Critical.
 const SUCCESS_AFTER_FAILS: usize = 5;
 
+/// Only failed attempts this close before a login (in seconds) count towards it: typing mistakes
+/// spread over weeks do not add up to a guessing run.
+const FAIL_WINDOW_SECS: i64 = 3600;
+
+/// The time of an event in seconds relative to now, if its time can be read.
+fn seconds(e: &Event) -> Option<i64> {
+    let now = clock::wall(clock::now());
+    let time = crate::modules::common::log_line_time(&e.time, now)?;
+    Some(time.duration_since(now).as_secs())
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Kind {
     SshFailed,
@@ -251,6 +262,8 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
         let mut args = vec![
             "--no-pager",
             "-q",
+            // newest first: when the output is too big to keep, the oldest lines are cut, not the newest
+            "--reverse",
             "-o",
             "json",
             "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_PID,_UID,_EXE,_SYSTEMD_UNIT,_HOSTNAME",
@@ -553,16 +566,34 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
     let mut many: Vec<(usize, &str, Vec<&Event>)> = Vec::new();
     for (source, list) in &by_source {
         let (mut failed, mut invalid) = (0usize, 0usize);
-        let mut success: Option<(&Event, usize)> = None;
+        // the failures since the last login from this address: (time, was it a bad user name)
+        let mut since_login: Vec<(Option<i64>, bool)> = Vec::new();
+        let mut successes: Vec<(&Event, usize)> = Vec::new();
         for e in list {
             match &e.kind {
-                Kind::SshFailed => failed += 1,
-                Kind::SshInvalidUser => invalid += 1,
+                Kind::SshFailed => {
+                    failed += 1;
+                    since_login.push((seconds(e), false));
+                }
+                Kind::SshInvalidUser => {
+                    invalid += 1;
+                    since_login.push((seconds(e), true));
+                }
                 Kind::SshAccepted { method } => {
-                    let before = failed.max(invalid);
-                    if before >= SUCCESS_AFTER_FAILS && success.is_none() {
-                        success = Some((e, before));
+                    // only the failures in the hour before this login count, and none from before
+                    // an earlier login from the same address
+                    let at = seconds(e);
+                    let near = |t: &Option<i64>| match (t, at) {
+                        (Some(t), Some(at)) => *t <= at && at - *t <= FAIL_WINDOW_SECS,
+                        _ => true,
+                    };
+                    let bad_password = since_login.iter().filter(|(t, bad_user)| !bad_user && near(t)).count();
+                    let bad_user = since_login.iter().filter(|(t, bad_user)| *bad_user && near(t)).count();
+                    let before = bad_password.max(bad_user);
+                    if before >= SUCCESS_AFTER_FAILS {
+                        successes.push((e, before));
                     }
+                    since_login.clear();
                     if e.user == "root" && method == "password" {
                         col.push(
                             Finding::new(Severity::High, MODULE, "AUTH-SSH-ROOT-PASSWORD", format!("root logged in over SSH with a password from {source}"))
@@ -577,10 +608,10 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
                 _ => {}
             }
         }
-        if let Some((e, before)) = success {
+        for (e, before) in successes {
             col.push(
-                Finding::new(Severity::Critical, MODULE, "AUTH-SSH-SUCCESS-AFTER-FAIL", format!("SSH login succeeded after many failed attempts from {source}"))
-                    .evidence(format!("{before} failed attempt(s) before this login by {}:\n{}", e.user, clip(&e.line, 300)))
+                Finding::new(Severity::Critical, MODULE, "AUTH-SSH-SUCCESS-AFTER-FAIL", format!("SSH login by {} succeeded after many failed attempts from {source}", e.user))
+                    .evidence(format!("{before} failed attempt(s) in the hour before this login by {}:\n{}", e.user, clip(&e.line, 300)))
                     .about([format!("{} from {source} at {}", e.user, e.time)])
                     .description("An address that kept guessing eventually got in. Unless this was you mistyping, treat the account as taken over: change the password, check authorized_keys, and look at what the session did.")
                     .verify(journal(source))

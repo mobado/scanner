@@ -94,6 +94,30 @@ pub(crate) fn runs_any_command(path: &str) -> bool {
     ANY_COMMAND.contains(&name) || ANY_COMMAND.contains(&stem)
 }
 
+/// Is this file a shell or an interpreter, whatever it is called? By its name (as
+/// [`runs_any_command`]), a script (`#!`), or content equal to a shell or interpreter the system
+/// ships: a copy of bash named `chrome-sandbox` is still bash.
+pub(crate) fn is_interpreter_file(sys: &SysRoot, path: &str, sha256: Option<&str>) -> bool {
+    if runs_any_command(path) {
+        return true;
+    }
+    if sys.open(path).is_ok_and(|file| crate::programs::starts_as(&file).1) {
+        return true;
+    }
+    let Some(sha256) = sha256 else { return false };
+    ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].iter().any(|dir| {
+        ANY_COMMAND.iter().any(|name| {
+            let known = format!("{dir}/{name}");
+            sys.exists(&known)
+                && sys
+                    .open(&known)
+                    .ok()
+                    .and_then(|f| sys.sha256_once(f, 256 * 1024 * 1024))
+                    .is_some_and(|(sum, whole)| whole && sum == sha256)
+        })
+    })
+}
+
 /// Decode the `security.capability` attribute (struct vfs_cap_data) into capability names.
 pub fn parse_capabilities(data: &[u8]) -> Vec<&'static str> {
     let word = |i: usize| -> u32 {
@@ -329,7 +353,6 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
     let skip = foreign_mounts(ctx);
     let mut special = Vec::new();
     let mut seen_roots = HashSet::new();
-    let mut seen_files = 0usize;
     // top folder below a temporary folder -> (severity, files)
     let mut groups: BTreeMap<String, (Severity, Vec<String>)> = BTreeMap::new();
     for root in &ctx.cfg.temp_dirs {
@@ -338,6 +361,8 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
         if !seen_roots.insert(canonical) {
             continue;
         }
+        // each temporary folder has its own budget: a /tmp full of files must not hide /dev/shm
+        let mut seen_files = 0usize;
         let walker =
             ctx.sys.walk(&real_root).max_depth(TEMP_DEPTH).filter_entry(|e| !skip.contains(&ctx.sys.display(e.path())));
         for entry in walker.filter_map(|e| e.ok()) {
@@ -346,7 +371,18 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
             }
             seen_files += 1;
             if seen_files > TEMP_LIMIT {
-                col.note(format!("Only the first {TEMP_LIMIT} files in the temporary folders were checked"));
+                col.gap(format!(
+                    "temporary folders: only the first {TEMP_LIMIT} files in {root} were checked; the rest of {root} was NOT CHECKED"
+                ));
+                col.push(
+                    Finding::new(Severity::Medium, MODULE, "SCAN-DIR-TOO-BIG", format!("A folder was not searched in full: {root}"))
+                        .evidence(format!(
+                            "{root} holds more than {TEMP_LIMIT} files; the scan checked the first {TEMP_LIMIT} of them and went on in the other temporary folders"
+                        ))
+                        .about([root.clone()])
+                        .description("A temporary folder with this many files is not normal. Someone may have filled it so that a program hidden among the files is never reached. What is in the rest of the folder was not looked at.")
+                        .verify(Verify::cmd("ls -f").arg(root).pipe(Verify::cmd("wc -l"))),
+                );
                 break;
             }
             let Ok(meta) = entry.metadata() else { continue };

@@ -392,7 +392,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
             None => format!("PID {pid} is in the scheduler ({used}) but not in /proc"),
         };
         col.push(
-            Finding::new(Severity::High, MODULE, "NET-HIDDEN-PID", format!("Dold process: PID {pid}"))
+            Finding::new(Severity::High, MODULE, "NET-HIDDEN-PID", format!("Hidden process: PID {pid}"))
                 .evidence(evidence)
                 .about([info.as_ref().map_or_else(|| format!("a process that cannot be read {}", crate::finding::UNKNOWN), |p| p.subject(ctx))])
                 .description("The process is visible to the kernel scheduler but not in the /proc listing. That is a typical sign of a rootkit filtering readdir() on /proc.")

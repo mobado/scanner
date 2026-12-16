@@ -18,6 +18,7 @@ pub mod config_check;
 pub mod config_update;
 pub mod context;
 pub mod display;
+pub mod dpkg_index;
 pub mod error;
 pub mod exceptions;
 pub mod external_tools;

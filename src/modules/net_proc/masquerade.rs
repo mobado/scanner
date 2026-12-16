@@ -38,7 +38,7 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             if !kthread_like(&p.comm) && !nvidia {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "NET-KTHREAD-NAME", format!("Unusual kernel thread name: [{}]", p.comm))
-                        .evidence(format!("PID {} PPID {} namn [{}]", p.pid, p.ppid, p.comm))
+                        .evidence(format!("PID {} PPID {} name [{}]", p.pid, p.ppid, p.comm))
                         .description("The kernel thread has a name that is not among the known prefixes. Often a driver missing from the list, but rootkit modules can start their own threads.")
                         .verify(Verify::cmd("cat").arg(format!("/proc/{}/stack", p.pid)))
                         .verify("lsmod; dmesg | tail -50"),

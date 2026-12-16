@@ -222,6 +222,8 @@ pub fn run_scan_auto(
 /// up in `Report::notes`.
 pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn Fn(&str)) -> Report {
     let start = Instant::now();
+    // dpkg's records are read once for this scan, not again from an earlier one
+    sys.reset_dpkg_index();
     let running_as_root = sys::is_root();
     let privileged = !sys.is_live() || running_as_root;
     let (hostname, kernel, os) = sys::host_facts(sys);
