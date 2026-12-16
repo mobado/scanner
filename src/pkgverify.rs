@@ -347,7 +347,14 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
             Check::Recorded => Some(package),
             // a file that cannot be read cannot be compared with the record
             Check::Content => match sys.md5_once(path) {
-                None => Some(package),
+                // a file that cannot be read is never counted as the package's: nothing is known
+                // about its content, and it is noted as not checked. Without root on the running
+                // system many files cannot be read, which says nothing about them.
+                None if sys.is_live() && !crate::sys::is_root() => Some(package),
+                None => {
+                    sys.note_unread(path);
+                    None
+                }
                 Some(actual) => sums.iter().find(|(_, sum)| *sum == actual).map(|(package, _)| package),
             },
         };

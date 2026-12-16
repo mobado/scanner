@@ -106,6 +106,14 @@ impl Reported {
                     .verify(Verify::cmd("ls -ld").arg(&dir)),
             );
         }
+        if !log.unread.is_empty() {
+            let files: Vec<String> = log.unread.iter().take(20).cloned().collect();
+            col.gap(format!(
+                "{module}: NOT CHECKED \u{2013} {} file(s) could not be read to compare them with their package, so no package was counted as their owner: {}",
+                log.unread.len(),
+                clip(&files.join(", "), 400)
+            ));
+        }
         for dir in log.deep_dirs.into_iter().filter(|dir| self.deep_dirs.insert(dir.clone())) {
             col.gap(format!(
                 "{module}: NOT CHECKED \u{2013} {dir} lies more than {} folders deep, and nothing below it was searched",

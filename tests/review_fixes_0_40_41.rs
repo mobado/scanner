@@ -219,6 +219,8 @@ fn a_deleted_system_program_is_high_unless_a_package_explains_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write(root, "/var/log/dpkg.log", "2026-12-15 10:00:00 remove x:amd64 1.0 <none>\n");
+    // the process has run for two days and a half: the removal came after it started
+    write(root, "/proc/uptime", "300000.00 1000.00\n");
     process(root, 93, 1000, "/usr/bin/x (deleted)", "x", "");
     assert!(deleted_finding(root) <= Severity::Low);
 }

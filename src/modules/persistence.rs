@@ -158,13 +158,33 @@ pub(crate) fn record_as(ctx: &ScanCtx, col: &mut Collector, abs: &str, reason: &
     let real = ctx.sys.path(abs);
     if let Ok(m) = ctx.sys.metadata_real(&real) {
         if m.is_file() {
-            if let Some(h) = ctx.sys.sha256_real(&real, 64 * 1024 * 1024) {
-                col.inventory.persistence_files.insert(abs.to_string(), h);
-                col.inventory.record_reasons.entry(abs.to_string()).or_default().insert(reason.to_string());
+            // always kept: a file that is too large, or cannot be read, is recorded as that, so
+            // that it never drops out of the baseline and a change in it is seen
+            let content = crate::content::Content::of_file(ctx.sys, &real, HASH_LIMIT);
+            // a scan without root cannot read every file, and that says nothing about the file
+            if content == crate::content::Content::Unreadable && !ctx.privileged {
+                return;
             }
+            let size = m.len();
+            if size > HASH_LIMIT && !col.inventory.persistence_files.contains_key(abs) {
+                col.push(
+                    Finding::new(Severity::Medium, MODULE, "PERS-FILE-HUGE", format!("A file that runs at login or start is very large: {abs}"))
+                        .evidence(format!("{abs} is {size} bytes ({} MB); the limit for reading it whole is {} MB", size >> 20, HASH_LIMIT >> 20))
+                        .about([abs.to_string()])
+                        .description("Settings, scripts and startup files are a few kilobytes. A file this large that something runs automatically may hide code among padding, or be a program in disguise. Only the first part of it is hashed; its size is compared as well.")
+                        .verify(Verify::cmd("ls -l").arg(abs))
+                        .verify(Verify::cmd("head -c 2000").arg(abs)),
+                );
+            }
+            col.inventory.persistence_files.insert(abs.to_string(), content.encode());
+            col.inventory.record_reasons.entry(abs.to_string()).or_default().insert(reason.to_string());
         }
     }
 }
+
+/// How much of a persistence file is hashed (a larger one is kept as its size and the hash of its
+/// beginning, and reported as `PERS-FILE-HUGE`).
+const HASH_LIMIT: u64 = 64 * 1024 * 1024;
 
 pub(crate) fn check_perms(ctx: &ScanCtx, col: &mut Collector, abs: &str, rule: &str, what: &str) {
     if let Ok(m) = ctx.sys.symlink_metadata(abs) {

@@ -85,7 +85,30 @@ pub struct Summary {
     pub incomplete: bool,
 }
 
+/// The verdict of a run that left no result of its own.
+pub const FAILED: &str = "failed";
+
 impl Summary {
+    /// The summary of a run that did not finish or was stopped: nothing was found, and nothing
+    /// is known. The window and the notification say so instead of showing the night before.
+    pub fn failed() -> Summary {
+        Summary {
+            time: clock::local(clock::now(), clock::ISO),
+            verdict: FAILED.into(),
+            critical: 0,
+            high: 0,
+            medium: 0,
+            low: 0,
+            info: 0,
+            previous_unfinished: true,
+            new_critical: 0,
+            new_high: 0,
+            hidden_rules: 0,
+            hidden_findings: 0,
+            incomplete: true,
+        }
+    }
+
     pub fn of(report: &Report) -> Summary {
         let s = &report.summary;
         let verdict = match report.verdict().level {
@@ -275,16 +298,10 @@ fn settle(mark: &Path) -> io::Result<()> {
     }
 }
 
-/// Write the summary of `report`, readable by everyone; as root, only into a folder nobody but root
-/// can change. With the run's `mark`, the summary says how many of the serious findings are new.
-/// The summary is written even when that cannot be determined; the error is then returned.
-pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::Result<()> {
+/// Write a summary atomically, readable by everyone; as root, only into a folder nobody but root
+/// can change.
+fn write_summary_file(path: &Path, summary: &Summary) -> io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let mut summary = Summary::of(report);
-    let compared = mark.map(|mark| compare_with_passed_on(mark, report));
-    if let Some(Ok((critical, high))) = &compared {
-        (summary.new_critical, summary.new_high) = (*critical, *high);
-    }
     let path = std::path::absolute(path)?;
     if crate::saving::writer(&path)?.is_some() {
         return Err(io::Error::new(
@@ -297,7 +314,7 @@ pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::R
         std::fs::create_dir_all(folder)?;
         open_to_read(folder, 0o755)?;
     }
-    let text = serde_json::to_string(&summary).map_err(io::Error::other)?;
+    let text = serde_json::to_string(summary).map_err(io::Error::other)?;
     // written atomically, so a reader never sees a partial file
     let new = path.with_extension("new");
     let _ = std::fs::remove_file(&new);
@@ -313,6 +330,34 @@ pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::R
     if let Some(folder) = path.parent() {
         let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
     }
+    Ok(())
+}
+
+/// After a nightly run: when it left no result (its mark is still there because it was stopped or
+/// died, or the summary is not of this run), the summary says "failed" instead of keeping last
+/// night's, so that the window and the notification do not show an old "all well". Returns whether
+/// it was written.
+pub fn mark_failed(summary: &Path, mark: &Path) -> io::Result<bool> {
+    let mark = std::path::absolute(mark)?;
+    let unfinished = std::fs::symlink_metadata(&mark).is_ok();
+    let has_result = read_summary(summary).is_some_and(|s| s.is_of_this_run(clock::now()));
+    if !unfinished && has_result {
+        return Ok(false);
+    }
+    write_summary_file(summary, &Summary::failed())?;
+    Ok(true)
+}
+
+/// Write the summary of `report`, readable by everyone; as root, only into a folder nobody but root
+/// can change. With the run's `mark`, the summary says how many of the serious findings are new.
+/// The summary is written even when that cannot be determined; the error is then returned.
+pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::Result<()> {
+    let mut summary = Summary::of(report);
+    let compared = mark.map(|mark| compare_with_passed_on(mark, report));
+    if let Some(Ok((critical, high))) = &compared {
+        (summary.new_critical, summary.new_high) = (*critical, *high);
+    }
+    write_summary_file(path, &summary)?;
     match compared {
         Some(Err(e)) => Err(io::Error::other(format!(
             "written, with everything counted as new, because what is new could not be told: {e}"
@@ -533,6 +578,17 @@ pub struct Notice {
 /// in seconds: right after boot, the missed nightly run is about to start.
 pub fn notice(summary: &Summary, now: Timestamp, uptime: u64) -> Option<Notice> {
     let open = "Open Scanner to see the report.";
+    if summary.verdict == FAILED {
+        return Some(Notice {
+            key: format!("failed {}", summary.time),
+            title: "The nightly scan failed".into(),
+            body: format!(
+                "{}: the nightly scan did not finish, so nothing is known about this night. Check it with: systemctl status scanner-diff",
+                summary.when()
+            ),
+            urgent: true,
+        });
+    }
     if summary.is_stale(now) && uptime > 3600 {
         return Some(Notice {
             key: format!("stale {}", summary.time),

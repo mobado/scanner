@@ -227,6 +227,15 @@ impl Report {
         self.finalize();
     }
 
+    /// A copy for display with only the findings of this level and above, and its summary counted
+    /// again. The report itself, and what is decided from it, is not cut.
+    pub fn at_least(&self, min: Severity) -> Report {
+        let mut shown = self.clone();
+        shown.findings.retain(|f| f.severity >= min);
+        shown.finalize();
+        shown
+    }
+
     /// Keep only what differs from the baseline (`--baseline-diff`).
     pub fn keep_only_changes(&mut self) {
         let before = self.findings.len();

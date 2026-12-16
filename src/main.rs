@@ -114,6 +114,12 @@ struct Cli {
     #[arg(long)]
     list_tools: bool,
 
+    /// As root: say that the change the nightly watch reported (CFG-WHITELIST-CHANGED or
+    /// CFG-BASELINE-CHANGED) is known. Until then the finding is shown every night and no
+    /// automatic baseline is saved
+    #[arg(long)]
+    acknowledge_watch: bool,
+
     /// For the nightly run: keep a mark in FILE until the report is written, and say in the
     /// report when the mark of an earlier run is still there (it did not finish)
     #[arg(long, value_name = "FILE")]
@@ -275,6 +281,15 @@ fn real_main(cli: Cli) -> Result<u8> {
         print!("{}", Config::default().to_toml()?);
         return Ok(0);
     }
+    if cli.acknowledge_watch {
+        if !scanner::sys::is_root() {
+            bail!("--acknowledge-watch is for root: run it with sudo");
+        }
+        scanner::watch::acknowledge(&scanner::watch::Watched::system())
+            .context("the nightly run's references could not be brought up to date")?;
+        println!("The whitelist and the automatic baseline, as they are now, are what the nightly scan compares with from tonight on.");
+        return Ok(0);
+    }
     if let Some(path) = &cli.update_config {
         use scanner::config_update::{update_file, Update};
         // a whitelist in a folder someone else can change is updated as that user, so that root
@@ -353,6 +368,10 @@ fn real_main(cli: Cli) -> Result<u8> {
     }
     if let (Some(program), Some(summary), Some(mark)) = (&cli.nightly_alert, &cli.summary_file, &cli.nightly_mark) {
         use scanner::nightly::Alert;
+        // a run that left no result of its own must not leave last night's "all well" to be shown
+        if let Err(e) = scanner::nightly::mark_failed(summary, mark) {
+            eprintln!("scanner: the summary could not be marked as failed: {}", shown(&e.to_string()));
+        }
         match scanner::nightly::run_alert(program, summary, mark) {
             Ok(Alert::Raised(said)) => {
                 print!("{}", shown(&said));
@@ -470,7 +489,25 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         }),
         None => None,
     };
-    let (cfg, _, warning) = load_config(&cli.config)?;
+    // the nightly run does not stop for a whitelist it cannot read (that would silence it): it runs
+    // with the defaults, says so, and saves no baseline
+    let mut broken: Option<scanner::finding::Finding> = None;
+    let (cfg, _, warning) = match load_config(&cli.config) {
+        Ok(loaded) => loaded,
+        Err(e) if cli.nightly_mark.is_some() => {
+            let shown_path = cli
+                .config
+                .clone()
+                .or_else(scanner::config::default_whitelist_path)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "the whitelist".into());
+            let why = format!("{e:#}");
+            eprintln!("scanner: {}", shown(&why));
+            broken = Some(scanner::watch::broken_whitelist_finding(&shown_path, &why));
+            (Config::default(), None, Some(why))
+        }
+        Err(e) => return Err(e),
+    };
     let opts = parse_opts(cli)?;
     if !cli.root.is_dir() {
         bail!("the root {} is not a directory", cli.root.display());
@@ -497,6 +534,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     } else {
         scanner::scan::Upkeep::Compare
     };
+    changed.extend(broken);
     let hold = scanner::watch::hold_baseline(&changed);
     let mut report = scanner::scan::run_scan_guarded(
         &sys,
@@ -517,6 +555,8 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         // changed during this run: reported now, and again next night
         changed.extend(scanner::watch::while_running(&watched, &snapshot, report.baseline_written.as_deref()));
     }
+    // a change of the whitelist or the baseline keeps the watch shut until root has seen it
+    let watch_shut = scanner::watch::stays_shut(&changed);
     if !changed.is_empty() {
         // added after the whitelist was applied, so nothing in it can hide them
         report.findings.extend(changed);
@@ -539,6 +579,15 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             report.inventory.suid.len(),
             report.inventory.persistence_files.len()
         );
+        // root has saved the automatic baseline itself: that is looking at the change
+        if scanner::sys::is_root() && path.as_path() == std::path::Path::new(scanner::autobaseline::DEFAULT_PATH) {
+            if let Err(e) = scanner::watch::acknowledge(&scanner::watch::Watched::system()) {
+                eprintln!(
+                    "scanner: the nightly run's references could not be brought up to date: {}",
+                    shown(&e.to_string())
+                );
+            }
+        }
         if scanner::baseline::distrust(path).is_some() {
             eprintln!("Note: others can change that file, so a scan as root will not compare against it. Save it in /var/lib/scanner/ for that.");
         }
@@ -550,14 +599,18 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
 
     let color = !cli.no_color && cli.output.is_none() && std::io::stdout().is_terminal();
+    // the minimum severity cuts what is shown, not what the verdict, the summary file and the
+    // baseline are decided from
+    let min_severity: Severity = cli.min_severity.parse().map_err(anyhow::Error::msg)?;
+    let view = report.at_least(min_severity);
     let text = if cli.summary {
-        report.summary_line()
+        view.summary_line()
     } else if cli.html {
-        report.to_html()
+        view.to_html()
     } else if cli.json {
-        report.to_json()?
+        view.to_json()?
     } else {
-        report.to_text(color)
+        view.to_text(color)
     };
     match &cli.output {
         Some(path) => {
@@ -586,7 +639,9 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             eprintln!("scanner: old reports could not be removed: {}", shown(&e.to_string()));
         }
     }
-    if nightly_on_this_system {
+    if nightly_on_this_system && watch_shut {
+        eprintln!("scanner: what the nightly scan compares with was left as it was, since a change was found: look at it, then save a baseline (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json) or say that it is known (sudo scanner --acknowledge-watch)");
+    } else if nightly_on_this_system {
         if let Err(e) = scanner::watch::record(&watched, &snapshot, report.baseline_written.as_deref()) {
             eprintln!(
                 "scanner: what the next nightly scan compares the whitelist and baseline with could not be kept: {}",

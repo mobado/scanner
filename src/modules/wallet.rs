@@ -154,6 +154,40 @@ pub(crate) fn as_user_limited(
     }
 }
 
+/// A time budget for everything asked of one user's bus or sound server in a scan: each question
+/// gets what is left of it (at most its own limit), and the first one that is not answered in time
+/// ends the asking for that user. A service that never answers must not make the scan wait ten
+/// seconds for every question.
+pub struct Budget {
+    deadline: std::time::Instant,
+    expired: std::cell::Cell<bool>,
+}
+
+impl Budget {
+    pub fn new(secs: u64) -> Budget {
+        Budget { deadline: std::time::Instant::now() + Duration::from_secs(secs), expired: std::cell::Cell::new(false) }
+    }
+
+    /// The seconds a question may take: its own limit, or what is left if that is less. `None`
+    /// when the budget is used up or a question was not answered in time.
+    pub fn limit(&self, own: u64) -> Option<u64> {
+        if self.expired.get() {
+            return None;
+        }
+        let left = self.deadline.checked_duration_since(std::time::Instant::now())?.as_secs_f64().ceil() as u64;
+        (left > 0).then_some(left.min(own))
+    }
+
+    /// A question was not answered in time: nothing more is asked.
+    pub fn give_up(&self) {
+        self.expired.set(true);
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.expired.get() || std::time::Instant::now() >= self.deadline
+    }
+}
+
 /// Can the user's session bus be reached at all? Otherwise, why not: a check that could not connect
 /// must not look like one that found nothing.
 pub(crate) fn reach_bus(ctx: &ScanCtx, uid: u32, gid: u32, address: &str) -> Result<(), String> {

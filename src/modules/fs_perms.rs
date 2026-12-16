@@ -201,6 +201,11 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 fn suid_entry(sys: &SysRoot, shown: &str, real: &std::path::Path, meta: &std::fs::Metadata) -> SuidEntry {
+    // (a file the scan cannot read without root is `None`, as before: nothing is claimed about it)
+    let sha256 = match crate::content::Content::of_file(sys, real, 256 * 1024 * 1024) {
+        crate::content::Content::Unreadable if !crate::sys::is_root() && sys.is_live() => None,
+        other => Some(other.encode()),
+    };
     let mode = meta.mode();
     SuidEntry {
         path: shown.to_string(),
@@ -211,7 +216,7 @@ fn suid_entry(sys: &SysRoot, shown: &str, real: &std::path::Path, meta: &std::fs
         mtime: meta.mtime(),
         suid: mode & S_ISUID != 0,
         sgid: mode & S_ISGID != 0,
-        sha256: sys.sha256_real(real, 256 * 1024 * 1024),
+        sha256,
     }
 }
 
@@ -286,9 +291,11 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         return;
     }
     if whitelisted {
-        // a wildcard entry covers whatever file has such a name; a file that no package owns is looked
-        // at, under /opt always and elsewhere whenever dpkg's records exist to ask
-        if ctx.cfg.is_suid_allowed_by_wildcard_only(&e.path)
+        // a built-in entry (a pattern or an exact path) covers whatever file has that name; a file
+        // that no package owns, or whose content is not the package's, is looked at: under /opt
+        // always, elsewhere whenever dpkg's records exist to ask. An entry of the person's own is
+        // trusted as it is.
+        if ctx.cfg.is_suid_allowed_by_builtin_only(&e.path)
             && (e.path.starts_with("/opt/") || !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty())
             && !crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&e.path)).contains(&e.path)
         {
@@ -296,7 +303,7 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
                 Finding::new(Severity::Medium, MODULE, "FS-SUID-UNKNOWN", format!("{kind} file not in the whitelist: {}", e.path))
                     .evidence(ev)
                     .about([&about])
-                    .description("The file has SUID/SGID but no package owns it; it matches only a wildcard entry of the whitelist (such as /opt/*/chrome-sandbox). Programs unpacked by hand in /opt often ship such a helper, but anyone can give a file that name. Check where it came from, and add its exact path to allowed_suid if it is yours.")
+                    .description("The file has SUID/SGID but no package owns it; it is excused only by an entry that comes with the scanner (such as /opt/*/chrome-sandbox or /usr/lib/chromium/chrome-sandbox). Programs unpacked by hand in /opt often ship such a helper, but anyone can give a file that name. Check where it came from, and add its exact path to allowed_suid yourself if it is yours.")
                     .verify_all(verify),
             );
         }

@@ -29,6 +29,7 @@ pub const MODULE: &str = "integrity";
 pub const WHITELIST_CHANGED: &str = "CFG-WHITELIST-CHANGED";
 pub const BASELINE_CHANGED: &str = "CFG-BASELINE-CHANGED";
 pub const UNSAFE: &str = "CFG-WATCH-UNSAFE";
+pub const WHITELIST_BROKEN: &str = "CFG-WHITELIST-BROKEN";
 /// The baseline record when there was no baseline.
 const NONE: &str = "none";
 
@@ -152,8 +153,10 @@ pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
 /// nothing changed (after the person has looked at the finding and saved a baseline of their own)
 /// goes on as before.
 pub fn hold_baseline(found: &[Finding]) -> Option<String> {
-    let rule =
-        found.iter().map(|f| f.rule.as_str()).find(|r| [WHITELIST_CHANGED, BASELINE_CHANGED, UNSAFE].contains(r))?;
+    let rule = found
+        .iter()
+        .map(|f| f.rule.as_str())
+        .find(|r| [WHITELIST_CHANGED, BASELINE_CHANGED, UNSAFE, WHITELIST_BROKEN].contains(r))?;
     Some(format!(
         "The automatic baseline was not saved or updated in this run, because {rule} was found before the scan: look at that finding first. If the change is yours, save a new baseline as root (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json)."
     ))
@@ -192,6 +195,15 @@ pub fn while_running(w: &Watched, snapshot: &Snapshot, written: Option<&str>) ->
         out.push(baseline_finding(w, expected, &baseline_now, true));
     }
     out
+}
+
+/// The nightly run could not read the whitelist: it ran with the defaults, and this says why.
+pub fn broken_whitelist_finding(path: &str, why: &str) -> Finding {
+    Finding::new(Severity::High, MODULE, WHITELIST_BROKEN, "The nightly scan could not read the whitelist")
+        .evidence(format!("{path}: {why}\nThe scan ran with the built-in defaults, and no baseline was saved in this run."))
+        .about([path.to_string()])
+        .description("A whitelist that cannot be read is not used, and the scan must not stop because of it: that would be a way to silence the nightly scan. This run used the defaults (nothing of yours is hidden), so findings you had hidden may show again, and no automatic baseline was saved. Fix the file, or put it back from /etc/scanner/whitelist.toml.bak, and the next night is as before.")
+        .verify(Verify::cmd("ls -l").arg(path))
 }
 
 fn unsafe_finding(w: &Watched, why: &str) -> Finding {
@@ -275,6 +287,22 @@ fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Fin
         .verify(Verify::cmd("ls -l --time-style=full-iso").arg(w.baseline.display()))
         .verify(Verify::cmd("sha256sum").arg(w.baseline.display()))
         .verify(Verify::cmd("journalctl -t scanner-helper --since=-2days"))
+}
+
+/// Did the watch find the whitelist or the baseline changed (this night, or while the scan ran)?
+/// Then what the next night compares with is not brought forward: the finding is shown every night
+/// and no automatic baseline is saved, until root has looked at it and either saved a baseline of
+/// its own (`--baseline-save` to the automatic baseline's place) or said that the change is known
+/// (`--acknowledge-watch`, see [`acknowledge`]).
+pub fn stays_shut(found: &[Finding]) -> bool {
+    found.iter().any(|f| f.rule == WHITELIST_CHANGED || f.rule == BASELINE_CHANGED)
+}
+
+/// Root has looked at the change: from now on the whitelist and the baseline as they are count as
+/// what the nightly run compares with. The next nightly run saves the baseline again as before.
+pub fn acknowledge(w: &Watched) -> io::Result<()> {
+    let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline) };
+    record(w, &snapshot, None)
 }
 
 /// After a nightly run: store the whitelist as read before the scan, and the baseline's SHA-256 as

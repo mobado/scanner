@@ -1191,9 +1191,15 @@ impl Config {
         self.allowed_suid.iter().any(|p| glob_match(p, path))
     }
 
-    /// Is the path allowed only by a pattern with `*` (no entry names the file itself)?
-    pub fn is_suid_allowed_by_wildcard_only(&self, path: &str) -> bool {
-        self.is_suid_allowed(path) && !self.allowed_suid.iter().any(|p| p == path)
+    /// Is the path allowed only by the built-in entries of `allowed_suid` (the ones this version
+    /// ships, exact paths and patterns alike), and by no entry the person added? A built-in entry
+    /// excuses a file only when a package owns it and it is what the package ships; an entry of the
+    /// person's own holds for the file it names, as it is.
+    pub fn is_suid_allowed_by_builtin_only(&self, path: &str) -> bool {
+        static BUILTIN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let builtin = BUILTIN.get_or_init(|| Config::default().allowed_suid);
+        let mine = self.allowed_suid.iter().any(|p| !builtin.contains(p) && glob_match(p, path));
+        self.is_suid_allowed(path) && !mine
     }
 
     /// Is the path in `allowed_capability_files`?

@@ -16,6 +16,7 @@ pub mod clock;
 pub mod config;
 pub mod config_check;
 pub mod config_update;
+pub mod content;
 pub mod context;
 pub mod display;
 pub mod dpkg_index;

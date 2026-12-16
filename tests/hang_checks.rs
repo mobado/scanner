@@ -125,9 +125,10 @@ fn the_report_says_that_the_previous_nightly_scan_did_not_finish() {
     let (first, _) = scan();
     assert!(!first.is_empty() && !first.contains("did not finish"));
     assert!(!mark.exists(), "removed once the report is written");
-    // a run that fails before its report leaves its mark
+    // a run that fails before its report leaves its mark (a whitelist that cannot be read is not
+    // such a failure: the nightly run goes on with the defaults and says so)
     let failed = Command::new(env!("CARGO_BIN_EXE_scanner"))
-        .args(["--cli", "--no-sudo", "--config", "/nonexistent/whitelist.toml", "--nightly-mark"])
+        .args(["--cli", "--no-sudo", "--root", "/nonexistent/root", "--nightly-mark"])
         .arg(&mark)
         .output()
         .expect("run");

@@ -475,7 +475,7 @@ impl ProcInfo {
     /// after it (a false "changed after the process started"); a clock that was behind and was set
     /// forward hides a change made within that offset after the start. (`btime` in /proc/stat is
     /// also derived from the current clock, so it would be no better.)
-    fn started_ns(&self, sys: &SysRoot) -> Option<i128> {
+    pub(crate) fn started_ns(&self, sys: &SysRoot) -> Option<i128> {
         let ticks = self.start_ticks?;
         let uptime: f64 = sys.read_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i128;

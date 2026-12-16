@@ -197,8 +197,11 @@ fn check_socket_owner(
         format!("{} {end}", p.subject(ctx))
     });
     // one finding per process and rule; every further socket becomes another subject
-    let mut once = |rule: &str, f: Finding, col: &mut Collector| {
-        if reported.insert((rule.to_string(), p.pid)) {
+    // `key` says what is reported once per process (a rule, or a rule and a port); the finding that
+    // was made first is found again by its own rule id, which is not the same text
+    let mut once = |key: &str, f: Finding, col: &mut Collector| {
+        let rule = f.rule.clone();
+        if reported.insert((key.to_string(), p.pid)) {
             col.push(f.about([about.as_str()]));
         } else {
             let process = format!("PID {} ", p.pid);
@@ -265,7 +268,7 @@ fn check_socket_owner(
     if let Some((what, severity)) = service {
         // what the command line says never lowers the level: a program that no package installed
         // gets at least what an unknown listener of it would get
-        let severity = severity.max(unknown_listener_floor(ctx, p, s, of_no_package));
+        let severity = severity.max(unknown_listener_floor(ctx, p, s, of_no_package, is_shell, is_interp));
         // once per port, also when it listens on both IPv4 and IPv6
         once(
             &format!("EXPOSED:{}", s.local.port()),
@@ -401,11 +404,33 @@ fn check_socket_owner(
 }
 
 /// The level the general judgement gives a listening port that is not expected (see
-/// `NET-LISTEN-UNKNOWN` in [`check_socket_owner`]) for this program, or `Info` when it would not
+/// `NET-LISTEN-UNKNOWN` and `NET-BINDSHELL` in [`check_socket_owner`]) for this program, or `Info` when it would not
 /// report it. The command line of a program is whatever the program says it is, so a finding made
 /// from it (an AI server, a debugger ...) is raised to this level, never lowered below it.
-fn unknown_listener_floor(ctx: &ScanCtx, p: &ProcInfo, s: &SocketEntry, of_no_package: &BTreeSet<String>) -> Severity {
+fn unknown_listener_floor(
+    ctx: &ScanCtx,
+    p: &ProcInfo,
+    s: &SocketEntry,
+    of_no_package: &BTreeSet<String>,
+    is_shell: bool,
+    is_interp: bool,
+) -> Severity {
     let cfg = ctx.cfg;
+    // a shell or interpreter that waits for connections is judged as a bind shell is, whatever
+    // else its command line says it is: a script interpreter run by root and open to the network
+    // is at least High
+    if is_shell {
+        return Severity::Critical;
+    }
+    if is_interp {
+        return if ip_is_loopback(&s.local.ip()) {
+            Severity::Low
+        } else if p.uid == 0 {
+            Severity::High
+        } else {
+            Severity::Medium
+        };
+    }
     if cfg.is_listen_process_allowed(&p.display_name(), p.exe_path()) && !poses(p, of_no_package) {
         return Severity::Info;
     }

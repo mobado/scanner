@@ -452,7 +452,7 @@ pub fn compare_with(
                 Some(o) if o.sha256.is_some() && e.sha256.is_some() && o.sha256 != e.sha256 => out.push(
                     Finding::new(Severity::Critical, MODULE, "BASE-SUID-CHANGED", format!("SUID/SGID file content changed: {path}"))
                         .path(path)
-                        .evidence(format!("{ev}\npreviously sha256 {}", o.sha256.as_deref().unwrap_or("?")))
+                        .evidence(format!("{ev}\npreviously {}", o.sha256.as_deref().map(crate::content::Content::describe).unwrap_or_else(|| "?".into())))
                         .about([&ev])
                         .description("The content of a SUID/SGID file has changed since the baseline. After a package update that is expected (check with debsums); otherwise the binary may have been replaced.")
                         .verify_all(verify)
@@ -593,7 +593,7 @@ pub fn compare_with(
                 None => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-NEW", format!("New persistence file since the baseline: {path}"))
                         .path(path)
-                        .evidence(format!("{path} sha256 {hash}\n(missing from {src})"))
+                        .evidence(format!("{path} {}\n(missing from {src})", crate::content::Content::describe(hash)))
                         .about([format!("{path} sha256 {hash}")])
                         .description("A file that controls automatic execution (systemd, cron, ssh, pam, shell files …) has appeared.")
                         .verify(Verify::cmd("cat").arg(path))
@@ -602,7 +602,7 @@ pub fn compare_with(
                 Some(old) if old != hash => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-CHANGED", format!("Persistence file changed since the baseline: {path}"))
                         .path(path)
-                        .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {old}"))
+                        .evidence(format!("{path}\nnow {}\npreviously {}", crate::content::Content::describe(hash), crate::content::Content::describe(old)))
                         .about([format!("{path} sha256 {hash}")])
                         .description("The file controls automatic execution or login and has changed. Check the change.")
                         .verify(Verify::cmd("cat").arg(path))

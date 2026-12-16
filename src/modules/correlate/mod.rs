@@ -198,10 +198,12 @@ pub(crate) fn package_explains_deletion(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     {
         return true;
     }
-    // (b) removed: a package of that program was removed or purged (the name of the program, or a
-    // folder of its path, is the name of the package)
+    // (b) removed: the dpkg log shows that a package was removed or purged after the process
+    // started, and the program was in that package: its list of files still names the path (it
+    // does so while the package is only removed, not purged), or the package has the program's own
+    // name. Without the time the removal may be older than the process, and a name alone is no proof.
+    let Some(started) = p.started_ns(ctx.sys) else { return false };
     let program = basename(path);
-    let folders: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
     for log in ["/var/log/dpkg.log.1", "/var/log/dpkg.log"] {
         let Ok(text) = ctx.sys.read_string_max(log, crate::sys::LARGE_READ) else { continue };
         for line in text.lines() {
@@ -209,9 +211,20 @@ pub(crate) fn package_explains_deletion(ctx: &ScanCtx, p: &ProcInfo) -> bool {
             if f.len() < 4 || !matches!(f[2], "remove" | "purge") {
                 continue;
             }
+            let removed_at = clock::parse_wall(&format!("{} {}", f[0], f[1]))
+                .and_then(clock::earliest)
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_nanos() as i128);
+            if !removed_at.is_some_and(|at| at >= started) {
+                continue;
+            }
             let package = f[3].split(':').next().unwrap_or("");
-            if !package.is_empty() && (package == program || program.starts_with(package) || folders.contains(&package))
-            {
+            let listed = !package.is_empty()
+                && ctx
+                    .sys
+                    .read_string(format!("/var/lib/dpkg/info/{package}.list"))
+                    .is_ok_and(|list| list.lines().any(|l| l.trim_end_matches('/') == path));
+            if listed || (!package.is_empty() && package == program) {
                 return true;
             }
         }

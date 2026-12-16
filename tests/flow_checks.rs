@@ -70,8 +70,7 @@ fn a_scan_from_modules_to_report_hangs_together() {
     assert!(fourth.summary.total < second.summary.total || fourth.findings.iter().any(|f| f.severity == Severity::Low));
 
     // the minimum severity cuts the list and the summary together
-    let only_serious = ScanOptions { min_severity: Severity::High, ..opts.clone() };
-    let fifth = run_scan(&sys, &cfg, &only_serious, &|_| {});
+    let fifth = run_scan(&sys, &cfg, &opts, &|_| {}).at_least(Severity::High);
     assert!(fifth.findings.iter().all(|f| f.severity >= Severity::High));
     assert_eq!(fifth.summary.total, fifth.findings.len());
 }

@@ -159,6 +159,9 @@ pub struct ReadLog {
     pub odd_names: BTreeMap<String, PathBuf>,
     /// Folders with more names than a walk takes up ([`crate::walk::MAX_NAMES_PER_DIR`]), as shown.
     pub big_dirs: BTreeSet<String>,
+    /// Files that could not be read to compare them with the checksum their package records: they
+    /// were not counted as the package's.
+    pub unread: BTreeSet<String>,
     /// Folders a walk did not enter because they lie deeper than [`crate::walk::MAX_DEPTH`], as shown.
     pub deep_dirs: BTreeSet<String>,
 }
@@ -853,6 +856,11 @@ impl SysRoot {
     /// Note a folder a walk did not finish because it holds too many names.
     pub fn note_big_dir(&self, abs: &Path) {
         self.log().big_dirs.insert(shown_name(abs));
+    }
+
+    /// Note a file that could not be read to compare it with its package.
+    pub fn note_unread(&self, abs: &str) {
+        self.log().unread.insert(shown_name(Path::new(abs)));
     }
 
     /// Note a folder a walk did not enter because it lies too deep.

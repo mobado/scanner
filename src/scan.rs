@@ -115,6 +115,9 @@ pub struct ScanOptions {
     /// scan, otherwise not at all.
     pub watch_wallet_secs: Option<u64>,
     pub baseline_compare: Option<PathBuf>,
+    /// The lowest level a person wants to see. Not applied by the scan: the summary, the verdict,
+    /// the exit code and the decision about the baseline are made from everything found. A caller
+    /// that shows the report cuts it with [`crate::report::Report::at_least`].
     pub min_severity: Severity,
 }
 
@@ -409,10 +412,10 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     // whitelist, minimum severity and duplicates
     let suppressed_before = col.findings.len();
     let once = merge_duplicates(std::mem::take(&mut col.findings));
-    let (findings, left_out) = apply_whitelist(cfg, opts, once, &mut col);
+    let (findings, left_out) = apply_whitelist(cfg, once, &mut col);
     let hidden = suppressed_before - findings.len();
     if hidden > 0 {
-        col.note(format!("{hidden} findings hidden by the whitelist, minimum severity or duplicate filter"));
+        col.note(format!("{hidden} findings hidden by the whitelist or the duplicate filter"));
     }
 
     let mut report = Report {
@@ -724,15 +727,14 @@ fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
     once
 }
 
-/// Apply the whitelist and the minimum severity, fold linked findings, and note what the whitelist
+/// Apply the whitelist, fold linked findings, and note what the whitelist
 /// hides in ways the user may not expect. The findings kept, and how many the whitelist left out.
-fn apply_whitelist(cfg: &Config, opts: &ScanOptions, once: Vec<Finding>, col: &mut Collector) -> (Vec<Finding>, usize) {
+fn apply_whitelist(cfg: &Config, once: Vec<Finding>, col: &mut Collector) -> (Vec<Finding>, usize) {
     let mut hidden_for_good = Vec::new();
     let mut shown_despite_text = Vec::new();
     let mut left_out = 0;
     let mut findings: Vec<Finding> = once
         .into_iter()
-        .filter(|f| f.severity >= opts.min_severity)
         .filter(|f| {
             // hidden by key, which says nothing about what the finding may contain later or how
             // severe it may become
@@ -752,8 +754,6 @@ fn apply_whitelist(cfg: &Config, opts: &ScanOptions, once: Vec<Finding>, col: &m
             left_out += usize::from(!kept);
             kept.then_some(f)
         })
-        // an approved finding listed as Low is subject to the minimum severity too
-        .filter(|f| f.severity >= opts.min_severity)
         .map(|mut f| {
             f.verify = f.verify.iter().map(|c| c.sudoized()).collect();
             f

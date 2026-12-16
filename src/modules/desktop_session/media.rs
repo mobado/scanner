@@ -396,6 +396,9 @@ const TABLES: [(&str, Severity, &str); 7] = [
     ("background", Severity::Info, "keep running in the background"),
 ];
 
+/// How long everything asked of one user's permission store may take in all.
+const PORTAL_BUDGET_SECS: u64 = 20;
+
 fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
     if !ctx.sys.is_live() {
         return;
@@ -408,7 +411,10 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
             ));
             continue;
         }
+        // everything asked of this user's permission store shares one budget
+        let budget = wallet::Budget::new(PORTAL_BUDGET_SECS);
         let call = |method: &str, signature: &str, args: &[&str]| -> Option<String> {
+            let limit = budget.limit(10)?;
             let mut all: Vec<String> = [
                 &format!("--address={address}"),
                 "--auto-start=no",
@@ -424,15 +430,21 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
             .map(|s| s.to_string())
             .collect();
             all.extend(args.iter().map(|s| s.to_string()));
-            let (program, all) = wallet::as_user_limited(ctx, uid, gid, busctl.clone(), all, 10)?;
+            let (program, all) = wallet::as_user_limited(ctx, uid, gid, busctl.clone(), all, limit)?;
             let all: Vec<&str> = all.iter().map(String::as_str).collect();
-            crate::external_tools::run_capture(&program, &all, 10)
-                .ok()
-                .filter(|o| o.status == Some(0))
-                .map(|o| o.stdout)
+            let answer = crate::external_tools::run_capture(&program, &all, limit).ok();
+            if answer.as_ref().is_some_and(|o| o.timed_out) {
+                budget.give_up();
+            }
+            answer.filter(|o| o.status == Some(0)).map(|o| o.stdout)
         };
         for (table, severity, what) in TABLES {
-            let Some(list) = call("List", "s", &[table]) else { continue };
+            let Some(list) = call("List", "s", &[table]) else {
+                if budget.is_over() {
+                    break;
+                }
+                continue;
+            };
             let Ok(list) = serde_json::from_str::<Value>(&list) else { continue };
             let mut lines = Vec::new();
             for id in list
@@ -447,6 +459,8 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
                     lines.extend(
                         permitted_apps(&answer).into_iter().map(|(app, perms)| format!("{app}: {id} ({perms})")),
                     );
+                } else if budget.is_over() {
+                    break;
                 }
             }
             if !lines.is_empty() {
@@ -456,6 +470,12 @@ fn check_permissions(ctx: &ScanCtx, col: &mut Collector) {
                     "The desktop remembers this answer and does not ask again. Take back what you do not want in the system settings, or with 'flatpak permissions'.", Verify::cmd("flatpak permissions").arg(table))
                     .subjects = about;
             }
+        }
+        if budget.is_over() {
+            // what was read before is reported; the rest was not asked
+            col.gap(format!(
+                "Portal permissions: NOT CHECKED \u{2013} user {uid}'s permission store did not answer in time"
+            ));
         }
     }
 }

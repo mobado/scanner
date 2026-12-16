@@ -48,7 +48,8 @@ pub struct Rule {
 
 /// Rules that report changes to what the scanner hides or compares with. The whitelist cannot
 /// hide them, so a change cannot silence its own report.
-pub const UNHIDEABLE: [&str; 3] = ["CFG-WHITELIST-CHANGED", "CFG-BASELINE-CHANGED", "CFG-WATCH-UNSAFE"];
+pub const UNHIDEABLE: [&str; 4] =
+    ["CFG-WHITELIST-CHANGED", "CFG-BASELINE-CHANGED", "CFG-WATCH-UNSAFE", "CFG-WHITELIST-BROKEN"];
 
 /// Every registered rule, in the order of `docs/CHECKS.md`.
 pub fn all() -> &'static [Rule] {
