@@ -295,6 +295,9 @@ fn real_main(cli: Cli) -> Result<u8> {
         if !scanner::sys::is_root() {
             bail!("--acknowledge-watch is for root: run it with sudo");
         }
+        // one change at a time: the same lock the window's helper takes
+        let _lock = scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR))
+            .map_err(anyhow::Error::msg)?;
         scanner::watch::acknowledge(&scanner::watch::Watched::system())
             .context("the nightly run's references could not be brought up to date")?;
         println!("The whitelist and the automatic baseline, as they are now, are what the nightly scan compares with from tonight on.");
@@ -531,7 +534,20 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     // the whitelist and baseline as they are now: compared with last night, and stored for the
     // next night as they are now, not as they are after this run (so a change during the run is
     // still reported)
+    // the whitelist lock is held briefly: around the reading, and from the check after the scan to the
+    // recording, never while the scan runs. A run that cannot get it goes on, and says so.
+    let mut lock_notes: Vec<String> = Vec::new();
+    let lock_for_a_moment = |notes: &mut Vec<String>| match scanner::helper::lock_whitelist_in(std::path::Path::new(
+        scanner::helper::WHITELIST_LOCK_DIR,
+    )) {
+        Ok(lock) => Some(lock),
+        Err(why) => {
+            notes.push(format!("the whitelist lock was not taken, so a change made through the window at this moment may be reported as a change by someone else: {why}"));
+            None
+        }
+    };
     let (mut changed, snapshot) = if nightly_on_this_system {
+        let _lock = lock_for_a_moment(&mut lock_notes);
         scanner::watch::check(&watched)
     } else {
         (Vec::new(), scanner::watch::Snapshot::default())
@@ -561,6 +577,10 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     );
     report.notes.extend(warning);
     report.notes.extend(mark_error);
+    report.notes.extend(std::mem::take(&mut lock_notes));
+    // from looking again to recording: one change at a time, until the recording is made
+    let watch_lock = if nightly_on_this_system { lock_for_a_moment(&mut lock_notes) } else { None };
+    report.notes.extend(std::mem::take(&mut lock_notes));
     if nightly_on_this_system {
         // changed during this run: reported now, and again next night
         changed.extend(scanner::watch::while_running(&watched, &snapshot, report.baseline_written.as_deref()));
@@ -591,6 +611,8 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         );
         // root has saved the automatic baseline itself: that is looking at the change
         if scanner::sys::is_root() && path.as_path() == std::path::Path::new(scanner::autobaseline::DEFAULT_PATH) {
+            let _lock =
+                scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR)).ok();
             if let Err(e) = scanner::watch::acknowledge(&scanner::watch::Watched::system()) {
                 eprintln!(
                     "scanner: the nightly run's references could not be brought up to date: {}",
@@ -651,7 +673,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
     if nightly_on_this_system {
         // the changes made through the window that this run has told are told
-        if let Err(e) = scanner::watch::consume_helper_notes(&watched, snapshot.helper_notes) {
+        if let Err(e) = scanner::watch::consume_helper_notes(&watched, &snapshot.helper_notes) {
             eprintln!("scanner: {}", shown(&e.to_string()));
         }
     }
@@ -665,6 +687,8 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             );
         }
     }
+    // recorded: the next change through the window is the next night's
+    drop(watch_lock);
     if let Some(mark) = &cli.nightly_mark {
         scanner::nightly::finish(mark).with_context(|| format!("could not remove the mark {}", mark.display()))?;
     }

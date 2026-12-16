@@ -123,16 +123,23 @@ pub struct Snapshot {
     pub whitelist: Option<String>,
     /// SHA-256 of the baseline, or "none".
     pub baseline: String,
-    /// How many notes of changes through the window the run read (and reports); see
-    /// [`consume_helper_notes`].
-    pub helper_notes: usize,
+    /// The notes of changes through the window that the run read (and reports), as the lines they
+    /// are; see [`consume_helper_notes`].
+    pub helper_notes: Vec<String>,
+    /// The nightly run's copy of the whitelist as the run read it: `None` when there was none.
+    pub copy: Option<String>,
 }
 
 /// Read both files once, before the scan (which may save the automatic baseline itself), and
 /// report what changed since the last nightly run.
 pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
     let notes = helper_notes(w);
-    let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline), helper_notes: notes.len() };
+    let snapshot = Snapshot {
+        whitelist: read(&w.whitelist),
+        baseline: digest(&w.baseline),
+        helper_notes: notes.clone(),
+        copy: read(&w.whitelist_copy),
+    };
     let mut out = Vec::new();
     // references that someone else can change are not to be believed: they are not read
     if let Some(why) = w.unsafe_references() {
@@ -169,12 +176,23 @@ fn helper_notes(w: &Watched) -> Vec<String> {
     read(&helper_notes_path(w)).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
 }
 
-/// The nightly run has reported the first `count` notes of changes through the window: they go.
-pub fn consume_helper_notes(w: &Watched, count: usize) -> io::Result<()> {
-    if count == 0 {
+/// The nightly run has reported these notes of changes through the window: exactly these lines go
+/// (the list is cut at 50 and may have changed since they were read; a note made meanwhile stays).
+pub fn consume_helper_notes(w: &Watched, reported: &[String]) -> io::Result<()> {
+    if reported.is_empty() {
         return Ok(());
     }
-    let rest: Vec<String> = helper_notes(w).into_iter().skip(count).collect();
+    let mut left = reported.to_vec();
+    let rest: Vec<String> = helper_notes(w)
+        .into_iter()
+        .filter(|line| match left.iter().position(|r| r == line) {
+            Some(at) => {
+                left.remove(at);
+                false
+            }
+            None => true,
+        })
+        .collect();
     if rest.is_empty() {
         match std::fs::remove_file(helper_notes_path(w)) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
@@ -258,7 +276,12 @@ pub fn follow_update(w: &Watched, old: &str, new: &str) -> io::Result<bool> {
 pub fn while_running(w: &Watched, snapshot: &Snapshot, written: Option<&str>) -> Vec<Finding> {
     let mut out = Vec::new();
     let now = read(&w.whitelist);
-    if now != snapshot.whitelist {
+    // a change that the helper or a package upgrade made during the run brought the copy along: the
+    // copy was the whitelist at the start and is the whitelist now. That is not someone else's
+    // change (the helper told it for the next night). A change by hand leaves the copy as it was.
+    let followed = snapshot.copy.as_deref().is_some_and(|start| start == snapshot.whitelist.as_deref().unwrap_or(""))
+        && read(&w.whitelist_copy).is_some_and(|copy| copy == now.as_deref().unwrap_or(""));
+    if now != snapshot.whitelist && !followed {
         out.push(whitelist_finding(w, snapshot.whitelist.as_deref().unwrap_or(""), now.as_deref(), true));
     }
     let expected = written.unwrap_or(&snapshot.baseline);
@@ -377,8 +400,9 @@ pub fn stays_shut(found: &[Finding]) -> bool {
 /// Root has looked at the change: from now on the whitelist and the baseline as they are count as
 /// what the nightly run compares with. The next nightly run saves the baseline again as before.
 pub fn acknowledge(w: &Watched) -> io::Result<()> {
-    let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline), helper_notes: 0 };
-    record(w, &snapshot, None)
+    let snapshot =
+        Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline), helper_notes: Vec::new(), copy: None };
+    record_as_asked(w, &snapshot, None, true)
 }
 
 /// After a nightly run: store the whitelist as read before the scan, and the baseline's SHA-256 as
@@ -386,13 +410,23 @@ pub fn acknowledge(w: &Watched) -> io::Result<()> {
 /// a change made during the run is then still reported the next night. Written atomically and
 /// readable by root only.
 pub fn record(w: &Watched, snapshot: &Snapshot, written: Option<&str>) -> io::Result<()> {
+    record_as_asked(w, snapshot, written, false)
+}
+
+/// [`record`], and with `overwrite` the copy of the whitelist is written even if it was changed
+/// since the run read it (acknowledging a change does that). Without it a copy that the helper or
+/// a package upgrade has brought forward during the run is left as it is: writing back what the run
+/// read at its start would make the change look like someone else's.
+fn record_as_asked(w: &Watched, snapshot: &Snapshot, written: Option<&str>, overwrite: bool) -> io::Result<()> {
     if let Some(why) = w.unsafe_references() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("not written, because {why} (reported as {UNSAFE})"),
         ));
     }
-    write(&w.whitelist_copy, snapshot.whitelist.as_deref().unwrap_or(""))?;
+    if overwrite || read(&w.whitelist_copy) == snapshot.copy {
+        write(&w.whitelist_copy, snapshot.whitelist.as_deref().unwrap_or(""))?;
+    }
     write(&w.baseline_record, &format!("{}\n", written.unwrap_or(&snapshot.baseline)))
 }
 
@@ -407,5 +441,10 @@ fn write(path: &Path, text: &str) -> io::Result<()> {
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
-    std::fs::rename(&new, path)
+    std::fs::rename(&new, path)?;
+    // the rename itself survives a power cut once the folder is flushed
+    if let Some(folder) = path.parent() {
+        std::fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
 }

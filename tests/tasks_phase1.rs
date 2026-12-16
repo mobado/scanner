@@ -438,3 +438,141 @@ fn why_a_program_was_deleted_is_worked_out_once_however_many_sockets_it_holds() 
     // the removal explains the deletion, as before: Medium
     assert_eq!(found[0].severity, Severity::Medium);
 }
+
+// ------------------------------------------------------------------ TASK-08
+
+mod watch_during_a_run {
+    use super::*;
+    use scanner::helper::{handle, watched_for, Mode, Places, Request};
+    use scanner::watch::{acknowledge, check, consume_helper_notes, record, stays_shut, while_running, Watched};
+
+    fn places(dir: &Path) -> Places {
+        Places {
+            root: SysRoot::new(dir.join("root")),
+            whitelist: dir.join("etc/scanner/whitelist.toml"),
+            baselines: dir.join("var/lib/scanner"),
+            reports: dir.join("var/log/scanner"),
+            last_scan: dir.join("var/lib/scanner/last-scan.json"),
+            lock_dir: dir.join("run/scanner"),
+            journal: false,
+        }
+    }
+
+    fn after_a_first_night(dir: &Path) -> (Places, Watched) {
+        let places = places(dir);
+        fs::create_dir_all(places.whitelist.parent().expect("folder")).expect("mkdir");
+        fs::write(&places.whitelist, Config::default().to_toml().expect("toml")).expect("write");
+        fs::create_dir_all(&places.baselines).expect("mkdir");
+        let w = watched_for(&places);
+        let (_, snapshot) = check(&w);
+        record(&w, &snapshot, None).expect("record");
+        (places, w)
+    }
+
+    fn hide(places: &Places) {
+        let request = Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None };
+        assert!(handle(&request, Mode::Change, Some(1001), places).ok);
+    }
+
+    fn rules(found: &[scanner::finding::Finding]) -> Vec<&str> {
+        found.iter().map(|f| f.rule.as_str()).collect()
+    }
+
+    #[test]
+    fn a_change_through_the_window_during_the_run_is_no_alarm_and_is_told_the_next_night() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = after_a_first_night(dir.path());
+        let (found, snapshot) = check(&w);
+        assert!(found.is_empty());
+        // the scan runs; the window changes the whitelist meanwhile
+        hide(&places);
+        let during = while_running(&w, &snapshot, None);
+        assert!(during.is_empty(), "{:?}", rules(&during));
+        record(&w, &snapshot, None).expect("record");
+        // the next night: nothing to alarm, one thing to tell
+        let (next, snapshot) = check(&w);
+        assert_eq!(rules(&next), ["CFG-WHITELIST-WINDOW"]);
+        consume_helper_notes(&w, &snapshot.helper_notes).expect("consumed");
+        let (after, _) = check(&w);
+        assert!(after.is_empty(), "{:?}", rules(&after));
+    }
+
+    #[test]
+    fn a_package_upgrade_during_the_run_is_no_alarm_and_needs_no_telling() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (_, w) = after_a_first_night(dir.path());
+        fs::write(&w.whitelist, "allowed_listen_ports = [\"tcp/22\"]\n").expect("write");
+        let (_, snapshot) = {
+            // the whitelist before the run is the one the night before saw
+            fs::write(&w.whitelist_copy, "allowed_listen_ports = [\"tcp/22\"]\n").expect("copy");
+            check(&w)
+        };
+        // the package's --update-config adds default entries during the run
+        let old = fs::read_to_string(&w.whitelist).expect("read");
+        scanner::config_update::update_file(&w.whitelist).expect("update");
+        let new = fs::read_to_string(&w.whitelist).expect("read");
+        assert!(scanner::watch::follow_update(&w, &old, &new).expect("follow"));
+        let during = while_running(&w, &snapshot, None);
+        assert!(during.is_empty(), "{:?}", rules(&during));
+        record(&w, &snapshot, None).expect("record");
+        let (next, _) = check(&w);
+        assert!(next.is_empty(), "{:?}", rules(&next));
+    }
+
+    #[test]
+    fn a_change_between_while_running_and_record_is_not_written_over() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = after_a_first_night(dir.path());
+        let (_, snapshot) = check(&w);
+        assert!(while_running(&w, &snapshot, None).is_empty());
+        // the window changes the whitelist after the run looked, before it records
+        hide(&places);
+        record(&w, &snapshot, None).expect("record");
+        let (next, _) = check(&w);
+        assert!(!rules(&next).contains(&"CFG-WHITELIST-CHANGED"), "the old copy was written back: {:?}", rules(&next));
+        assert!(rules(&next).contains(&"CFG-WHITELIST-WINDOW"));
+    }
+
+    #[test]
+    fn a_hand_change_during_the_run_is_still_high_that_night_and_the_next() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = after_a_first_night(dir.path());
+        let (_, snapshot) = check(&w);
+        let text = fs::read_to_string(&w.whitelist).expect("read");
+        fs::write(&w.whitelist, text.replace("ignore_rules = []", "ignore_rules = [\"NET-REVSHELL\"]"))
+            .expect("by hand");
+        let during = while_running(&w, &snapshot, None);
+        assert!(rules(&during).contains(&"CFG-WHITELIST-CHANGED"));
+        assert!(stays_shut(&during));
+        // then a change through the window as well: the hand change is still reported
+        hide(&places);
+        let (next, _) = check(&w);
+        assert!(rules(&next).contains(&"CFG-WHITELIST-CHANGED"), "{:?}", rules(&next));
+        // and acknowledging overwrites the copy
+        acknowledge(&w).expect("acknowledged");
+        assert!(check(&w).0.is_empty() || !rules(&check(&w).0).contains(&"CFG-WHITELIST-CHANGED"));
+    }
+
+    #[test]
+    fn the_notes_that_were_read_are_the_ones_that_are_removed() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (_, w) = after_a_first_night(dir.path());
+        let notes = w.whitelist_copy.with_file_name("whitelist-helper-changes");
+        fs::write(&notes, "first\nsecond\n").expect("write");
+        let (_, snapshot) = check(&w);
+        assert_eq!(snapshot.helper_notes, ["first", "second"]);
+        // while the run was going the list was cut at its end and grew: the first is gone, one is new
+        fs::write(&notes, "second\nthird\n").expect("write");
+        consume_helper_notes(&w, &snapshot.helper_notes).expect("consumed");
+        assert_eq!(fs::read_to_string(&notes).expect("read"), "third\n", "only what was read goes");
+    }
+
+    #[test]
+    fn the_service_gets_a_folder_for_the_lock_that_stays() {
+        let service = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/scanner-diff.service"))
+            .expect("read");
+        for line in ["RuntimeDirectory=scanner", "RuntimeDirectoryMode=0700", "RuntimeDirectoryPreserve=yes"] {
+            assert!(service.lines().any(|l| l.trim() == line), "{line} is missing");
+        }
+    }
+}

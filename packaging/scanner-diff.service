@@ -27,6 +27,12 @@ ExecStopPost=+/usr/local/sbin/scanner --nightly-alert /etc/scanner/alert --summa
 # that the previous nightly scan did not finish.
 TimeoutStartSec=2h
 # systemd creates these folders (root only) and keeps them writable below.
+# The folder of the lock that serialises changes to the whitelist (/run/scanner, root's, 0700). It stays
+# when the service stops: the window's helper uses the same lock, and a lock folder that was removed
+# and made again would not lock anything that held the old one.
+RuntimeDirectory=scanner
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
 StateDirectory=scanner
 StateDirectoryMode=0700
 LogsDirectory=scanner

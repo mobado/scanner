@@ -45,7 +45,7 @@ fn places(dir: &Path) -> Places {
 /// One night of the nightly run, as `main.rs` makes it: what the watch finds, and what it leaves.
 fn a_night(w: &scanner::watch::Watched) -> Vec<scanner::finding::Finding> {
     let (found, snapshot) = check(w);
-    consume_helper_notes(w, snapshot.helper_notes).expect("notes consumed");
+    consume_helper_notes(w, &snapshot.helper_notes).expect("notes consumed");
     if !stays_shut(&found) {
         record(w, &snapshot, None).expect("record");
     }
