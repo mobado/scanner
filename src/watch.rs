@@ -253,7 +253,7 @@ pub fn hold_baseline(found: &[Finding]) -> Option<String> {
         .map(|f| f.rule.as_str())
         .find(|r| [WHITELIST_CHANGED, BASELINE_CHANGED, UNSAFE, WHITELIST_BROKEN].contains(r))?;
     Some(format!(
-        "The automatic baseline was not saved or updated in this run, because {rule} was found before the scan: look at that finding first. If the change is yours, save a new baseline as root (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json)."
+        "The automatic baseline was not saved or updated in this run, because {rule} was found before the scan: look at that finding first. If the change is yours, say that it is known: in the window with \"Acknowledge…\", or as root with sudo scanner --acknowledge-watch (it lists what it approves). Saving a baseline of your own (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json) clears only the baseline, not a changed whitelist."
     ))
 }
 
@@ -389,7 +389,7 @@ fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Fin
              and it is not what that scan left. Something that rewrites it can make its own traces part of what is \"known\". \
              This finding comes every night, and no automatic baseline is saved, until you have looked at it and say that it is known: \
              in the window with \"Acknowledge\", or as root with `sudo scanner --acknowledge-watch` (saving a baseline of your own as \
-             root with --baseline-save does the same). This finding cannot be hidden.",
+             root with --baseline-save at the automatic baseline's place does the same, for the baseline only). This finding cannot be hidden.",
         )
         .verify(Verify::cmd("ls -l --time-style=full-iso").arg(w.baseline.display()))
         .verify(Verify::cmd("sha256sum").arg(w.baseline.display()))
@@ -403,6 +403,33 @@ fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Fin
 /// (`--acknowledge-watch`, see [`acknowledge`]).
 pub fn stays_shut(found: &[Finding]) -> bool {
     found.iter().any(|f| f.rule == WHITELIST_CHANGED || f.rule == BASELINE_CHANGED)
+}
+
+/// What `acknowledge` would approve: one line for each of the whitelist and the baseline that the
+/// nightly watch finds changed, with what changed. Empty when nothing is pending.
+pub fn pending_changes(w: &Watched) -> Vec<String> {
+    check(w)
+        .0
+        .into_iter()
+        .filter(|f| f.rule == WHITELIST_CHANGED || f.rule == BASELINE_CHANGED)
+        .map(|f| {
+            let what = if f.rule == WHITELIST_CHANGED { "the whitelist" } else { "the automatic baseline" };
+            format!("{what}: {}\n  {}", f.title, f.evidence.lines().collect::<Vec<_>>().join("\n  "))
+        })
+        .collect()
+}
+
+/// Root saved a baseline of its own at the automatic baseline's place: only the baseline is looked
+/// at. The reference of the baseline moves forward; the whitelist is not touched, and a change of it
+/// is reported next night as before (`acknowledge` or the window's "Acknowledge…" says it is known).
+pub fn acknowledge_baseline(w: &Watched) -> io::Result<()> {
+    if let Some(why) = w.unsafe_references() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("not written, because {why} (reported as {UNSAFE})"),
+        ));
+    }
+    write(&w.baseline_record, &format!("{}\n", digest(&w.baseline)))
 }
 
 /// Root has looked at the change: from now on the whitelist and the baseline as they are count as

@@ -298,7 +298,18 @@ fn real_main(cli: Cli) -> Result<u8> {
         // one change at a time: the same lock the window's helper takes
         let _lock = scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR))
             .map_err(anyhow::Error::msg)?;
-        scanner::watch::acknowledge(&scanner::watch::Watched::system())
+        // what is approved is said first, then done
+        let watched = scanner::watch::Watched::system();
+        let pending = scanner::watch::pending_changes(&watched);
+        if pending.is_empty() {
+            println!("The nightly watch has found no change of the whitelist or the baseline: nothing to acknowledge.");
+        } else {
+            println!("Acknowledging these changes, which the nightly watch reported:");
+            for line in &pending {
+                println!("{}", shown(line));
+            }
+        }
+        scanner::watch::acknowledge(&watched)
             .context("the nightly run's references could not be brought up to date")?;
         println!("The whitelist and the automatic baseline, as they are now, are what the nightly scan compares with from tonight on.");
         return Ok(0);
@@ -609,11 +620,12 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             report.inventory.suid.len(),
             report.inventory.persistence_files.len()
         );
-        // root has saved the automatic baseline itself: that is looking at the change
+        // root has saved the automatic baseline itself: that is looking at the baseline, not at the
+        // whitelist (a changed whitelist is acknowledged on its own)
         if scanner::sys::is_root() && path.as_path() == std::path::Path::new(scanner::autobaseline::DEFAULT_PATH) {
             let _lock =
                 scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR)).ok();
-            if let Err(e) = scanner::watch::acknowledge(&scanner::watch::Watched::system()) {
+            if let Err(e) = scanner::watch::acknowledge_baseline(&scanner::watch::Watched::system()) {
                 eprintln!(
                     "scanner: the nightly run's references could not be brought up to date: {}",
                     shown(&e.to_string())
@@ -678,7 +690,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         }
     }
     if nightly_on_this_system && watch_shut {
-        eprintln!("scanner: what the nightly scan compares with was left as it was, since a change was found: look at it, then save a baseline (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json) or say that it is known (sudo scanner --acknowledge-watch)");
+        eprintln!("scanner: what the nightly scan compares with was left as it was, since a change was found: look at it, then say that it is known (sudo scanner --acknowledge-watch, which lists what it approves); saving a baseline (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json) clears only the baseline");
     } else if nightly_on_this_system {
         if let Err(e) = scanner::watch::record(&watched, &snapshot, report.baseline_written.as_deref()) {
             eprintln!(

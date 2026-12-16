@@ -67,7 +67,7 @@ The package sets this up by itself:
   send an e-mail or ping a service outside the computer.
 * It watches its own whitelist and baseline. A change made any other way than through the window
   or a package upgrade is reported every night, and no baseline is saved, until you have looked at
-  it and acknowledged it: "Acknowledge" in the window, or `sudo scanner --acknowledge-watch`.
+  it and acknowledged it: "Acknowledge" in the window, or `sudo scanner --acknowledge-watch` (it lists what it approves).
 
 Details are in [docs/nightly.md](docs/nightly.md).
 

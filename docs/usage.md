@@ -145,8 +145,9 @@ followed by the copy, and told once as an Info finding (`CFG-WHITELIST-WINDOW`, 
 `journalctl -t scanner-helper`). Any other change gives `CFG-WHITELIST-CHANGED` or
 `CFG-BASELINE-CHANGED` (High) every night, and no automatic baseline is saved, until you have
 looked at it and acknowledged it: the "Acknowledge…" button in the window (it shows what
-changed first) or, as root, `sudo scanner --acknowledge-watch`. Saving a baseline of your own to
-`/var/lib/scanner/baseline.json` as root counts as well.
+changed first) or, as root, `sudo scanner --acknowledge-watch`, which lists what it approves before
+it does. Saving a baseline of your own to `/var/lib/scanner/baseline.json` as root clears only
+the baseline's change, never a changed whitelist.
 Important fields: `allowed_listen_ports` (`"tcp/22"` or a range `"udp/1714-1764"`),
 `allowed_listen_processes` (trusted programs under `/usr`, by the name of the program file;
 never an interpreter), `allowed_suid` (supports `*`),

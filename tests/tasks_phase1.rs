@@ -819,3 +819,62 @@ mod a_step_that_panics {
         assert!(!report.to_json().expect("json").contains("failed_steps"));
     }
 }
+
+// ------------------------------------------------------------------ BESLUT-B
+
+mod saving_a_baseline_by_hand {
+    use super::*;
+    use scanner::watch::{acknowledge, acknowledge_baseline, hold_baseline, pending_changes, record, Watched};
+
+    fn changed(dir: &Path) -> Watched {
+        let w = Watched {
+            whitelist: dir.join("whitelist.toml"),
+            whitelist_copy: dir.join("state/whitelist-last-night.toml"),
+            baseline: dir.join("state/baseline.json"),
+            baseline_record: dir.join("state/baseline-last-night.sha256"),
+            guard: |_| None,
+        };
+        fs::create_dir_all(dir.join("state")).expect("mkdir");
+        fs::write(&w.whitelist, "ignore_rules = []\n").expect("write");
+        fs::write(&w.baseline, "{}").expect("write");
+        let (_, snapshot) = scanner::watch::check(&w);
+        record(&w, &snapshot, None).expect("record");
+        fs::write(&w.whitelist, "ignore_rules = [\"NET-REVSHELL\"]\n").expect("whitelist by hand");
+        fs::write(&w.baseline, "{\"changed\":1}").expect("baseline by hand");
+        w
+    }
+
+    fn rules(w: &Watched) -> Vec<String> {
+        scanner::watch::check(w).0.into_iter().map(|f| f.rule).collect()
+    }
+
+    #[test]
+    fn a_baseline_saved_by_hand_acknowledges_only_the_baseline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        acknowledge_baseline(&w).expect("acknowledged");
+        let left = rules(&w);
+        assert!(!left.contains(&"CFG-BASELINE-CHANGED".to_string()), "{left:?}");
+        assert!(left.contains(&"CFG-WHITELIST-CHANGED".to_string()), "the whitelist change still alarms: {left:?}");
+    }
+
+    #[test]
+    fn acknowledge_watch_says_what_it_approves_before_it_does() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        let said = pending_changes(&w).join("\n");
+        assert!(said.contains("whitelist") && said.contains("NET-REVSHELL"), "{said}");
+        assert!(said.contains("baseline"), "{said}");
+        acknowledge(&w).expect("acknowledged");
+        assert!(pending_changes(&w).is_empty());
+    }
+
+    #[test]
+    fn the_hold_says_what_clears_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        let why = hold_baseline(&scanner::watch::check(&w).0).expect("held");
+        assert!(why.contains("--acknowledge-watch"), "{why}");
+        assert!(why.contains("only the baseline"), "saving a baseline does not clear the whitelist: {why}");
+    }
+}

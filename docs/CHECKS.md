@@ -396,7 +396,8 @@ what the scanner hides or compares with, so `ignore_rules`, `ignore_evidence_con
 them (`config::UNHIDEABLE`). A change you made through the window, or that a package upgrade made,
 is followed by the nightly scan's copy and told once. Any other change, yours by hand included, is
 reported every night, and no automatic baseline is saved, until you have acknowledged it
-(`sudo scanner --acknowledge-watch`, or "Acknowledge…" in the window).
+(`sudo scanner --acknowledge-watch`, which lists what it approves, or "Acknowledge…" in the window;
+saving a baseline as root clears only the baseline's change, not the whitelist's).
 
 ## Processes and run paths (`proc_audit`)
 

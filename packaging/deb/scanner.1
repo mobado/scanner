@@ -110,7 +110,9 @@ must be one that only root can change.
 As root: say that the change the nightly scan reported (CFG\-WHITELIST\-CHANGED or
 CFG\-BASELINE\-CHANGED) is known. Until then the finding comes every night and no automatic
 baseline is saved. The nightly scan then compares with the whitelist and baseline as they are now.
-The window's "Acknowledge" button does the same, after showing what changed.
+The command lists what it approves before it does. The window's "Acknowledge" button does it for one
+file, after showing what changed. Saving a baseline as root with \-\-baseline\-save at the automatic
+baseline's place clears only the baseline's change, never a changed whitelist.
 .TP
 .B \-\-no\-auto\-baseline
 Do not save or use the automatic baseline.
