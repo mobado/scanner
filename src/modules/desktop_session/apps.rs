@@ -30,7 +30,8 @@ pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
             ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
         col.push(
             Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "DESK-REMOTE-SCREEN", format!("A remote desktop program is running: {name}"))
-                .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+                .pid(p.pid)
+.evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
                 .about([p.subject(ctx)])
                 .description("It lets another computer see, and usually control, this one – under Wayland too. Support tools like AnyDesk are also what scammers ask people to install. Remove it or switch it off if you do not use it.")
                 .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid))
@@ -45,7 +46,8 @@ fn check_krfb(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     if parse_unit(&text).iter().any(|(_, k, v)| k == "allowUnattendedAccess" && v == "true") {
         col.push(
             Finding::new(Severity::Medium, MODULE, "DESK-REMOTE-SCREEN", format!("KDE screen sharing allows access without asking: {path}"))
-                .evidence(format!("{path}\nallowUnattendedAccess=true"))
+                .path(&path)
+.evidence(format!("{path}\nallowUnattendedAccess=true"))
                 .description("Someone with the password can see and control the screen while nobody is there. Switch it off in Krfb if you did not set this up.")
                 .verify(Verify::cmd("cat").arg(&path)),
         );
@@ -108,7 +110,8 @@ fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             col.push(
                 Finding::new(severity, MODULE, "DESK-FLATPAK-OVERRIDE", format!("Extra Flatpak permissions for {who}: {path}"))
                     .about(grants.iter().map(|g| format!("{path}: {}", g.1)))
-                    .evidence(format!("{path}\n{}", grants.into_iter().map(|g| g.1).collect::<Vec<_>>().join("\n")))
+                    .path(&path)
+.evidence(format!("{path}\n{}", grants.into_iter().map(|g| g.1).collect::<Vec<_>>().join("\n")))
                     .description("An override gives an app more than it asked for, past its sandbox. Flatseal and 'flatpak override' do this; check that you meant it.")
                     .verify(Verify::cmd("cat").arg(&path))
                     .verify("flatpak override --show"),

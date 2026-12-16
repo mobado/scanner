@@ -156,7 +156,8 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
         let processes: Vec<String> = processes.into_iter().collect();
         col.push(
             Finding::new(Severity::Info, super::proc_audit::MODULE, "PROC-BROWSER-MODULE", format!("A browser runs the video module from your profile: {file}"))
-                .evidence(format!("{path}\n{hash}\n{} process(es): {}", processes.len(), clip(&processes.join(", "), 300)))
+                .path(&path)
+.evidence(format!("{path}\n{hash}\n{} process(es): {}", processes.len(), clip(&processes.join(", "), 300)))
                 .about([format!("{file}: {hash}")])
                 .description("Chrome and browsers built like it download the Widevine module for protected video (Netflix, Spotify) into your profile and run it. It is accepted at exactly this place in the browser's own profile. A program of yours could replace the file there, so it is listed: it should change only when the browser updates it.")
                 .verify(Verify::cmd("ls -l --time-style=full-iso").arg(file)),
@@ -256,7 +257,8 @@ fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
                 format!("{by_hand}{}", if clean { p.mount_note() } else { foreign_note(&p.foreign_code(ctx)) });
             col.push(
                 Finding::new(severity, super::proc_audit::MODULE, "PROC-SECRET-ACCESS", format!("{} has the {store} open", p.display_name()))
-                    .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&files.into_iter().collect::<Vec<_>>().join("\n"), 600)))
+                    .pid(p.pid)
+.evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), clip(&files.into_iter().collect::<Vec<_>>().join("\n"), 600)))
                     .about(std::iter::once(format!("{} opens the {store}", p.subject(ctx))).chain(p.foreign_code(ctx).unwrap_or_default().into_iter().map(|code| format!("{} runs {code} and opens the {store}", p.subject(ctx)))))
                     .description("Only the browser (or the wallet program) should read these files. Password-stealing malware copies them, or slips its code into a program that may read them. If you do not know this program, or the code listed for it, disconnect from the network and change your passwords from another computer.")
                     .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)))

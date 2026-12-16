@@ -112,7 +112,8 @@ fn check_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let lines: Vec<String> = found.into_iter().map(|f| f.1).collect();
         col.push(
             Finding::new(severity, MODULE, "PERS-EDITOR-SCRIPT", format!("An editor script runs a suspicious command: {path}"))
-                .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
+                .path(&path)
+.evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Vim and Neovim run their scripts whenever you open them, also with sudo if you kept your settings. Check that you added this.")
                 .verify(Verify::cmd("cat").arg(&path)),
@@ -398,6 +399,7 @@ fn judge_tasks(ctx: &ScanCtx, col: &mut Collector, path: &str, own: bool, allowe
             "PERS-VSCODE-TASK",
             format!("{title}: {path}"),
         )
+        .path(path)
         .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 700)))
         .about(lines.iter().map(|l| format!("{path}: {l}")))
         .description(text)

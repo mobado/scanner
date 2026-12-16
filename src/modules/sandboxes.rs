@@ -249,7 +249,8 @@ pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
         };
         col.push(
             Finding::new(severity, MODULE, "PROC-IO-URING", format!("A program outside the system folders uses io_uring: {}", p.display_name()))
-                .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nholds anon_inode:[io_uring]", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+                .pid(p.pid)
+.evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nholds anon_inode:[io_uring]", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
                 .about([p.subject(ctx)])
                 .description("io_uring does file and network work without the usual system calls, so monitoring tools may not see it. Databases and modern runtimes use it; some new rootkits do too. Check that you know this program.")
                 .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep io_uring")))

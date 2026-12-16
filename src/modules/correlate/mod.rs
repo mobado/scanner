@@ -280,8 +280,8 @@ fn hidden_copies(ctx: &ScanCtx, col: &Collector, program: &str, facts: &programs
     let mut found = BTreeSet::new();
     for finding in col.findings.iter().filter(|f| ["FS-HOME-HIDDEN-PROGRAM", "FS-TMP-EXEC"].contains(&f.rule.as_str()))
     {
-        for line in finding.evidence.lines() {
-            let path = line.split(" (").next().unwrap_or("");
+        // every file the finding is about, not the few its evidence lists
+        for path in finding.files.iter().map(String::as_str).chain(finding.path.as_deref()) {
             let hidden = path.split('/').any(|part| {
                 part.starts_with('.') && part.len() > 1 && ![".cache", ".config", ".local", ".var"].contains(&part)
             });
@@ -797,6 +797,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         let content = facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into());
         found.push(
             Finding::new(Severity::Critical, MODULE, SAME_PROGRAM, title)
+                .pid(group[0].pid)
                 .evidence(evidence)
                 .about([format!("{named} {content}")])
                 .about(starts.iter().map(|(file, line)| format!("{named} starts from {file}: {line}")))
@@ -844,6 +845,7 @@ fn download_calls_out(ctx: &ScanCtx, program: &str, group: &[&ProcInfo], interne
     }
     let content = facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into());
     Finding::new(Severity::High, MODULE, DOWNLOAD_CALLS_OUT, format!("A program in the download folder reaches out to the internet: {program}"))
+        .pid(first.pid)
         .evidence(evidence)
         .about([format!("{program} {content}")])
         .about(internet.iter().map(|socket| format!("{program} {socket}")))

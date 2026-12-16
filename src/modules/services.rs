@@ -126,7 +126,8 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
         if words.iter().any(|w| w == "service") && words.iter().any(|w| w.starts_with("tcp:")) {
             col.push(
                 Finding::new(Severity::High, MODULE, "SVC-PODMAN-API", "Podman's control service listens on the network")
-                    .evidence(format!("PID {} UID {}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300)))
+                    .pid(p.pid)
+.evidence(format!("PID {} UID {}\ncmdline=\"{}\"", p.pid, p.uid, clip(&p.cmdline_str(), 300)))
                     .about([format!("{} {}: {}]", p.subject(ctx), crate::procinfo::CLAIM, crate::modules::common::clip_id(&p.cmdline_str(), 200))])
                     .description("Anyone who reaches this port can start containers as this user, and as root when root runs it. It has no password.")
                     .verify(Verify::cmd("ss -tlnp").pipe(Verify::cmd("grep").arg(format!("pid={},", p.pid)))),

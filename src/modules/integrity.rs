@@ -51,7 +51,8 @@ fn check_silenced_logs(ctx: &ScanCtx, col: &mut Collector) {
             if target == "/dev/null" {
                 col.push(
                     Finding::new(sev, MODULE, "INT-LOG-DEVNULL", format!("Log or history thrown away: {path}"))
-                        .evidence(format!("{path} -> /dev/null"))
+                        .path(&path)
+.evidence(format!("{path} -> /dev/null"))
                         .description("The file points to /dev/null, so nothing is saved. Intruders do this to hide what they did (some people do it for privacy).")
                         .verify(Verify::cmd("ls -l").arg(&path)),
                 );
@@ -120,7 +121,8 @@ fn check_wtmp(ctx: &ScanCtx, col: &mut Collector) {
         if torn || zero > 0 {
             col.push(
                 Finding::new(if torn { Severity::Medium } else { Severity::Low }, MODULE, "INT-WTMP", format!("Damaged login records in {path}"))
-                    .evidence(format!("{path}: {len} bytes{}, {zero} empty record(s)", if torn { " (not a whole number of records)" } else { "" }))
+                    .path(path)
+.evidence(format!("{path}: {len} bytes{}, {zero} empty record(s)", if torn { " (not a whole number of records)" } else { "" }))
                     .about([torn.then(|| format!("{path}: not a whole number of records")), (zero > 0).then(|| format!("{path}: {zero} empty record(s)"))].into_iter().flatten())
                     .description("Login history with holes can mean entries were erased to hide a login; a crash or power cut also does it.")
                     .verify("last -x -f /var/log/wtmp | head -40"),

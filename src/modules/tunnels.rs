@@ -193,7 +193,8 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
         if !lines.is_empty() {
             col.push(
                 Finding::new(Severity::Low, MODULE, "NET-SSH-REVERSE", format!("SSH settings open reverse tunnels: {path}"))
-                    .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                    .path(&path)
+.evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                     .about(lines.iter().map(|l| format!("{path}: {l}")))
                     .description("Every connection that uses this setting lets the other computer connect back. Check that you added it.")
                     .verify(Verify::cmd("grep -in remoteforward").arg(&path)),
@@ -227,7 +228,8 @@ fn check_agent_forwarding(col: &mut Collector, path: &str, text: &str) {
     let everyone = hosts.iter().any(|h| h.split_whitespace().any(|w| w == "*"));
     col.push(
         Finding::new(if everyone { Severity::Medium } else { Severity::Low }, MODULE, "NET-SSH-AGENT", format!("SSH forwards your key agent: {path}"))
-            .evidence(format!("{path}\nForwardAgent yes for: {}", clip(&hosts.join(", "), 400)))
+            .path(path)
+.evidence(format!("{path}\nForwardAgent yes for: {}", clip(&hosts.join(", "), 400)))
             .about(hosts.iter().map(|host| format!("{path}: Host {host}")))
             .description("A server you log in to can use your keys while the connection is open. With 'Host *' every server can, including a compromised one. Forward only to hosts you trust, or use ProxyJump.")
             .verify(Verify::cmd("grep -n -i -B3 forwardagent").arg(path)),

@@ -360,7 +360,8 @@ fn apt_conf_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<(String, String)> {
             if !walks_inside(ctx, "/etc/apt", &target) {
                 col.push(
                     Finding::new(Severity::High, MODULE, "PERS-APT-INCLUDE", format!("apt includes {target}, outside /etc/apt"))
-                        .evidence(format!("{path}: #include \"{named}\""))
+                        .path(&path)
+.evidence(format!("{path}: #include \"{named}\""))
                         .about([format!("{path}: #include \"{named}\"")])
                         .description("apt reads the file as part of its settings, as root, hooks included. Debian's files include nothing. The included file is read like any apt configuration file.")
                         .verify(Verify::cmd("cat").arg(&path))
@@ -442,7 +443,8 @@ fn check_settings(col: &mut Collector, files: &[(String, String)]) {
         let lines: Vec<String> = found.into_iter().map(|f| f.1).collect();
         col.push(
             Finding::new(severity, MODULE, "PERS-APT-CONFIG", format!("apt's download settings are changed: {path}"))
-                .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                .path(path)
+.evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("These settings weaken the checks on what apt installs as root, or send the downloads through another server. Company mirrors and caches use some of them; check that you set it.")
                 .verify(Verify::cmd("grep -vi -E 'password|auth'").arg(path)),
@@ -615,7 +617,8 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
                 };
                 col.push(
                     Finding::new(if outside { Severity::High } else { Severity::Medium }, MODULE, "PERS-APT-DIR", format!("apt is told where to find its settings and keys: {key}"))
-                        .evidence(format!("{path}: {key} \"{value}\""))
+                        .path(path)
+.evidence(format!("{path}: {key} \"{value}\""))
                         .about([format!("{path}: {key} \"{value}\"")])
                         .description("These settings move where apt reads its settings, its software sources and the keys it trusts. Packages signed with a key in such a place are installed as root. Debian sets none of them.")
                         .verify(Verify::cmd("cat").arg(path))
@@ -630,7 +633,8 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
                 if !bad.is_empty() {
                     col.push(
                         Finding::new(Severity::High, MODULE, "PERS-APT-DIR", format!("dpkg looks for programs where others can put them: {}", bad.join(", ")))
-                            .evidence(format!("{path}: {key} \"{value}\""))
+                            .path(path)
+.evidence(format!("{path}: {key} \"{value}\""))
                             .about([format!("{path}: {key} \"{value}\"")])
                             .description("DPkg::Path is the PATH of dpkg and of every package script, which run as root: a program of an intruder's there runs in place of ldconfig, update-alternatives and the like.")
                             .verify(Verify::cmd("cat").arg(path)),
@@ -655,7 +659,8 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
                 if why.is_some() || has_dpkg && !from_package {
                     col.push(
                         Finding::new(if why.is_some() { Severity::High } else { Severity::Medium }, MODULE, "PERS-APT-BIN", format!("apt is told which program unpacks its lists: {key}"))
-                            .evidence(format!("{path}: {key} \"{value}\"{}", why.map(|w| format!("\n{w}")).unwrap_or_default()))
+                            .path(path)
+.evidence(format!("{path}: {key} \"{value}\"{}", why.map(|w| format!("\n{w}")).unwrap_or_default()))
                             .about([format!("{path}: {key} \"{value}\"")])
                             .description("apt runs this program as root at every update to unpack the package lists. Debian sets none of these.")
                             .verify(Verify::cmd("cat").arg(path))
@@ -667,7 +672,8 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
                 if outside || has_dpkg && !from_package {
                     col.push(
                         Finding::new(if outside { Severity::High } else { Severity::Medium }, MODULE, "PERS-APT-BIN", format!("apt is told which program to run: {key}"))
-                            .evidence(format!("{path}: {key} \"{value}\""))
+                            .path(path)
+.evidence(format!("{path}: {key} \"{value}\""))
                             .about([format!("{path}: {key} \"{value}\"")])
                             .description("apt runs the programs these settings name as root (dpkg, the download methods ...). Debian sets none of them.")
                             .verify(Verify::cmd("cat").arg(path))
@@ -694,6 +700,7 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
         };
         col.push(
             Finding::new(severity, MODULE, "PERS-APT-HOOK", title)
+                .path(path)
                 .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description(format!("apt runs this as root on every update or install.{why}"))

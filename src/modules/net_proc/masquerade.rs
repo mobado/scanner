@@ -37,7 +37,8 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             if !kthread_like(&p.comm) && !nvidia {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "NET-KTHREAD-NAME", format!("Unusual kernel thread name: [{}]", p.comm))
-                        .evidence(format!("PID {} PPID {} name [{}]", p.pid, p.ppid, p.comm))
+                        .pid(p.pid)
+.evidence(format!("PID {} PPID {} name [{}]", p.pid, p.ppid, p.comm))
                         .description("The kernel thread has a name that is not among the known prefixes. Often a driver missing from the list, but rootkit modules can start their own threads.")
                         .verify(Verify::cmd("cat").arg(format!("/proc/{}/stack", p.pid)))
                         .verify("lsmod; dmesg | tail -50"),
@@ -50,7 +51,8 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             let program = p.exe_basename().unwrap_or("?");
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-NAME-ERASED", format!("A process wiped its name and command line: {program}"))
-                    .evidence(format!("PID {} UID {} exe={}\nits name and its command line are empty", p.pid, p.uid, p.exe.as_deref().unwrap_or("?")))
+                    .pid(p.pid)
+.evidence(format!("PID {} UID {} exe={}\nits name and its command line are empty", p.pid, p.uid, p.exe.as_deref().unwrap_or("?")))
                     .about([format!("{} {}: calls itself nothing]", p.subject(ctx), crate::procinfo::CLAIM)])
                     .description("Every program starts with a name and a command line. This one erased both, so that a process list shows nothing to know it by. Malware such as Gafgyt does this; ordinary programs have no reason to.")
                     .verify_all(proc_verify_basic(p.pid)),
@@ -65,7 +67,8 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         if looks_bracketed || fake_kthread_name {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "NET-KTHREAD-FAKE", format!("User process disguised as a kernel thread: {}", if looks_bracketed { argv0.to_string() } else { p.comm.clone() }))
-                    .evidence(format!("PID {} UID {} exe={} cmdline=\"{}\" comm={}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 200), p.comm))
+                    .pid(p.pid)
+.evidence(format!("PID {} UID {} exe={} cmdline=\"{}\" comm={}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 200), p.comm))
                     .about([format!("{} {}: calls itself {}]", p.subject(ctx), crate::procinfo::CLAIM, if looks_bracketed { argv0 } else { p.comm.as_str() })])
                     .description("Real kernel threads have no executable and no command line. A normal process calling itself [kworker/…] or similar is trying to hide in the ps list.")
                     .verify_all(proc_verify_basic(p.pid)),
@@ -103,7 +106,8 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
             if !self_started_helper(p, exe_b) {
                 col.push(
                     Finding::new(masquerade_level(ctx, p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{}\" actually runs {exe_b}", p.comm))
-                        .evidence(format!("PID {} UID {} argv[0]=\"{}\" comm={} exe={}", p.pid, p.uid, clip(argv0, 120), p.comm, p.exe.as_deref().unwrap_or("?")))
+                        .pid(p.pid)
+.evidence(format!("PID {} UID {} argv[0]=\"{}\" comm={} exe={}", p.pid, p.uid, clip(argv0, 120), p.comm, p.exe.as_deref().unwrap_or("?")))
                         .about([format!("{} {}: calls itself {}]", p.subject(ctx), crate::procinfo::CLAIM, p.comm)])
                         .description("The program calls itself \"/proc/self/exe\", as Chromium helpers do, but shows another name in process lists although it is not an installed program. Malware does this to look like something else.")
                         .verify_all(proc_verify_basic(p.pid)),
@@ -139,7 +143,8 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         }
         col.push(
             Finding::new(masquerade_level(ctx, p), MODULE, "NET-ARGV0-MASK", format!("Disguised process name: \"{a0_name}\" actually runs {exe_b}"))
-                .evidence(format!("PID {} UID {} argv[0]=\"{}\" exe={}", p.pid, p.uid, clip(argv0, 120), p.exe.as_deref().unwrap_or("?")))
+                .pid(p.pid)
+.evidence(format!("PID {} UID {} argv[0]=\"{}\" exe={}", p.pid, p.uid, clip(argv0, 120), p.exe.as_deref().unwrap_or("?")))
                 .about([format!("{} {}: calls itself {a0_name}]", p.subject(ctx), crate::procinfo::CLAIM)])
                 .description("The name in the command line does not match the binary in /proc/<pid>/exe. Many services change their title on purpose (add them to allowed_argv0_mismatch), but malware does it to look like system processes.")
                 .verify_all(proc_verify_basic(p.pid)),

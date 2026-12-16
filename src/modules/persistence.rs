@@ -169,7 +169,8 @@ pub(crate) fn record_as(ctx: &ScanCtx, col: &mut Collector, abs: &str, reason: &
             if size > HASH_LIMIT && !col.inventory.persistence_files.contains_key(abs) {
                 col.push(
                     Finding::new(Severity::Medium, MODULE, "PERS-FILE-HUGE", format!("A file that runs at login or start is very large: {abs}"))
-                        .evidence(format!("{abs} is {size} bytes ({} MB); the limit for reading it whole is {} MB", size >> 20, HASH_LIMIT >> 20))
+                        .path(abs)
+.evidence(format!("{abs} is {size} bytes ({} MB); the limit for reading it whole is {} MB", size >> 20, HASH_LIMIT >> 20))
                         .about([abs.to_string()])
                         .description("Settings, scripts and startup files are a few kilobytes. A file this large that something runs automatically may hide code among padding, or be a program in disguise. Only the first part of it is hashed; its size is compared as well.")
                         .verify(Verify::cmd("ls -l").arg(abs))
@@ -194,7 +195,8 @@ pub(crate) fn check_perms(ctx: &ScanCtx, col: &mut Collector, abs: &str, rule: &
         if writable_by_others(&m) {
             col.push(
                 Finding::new(Severity::High, MODULE, rule, format!("{what} can be changed by others than the owner: {abs}"))
-                    .evidence(format!("{abs} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
+                    .path(abs)
+.evidence(format!("{abs} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                     .description("The file controls what runs automatically. If the group or everyone can write to it, anyone can add their own commands.")
                     .verify(Verify::cmd("stat").arg(abs)),
             );
@@ -896,7 +898,8 @@ pub(crate) fn environment_findings(
                 let Some((severity, what)) = judge_environment_line(ctx.cfg, line) else { continue };
                 col.push(
                     Finding::new(severity, MODULE, "PERS-SYSTEMD-ENVFILE", format!("{file}, read by {unit}, {}", if severity == Severity::Critical { "loads code into the service" } else { "sets a risky variable" }))
-                        .evidence(format!("{file}:{}: {}\n(read by {source} through EnvironmentFile)", n + 1, line.trim()))
+                        .path(&file)
+.evidence(format!("{file}:{}: {}\n(read by {source} through EnvironmentFile)", n + 1, line.trim()))
                         .about([format!("{file}: {}", line.trim())])
                         .description(format!("The unit reads this file for its environment: {what}. Debian's own files in /etc/default hold settings, not code to load."))
                         .verify(Verify::cmd("cat").arg(&file))
@@ -1027,7 +1030,8 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                         if place == Place::Odd {
                             col.push(
                                 Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Enabled unit points to an unusual location: {name}"))
-                                    .evidence(format!("{abs} -> {t}"))
+                                    .path(&abs)
+.evidence(format!("{abs} -> {t}"))
                                     .about([format!("{abs} -> {t}")])
                                     .description("The unit is enabled through a symlink pointing outside systemd's normal directories. That way a unit file can be hidden in e.g. /tmp or /opt.")
                                     .verify(Verify::cmd("ls -l").arg(&abs))
@@ -1299,7 +1303,8 @@ fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
             // Debian's file has four jobs, each running its own folder; any other runs as root
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown job in {path}"))
-                    .evidence(format!("{path}: {t}"))
+                    .path(path)
+.evidence(format!("{path}: {t}"))
                     .about([format!("{path}: {t}")])
                     .description("anacron runs the job as root. Debian's file only runs run-parts over /etc/cron.daily, /etc/cron.weekly, /etc/cron.monthly and /etc/cron.yearly.")
                     .verify(Verify::cmd("cat").arg(path)),
@@ -1447,7 +1452,8 @@ fn cron_variable_finding(cfg: &Config, col: &mut Collector, path: &str, line: &s
     };
     col.push(
         Finding::new(severity, MODULE, "PERS-CRON-ENV", format!("{name} is set in {path}"))
-            .evidence(format!("{path}: {}", line.trim()))
+            .path(path)
+.evidence(format!("{path}: {}", line.trim()))
             .about([format!("{path}: {}", line.trim())])
             .description(format!("Cron sets {name} for the jobs of the file: {what}. Jobs run as the user of the file, root for the system files."))
             .verify(Verify::cmd("cat").arg(path)),
@@ -1513,6 +1519,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                         "PERS-CRON-REBOOT",
                         format!("Cron job that runs at every boot ({path})"),
                     )
+                    .path(&path)
                     .evidence(format!("{path}: {}", line.trim()))
                     .about([format!("{path}: {}", line.trim())])
                     .description(
@@ -1528,7 +1535,8 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 // root's jobs change what runs as root; a user's own jobs are worth a look. What a
                 // job runs is judged separately (and a program of no package raises this)
                 Finding::new(if fname == "root" { Severity::Medium } else { Severity::Low }, MODULE, "PERS-CRON-USER", format!("User crontab for {fname}"))
-                    .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
+                    .path(&path)
+.evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
                     .about(&about)
                     .description("The user has their own scheduled jobs. Check that they are known and otherwise add \"crontabs/<user>\" to allowed_cron_files.")
                     .verify(Verify::cmd("crontab -l -u").arg(&fname)),
@@ -1541,6 +1549,7 @@ fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                     "PERS-CRON-UNKNOWN",
                     format!("Unknown file in /etc/cron.d: {fname}"),
                 )
+                .path(&path)
                 .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
                 .about([&path])
                 .about(&about)
@@ -1840,7 +1849,8 @@ fn check_ld_conf(ctx: &ScanCtx, col: &mut Collector) {
             if let Some(why) = unsafe_library_folder(ctx, dir) {
                 col.push(
                     Finding::new(Severity::High, MODULE, "PERS-LDCONF", format!("Library search path in an unusual place: {dir}"))
-                        .evidence(format!("{path}:{}: {dir}\n{why}", i + 1))
+                        .path(&path)
+.evidence(format!("{path}:{}: {dir}\n{why}", i + 1))
                         .about([format!("{path}: {dir}")])
                         .description("ld.so.conf lists folders where the system looks for shared libraries, setuid programs included. A library put in this folder replaces a real one for every program – a rootkit technique, and a way to become root.")
                         .verify(Verify::cmd("cat").arg(&path))
@@ -1921,7 +1931,8 @@ fn check_ld_preload(ctx: &ScanCtx, col: &mut Collector) {
         .collect();
     col.push(
         Finding::new(Severity::Critical, MODULE, "PERS-LDPRELOAD", "/etc/ld.so.preload loads libraries into every program")
-            .evidence(format!("{path}:\n{}", libs.join("\n")))
+            .path(path)
+.evidence(format!("{path}:\n{}", libs.join("\n")))
             .about(about)
             .description("Libraries in /etc/ld.so.preload are loaded into every dynamically linked program. It is the most common method for user-mode rootkits to hide files, processes and connections.")
             .verify(Verify::cmd("cat").arg(path))

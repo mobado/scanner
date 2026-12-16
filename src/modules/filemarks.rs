@@ -260,7 +260,8 @@ pub fn judge_capabilities(ctx: &ScanCtx, path: &str, caps: &[&str], detail: &str
     };
     col.push(
         Finding::new(severity, MODULE, "FS-CAPABILITY", format!("File with special rights (capabilities): {path}"))
-            .evidence(format!("{path} {} {detail}", caps.join(",")))
+            .path(path)
+.evidence(format!("{path} {} {detail}", caps.join(",")))
             .about(caps.iter().map(|cap| format!("{path}: {cap}")))
             .description(if root_power {
                 "Capabilities give a program parts of root's power without SUID. These ones are enough to take over the machine, so they are a common hidden backdoor. If you do not know why the file has them, remove them with setcap -r."
@@ -333,7 +334,8 @@ pub fn immutable_finding(path: &str) -> Finding {
     // some users make resolv.conf immutable on purpose, so their DNS setting is not overwritten
     let severity = if path == "/etc/resolv.conf" { Severity::Low } else { Severity::High };
     Finding::new(severity, MODULE, "FS-IMMUTABLE", format!("Locked (immutable) file: {path}"))
-        .evidence(format!("{path} has the immutable attribute (chattr +i)"))
+        .path(path)
+.evidence(format!("{path} has the immutable attribute (chattr +i)"))
         .description("Not even root can change or delete the file until the lock is removed. Debian does not lock files; attackers do it so their keys, jobs and programs cannot be cleaned away. If you locked it yourself, hide this finding.")
         .verify(Verify::cmd("lsattr -d").arg(path))
         .verify(Verify::cmd("dpkg -S").arg(path))
@@ -510,6 +512,7 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
         col.push(
             Finding::new(severity, MODULE, "FS-TMP-EXEC", format!("Program file(s) in a temporary folder: {top}"))
                 .evidence(clip(&files.join("\n"), 1500))
+                .files(about.iter())
                 .about(about)
                 .description("Programs do not normally live in temporary folders. Installers and developers put them there for a short time; malware does it because everyone may write there. Check what created them (owner and time) before you delete anything.")
                 .verify(Verify::cmd("ls -laR").arg(&top))
@@ -533,6 +536,7 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
         col.push(
             Finding::new(severity, MODULE, "FS-TMP-EXEC", format!("More temporary folders with programs: {} not listed one by one", omitted.len()))
                 .evidence(clip(&folders.join("\n"), 1500))
+                .files(every_file.iter())
                 .about(every_file)
                 .description(format!("{TEMP_FOLDERS_SHOWN} folders are listed one by one, the most serious first; these are the rest. The level is that of the most serious of them. Programs do not normally live in temporary folders: check what created them before you delete anything."))
                 .verify(Verify::cmd("find").arg("/tmp").arg("/var/tmp").arg("/dev/shm").fixed("-type f -perm /111 -exec file {} +")),
@@ -676,7 +680,8 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
         if let Verdict::Differs { package } = verdict {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "FS-PACKAGE-CHANGED", format!("Program changed after installation and differs from its package: {path}"))
-                    .evidence(format!("{path}\npackage {package}: the file was changed after the package was installed, and its content does not match the package's checksum"))
+                    .path(&path)
+.evidence(format!("{path}\npackage {package}: the file was changed after the package was installed, and its content does not match the package's checksum"))
                     .about([content_of(ctx, &path)])
                     .description("A program that apt installed has been rewritten since. Investigate, then reinstall the package.")
                     .verify(Verify::cmd("stat").arg(&path))
@@ -754,7 +759,8 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
         match verdict {
             Verdict::Differs { package } => col.push(
                 Finding::new(Severity::Critical, MODULE, "FS-SYSTEM-CHANGED", format!("System program differs from its package: {path}"))
-                    .evidence(format!("{path}\npackage {package}: the content does not match the checksum the package ships"))
+                    .path(&path)
+.evidence(format!("{path}\npackage {package}: the content does not match the checksum the package ships"))
                     .about([content_of(ctx, &path)])
                     .description("This program handles logins or shows what runs on the machine, and it is not the file Debian installed. A replaced version can steal passwords or hide an attacker. Investigate, then reinstall the package.")
                     .verify(Verify::cmd("dpkg --verify").arg(package.split(':').next().unwrap_or(&package)))

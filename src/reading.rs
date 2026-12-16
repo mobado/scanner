@@ -116,7 +116,8 @@ impl Reported {
                     "FS-PACKAGE-LINK",
                     format!("A file of package {package} has been replaced by a link: {path}"),
                 )
-                .evidence(format!("{path} is a link now, but package {package} ships a regular file there (it records a checksum for it)"))
+                .path(&path)
+.evidence(format!("{path} is a link now, but package {package} ships a regular file there (it records a checksum for it)"))
                 .about([path.clone()])
                 .description("Packages ship a link as a link; here a regular file was shipped and a link stands in its place. Such a replacement makes a system program run something else, or hides the change from a check that only reads where the link leads. Wherever it points, look at who made it. Reinstalling the package restores the file.")
                 .verify(Verify::cmd("ls -l").arg(&path))

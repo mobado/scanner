@@ -372,7 +372,8 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
             let capture = installed && p.is_program(&["tcpdump", "dumpcap", "tshark", "wireshark"]);
             col.push(
                 Finding::new(if capture { Severity::Medium } else { Severity::High }, MODULE, "NET-SNIFFER", format!("Program reads all network traffic: {name}"))
-                    .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket (all protocols), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+                    .pid(p.pid)
+.evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket (all protocols), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
                     .about([p.subject(ctx)])
                     .description("A raw packet socket sees every frame on the network card, including unencrypted logins. tcpdump and Wireshark do that when you run them; anything else doing it needs an explanation.")
                     .verify("ss -f link -a -p")
@@ -754,6 +755,7 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
         if ctx.cfg.is_temp_path(&ctx.sys.resolve_link_target(path, &target)) || target.starts_with("/home/") {
             col.push(
                 Finding::new(Severity::High, MODULE, "NET-RESOLVER", "/etc/resolv.conf points to an unusual place")
+                    .path(path)
                     .evidence(format!("{path} -> {target}"))
                     .about([format!("{path} -> {target}")])
                     .description("Whoever controls the file decides where every name lookup goes.")
@@ -780,7 +782,8 @@ fn check_resolv_conf(ctx: &ScanCtx, col: &mut Collector) -> BTreeSet<String> {
     if !unknown.is_empty() {
         col.push(
             Finding::new(Severity::Medium, MODULE, "NET-RESOLVER", "Unknown DNS server on the internet")
-                .evidence(format!("{path}: {}", unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")))
+                .path(path)
+.evidence(format!("{path}: {}", unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")))
                 .about(unknown.iter().map(|s| format!("{path}: {s}")))
                 .description("The resolver is a public server that is not one of the well-known ones. It can see and change every name lookup. If your provider or VPN gave you this address, add it to trusted_resolvers.")
                 .verify("cat /etc/resolv.conf; resolvectl status 2>/dev/null"),

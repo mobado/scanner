@@ -168,6 +168,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 });
                 col.push(
                     Finding::new(severity, MODULE, "PERS-KEY-MODULE", format!("A key module runs a command: {name}"))
+                        .path(&path)
                         .evidence(format!("{path}\nremote: {}\n{}", clip(&command, 300), reasons(&issues)))
                         .about([format!("{path}: remote: {command}")])
                         .description("Every program that uses key modules (browsers, SSH, VPNs) starts this command.")
@@ -251,7 +252,8 @@ pub(crate) fn check_loaded(ctx: &ScanCtx, col: &mut Collector) {
         if !odd.is_empty() {
             col.push(
                 Finding::new(Severity::High, crate::modules::proc_audit::MODULE, "PROC-KEY-LIBRARY", format!("{name} runs code from an odd place"))
-                    .evidence(format!("PID {} UID {} exe={}\n{}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&odd.join("\n"), 700)))
+                    .pid(p.pid)
+.evidence(format!("PID {} UID {} exe={}\n{}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&odd.join("\n"), 700)))
                     .about(odd.iter().map(|code| format!("{} runs {code}", p.subject(ctx))))
                     .description("A program that handles keys or passwords runs code from a temporary or home folder or from memory, or, in a mount namespace somebody made, a file that is not the one its path names. Unless you built it yourself, treat your keys and passwords as read.")
                     .verify(Verify::cmd("grep -E ' r.x. .*(/tmp/|/shm/|/run/user/|/home/|/root/|/memfd:)'").arg(format!("/proc/{}/maps", p.pid))),

@@ -554,7 +554,8 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         }
         col.push(
             Finding::new(severity, MODULE, "PERS-PYTHON-STARTUP", format!("Python runs code from this file at every start: {path}"))
-                .evidence(format!("{path}\n{origin}\n{}", clip(&shown.join("\n"), 800)))
+                .path(&path)
+.evidence(format!("{path}\n{origin}\n{}", clip(&shown.join("\n"), 800)))
                 .about(about)
                 .description("Every Python program, including system tools that use Python, runs this code before its own. Development tools add such files; it is also a quiet way to stay on a machine.")
                 .verify(Verify::cmd("cat").arg(&path))

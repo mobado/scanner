@@ -742,7 +742,8 @@ fn check_package_tools(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dp
         let lines: Vec<String> = found.into_iter().map(|f| f.1).collect();
         col.push(
             Finding::new(severity, MODULE, "PERS-PKG-CONFIG", format!("{} is set to use other sources or run scripts: {path}", if npm { "npm" } else { "pip" }))
-                .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+                .path(&path)
+.evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Packages installed with this tool come from another server, skip the certificate check or run an extra script. Company and test setups do this; an attacker does it to slip in their own code.")
                 // only the settings, never the lines that hold tokens
@@ -895,7 +896,8 @@ fn check_boot_images(ctx: &ScanCtx, col: &mut Collector) {
         if package_activity_near(&log, time) == Some(false) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PERS-INITRAMFS-REBUILT", format!("Boot image changed without any package activity: {path}"))
-                    .evidence(format!("{path} was written {}; /var/log/dpkg.log shows nothing within two days of that", time.strftime("%Y-%m-%d %H:%M")))
+                    .path(path)
+.evidence(format!("{path} was written {}; /var/log/dpkg.log shows nothing within two days of that", time.strftime("%Y-%m-%d %H:%M")))
                     .about([format!("{path} sha256 {}", ctx.sys.sha256_real(&ctx.sys.path(path), 512 * 1024 * 1024).unwrap_or_else(|| "(content not checked)".into()))])
                     .description("The boot image is normally rebuilt when a kernel or a driver package is installed. Running update-initramfs by hand also does this; if nobody did, find out what changed it.")
                     .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))

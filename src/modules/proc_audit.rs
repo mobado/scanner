@@ -67,6 +67,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                     "PROC-MALWARE-NAME",
                     format!("Process with a known malware name: {bad}"),
                 )
+                .pid(p.pid)
                 .evidence(evidence(p))
                 .about([format!("{} {}: goes by {bad}]", p.subject(ctx), crate::procinfo::CLAIM)])
                 .description("The name matches known malware (e.g. crypto miners such as xmrig or kinsing).")
@@ -108,7 +109,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if exe.starts_with("/memfd:") {
             col.push(
                 Finding::new(Severity::Critical, MODULE, "PROC-MEMFD", format!("Fileless process running from memory: {}", p.display_name()))
-                    .evidence(evidence(p))
+                    .pid(p.pid)
+.evidence(evidence(p))
                     .about([p.subject(ctx)])
                     .description("The binary was loaded from a memfd (an anonymous memory area) and does not exist on disk. Fileless malware uses this to avoid file scanning.")
                     .verify_all(verify(p))
@@ -138,7 +140,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if is_appimage_mount(ctx.sys, exe) {
             col.push(
                 Finding::new(Severity::Low, MODULE, "PROC-APPIMAGE", format!("Program running from an AppImage: {}", p.display_name()))
-                    .evidence(evidence(p))
+                    .pid(p.pid)
+.evidence(evidence(p))
                     .about([p.subject(ctx)])
                     .description("AppImages mount themselves under /tmp while they run. That is how they work; check that you started this one.")
                     .verify_all(verify(p))
@@ -153,7 +156,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                     "PROC-TMP-EXE",
                     format!("Process running from a temporary directory: {exe}"),
                 )
-                .evidence(evidence(p))
+                .pid(p.pid)
+.evidence(evidence(p))
                 .description("Programs in /tmp, /var/tmp, /dev/shm or /run are unusual in production and a common foothold for attackers (hidden names starting with a dot are extra suspicious).")
                 .verify_all(verify(p)),
             );
@@ -174,7 +178,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             };
             col.push(
                 Finding::new(sev, MODULE, "PROC-DELETED", format!("The process binary has been deleted: {exe}"))
-                    .evidence(evidence(p))
+                    .pid(p.pid)
+.evidence(evidence(p))
                     .description(if updated {
                         "The binary is gone while the process runs, and a newer version lies beside the folder it was in: an application that updated itself. Restart it to use the new version."
                     } else if pkg_dir {
@@ -265,6 +270,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                         "PROC-SHM-CWD",
                         format!("Process working in /dev/shm: {}", p.display_name()),
                     )
+                    .pid(p.pid)
                     .evidence(evidence(p))
                     .about([p.subject(ctx)])
                     .description("The working directory is in shared memory, which is unusual for normal programs.")
@@ -278,7 +284,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 if exe.starts_with("/home/") || exe.starts_with("/root/") { Severity::Medium } else { Severity::Low };
             col.push(
                 Finding::new(sev, MODULE, "PROC-ROOT-ODD-PATH", format!("Root process from an unusual path: {exe}"))
-                    .evidence(evidence(p))
+                    .pid(p.pid)
+.evidence(evidence(p))
                     .about([p.subject(ctx)])
                     .description("The process runs as root from a place outside /usr, /opt and similar package directories. Check that the program is known.")
                     .verify_all(verify(p))

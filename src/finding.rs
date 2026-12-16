@@ -127,6 +127,15 @@ pub struct Finding {
     /// Code that needs the file reads this, never the evidence text, which a file name can shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// The process the finding is about. Set where the finding is made: code that needs the process
+    /// (the context lines, the sockets shown) reads this, never the evidence text, which a file name
+    /// can shape ("/home/u/Downloads/PID 1 x/run.sh").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Every file the finding is about, in full: the evidence lists only some of them. Not in the
+    /// report.
+    #[serde(skip)]
+    pub files: Vec<String>,
 }
 
 /// Marks a subject that cannot identify what it refers to: a process that has already exited,
@@ -186,7 +195,25 @@ impl Finding {
             lowered_from: None,
             part_of: None,
             path: None,
+            pid: None,
+            files: Vec::new(),
         }
+    }
+
+    /// Set the process the finding is about.
+    pub fn pid(mut self, pid: u32) -> Self {
+        self.pid = Some(pid);
+        self
+    }
+
+    /// Set every file the finding is about.
+    pub fn files<I, S>(mut self, files: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        self.files = files.into_iter().map(|f| f.as_ref().to_string()).collect();
+        self
     }
 
     /// Set the file the finding is about.

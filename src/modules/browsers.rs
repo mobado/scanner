@@ -404,7 +404,8 @@ fn check_native_messaging(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
         };
         col.push(
             Finding::new(severity, MODULE, "FS-BROWSER-NATIVE", format!("Browser add-ons can start a program: {path}"))
-                .evidence(format!("{path}\npath: {program}\n{why}"))
+                .path(&path)
+.evidence(format!("{path}\npath: {program}\n{why}"))
                 .about([format!("{path}: {program}")])
                 .description("This 'native messaging host' lets a browser add-on run a program on your computer, outside the browser's protection. Password managers and desktop integration use it; check that you know the program.")
                 .verify(Verify::cmd("cat").arg(&path))

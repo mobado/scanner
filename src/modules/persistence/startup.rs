@@ -55,7 +55,8 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         let why = if issues.is_empty() { String::new() } else { format!("\n{}", reasons(&issues)) };
         col.push(
             Finding::new(severity, MODULE, "PERS-MOTD", format!("Script that runs as root at every login: {path}"))
-                .evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&lines.join("\n"), 600)))
+                .path(&path)
+.evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&lines.join("\n"), 600)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")).chain([format!("{path} content {}", crate::finding::fingerprint(&text))]))
                 .description("The scripts in /etc/update-motd.d build the login message and run as root whenever someone logs in on the console or over SSH.")
                 .verify(Verify::cmd("cat").arg(&path))
@@ -107,7 +108,8 @@ fn check_logrotate(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
         let why = if issues.is_empty() { String::new() } else { format!("\n{}", reasons(&issues)) };
         col.push(
             Finding::new(severity, MODULE, "PERS-LOGROTATE", format!("Log rotation runs a script from this file: {path}"))
-                .evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&script.join("\n"), 600)))
+                .path(&path)
+.evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&script.join("\n"), 600)))
                 .about(script.iter().map(|l| format!("{path}: {}", l.trim())))
                 .description("logrotate runs these commands as root, usually once a day. Check that they belong to a program you installed.")
                 .verify(Verify::cmd("cat").arg(&path))
@@ -164,7 +166,8 @@ fn check_proxy_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let lines: Vec<String> = found.into_iter().map(|f| f.1).collect();
         col.push(
             Finding::new(severity, MODULE, "PERS-ENV-PROXY", format!("A command line tool sends its traffic through a proxy: {path}"))
-                .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 500)))
+                .path(&path)
+.evidence(format!("{path}\n{}", clip(&lines.join("\n"), 500)))
                 .about(lines.iter().map(|l| format!("{path}: {l}")))
                 .description("Downloads and uploads of this tool pass through the named server, which can watch or change them. Company networks and debugging tools use proxies; check that you set it.")
                 .verify(Verify::cmd("grep -i proxy").arg(&path).pipe(Verify::cmd("sed -E 's#//[^@/]*@#//#'"))),
@@ -461,7 +464,8 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
                     .unwrap_or_else(|| "(content not checked)".into())
             );
             let finding = Finding::new(Severity::High, MODULE, "PERS-UNOWNED-UNIT", format!("Unit file of no package among the packages' units: {path}"))
-                .evidence(format!("{path}\n{content}{link}\n{state}\n{}", clip(&runs.join("\n"), 600)))
+                .path(&path)
+.evidence(format!("{path}\n{content}{link}\n{state}\n{}", clip(&runs.join("\n"), 600)))
                 .about([format!("{path}{link} {content}")])
                 .about(runs.iter().map(|line| format!("{path}: {line}")))
                 .description("Packages put their units in this folder, and no package installed this one. Units you write belong in /etc/systemd. Malware that gains root puts its service here to look like part of the system. Check what it starts.")

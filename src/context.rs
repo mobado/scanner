@@ -19,29 +19,6 @@ use std::time::{Duration, UNIX_EPOCH};
 /// Modules whose findings about files under /home are for the user to review.
 const USER_MODULES: [&str; 4] = ["persistence", "desktop_session", "fs_perms", "proc_audit"];
 
-/// "PID 123 …" in a line of evidence.
-fn pid_in(evidence: &str) -> Option<u32> {
-    evidence.split("PID ").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
-}
-
-/// The file a finding is about: its evidence starts with the path.
-fn file_in(evidence: &str) -> Option<String> {
-    let first = evidence.lines().next()?;
-    if !first.starts_with('/') {
-        return None;
-    }
-    let end = [" mode ", " sha256 ", " (", ": "].iter().filter_map(|s| first.find(s)).min().unwrap_or(first.len());
-    let path = first[..end].trim();
-    // "path:12" refers to line 12 of the file
-    Some(
-        path.rsplit_once(':')
-            .filter(|(_, n)| n.chars().all(|c| c.is_ascii_digit()))
-            .map(|(p, _)| p)
-            .unwrap_or(path)
-            .to_string(),
-    )
-}
-
 /// The start time of a process: the boot time plus the start ticks in /proc/<pid>/stat.
 fn started(sys: &SysRoot, ticks: Option<u64>) -> Option<String> {
     // the start ticks kept when the process was read, not read again: a pid reused since is another
@@ -84,10 +61,10 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
     let by_pid: HashMap<u32, &ProcInfo> = processes.iter().map(|p| (p.pid, p)).collect();
     let mut paths: Vec<String> = Vec::new();
     for f in &col.findings {
-        if let Some(p) = pid_in(&f.evidence).and_then(|pid| by_pid.get(&pid)) {
+        if let Some(p) = f.pid.and_then(|pid| by_pid.get(&pid)) {
             paths.extend(program(p));
         }
-        paths.extend(file_in(&f.evidence));
+        paths.extend(f.path.clone());
     }
     paths.sort();
     paths.dedup();
@@ -98,7 +75,7 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
     for f in col.findings.iter_mut() {
         let mut lines = Vec::new();
         let mut packaged = false;
-        if let Some(p) = pid_in(&f.evidence).and_then(|pid| by_pid.get(&pid)) {
+        if let Some(p) = f.pid.and_then(|pid| by_pid.get(&pid)) {
             let parent = by_pid.get(&p.ppid).map(|q| format!(" ({})", q.display_name())).unwrap_or_default();
             let mut line = format!("context: PID {} PPID {}{parent} UID {}", p.pid, p.ppid, p.uid);
             if let Some(exe) = program(p) {
@@ -123,7 +100,7 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
                     lines.push(format!("context: program of PID {}: {}", p.pid, facts.line()));
                 }
             }
-        } else if let Some(path) = file_in(&f.evidence) {
+        } else if let Some(path) = f.path.clone() {
             if let Ok(meta) = sys.symlink_metadata(&path) {
                 // only where packages install files: "package: none" means nothing for a log
                 // or a file in a home folder
@@ -154,7 +131,7 @@ pub fn add(sys: &SysRoot, processes: &[ProcInfo], col: &mut Collector) {
         if f.severity == Severity::Low && ordinary {
             f.severity = Severity::Info;
         }
-        let own_file = file_in(&f.evidence).map(|p| p.starts_with("/home/")).unwrap_or(false);
+        let own_file = f.path.as_deref().is_some_and(|p| p.starts_with("/home/"));
         f.user_level = own_file && f.severity <= Severity::Medium && USER_MODULES.contains(&f.module.as_str());
         for line in lines {
             f.evidence.push('\n');

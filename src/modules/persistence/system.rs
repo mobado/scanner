@@ -460,7 +460,8 @@ pub fn check_duplicate_ids(ctx: &ScanCtx, col: &mut Collector, accounts: &[Accou
         for (id, names) in by_id.iter().filter(|(id, n)| n.len() > 1 && !(thing == "account" && **id == 0)) {
             col.push(
                 Finding::new(severity, MODULE, "PERS-DUP-ID", format!("Several {thing}s share {number} {id}: {}", names.join(", ")))
-                    .evidence(format!("{file}: {number} {id} is used by {}", names.join(", ")))
+                    .path(file)
+.evidence(format!("{file}: {number} {id} is used by {}", names.join(", ")))
                     .description(format!("To the system, {thing}s with the same {number} are the same: they can read and change each other's files. A hidden second name for an existing {thing} is a way to keep access."))
                     .verify(Verify::cmd("awk -F:").arg(format!("$3 == {id}")).arg(file)),
             );
@@ -468,7 +469,8 @@ pub fn check_duplicate_ids(ctx: &ScanCtx, col: &mut Collector, accounts: &[Accou
         for (name, count) in by_name.iter().filter(|(_, c)| **c > 1) {
             col.push(
                 Finding::new(Severity::High, MODULE, "PERS-DUP-ID", format!("The {thing} name {name} appears {count} times in {file}"))
-                    .evidence(format!("{file}: {count} lines for {name}"))
+                    .path(file)
+.evidence(format!("{file}: {count} lines for {name}"))
                     .description("A name should appear once. A second line can give the same name other rights, and is usually added by hand.")
                     .verify(Verify::cmd("grep -n").arg(format!("^{name}:")).arg(file)),
             );
@@ -675,7 +677,8 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
                 for out in outside {
                     col.push(
                         Finding::new(Severity::High, MODULE, "PERS-SUDO-INCLUDE", format!("sudoers includes {out}, outside /etc/sudoers.d"))
-                            .evidence(format!("{path}:{lineno}: {}", line.trim()))
+                            .path(&path)
+.evidence(format!("{path}:{lineno}: {}", line.trim()))
                             .about([format!("{path}: {}", line.trim())])
                             .description("sudo reads the file as part of its rules, as root, and the rules in it count like those in /etc/sudoers. Debian only includes /etc/sudoers.d. The included file is read below like any sudoers file.")
                             .verify(Verify::cmd("cat").arg(&path))
@@ -707,6 +710,7 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
                             format!("sudo keeps the caller's environment in {path}")
                         },
                     )
+                    .path(&path)
                     .evidence(format!("{path}:{lineno}: {}", line.trim()))
                     .about([format!("{path}: {}", line.trim())])
                     .description(format!("The line {what}. Attackers add such lines to keep root."))
@@ -752,7 +756,8 @@ fn check_sudo_conf(ctx: &ScanCtx, col: &mut Collector) {
         if outside || unowned {
             col.push(
                 Finding::new(Severity::High, MODULE, "PERS-SUDO-PLUGIN", format!("sudo loads {file}, which no package provides"))
-                    .evidence(format!("{path}:{lineno}: {line}"))
+                    .path(path)
+.evidence(format!("{path}:{lineno}: {line}"))
                     .about([format!("{path}: {line}")])
                     .description(if outside {
                         "sudo.conf names a file outside the system's own folders; sudo loads a plugin from it as root at every sudo run."

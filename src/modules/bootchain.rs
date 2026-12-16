@@ -198,7 +198,8 @@ fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
         };
         col.push(
             Finding::new(severity, MODULE, "INT-KERNEL-FILE", title)
-                .evidence(format!("{path}\n{text}"))
+                .path(&path)
+.evidence(format!("{path}\n{text}"))
                 .about([with_content(ctx, &path)])
                 .description("The kernel controls everything on the machine. A changed one can hide anything; a kernel you built yourself also shows up here.")
                 .verify(Verify::cmd("dpkg -S").arg(&path))

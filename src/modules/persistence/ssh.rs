@@ -939,7 +939,8 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                             .push(format!("{path} unreadable-line {print}"));
                         col.push(
                             Finding::new(Severity::Medium, MODULE, "PERS-SSH-UNREADABLE", format!("A line in {user}'s key file that cannot be read"))
-                                .evidence(format!("{path}:{} ({user})\n{}", lineno + 1, clip(written, 400)))
+                                .path(&path)
+.evidence(format!("{path}:{} ({user})\n{}", lineno + 1, clip(written, 400)))
                                 .about([format!("{path} content {print}")])
                                 .description("The line is not a comment, and it is not a key the scanner can read. sshd may still accept it as a key, so look at it.")
                                 .verify(Verify::cmd("ssh-keygen -lf").arg(&path)),
@@ -1062,7 +1063,8 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
             if !inventory.is_empty() && ctx.cfg.allowed_ssh_key_comments.is_empty() {
                 col.push(
                     Finding::new(if *uid == 0 { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SSH-KEYS", format!("{} SSH key(s) allow login as {user}", inventory.len()))
-                        .evidence(format!("{path}\n{}", inventory.join("\n")))
+                        .path(&path)
+.evidence(format!("{path}\n{}", inventory.join("\n")))
                         // each key, with its comment and options
                         .about(inventory.iter().map(|key| format!("{path}: {key}")))
                         .description("Overview of keys that can log in. Fill allowed_ssh_key_comments with known comments and only unknown keys will be reported.")
@@ -1091,6 +1093,7 @@ fn check_key_file_perms(ctx: &ScanCtx, col: &mut Collector, path: &str, uid: u32
         if writable_by_others(&m) || wrong_owner {
             col.push(
                 Finding::new(Severity::High, MODULE, "PERS-SSH-PERMS", format!("Unsafe permissions on {path}"))
+                    .path(path)
                     .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                     .description(
                         "If others can write to authorized_keys they can add their own keys and log in as the user.",

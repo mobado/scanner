@@ -295,7 +295,8 @@ pub fn while_running(w: &Watched, snapshot: &Snapshot, written: Option<&str>) ->
 /// The nightly run could not read the whitelist: it ran with the defaults, and this says why.
 pub fn broken_whitelist_finding(path: &str, why: &str) -> Finding {
     Finding::new(Severity::High, MODULE, WHITELIST_BROKEN, "The nightly scan could not read the whitelist")
-        .evidence(format!("{path}: {why}\nThe scan ran with the built-in defaults, and no baseline was saved in this run."))
+        .path(path)
+.evidence(format!("{path}: {why}\nThe scan ran with the built-in defaults, and no baseline was saved in this run."))
         .about([path.to_string()])
         .description("A whitelist that cannot be read is not used, and the scan must not stop because of it: that would be a way to silence the nightly scan. This run used the defaults (nothing of yours is hidden), so findings you had hidden may show again, and no automatic baseline was saved. Fix the file, or put it back from /etc/scanner/whitelist.toml.bak, and the next night is as before.")
         .verify(Verify::cmd("ls -l").arg(path))

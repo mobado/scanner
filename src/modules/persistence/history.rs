@@ -134,7 +134,8 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
             let lines: Vec<String> = hits.into_iter().take(SHOWN).map(|(_, l)| l).collect();
             col.push(
                 Finding::new(worst, MODULE, "PERS-HISTORY", format!("{total} suspicious command(s) in {user}'s shell history: {path}"))
-                    .evidence(format!("{path}\n{}", lines.join("\n")))
+                    .path(&path)
+.evidence(format!("{path}\n{}", lines.join("\n")))
                     .about(about)
                     .description("These commands were typed in a shell. If you or an installer you trust ran them, that is fine; if you do not recognise them, someone else has used the account.")
                     .verify(Verify::cmd("less").arg(&path))

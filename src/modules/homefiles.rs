@@ -119,7 +119,8 @@ fn looks_like_script(name: &str, kind: Option<&str>) -> bool {
 
 fn suspicious_script(path: &str, line: &str) -> Finding {
     Finding::new(Severity::High, MODULE, "FS-SCRIPT-SUSPICIOUS", format!("Script with suspicious commands: {path}"))
-        .evidence(format!("{path}\n{line}"))
+        .path(path)
+.evidence(format!("{path}\n{line}"))
         .about([format!("{path}: {line}")])
         .description("The script contains a command typical of a break-in (a reverse shell, deleting logs, switching off the history …). Do not run it. If you did not put it there, find out when it appeared.")
         .verify(Verify::cmd("less").arg(path))
@@ -202,7 +203,10 @@ fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
 
 fn hidden_program(path: &str, size: u64) -> Finding {
     Finding::new(Severity::Medium, MODULE, "FS-HOME-HIDDEN-PROGRAM", format!("Program file hidden in a home folder: {path}"))
-        .evidence(format!("{path} (ELF program, {size} bytes)"))
+        .path(path)
+        .files([path])
+        .path(path)
+.evidence(format!("{path} (ELF program, {size} bytes)"))
         .description("A compiled program with a hidden name, or lying loose in a settings or cache folder. Programs normally have their own folder or come from a package; miners and backdoors installed without root often hide like this.")
         .verify(Verify::cmd("file").arg(path))
         .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
@@ -290,7 +294,8 @@ fn check_desktop_folder(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                     col.push(
                         Finding::new(severity, MODULE, "FS-SCRIPT-SUSPICIOUS", format!("Desktop icon with a suspicious command: {path}"))
                             .about([format!("{path}: Exec={}", crate::modules::common::clip_id(command, 300))])
-                            .evidence(format!("{path}\nExec={}  ← {}", clip(command, 300), reasons(&worst)))
+                            .path(&path)
+.evidence(format!("{path}\nExec={}  ← {}", clip(command, 300), reasons(&worst)))
                             .description("Clicking this icon runs a command typical of a break-in. Do not click it; find out where it came from.")
                             .verify(Verify::cmd("cat").arg(&path)),
                     );
@@ -307,7 +312,8 @@ fn check_desktop_folder(ctx: &ScanCtx, col: &mut Collector, home: &str) {
 fn disguised(path: &str, entry: &DirEntry) -> Finding {
     let size = entry.metadata().map(|m| m.size()).unwrap_or(0);
     Finding::new(Severity::Medium, MODULE, "FS-DOWNLOAD-DISGUISED", format!("File that pretends to be a document: {path}"))
-        .evidence(format!("{path} ({size} bytes)"))
+        .path(path)
+.evidence(format!("{path} ({size} bytes)"))
         .description("The name looks like a document or picture, but the last ending makes it something that runs. That is how malicious downloads trick people into starting them. Do not open it.")
         .verify(Verify::cmd("file").arg(path))
         .verify(Verify::cmd("less").arg(path))

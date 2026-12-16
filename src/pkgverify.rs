@@ -433,7 +433,8 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
         );
         findings.push(
             Finding::new(Severity::High, crate::modules::persistence::MODULE, FALSE_LISTING, title)
-                .evidence(format!("{path}\n{what}\n{content}"))
+                .path(&path)
+.evidence(format!("{path}\n{what}\n{content}"))
                 .about([format!("{path} {content}")])
                 .description("One of dpkg's lists of files says this file came with a package, but nothing else bears that out: apt writes a package's list, checksums and entry together. Someone who has root can write such a list to make a planted file look installed. The scanner treats it as a file of no package.")
                 .verify(Verify::cmd("grep -x -l -F").arg(&path).fixed("/var/lib/dpkg/info/*.list"))

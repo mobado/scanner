@@ -352,7 +352,8 @@ fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
             if m.mode() & mask != 0 || bad_owner {
                 col.push(
                     Finding::new(if bad_owner { Severity::Critical } else { sev }, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {path}"))
-                        .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
+                        .path(path)
+.evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                         .description(format!("The file {what}{}. The Debian default is root-owned and 0644 (passwd/group), 0640 (shadow/gshadow) or 0440 (sudoers).", if bad_owner { " and is not owned by root" } else { "" }))
                         .verify(Verify::cmd("stat").arg(path))
                         .verify("dpkg --verify passwd sudo"),

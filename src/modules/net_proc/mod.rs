@@ -135,11 +135,7 @@ const SOCKETS_SHOWN: usize = 12;
 /// computer, since those matter most.
 fn show_all_sockets(findings: &mut [Finding], sockets: &[SocketEntry], by_pid: &HashMap<u32, &ProcInfo>) {
     for f in findings.iter_mut().filter(|f| ["NET-DELETED-SOCKET", "NET-TMP-SOCKET"].contains(&f.rule.as_str())) {
-        let Some(p) =
-            f.evidence.strip_prefix("PID ").and_then(|rest| by_pid.get(&rest.split(' ').next()?.parse().ok()?))
-        else {
-            continue;
-        };
+        let Some(p) = f.pid.and_then(|pid| by_pid.get(&pid)) else { continue };
         let inodes: HashSet<u64> = p.socket_fds.iter().map(|(_, inode)| *inode).collect();
         let mut its: Vec<&SocketEntry> = sockets.iter().filter(|s| inodes.contains(&s.inode)).collect();
         its.sort_by_key(|s| (s.is_listening(), ip_is_loopback(&s.remote.ip())));
@@ -204,7 +200,7 @@ fn check_socket_owner(
     let mut once = |key: &str, f: Finding, col: &mut Collector| {
         let rule = f.rule.clone();
         if reported.insert((key.to_string(), p.pid)) {
-            col.push(f.about([about.as_str()]));
+            col.push(f.about([about.as_str()]).pid(p.pid));
         } else {
             let process = format!("PID {} ", p.pid);
             if let Some(earlier) =
@@ -235,7 +231,8 @@ fn check_socket_owner(
             once(
                 "NET-INTERP-CONN",
                 Finding::new(sev, MODULE, "NET-INTERP-CONN", format!("Script interpreter with an outgoing connection: {}", p.display_name()))
-                    .evidence(proc_evidence(p, s))
+                    .pid(p.pid)
+.evidence(proc_evidence(p, s))
                     .description("A script interpreter (python, perl, ruby …) is talking to a remote computer. Often legitimate (updates, services), but check the script and the receiver.")
                     .verify_all(proc_verify(p)),
                 col,
@@ -250,6 +247,7 @@ fn check_socket_owner(
                     "NET-SUSP-PORT",
                     format!("Connection to a typical backdoor port {}", s.remote.port()),
                 )
+                .pid(p.pid)
                 .evidence(proc_evidence(p, s))
                 .description(
                     "The port is often used by reverse shells, IRC botnets or backdoors (4444, 1337, 31337 …).",
@@ -288,6 +286,7 @@ fn check_socket_owner(
             if first_owner_of_listener {
                 col.push(
                     Finding::new(Severity::Low, MODULE, "NET-LOCAL-SERVER", format!("Local server run by a script: {} on port {}", p.display_name(), s.local.port()))
+                        .pid(p.pid)
                         .evidence(format!("{}\nreachable from only this computer", proc_evidence(p, s)))
                         .about([about.as_str()])
                         .description("A script serves something on this computer only. Development tools and local apps do this; web pages in your browser can talk to it, so know what it is.")
@@ -305,7 +304,8 @@ fn check_socket_owner(
             once(
                 "NET-BINDSHELL",
                 Finding::new(sev, MODULE, "NET-BINDSHELL", format!("Possible bind shell: {} listens on port {}", p.display_name(), s.local.port()))
-                    .evidence(proc_evidence(p, s))
+                    .pid(p.pid)
+.evidence(proc_evidence(p, s))
                     .description("A shell, nc/socat or a script interpreter that listens on a port can receive commands from outside (bind shell).")
                     .verify_all(proc_verify(p)),
                 col,
@@ -346,6 +346,7 @@ fn check_socket_owner(
             };
             col.push(
                 Finding::new(severity, MODULE, "NET-LISTEN-UNKNOWN", format!("Unknown listening port {}/{} ({})", s.proto.family(), s.local.port(), p.display_name()))
+                    .pid(p.pid)
                     .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
                     .about([about.as_str()])
                     .description(if steam {
@@ -370,7 +371,8 @@ fn check_socket_owner(
             once(
                 "NET-TMP-SOCKET",
                 Finding::new(Severity::Critical, MODULE, "NET-TMP-SOCKET", format!("Process from a temporary directory holds a network socket: {exe}"))
-                    .evidence(proc_evidence(p, s))
+                    .pid(p.pid)
+.evidence(proc_evidence(p, s))
                     .description("Binaries in /tmp, /var/tmp, /dev/shm or /run do not belong in a service. It is a common pattern for downloaded malware.")
                     .verify_all(proc_verify(p))
                     .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", p.pid))),
@@ -394,7 +396,8 @@ fn check_socket_owner(
         once(
             "NET-DELETED-SOCKET",
             Finding::new(sev, MODULE, "NET-DELETED-SOCKET", format!("Process with a deleted binary holds a network socket: {}", p.display_name()))
-                .evidence(proc_evidence(p, s))
+                .pid(p.pid)
+.evidence(proc_evidence(p, s))
                 .description(if updated {
                     "The binary is gone from disk while the process runs, and a newer version of it lies beside the folder it was in: an application that updated itself. Restart it; if you do not know it, look closer."
                 } else if pkg_dir {

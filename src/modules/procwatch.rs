@@ -139,7 +139,8 @@ pub(crate) fn check_app_spawns(ctx: &ScanCtx, col: &mut Collector) {
             if let Some(severity) = judge_spawn(&app.display_name(), &tool, &p.cmdline_str()) {
                 col.push(
                     Finding::new(severity, MODULE, "PROC-APP-SPAWN", format!("{} started {tool}", app.display_name()))
-                        .evidence(format!("PID {} exe={}\ncmdline=\"{}\"\nstarted below PID {} ({})", p.pid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), app.pid, app.display_name()))
+                        .pid(p.pid)
+.evidence(format!("PID {} exe={}\ncmdline=\"{}\"\nstarted below PID {} ({})", p.pid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), app.pid, app.display_name()))
                         .about([format!("{} started {} {}: {}]", app.subject(ctx), p.subject(ctx), crate::procinfo::CLAIM, clip_id(&p.cmdline_str(), 200))])
                         .description("A browser, mail program or document viewer does not normally run shells or download tools. A malicious page, attachment or macro does exactly that.")
                         .verify(Verify::cmd("pstree -asp").arg(p.pid))

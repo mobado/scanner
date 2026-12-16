@@ -320,7 +320,8 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
         if about_it.is_empty() {
             made.push(
                 Finding::new(Severity::High, persistence::MODULE, STARTS_UNOWNED, format!("{file} starts a program that no package installed: {program}"))
-                    .evidence(format!("{file}: {}\nthe program: {content}{poses}", clip(line, 300)))
+                    .path(file)
+.evidence(format!("{file}: {}\nthe program: {content}{poses}", clip(line, 300)))
                     .about([format!("{file}: {line}"), subject])
                     .description("Something starts this program by itself, and no package installed it. Programs you install by hand are started like this; so is malware that wants to survive a restart. Check that you know both the line and the program, and look the hash up on VirusTotal or MalwareBazaar if not.")
                     .verify(Verify::cmd("cat").arg(file))

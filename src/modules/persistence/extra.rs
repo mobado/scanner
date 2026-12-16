@@ -538,6 +538,7 @@ pub fn check_keys_and_certificates(ctx: &ScanCtx, col: &mut Collector) {
                     "PERS-KEY-PERMS",
                     format!("Private key readable by others: {path}"),
                 )
+                .path(&path)
                 .evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
                 .description("Whoever can read a private key can impersonate this server.")
                 .verify(Verify::cmd("stat").arg(&path)),

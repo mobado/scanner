@@ -220,7 +220,8 @@ fn check_polkit(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Strin
         };
         col.push(
             Finding::new(severity, MODULE, "PERS-POLKIT", format!("polkit rule to check: {path}"))
-                .evidence(format!("{path}: {why}\n{}", clip(text.trim(), 600)))
+                .path(&path)
+.evidence(format!("{path}: {why}\n{}", clip(text.trim(), 600)))
                 .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
                 .description(format!("polkit decides who may do administrator tasks from the desktop. This rule {why}. Attackers add such rules to get root back without a password."))
                 .verify(Verify::cmd("cat").arg(&path))

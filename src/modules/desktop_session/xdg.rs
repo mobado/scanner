@@ -113,7 +113,8 @@ fn check_display_manager(ctx: &ScanCtx, col: &mut Collector) {
             };
             col.push(
                 Finding::new(severity, MODULE, "PERS-DM-SCRIPT", format!("The login screen runs a script: {path}"))
-                    .evidence(format!("{path}:{}: {}", i + 1, clip(line.trim(), 300)))
+                    .path(&path)
+.evidence(format!("{path}:{}: {}", i + 1, clip(line.trim(), 300)))
                     .about([format!("{path}: {}", line.trim())])
                     .description("The display manager runs this command, often as root, every time the login screen starts or someone logs in. An unusual program here is a way to survive reboots.")
                     .verify(Verify::cmd("cat").arg(&path))
@@ -312,6 +313,7 @@ pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(Stri
         let about = [format!("{path}: Exec={}", crate::modules::common::clip_id(&exec, 400))];
         col.push(
             Finding::new(severity, MODULE, "PERS-AUTOSTART", title)
+                .path(&path)
                 .about(about)
                 .evidence(evidence)
                 .description(description)
@@ -364,6 +366,7 @@ pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[
             };
             col.push(
                 Finding::new(severity, MODULE, "PERS-LAUNCHER", title)
+                    .path(&path)
                     .about([format!("{path}: Exec={}", crate::modules::common::clip_id(&exec, 400))])
                     .evidence(evidence)
                     .description("This file in your own folder decides what starts when you click the entry or open a file with it. Programs you installed by hand add such entries; so can malware.")

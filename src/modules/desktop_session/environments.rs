@@ -40,6 +40,7 @@ pub(super) fn report_commands(ctx: &ScanCtx, col: &mut Collector, path: &str, ki
     lines.truncate(10);
     col.push(
         Finding::new(severity, MODULE, "PERS-DESKTOP-COMMAND", format!("{kind} runs a suspicious command: {path}"))
+            .path(path)
             .evidence(format!("{path}\n{}", lines.join("\n")))
             .about(about)
             .description(format!(
@@ -62,6 +63,7 @@ pub(super) fn setting_finding(
     col.push(
         Finding::new(severity, MODULE, rule, title)
             .about(evidence.iter().map(|line| format!("{path}: {line}")))
+            .path(path)
             .evidence(format!("{path}\n{}", clip(&evidence.join("\n"), 800)))
             .description(description.to_string())
             .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path)),

@@ -244,7 +244,8 @@ fn check_modprobe_config(ctx: &ScanCtx, col: &mut Collector) {
                 let t = line.trim();
                 col.push(
                     Finding::new(severity, MODULE, "KERN-MODPROBE-CMD", format!("modprobe runs a command ({kind}) from {path}"))
-                        .evidence(format!("{path}:{lineno}: {t}"))
+                        .path(&path)
+.evidence(format!("{path}:{lineno}: {t}"))
                         .about([format!("{path}: {t}")])
                         .description(if issues.is_empty() {
                             "modprobe runs this command as root when the module is loaded or removed (a USB stick put in loads modules). No installed package ships the file as it is; check that you wrote it.".to_string()
