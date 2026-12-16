@@ -369,6 +369,191 @@ fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(String, String,
     out
 }
 
+/// The text of a command as systemd runs it, which can differ from what the file says: quotes are
+/// taken off, C escapes are decoded (`\xHH`, `\NNN` octal, `\uXXXX`, `\UXXXXXXXX`, `\s`, `\t`, `\n`,
+/// `\\` ...), `%%` is `%`, `%T` is `/tmp` and `%V` is `/var/tmp`. `/t\x6dp/evil`, `/t"m"p/evil` and
+/// `%T/evil` all run `/tmp/evil`. What cannot be read (a bad escape, a quote that is never closed)
+/// is left as it stands. A command is judged as it stands and as this gives it.
+pub fn systemd_sees(text: &str) -> String {
+    let unescaped = unescape_command(text);
+    let mut out = String::new();
+    let mut chars = unescaped.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('%') => {
+                chars.next();
+                out.push('%');
+            }
+            Some('T') => {
+                chars.next();
+                out.push_str("/tmp");
+            }
+            Some('V') => {
+                chars.next();
+                out.push_str("/var/tmp");
+            }
+            _ => out.push('%'),
+        }
+    }
+    out
+}
+
+/// [`systemd_sees`] for a unit with a name, which also has its other specifiers filled in
+/// ([`fill_specifiers`]).
+pub fn systemd_sees_in(text: &str, name: &str, hostname: &str, system: bool) -> String {
+    let unescaped = unescape_command(text);
+    // %T and %V first, with a %% kept as two characters until fill_specifiers turns it into one
+    let mut early = String::new();
+    let mut chars = unescaped.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '%' {
+            match chars.peek().copied() {
+                Some('%') => {
+                    chars.next();
+                    early.push_str("%%");
+                    continue;
+                }
+                Some('T') => {
+                    chars.next();
+                    early.push_str("/tmp");
+                    continue;
+                }
+                Some('V') => {
+                    chars.next();
+                    early.push_str("/var/tmp");
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        early.push(c);
+    }
+    fill_specifiers(&early, name, hostname, system)
+}
+
+/// Take quotes off and decode C escapes, as systemd's `extract_first_word` does for a command line.
+/// The text as it is when it cannot be read.
+fn unescape_command(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    let hex = |digits: &[u8]| -> Option<u32> {
+        (!digits.is_empty() && digits.iter().all(u8::is_ascii_hexdigit))
+            .then(|| u32::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok())
+            .flatten()
+    };
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            let rest = &bytes[i + 1..];
+            let simple = |c: u8| -> Option<u8> {
+                Some(match c {
+                    b'a' => 0x07,
+                    b'b' => 0x08,
+                    b'f' => 0x0c,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    b'v' => 0x0b,
+                    b'\\' => b'\\',
+                    b'"' => b'"',
+                    b'\'' => b'\'',
+                    b's' => b' ',
+                    _ => return None,
+                })
+            };
+            if let Some(c) = rest.first().copied().and_then(simple) {
+                out.push(c);
+                i += 2;
+                continue;
+            }
+            match rest.first().copied() {
+                Some(b'x') if rest.len() >= 3 => {
+                    if let Some(v) = hex(&rest[1..3]) {
+                        out.push(v as u8);
+                        i += 4;
+                        continue;
+                    }
+                }
+                Some(b'u') if rest.len() >= 5 => {
+                    if let Some(c) = hex(&rest[1..5]).and_then(char::from_u32) {
+                        out.extend_from_slice(c.to_string().as_bytes());
+                        i += 6;
+                        continue;
+                    }
+                }
+                Some(b'U') if rest.len() >= 9 => {
+                    if let Some(c) = hex(&rest[1..9]).and_then(char::from_u32) {
+                        out.extend_from_slice(c.to_string().as_bytes());
+                        i += 10;
+                        continue;
+                    }
+                }
+                Some(d @ b'0'..=b'7') => {
+                    let digits: Vec<u8> =
+                        rest.iter().take(3).take_while(|c| (b'0'..=b'7').contains(c)).copied().collect();
+                    if digits.len() == 3 && d <= b'3' {
+                        let value = digits.iter().fold(0u32, |acc, c| acc * 8 + u32::from(c - b'0'));
+                        out.push(value as u8);
+                        i += 4;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            // not an escape that can be read: as it stands
+            out.push(b);
+            i += 1;
+        } else if (b == b'"' || b == b'\'') && quote.is_none() {
+            quote = Some(b);
+            i += 1;
+        } else if Some(b) == quote {
+            quote = None;
+            i += 1;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    if quote.is_some() {
+        return text.to_string();
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The host name, as systemd's `%H` has it.
+pub fn hostname_of(ctx: &ScanCtx) -> String {
+    ["/proc/sys/kernel/hostname", "/etc/hostname"]
+        .iter()
+        .find_map(|f| ctx.sys.read_string(f).ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "localhost".to_string())
+}
+
+/// A command judged as it stands in the file and as systemd runs it.
+pub fn analyze_as_systemd_runs(
+    cmd: &str,
+    own: bool,
+    cfg: &Config,
+    name: &str,
+    hostname: &str,
+    system: bool,
+) -> Vec<CmdIssue> {
+    let judge = |c: &str| if own { analyze_user_command(c, cfg) } else { analyze_command(c, cfg) };
+    let mut issues = judge(cmd);
+    let seen = systemd_sees_in(cmd, name, hostname, system);
+    if seen != cmd {
+        merge_issues(&mut issues, judge(&seen));
+    }
+    issues
+}
+
 pub const EXEC_KEYS: [&str; 8] = [
     "ExecStart",
     "ExecStartPre",
@@ -663,12 +848,7 @@ pub(crate) fn environment_findings(
         }
         let mut patterns = vec![named.to_string()];
         if named.contains('%') {
-            let hostname = ["/proc/sys/kernel/hostname", "/etc/hostname"]
-                .iter()
-                .find_map(|f| ctx.sys.read_string(f).ok())
-                .map(|h| h.trim().to_string())
-                .filter(|h| !h.is_empty())
-                .unwrap_or_else(|| "localhost".to_string());
+            let hostname = hostname_of(ctx);
             // the manager's own values hold for a system unit, not for one of a user's
             let system = !source.contains("/systemd/user/") && !source.contains("/.config/systemd/");
             // a template: %i, %I, %n, %N ... are filled in for each instance that is enabled
@@ -939,13 +1119,12 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
         let mut issues = Vec::new();
         // a user's own services naturally point into the home folder
         let own = u.scope == "user" && ["/home/", "/root/", "/run/user/"].iter().any(|d| u.abs.starts_with(d));
+        let host = hostname_of(ctx);
         for line in exec.iter().chain(envs.iter()) {
             let cmd =
                 line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line);
-            merge_issues(
-                &mut issues,
-                if own { analyze_user_command(cmd, ctx.cfg) } else { analyze_command(cmd, ctx.cfg) },
-            );
+            // as the file says it, and as systemd runs it (escapes, quotes, %T)
+            merge_issues(&mut issues, analyze_as_systemd_runs(cmd, own, ctx.cfg, &u.name, &host, u.scope == "system"));
         }
         if !u.local {
             // units from packages (/usr/lib/systemd): debsums catches changes; report clear backdoors only

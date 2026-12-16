@@ -169,9 +169,11 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             .map(|(_, k, v)| (k, v))
             .collect();
         let mut issues: Vec<CmdIssue> = Vec::new();
+        let host = super::hostname_of(ctx);
         for (_, value) in &lines {
             let command = value.trim_start_matches(['-', '@', ':', '+', '!', '|']);
-            let more = if own { analyze_user_command(command, ctx.cfg) } else { analyze_command(command, ctx.cfg) };
+            // as the file says it, and as systemd runs it (escapes, quotes, %T)
+            let more = super::analyze_as_systemd_runs(command, own, ctx.cfg, &unit_of, &host, !own);
             for i in more {
                 if !issues.contains(&i) {
                     issues.push(i);
@@ -239,6 +241,7 @@ pub fn listens_to_network(lines: &[String]) -> bool {
 }
 
 fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
+    let host = super::hostname_of(ctx);
     let mut dirs = vec![("/run/systemd/transient".to_string(), false)];
     dirs.extend(ctx.sys.dir_names("/run/user").into_iter().map(|u| (format!("/run/user/{u}/systemd/transient"), true)));
     for (dir, own) in dirs {
@@ -265,8 +268,8 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
                 // systemd writes ExecStart="/bin/sh" "-c" "..."
                 let command =
                     value.trim_start_matches(['-', '@', ':', '+', '!', '|']).replace("\" \"", " ").replace('"', "");
-                let found =
-                    if own { analyze_user_command(&command, ctx.cfg) } else { analyze_command(&command, ctx.cfg) };
+                let name = path.rsplit('/').next().unwrap_or("?");
+                let found = super::analyze_as_systemd_runs(&command, own, ctx.cfg, name, &host, !own);
                 let serious: Vec<CmdIssue> = found
                     .into_iter()
                     .filter(|i| i.severity >= Severity::High || i.reason.starts_with("runs a program from"))

@@ -72,7 +72,9 @@ pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
             .into_iter()
             .filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str()))
             .map(|(_, key, value)| {
-                (format!("{key}={value}"), value.trim_start_matches(['-', '@', ':', '+', '!', '|']).to_string())
+                // the line as it stands; the command as systemd runs it, which is what it starts
+                let command = systemd_sees(value.trim_start_matches(['-', '@', ':', '+', '!', '|']));
+                (format!("{key}={value}"), command)
             })
             .collect()
     } else if files::is_extension(file) {
