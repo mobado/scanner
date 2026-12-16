@@ -136,6 +136,11 @@ pub struct Finding {
     /// report.
     #[serde(skip)]
     pub files: Vec<String>,
+    /// SHA-256 of the file as the nightly watch read it, for the two findings about a changed
+    /// whitelist or baseline: what an acknowledgement has to name, so that it is bound to what was
+    /// shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
 }
 
 /// Marks a subject that cannot identify what it refers to: a process that has already exited,
@@ -197,6 +202,7 @@ impl Finding {
             path: None,
             pid: None,
             files: Vec::new(),
+            sha256: None,
         }
     }
 
@@ -213,6 +219,12 @@ impl Finding {
         S: AsRef<str>,
     {
         self.files = files.into_iter().map(|f| f.as_ref().to_string()).collect();
+        self
+    }
+
+    /// Set the hash of the file the finding showed.
+    pub fn sha256(mut self, sha256: impl Into<String>) -> Self {
+        self.sha256 = Some(sha256.into());
         self
     }
 

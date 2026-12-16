@@ -108,6 +108,11 @@ fn read(path: &Path) -> Option<String> {
     read_bytes(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// SHA-256 of a text, as hex: of the whitelist as the watch reads it.
+pub fn text_digest(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
 /// SHA-256 of the file as the nightly run records it, or "none" when it cannot be read.
 pub fn digest(path: &Path) -> String {
     match read_bytes(path) {
@@ -337,6 +342,7 @@ fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool)
     let evidence = crate::modules::common::clip(&lines.join("\n"), 4000);
     let when = if during { "while the nightly scan ran" } else { "since the last nightly scan" };
     Finding::new(Severity::High, MODULE, WHITELIST_CHANGED, format!("The whitelist changed {when}: {} newly hidden{}", changes.hidden_now.len(), if broad { ", some of it for every future finding" } else { "" }))
+        .sha256(text_digest(now.unwrap_or("")))
         .about(changes.hidden_now.iter().map(|e| format!("hidden now: {e}")))
         .evidence(evidence)
         .description(
@@ -375,6 +381,7 @@ fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Fin
         "The automatic baseline was changed outside the nightly scan"
     };
     Finding::new(Severity::High, MODULE, BASELINE_CHANGED, title.to_string())
+        .sha256(now)
         .about([format!("{} {now}", w.baseline.display())])
         .evidence(evidence)
         .description(
@@ -404,6 +411,35 @@ pub fn acknowledge(w: &Watched) -> io::Result<()> {
     let snapshot =
         Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline), helper_notes: Vec::new(), copy: None };
     record_as_asked(w, &snapshot, None, true)
+}
+
+/// Acknowledge one reported change, bound to what was shown: `rule` is `CFG-WHITELIST-CHANGED` or
+/// `CFG-BASELINE-CHANGED`, `sha256` the hash the finding carried. The file is read once; if it is not
+/// the one that was shown, nothing is written and the answer says to scan again. Only that file's
+/// reference moves forward (from the same reading): the other one is judged next night as before.
+/// The caller holds the whitelist lock.
+pub fn acknowledge_shown(w: &Watched, rule: &str, sha256: &str) -> Result<(), String> {
+    if let Some(why) = w.unsafe_references() {
+        return Err(format!("not written, because {why} (reported as {UNSAFE})"));
+    }
+    let changed = "the file is not the one that was shown (it has changed since): scan again, look at what changed, and acknowledge that";
+    match rule {
+        WHITELIST_CHANGED => {
+            let text = read(&w.whitelist);
+            if text_digest(text.as_deref().unwrap_or("")) != sha256 {
+                return Err(changed.into());
+            }
+            write(&w.whitelist_copy, text.as_deref().unwrap_or("")).map_err(|e| e.to_string())
+        }
+        BASELINE_CHANGED => {
+            let now = digest(&w.baseline);
+            if now != sha256 {
+                return Err(changed.into());
+            }
+            write(&w.baseline_record, &format!("{now}\n")).map_err(|e| e.to_string())
+        }
+        other => Err(format!("{other} is not a change that can be acknowledged")),
+    }
 }
 
 /// After a nightly run: store the whitelist as read before the scan, and the baseline's SHA-256 as

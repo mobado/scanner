@@ -127,7 +127,11 @@ pub(super) fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding
                 .on_hover_text("Shows what changed, and asks. Acknowledging says that the change is known: the same as sudo scanner --acknowledge-watch.")
                 .clicked()
         {
-            return Some(HideAction::AskAcknowledge { rule: f.rule.clone(), evidence: f.evidence.clone() });
+            return Some(HideAction::AskAcknowledge {
+                rule: f.rule.clone(),
+                evidence: f.evidence.clone(),
+                sha256: f.sha256.clone(),
+            });
         }
         return None;
     }
@@ -444,8 +448,8 @@ impl ScannerApp {
                 let strict = severity >= Severity::High || scanner::rules::can_be_serious(&rule);
                 self.rule_confirm = Some(RuleConfirm { rule, strict, typed: String::new() })
             }
-            Some(HideAction::AskAcknowledge { rule, evidence }) => {
-                self.ack_confirm = Some(AckConfirm { rule, evidence })
+            Some(HideAction::AskAcknowledge { rule, evidence, sha256 }) => {
+                self.ack_confirm = Some(AckConfirm { rule, evidence, sha256 })
             }
             Some(a) => self.apply_hide(a),
             None => {}

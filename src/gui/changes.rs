@@ -23,6 +23,8 @@ pub(super) enum HideAction {
         rule: String,
         /// What the finding says changed (the difference), shown before anything is done.
         evidence: String,
+        /// The hash of the file the finding showed; `None` in a report from an older version.
+        sha256: Option<String>,
     },
 }
 
@@ -30,6 +32,8 @@ pub(super) enum HideAction {
 pub(super) struct AckConfirm {
     pub(super) rule: String,
     pub(super) evidence: String,
+    /// What the acknowledgement is bound to: the file as it was shown.
+    pub(super) sha256: Option<String>,
 }
 
 /// A running request to the administrator helper, and what to do with its reply.
@@ -310,6 +314,7 @@ impl ScannerApp {
     /// baseline again (`scanner --acknowledge-watch`).
     pub(super) fn acknowledge_dialog(&mut self, ctx: &egui::Context) {
         let Some(ask) = &self.ack_confirm else { return };
+        let (rule, sha256) = (ask.rule.clone(), ask.sha256.clone());
         let mut answer = None;
         egui::Modal::new(egui::Id::unique("acknowledge-watch")).show(ctx, |ui| {
             ui.set_max_width(520.0);
@@ -325,8 +330,14 @@ impl ScannerApp {
                 ask.rule
             ));
             ui.add_space(8.0);
+            if ask.sha256.is_none() {
+                ui.label(
+                    RichText::new("This report does not say which file was shown (it is from an older version). Scan again, or acknowledge as root with: sudo scanner --acknowledge-watch")
+                        .strong(),
+                );
+            }
             ui.horizontal(|ui| {
-                if ui.button("Acknowledge").clicked() {
+                if ui.add_enabled(ask.sha256.is_some(), egui::Button::new("Acknowledge")).clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Cancel").clicked() {
@@ -338,14 +349,20 @@ impl ScannerApp {
             Some(true) => {
                 self.ack_confirm = None;
                 let what = "The change is acknowledged: the nightly scan compares with it from tonight on".to_string();
+                let Some(sha256) = sha256 else { return };
                 if self.is_root {
-                    match scanner::watch::acknowledge(&scanner::watch::Watched::system()) {
+                    let held = scanner::helper::lock_whitelist_in(Path::new(scanner::helper::WHITELIST_LOCK_DIR))
+                        .map_err(|e| e.to_string());
+                    let done = held.and_then(|_lock| {
+                        scanner::watch::acknowledge_shown(&scanner::watch::Watched::system(), &rule, &sha256)
+                    });
+                    match done {
                         Ok(()) => self.status = format!("{what}."),
                         Err(e) => self.status = format!("The change was not acknowledged: {e}"),
                     }
                 } else if self.helper {
                     self.start_helper(
-                        scanner::helper::Request::AcknowledgeWatch {},
+                        scanner::helper::Request::AcknowledgeWatch { rule, sha256 },
                         AfterHelper::Whitelist { action: None, what },
                         "acknowledging the change",
                     );

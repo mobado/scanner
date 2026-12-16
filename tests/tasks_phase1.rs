@@ -668,3 +668,104 @@ mod structured_fields {
         assert!(!body.contains(".evidence"), "hidden_copies reads evidence text again");
     }
 }
+
+// ------------------------------------------------------------------ TASK-10
+
+mod acknowledging {
+    use super::*;
+    use scanner::helper::{handle, parse_request, watched_for, Mode, Places, Request};
+    use scanner::watch::{check, record};
+
+    fn places(dir: &Path) -> Places {
+        Places {
+            root: SysRoot::new(dir.join("root")),
+            whitelist: dir.join("etc/scanner/whitelist.toml"),
+            baselines: dir.join("var/lib/scanner"),
+            reports: dir.join("var/log/scanner"),
+            last_scan: dir.join("var/lib/scanner/last-scan.json"),
+            lock_dir: dir.join("run/scanner"),
+            journal: false,
+        }
+    }
+
+    /// A night after which both the whitelist and the baseline were changed by hand.
+    fn both_changed(dir: &Path) -> (Places, scanner::watch::Watched) {
+        let places = places(dir);
+        fs::create_dir_all(places.whitelist.parent().expect("folder")).expect("mkdir");
+        fs::write(&places.whitelist, Config::default().to_toml().expect("toml")).expect("write");
+        fs::create_dir_all(&places.baselines).expect("mkdir");
+        fs::write(places.automatic_baseline(), "{}").expect("baseline");
+        let w = watched_for(&places);
+        let (_, snapshot) = check(&w);
+        record(&w, &snapshot, None).expect("record");
+        let text = fs::read_to_string(&places.whitelist).expect("read");
+        fs::write(&places.whitelist, text.replace("ignore_rules = []", "ignore_rules = [\"NET-REVSHELL\"]"))
+            .expect("hand");
+        fs::write(places.automatic_baseline(), "{\"changed\":true}").expect("hand");
+        (places, w)
+    }
+
+    fn shown(w: &scanner::watch::Watched, rule: &str) -> scanner::finding::Finding {
+        check(w).0.into_iter().find(|f| f.rule == rule).unwrap_or_else(|| panic!("{rule} is shown"))
+    }
+
+    fn ask(places: &Places, f: &scanner::finding::Finding) -> scanner::helper::Reply {
+        let request = Request::AcknowledgeWatch { rule: f.rule.clone(), sha256: f.sha256.clone().expect("a hash") };
+        handle(&request, Mode::Change, Some(1001), places)
+    }
+
+    #[test]
+    fn only_the_file_that_was_shown_is_acknowledged() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = both_changed(dir.path());
+        let list = shown(&w, "CFG-WHITELIST-CHANGED");
+        assert!(ask(&places, &list).ok);
+        let (left, _) = check(&w);
+        let rules: Vec<&str> = left.iter().map(|f| f.rule.as_str()).collect();
+        assert!(!rules.contains(&"CFG-WHITELIST-CHANGED"), "{rules:?}");
+        assert!(rules.contains(&"CFG-BASELINE-CHANGED"), "the other one still alarms: {rules:?}");
+    }
+
+    #[test]
+    fn a_file_that_changed_after_it_was_shown_is_not_acknowledged() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = both_changed(dir.path());
+        let baseline = shown(&w, "CFG-BASELINE-CHANGED");
+        // it changes once more before the administrator says yes
+        fs::write(places.automatic_baseline(), "{\"changed\":\"again\"}").expect("again");
+        let reply = ask(&places, &baseline);
+        assert!(!reply.ok, "{reply:?}");
+        assert!(reply.error.as_deref().is_some_and(|e| e.contains("scan again")), "{reply:?}");
+        let (left, _) = check(&w);
+        assert!(left.iter().any(|f| f.rule == "CFG-BASELINE-CHANGED"), "nothing was written");
+    }
+
+    #[test]
+    fn a_request_without_what_was_shown_or_for_another_rule_is_refused() {
+        assert!(parse_request(br#"{"request":"acknowledge-watch"}"#).is_err());
+        assert!(parse_request(br#"{"request":"acknowledge-watch","rule":"CFG-WHITELIST-CHANGED"}"#).is_err());
+        let sha = "a".repeat(64);
+        assert!(parse_request(
+            format!(r#"{{"request":"acknowledge-watch","rule":"NET-REVSHELL","sha256":"{sha}"}}"#).as_bytes()
+        )
+        .is_err());
+        assert!(parse_request(
+            br#"{"request":"acknowledge-watch","rule":"CFG-BASELINE-CHANGED","sha256":"not a hash"}"#
+        )
+        .is_err());
+        assert!(parse_request(
+            format!(r#"{{"request":"acknowledge-watch","rule":"CFG-BASELINE-CHANGED","sha256":"{sha}"}}"#).as_bytes()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn the_findings_carry_the_hash_of_the_file_they_showed() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (_, w) = both_changed(dir.path());
+        for rule in ["CFG-WHITELIST-CHANGED", "CFG-BASELINE-CHANGED"] {
+            let hash = shown(&w, rule).sha256.expect("a hash");
+            assert_eq!(hash.len(), 64, "{rule}");
+        }
+    }
+}

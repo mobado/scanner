@@ -66,6 +66,8 @@ an unknown field or a value out of range is refused with an error reply and noth
 | `nightly-report` | returns the newest nightly report from `/var/lib/scanner/` | no arguments; the file is read as root and returned as JSON; size limited |
 | `save-baseline` | saves the baseline of the last scan in `/var/lib/scanner/` (removed in 0.38.1, see below) | a name of `[a-z0-9-]{1,40}`; the report it is made from is the helper's own, not one sent by the window |
 
+| `acknowledge-watch` | says that a change the nightly watch reported is known (the window's "Acknowledge…") | `rule` is `CFG-WHITELIST-CHANGED` or `CFG-BASELINE-CHANGED`, `sha256` the hash that finding carried: of the file as it was shown. A request without both is refused. Under the whitelist lock the helper reads that one file once, compares its hash, and only if it is the file that was shown moves that file's reference forward (from the same reading); if it has changed since, nothing is written and the reply says to scan again. The other file is not touched: it alarms next night as before |
+
 The window writes exports and reports in the user's folders itself, as the user.
 
 The report travels from root to the user. It holds what root could see (for example the names of

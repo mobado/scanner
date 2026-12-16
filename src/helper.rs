@@ -196,7 +196,12 @@ pub enum Request {
     ShowEverything {},
     /// Say that the change the nightly watch reported (`CFG-WHITELIST-CHANGED` or
     /// `CFG-BASELINE-CHANGED`) is known: the same as `scanner --acknowledge-watch`.
-    AcknowledgeWatch {},
+    AcknowledgeWatch {
+        /// `CFG-WHITELIST-CHANGED` or `CFG-BASELINE-CHANGED`.
+        rule: String,
+        /// The SHA-256 the finding carried, of the file that was shown.
+        sha256: String,
+    },
 }
 
 impl Request {
@@ -221,7 +226,7 @@ impl Request {
             Request::UntrustListenProcess { .. } => "untrust-listen-process",
             Request::ShowFinding { .. } => "show-finding",
             Request::ShowEverything {} => "show-everything",
-            Request::AcknowledgeWatch {} => "acknowledge-watch",
+            Request::AcknowledgeWatch { .. } => "acknowledge-watch",
         }
     }
 }
@@ -337,7 +342,17 @@ pub fn check(request: &Request) -> Result<(), String> {
             }
             Ok(())
         }
-        Request::NightlyReport {} | Request::ShowEverything {} | Request::AcknowledgeWatch {} => Ok(()),
+        Request::NightlyReport {} | Request::ShowEverything {} => Ok(()),
+        Request::AcknowledgeWatch { rule, sha256 } => {
+            if rule != crate::watch::WHITELIST_CHANGED && rule != crate::watch::BASELINE_CHANGED {
+                return Err("only CFG-WHITELIST-CHANGED and CFG-BASELINE-CHANGED can be acknowledged".into());
+            }
+            // a SHA-256 as hex, or "none" for a baseline that is not there
+            if !(sha256 == "none" || sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit())) {
+                return Err("the hash of what was shown is 64 hex digits".into());
+            }
+            Ok(())
+        }
         Request::ApproveFinding { rule, title, subjects, .. } => {
             hideable_rule(rule)?;
             plain_text("the title", title, 500)?;
@@ -508,18 +523,19 @@ fn perform(request: &Request, places: &Places) -> Reply {
             Ok((_, report)) => Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() },
             Err(why) => Reply::refused(why),
         },
-        Request::AcknowledgeWatch {} => {
+        Request::AcknowledgeWatch { rule, sha256 } => {
             let _lock = match lock_whitelist(places) {
                 Ok(lock) => lock,
                 Err(why) => return Reply::refused(why),
             };
-            match crate::watch::acknowledge(&watched_for(places)) {
+            // the file is read once, under the lock, and only if it is what was shown
+            match crate::watch::acknowledge_shown(&watched_for(places), rule, sha256) {
                 Ok(()) => Reply {
                     ok: true,
-                    logged: Some("acknowledged the change of the whitelist or the automatic baseline reported by the nightly watch".into()),
+                    logged: Some(format!("acknowledged {rule} (the file with SHA-256 {sha256})")),
                     ..Reply::default()
                 },
-                Err(e) => Reply::refused(format!("the nightly run's references were not brought up to date: {e}")),
+                Err(why) => Reply::refused(why),
             }
         }
         change => {
@@ -751,7 +767,7 @@ pub fn apply(request: &Request, cfg: &mut Config) {
             cfg.show_finding_again(key);
         }
         Request::ShowEverything {} => cfg.show_everything_again(),
-        Request::Scan { .. } | Request::NightlyReport {} | Request::AcknowledgeWatch {} => {}
+        Request::Scan { .. } | Request::NightlyReport {} | Request::AcknowledgeWatch { .. } => {}
     }
 }
 

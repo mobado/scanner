@@ -99,8 +99,13 @@ fn a_change_by_hand_is_reported_every_night_until_it_is_acknowledged_through_the
     let hide = Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None };
     assert!(handle(&hide, Mode::Change, Some(1001), &places).ok);
     assert!(a_night(&w).iter().any(|f| f.rule == "CFG-WHITELIST-CHANGED"));
-    // "Acknowledge"
-    let reply = handle(&Request::AcknowledgeWatch {}, Mode::Change, Some(1001), &places);
+    // "Acknowledge": what the finding showed, by its hash
+    let shown = a_night(&w).into_iter().find(|f| f.rule == "CFG-WHITELIST-CHANGED").expect("shown");
+    let ask = Request::AcknowledgeWatch {
+        rule: "CFG-WHITELIST-CHANGED".into(),
+        sha256: shown.sha256.clone().expect("the finding says which file it showed"),
+    };
+    let reply = handle(&ask, Mode::Change, Some(1001), &places);
     assert!(reply.ok, "{reply:?}");
     assert!(a_night(&w).is_empty());
 }
