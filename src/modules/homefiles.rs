@@ -126,35 +126,59 @@ fn suspicious_script(path: &str, line: &str) -> Finding {
         .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
 }
 
+/// The finding for what a limit left out of one rule: the same rule, as serious as the most serious
+/// of what was left out, with every path left out as a subject.
+fn rest_finding(rule: &str, severity: Severity, what: &str, place: &str, paths: Vec<String>) -> Finding {
+    Finding::new(severity, MODULE, rule, format!("More {what} in {place}: {} not listed one by one", paths.len()))
+        .evidence(format!("{}\n{}", clip(&paths.iter().take(30).cloned().collect::<Vec<_>>().join("\n"), 1500), if paths.len() > 30 { format!("… and {} more", paths.len() - 30) } else { String::new() }).trim_end().to_string())
+        .about(paths)
+        .description(format!("{SHOWN} are listed one by one; these are the rest, of the same kind and as serious as the most serious of them. Look at the folder."))
+        .verify(Verify::cmd("ls -lA").arg(place))
+}
+
 fn check_downloads(ctx: &ScanCtx, col: &mut Collector, folder: &str) {
     let mut programs = Vec::new();
-    let mut odd = 0usize;
+    // each kind of finding is counted on its own, so that many of one do not hide the other
+    let mut disguised_files: Vec<(String, Finding)> = Vec::new();
+    let mut scripts: Vec<(String, String)> = Vec::new();
     for entry in files(ctx, folder, 3) {
         let Ok(meta) = entry.metadata() else { continue };
         let path = ctx.sys.display(entry.path());
         let name = entry.file_name().to_string_lossy().to_lowercase();
         if is_disguised(&name) {
-            odd += 1;
-            if odd <= SHOWN {
-                col.push(disguised(&path, &entry));
-            }
+            disguised_files.push((path.clone(), disguised(&path, &entry)));
         }
         let executable = crate::perms::executable(meta.mode());
         let kind = if executable { program_kind(ctx.sys, entry.path()) } else { None };
         if looks_like_script(&name, kind) {
             if let Some(line) = suspicious_line(ctx, &entry) {
-                odd += 1;
-                if odd <= SHOWN {
-                    col.push(suspicious_script(&path, &line));
-                }
+                scripts.push((path.clone(), line));
             }
         }
         if let Some(kind) = kind.or_else(|| (executable && name.ends_with(".desktop")).then_some("launcher")) {
             programs.push(format!("{path} ({kind}, {} bytes)", meta.size()));
         }
     }
-    if odd > SHOWN {
-        col.note(format!("{} more suspicious files in {folder} were not listed", odd - SHOWN));
+    disguised_files.sort_by(|a, b| b.1.severity.cmp(&a.1.severity).then_with(|| a.0.cmp(&b.0)));
+    let left_out = disguised_files.split_off(disguised_files.len().min(SHOWN));
+    col.findings.extend(disguised_files.into_iter().map(|(_, f)| f));
+    if let Some(severity) = left_out.iter().map(|(_, f)| f.severity).max() {
+        let paths = left_out.into_iter().map(|(path, _)| path).collect();
+        col.push(rest_finding("FS-DOWNLOAD-DISGUISED", severity, "files that pretend to be documents", folder, paths));
+    }
+    scripts.sort();
+    let scripts_left: Vec<(String, String)> = scripts.split_off(scripts.len().min(SHOWN));
+    for (path, line) in &scripts {
+        col.push(suspicious_script(path, line));
+    }
+    if !scripts_left.is_empty() {
+        col.push(rest_finding(
+            "FS-SCRIPT-SUSPICIOUS",
+            Severity::High,
+            "scripts with suspicious commands",
+            folder,
+            scripts_left.into_iter().map(|(p, _)| p).collect(),
+        ));
     }
     if programs.is_empty() {
         return;
@@ -207,12 +231,19 @@ fn check_hidden(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             }
         }
     }
-    let total = found.len();
-    for (path, size) in found.into_iter().take(SHOWN) {
+    let mut found: Vec<(String, u64)> = found.into_iter().collect();
+    let left_out = found.split_off(found.len().min(SHOWN));
+    for (path, size) in found {
         col.push(hidden_program(&path, size));
     }
-    if total > SHOWN {
-        col.note(format!("{} more hidden program files in {home} were not listed", total - SHOWN));
+    if !left_out.is_empty() {
+        col.push(rest_finding(
+            "FS-HOME-HIDDEN-PROGRAM",
+            Severity::Medium,
+            "hidden program files",
+            home,
+            left_out.into_iter().map(|(p, _)| p).collect(),
+        ));
     }
     for entry in [".local/bin", "bin"].iter().flat_map(|d| files(ctx, &format!("{home}/{d}"), 1)) {
         let name = entry.file_name().to_string_lossy().to_lowercase();

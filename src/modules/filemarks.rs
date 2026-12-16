@@ -358,6 +358,8 @@ pub(crate) fn check_immutable(col: &mut Collector, path: &str, entry: &Entry) {
 
 const TEMP_DEPTH: usize = 6;
 const TEMP_LIMIT: usize = 50_000;
+/// How many temporary folders with programs are listed one by one.
+const TEMP_FOLDERS_SHOWN: usize = 40;
 
 /// A program found in a temporary folder.
 pub struct TempFile {
@@ -490,8 +492,11 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
             }
         }
     }
-    let total = groups.len();
-    for (top, (severity, mut files)) in groups.into_iter().take(40) {
+    // the most serious folders first (then by path): what a limit cuts is the least serious
+    let mut groups: Vec<(String, (Severity, Vec<String>))> = groups.into_iter().collect();
+    groups.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+    let omitted: Vec<(String, (Severity, Vec<String>))> = groups.split_off(groups.len().min(TEMP_FOLDERS_SHOWN));
+    for (top, (severity, mut files)) in groups {
         files.sort();
         // every file, including those the evidence only counts
         let about: Vec<String> =
@@ -511,8 +516,27 @@ pub(crate) fn check_temp_programs(ctx: &ScanCtx, col: &mut Collector) -> Vec<Tem
                 .verify(Verify::cmd("find").arg(&top).fixed("-type f -perm /111 -exec file {} +")),
         );
     }
-    if total > 40 {
-        col.note(format!("{} more temporary folders with programs were not listed (limit 40)", total - 40));
+    if let Some(severity) = omitted.iter().map(|(_, (s, _))| *s).max() {
+        // one finding for the rest, as serious as the most serious of them
+        let folders: Vec<String> = omitted
+            .iter()
+            .take(30)
+            .map(|(top, (_, files))| format!("{top} ({} file(s))", files.len()))
+            .chain((omitted.len() > 30).then(|| format!("… and {} more folders", omitted.len() - 30)))
+            .collect();
+        let every_file: Vec<String> = omitted
+            .iter()
+            .flat_map(|(_, (_, files))| {
+                files.iter().map(|f| f.rsplit_once(" (").map_or(f.as_str(), |(path, _)| path).to_string())
+            })
+            .collect();
+        col.push(
+            Finding::new(severity, MODULE, "FS-TMP-EXEC", format!("More temporary folders with programs: {} not listed one by one", omitted.len()))
+                .evidence(clip(&folders.join("\n"), 1500))
+                .about(every_file)
+                .description(format!("{TEMP_FOLDERS_SHOWN} folders are listed one by one, the most serious first; these are the rest. The level is that of the most serious of them. Programs do not normally live in temporary folders: check what created them before you delete anything."))
+                .verify(Verify::cmd("find").arg("/tmp").arg("/var/tmp").arg("/dev/shm").fixed("-type f -perm /111 -exec file {} +")),
+        );
     }
     special
 }
