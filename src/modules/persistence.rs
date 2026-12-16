@@ -292,6 +292,46 @@ pub fn without_key_installation(script: &str) -> String {
 /// * the `\` that continues a line becomes a space, and the lines are joined;
 /// * a continuation that reaches the end of the file is read as it is.
 pub fn parse_unit(text: &str) -> Vec<(String, String, String)> {
+    parse_lines(text.lines())
+}
+
+/// [`parse_unit`] for a file that systemd reads: lines end at `\n`, at a `\r` that is alone, at a
+/// `\r\n` and at a NUL, as systemd ends them. `# note\rExecStart=/x` has a command in it.
+pub fn parse_systemd_unit(text: &str) -> Vec<(String, String, String)> {
+    parse_lines(systemd_lines(text).into_iter())
+}
+
+/// The lines of a file that systemd reads: at `\n`, `\r` and NUL, with `\r\n` one line end.
+pub fn systemd_lines(text: &str) -> Vec<&str> {
+    split_lines(text, true)
+}
+
+/// The lines of an `EnvironmentFile`: at `\n` and `\r` (systemd's env-file reader ends a line at a
+/// lone `\r` too), with `\r\n` one line end.
+pub fn environment_lines(text: &str) -> Vec<&str> {
+    split_lines(text, false)
+}
+
+fn split_lines(text: &str, nul: bool) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let (mut start, mut chars) = (0, text.char_indices().peekable());
+    while let Some((at, c)) = chars.next() {
+        if c == '\n' || c == '\r' || (nul && c == '\0') {
+            lines.push(&text[start..at]);
+            start = at + 1;
+            if c == '\r' && chars.peek().is_some_and(|(_, next)| *next == '\n') {
+                chars.next();
+                start += 1;
+            }
+        }
+    }
+    if start < text.len() {
+        lines.push(&text[start..]);
+    }
+    lines
+}
+
+fn parse_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     let mut section = String::new();
     let mut pending = String::new();
@@ -304,7 +344,7 @@ pub fn parse_unit(text: &str) -> Vec<(String, String, String)> {
             out.push((section.clone(), k.trim().to_string(), v.trim().to_string()));
         }
     };
-    for raw in text.lines() {
+    for raw in lines {
         let line = raw.trim_start_matches([' ', '\t', '\r', '\n']);
         if line.starts_with(['#', ';']) {
             continue;
@@ -672,7 +712,7 @@ pub(crate) fn environment_findings(
                 // older baseline is why it is recorded, not where it is
                 record_as(ctx, col, &file, "environment-file");
             }
-            for (n, line) in body.lines().enumerate() {
+            for (n, line) in environment_lines(&body).into_iter().enumerate() {
                 let Some((severity, what)) = judge_environment_line(ctx.cfg, line) else { continue };
                 col.push(
                     Finding::new(severity, MODULE, "PERS-SYSTEMD-ENVFILE", format!("{file}, read by {unit}, {}", if severity == Severity::Critical { "loads code into the service" } else { "sets a risky variable" }))
@@ -866,7 +906,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             }
         }
         let Ok(text) = ctx.sys.read_string(&read_from) else { continue };
-        let entries = parse_unit(&text);
+        let entries = parse_systemd_unit(&text);
         environment_findings(ctx, col, &u.name, &u.abs, &entries, &instances, &mut env_files_seen);
         let exec: Vec<String> = entries
             .iter()

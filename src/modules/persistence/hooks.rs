@@ -2,7 +2,7 @@
 //! (binfmt_misc), git hooks, installer settings (dpkg, pip, npm) and the boot image (initramfs).
 //! Files are only read; `lsinitramfs` only lists what is in a boot image.
 
-use super::{parse_unit, record, EXEC_KEYS, MODULE};
+use super::{parse_systemd_unit, record, EXEC_KEYS, MODULE};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{
@@ -158,7 +158,7 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             record(ctx, col, &path);
         }
         // the environment a drop-in sets is judged as a unit's own is
-        let entries = parse_unit(&text);
+        let entries = parse_systemd_unit(&text);
         let unit_of = path.rsplit('/').nth(1).unwrap_or("?").trim_end_matches(".d").to_string();
         super::environment_findings(ctx, col, &unit_of, &path, &entries, &HashSet::new(), &mut env_seen);
         let lines: Vec<(String, String)> = entries
@@ -208,7 +208,7 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
 /// `systemd-run`, which leave no unit file behind after a restart; desktops start apps this way
 /// too, so only suspicious ones are reported.)
 pub fn trigger_lines(text: &str) -> Vec<String> {
-    parse_unit(text)
+    parse_systemd_unit(text)
         .into_iter()
         .filter(|(section, key, _)| {
             (section == "Path" || section == "Socket")
@@ -259,7 +259,9 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             let mut issues: Vec<CmdIssue> = Vec::new();
             let mut lines = Vec::new();
-            for (_, key, value) in parse_unit(&text).into_iter().filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str())) {
+            for (_, key, value) in
+                parse_systemd_unit(&text).into_iter().filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str()))
+            {
                 // systemd writes ExecStart="/bin/sh" "-c" "..."
                 let command =
                     value.trim_start_matches(['-', '@', ':', '+', '!', '|']).replace("\" \"", " ").replace('"', "");
@@ -447,7 +449,7 @@ fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
 
 /// What a Quadlet file asks for beyond an ordinary container.
 pub fn quadlet_risks(text: &str) -> Vec<String> {
-    parse_unit(text)
+    parse_systemd_unit(text)
         .into_iter()
         .filter(|(section, _, _)| section == "Container" || section == "Kube" || section == "Pod")
         .filter_map(|(_, key, value)| {
@@ -482,7 +484,7 @@ fn check_quadlets(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             continue;
         }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        let commands: Vec<String> = parse_unit(&text)
+        let commands: Vec<String> = parse_systemd_unit(&text)
             .into_iter()
             .filter(|(_, k, _)| k == "Exec" || k.starts_with("ExecStart"))
             .map(|(_, _, v)| v)

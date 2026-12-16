@@ -14,7 +14,7 @@ use super::common::{clip, is_appimage_mount, program_words, risky_home_place, sp
 use super::desktop_session::{desktops, environments, files};
 use super::net_proc::{exposure, ip_is_link_local, ip_is_loopback, names_match, Connection};
 use super::netwatch::{is_public, SENDING};
-use super::persistence::{is_any_unit, parse_cron_line, parse_unit, EXEC_KEYS};
+use super::persistence::{is_any_unit, parse_cron_line, parse_systemd_unit, systemd_lines, EXEC_KEYS};
 use super::{desktop_session, persistence, sandboxes, Collector, ScanCtx};
 use crate::clock;
 use crate::finding::{Finding, Severity};
@@ -126,7 +126,7 @@ fn starters(ctx: &ScanCtx, program: &str, files: &[(String, String, Option<Strin
         let forms = forms(program, home.as_deref(), file);
         // what each line runs, for the lines that name the program without a path
         let mut commands: Option<BTreeMap<String, String>> = None;
-        for line in text.lines().map(str::trim).filter(|l| !l.starts_with(['#', ';'])) {
+        for line in starts::file_lines(file, text).into_iter().map(str::trim).filter(|l| !l.starts_with(['#', ';'])) {
             if forms.iter().any(|form| names(line, form)) {
                 found.push((file.clone(), clip(line, 200)));
             } else if names(line, name) {

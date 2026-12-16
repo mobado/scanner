@@ -3,7 +3,7 @@
 //! system folders that no package installed.
 
 use super::hooks::serious_lines;
-use super::{is_any_unit, parse_unit, record, EXEC_KEYS, MODULE};
+use super::{is_any_unit, parse_systemd_unit, record, EXEC_KEYS, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{capped, clip, cut_short, max_severity, reasons};
 use crate::modules::secrets::{hide_secrets, judge_proxy};
@@ -435,7 +435,7 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
                 continue;
             };
             let text = ctx.sys.read_string(&read_from).unwrap_or_default();
-            let runs: Vec<String> = parse_unit(&text)
+            let runs: Vec<String> = parse_systemd_unit(&text)
                 .into_iter()
                 .filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str()))
                 .map(|(_, key, value)| format!("{key}={value}"))

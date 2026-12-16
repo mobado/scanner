@@ -50,6 +50,16 @@ pub(super) fn starts_by_itself(file: &str) -> bool {
     !(on_request || file.ends_with("mimeapps.list") || file.ends_with(".desktop") && !file.contains("/autostart/"))
 }
 
+/// The lines of a starter file: as systemd ends them for a systemd file (at `\n`, a lone `\r` and
+/// NUL), as text does for any other.
+pub(super) fn file_lines<'a>(file: &str, text: &'a str) -> Vec<&'a str> {
+    if file.contains("/systemd/") && (is_any_unit(basename(file)) || basename(file).ends_with(".conf")) {
+        systemd_lines(text)
+    } else {
+        text.lines().collect()
+    }
+}
+
 /// What a starter file runs: (the line, the command in it).
 pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
     if !starts_by_itself(file) {
@@ -58,7 +68,7 @@ pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
     let name = basename(file);
     let lines = || text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';']));
     if file.contains("/systemd/") && (is_any_unit(name) || name.ends_with(".conf")) {
-        parse_unit(text)
+        parse_systemd_unit(text)
             .into_iter()
             .filter(|(_, key, _)| EXEC_KEYS.contains(&key.as_str()))
             .map(|(_, key, value)| {
@@ -155,7 +165,7 @@ pub(super) fn search_path(file: &str, text: &str, line: &str) -> String {
         }
         path
     } else if file.contains("/systemd/") && (is_any_unit(name) || name.ends_with(".conf")) {
-        let set: Vec<String> = parse_unit(text)
+        let set: Vec<String> = parse_systemd_unit(text)
             .into_iter()
             .filter(|(_, key, _)| key == "ExecSearchPath")
             .flat_map(|(_, _, value)| {

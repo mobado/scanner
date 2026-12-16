@@ -160,3 +160,67 @@ fn polkit_rules_are_read_with_comments_and_strings_as_javascript_reads_them() {
         Some(Severity::Medium)
     );
 }
+
+// ------------------------------------------------------------------ TASK-03
+
+fn rules_of(root: &Path) -> Vec<(String, Severity)> {
+    scan(root, &[ModuleId::Persistence], None).findings.iter().map(|f| (f.rule.clone(), f.severity)).collect()
+}
+
+fn enabled_unit(root: &Path, name: &str, text: &str) {
+    write(root, &format!("/etc/systemd/system/{name}"), text);
+    fs::create_dir_all(root.join("etc/systemd/system/multi-user.target.wants")).expect("mkdir");
+    std::os::unix::fs::symlink(
+        format!("../{name}"),
+        root.join(format!("etc/systemd/system/multi-user.target.wants/{name}")),
+    )
+    .expect("link");
+}
+
+#[test]
+fn systemd_splits_lines_at_a_lone_cr_and_at_nul_and_so_does_the_scanner() {
+    for (n, text) in [
+        (1, "[Service]\n# note\rExecStart=/tmp/.x/a\n"),
+        (2, "[Service]\nSyslogIdentifier=ok\rExecStart=/tmp/.x/a\n"),
+        (3, "[Service]\n# note\0ExecStart=/tmp/.x/a\n"),
+        (4, "[Service]\nSyslogIdentifier=ok\0ExecStart=/tmp/.x/a\n"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        enabled_unit(root, "x.service", text);
+        let found = rules_of(root);
+        assert!(found.iter().any(|(r, s)| r == "PERS-SYSTEMD-EXEC" && *s >= Severity::High), "case {n}: {found:?}");
+    }
+    // a drop-in is read the same way
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    enabled_unit(root, "x.service", "[Service]\nExecStart=/usr/bin/true\n");
+    write(root, "/etc/systemd/system/x.service.d/zz.conf", "[Service]\n# note\rExecStartPre=/tmp/.x/a\n");
+    let found = rules_of(root);
+    assert!(found.iter().any(|(r, s)| r == "PERS-SYSTEMD-DROPIN" && *s >= Severity::High), "{found:?}");
+    // an environment file too: a lone CR ends a line there as well
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    enabled_unit(root, "x.service", "[Service]\nExecStart=/usr/bin/true\nEnvironmentFile=/etc/default/x\n");
+    write(root, "/etc/default/x", "# x\rLD_PRELOAD=/tmp/a.so\n");
+    let found = rules_of(root);
+    assert!(found.iter().any(|(r, s)| r == "PERS-SYSTEMD-ENVFILE" && *s >= Severity::High), "{found:?}");
+}
+
+#[test]
+fn crlf_files_give_what_they_gave() {
+    let lf = "[Service]\nExecStart=/tmp/.x/a \\\n  --daemon\nUser=nobody\n";
+    let crlf = lf.replace('\n', "\r\n");
+    let level = |text: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        enabled_unit(dir.path(), "x.service", text);
+        rules_of(dir.path())
+    };
+    assert_eq!(level(lf), level(&crlf));
+    assert!(level(lf).iter().any(|(r, _)| r == "PERS-SYSTEMD-EXEC"));
+    let parsed = scanner::modules::persistence::parse_systemd_unit(&crlf);
+    assert!(parsed.iter().any(|(_, k, v)| k == "ExecStart" && v.starts_with("/tmp/.x/a")), "{parsed:?}");
+    // desktop and ini files are read as before: a lone CR is no line end there
+    let ini = scanner::modules::persistence::parse_unit("[Desktop Entry]\n# note\rExec=/tmp/x\n");
+    assert!(ini.is_empty(), "{ini:?}");
+}
