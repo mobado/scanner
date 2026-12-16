@@ -101,7 +101,7 @@ fn expand_include_counted(ctx: &ScanCtx, pattern: &str) -> (Vec<PathBuf>, bool) 
     } else {
         format!("/etc/ssh/{pattern}")
     };
-    if abs.ends_with('/') {
+    if abs.ends_with('/') || too_many_stars(&abs) {
         return (Vec::new(), false);
     }
     let mut found = vec![PathBuf::from("/")];
@@ -180,6 +180,9 @@ pub fn glob_bytes_match(pattern: &str, name: &[u8]) -> bool {
 
 /// [`glob_bytes_match`] for a pattern already as bytes-as-characters.
 fn glob_chars_match(pattern: &str, name: &[u8]) -> bool {
+    if too_many_stars(pattern) {
+        return false;
+    }
     let pattern: Vec<char> = pattern.chars().collect();
     let name: Vec<char> = name.iter().map(|&b| char::from(b)).collect();
     if name.first() == Some(&'.') && pattern.first() != Some(&'.') && !pattern.starts_with(&['\\', '.']) {
@@ -188,20 +191,109 @@ fn glob_chars_match(pattern: &str, name: &[u8]) -> bool {
     glob_from(&pattern, &name)
 }
 
-fn glob_from(pattern: &[char], name: &[char]) -> bool {
-    match pattern.first() {
-        None => name.is_empty(),
-        Some('*') => (0..=name.len()).any(|skip| glob_from(&pattern[1..], &name[skip..])),
-        Some('?') => !name.is_empty() && glob_from(&pattern[1..], &name[1..]),
-        Some('[') => match (bracket(&pattern[1..]), name.first()) {
-            (Some((matches, used)), Some(&c)) => matches(c) && glob_from(&pattern[1 + used..], &name[1..]),
-            // no closing `]`: the `[` is an ordinary character
-            (None, Some('[')) => glob_from(&pattern[1..], &name[1..]),
-            _ => false,
-        },
-        Some('\\') if pattern.len() > 1 => name.first() == Some(&pattern[1]) && glob_from(&pattern[2..], &name[1..]),
-        Some(&c) => name.first() == Some(&c) && glob_from(&pattern[1..], &name[1..]),
+/// One element of a compiled glob pattern.
+enum Piece {
+    /// `*`
+    Star,
+    /// `?`
+    Any,
+    /// A bracket expression.
+    Class(Box<dyn Fn(char) -> bool>),
+    /// A character that stands for itself (also an escaped one, and a `[` without a closing `]`).
+    Literal(char),
+}
+
+fn compile(pattern: &[char]) -> Vec<Piece> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < pattern.len() {
+        match pattern[i] {
+            '*' => {
+                // a run of stars is one star
+                if !matches!(out.last(), Some(Piece::Star)) {
+                    out.push(Piece::Star);
+                }
+                i += 1;
+            }
+            '?' => {
+                out.push(Piece::Any);
+                i += 1;
+            }
+            '[' => match bracket(&pattern[i + 1..]) {
+                Some((matches, used)) => {
+                    out.push(Piece::Class(matches));
+                    i += 1 + used;
+                }
+                // no closing `]`: the `[` is an ordinary character
+                None => {
+                    out.push(Piece::Literal('['));
+                    i += 1;
+                }
+            },
+            '\\' if i + 1 < pattern.len() => {
+                out.push(Piece::Literal(pattern[i + 1]));
+                i += 2;
+            }
+            c => {
+                out.push(Piece::Literal(c));
+                i += 1;
+            }
+        }
     }
+    out
+}
+
+/// Matching with the classic two-pointer walk: on a mismatch go back only to the last `*` and let
+/// it take one more character. The time is at most the pattern times the name, however many `*`
+/// the pattern has (a recursive match takes exponential time for `*a*a*a*a*b`).
+fn glob_from(pattern: &[char], name: &[char]) -> bool {
+    let pieces = compile(pattern);
+    let (mut p, mut n) = (0usize, 0usize);
+    // where the last `*` was, and how much of the name it has taken
+    let mut star: Option<(usize, usize)> = None;
+    while n < name.len() {
+        let step = match pieces.get(p) {
+            Some(Piece::Any) => true,
+            Some(Piece::Class(matches)) => matches(name[n]),
+            Some(Piece::Literal(c)) => *c == name[n],
+            Some(Piece::Star) => {
+                star = Some((p, n));
+                p += 1;
+                continue;
+            }
+            None => false,
+        };
+        if step {
+            p += 1;
+            n += 1;
+        } else if let Some((at, taken)) = star {
+            star = Some((at, taken + 1));
+            p = at + 1;
+            n = taken + 1;
+        } else {
+            return false;
+        }
+    }
+    pieces[p.min(pieces.len())..].iter().all(|piece| matches!(piece, Piece::Star))
+}
+
+/// The most `*` a pattern may hold: more is not matched, and the caller says it was not checked.
+pub const MOST_STARS: usize = 32;
+
+/// Does the pattern hold more `*` than [`MOST_STARS`]? (A `\*` is no wildcard.)
+pub fn too_many_stars(pattern: &str) -> bool {
+    let mut stars = 0;
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '*' => stars += 1,
+            _ => {}
+        }
+    }
+    stars > MOST_STARS
 }
 
 /// A bracket expression after its `[`: a test for one character, and how many pattern characters
@@ -421,6 +513,13 @@ fn read_sshd_contents(
         }
         if k == "include" {
             for pat in &words {
+                if too_many_stars(pat) {
+                    let pat = crate::sys::shown_name(Path::new(std::ffi::OsStr::from_bytes(&raw_bytes(pat))));
+                    col.gap(format!(
+                        "sshd: NOT CHECKED – Include {pat} in {shown} has more than {MOST_STARS} '*'; the files it names were not read"
+                    ));
+                    continue;
+                }
                 let (files, cut) = expand_include_counted(ctx, pat);
                 if cut {
                     let pat = crate::sys::shown_name(Path::new(std::ffi::OsStr::from_bytes(&raw_bytes(pat))));

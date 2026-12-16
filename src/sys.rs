@@ -159,6 +159,8 @@ pub struct ReadLog {
     pub odd_names: BTreeMap<String, PathBuf>,
     /// Folders with more names than a walk takes up ([`crate::walk::MAX_NAMES_PER_DIR`]), as shown.
     pub big_dirs: BTreeSet<String>,
+    /// Folders a walk did not enter because they lie deeper than [`crate::walk::MAX_DEPTH`], as shown.
+    pub deep_dirs: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -837,6 +839,11 @@ impl SysRoot {
     /// Note a folder a walk did not finish because it holds too many names.
     pub fn note_big_dir(&self, abs: &Path) {
         self.log().big_dirs.insert(shown_name(abs));
+    }
+
+    /// Note a folder a walk did not enter because it lies too deep.
+    pub fn note_deep_dir(&self, abs: &Path) {
+        self.log().deep_dirs.insert(shown_name(abs));
     }
 
     /// Note a system path that is not valid UTF-8 in the read log (see [`ReadLog::odd_names`]).

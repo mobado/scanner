@@ -36,6 +36,9 @@ LogsDirectoryMode=0700
 CacheDirectory=scanner
 CacheDirectoryMode=0755
 SuccessExitStatus=1
+# A scan of a hostile tree must not take the computer's memory: it is stopped at 2 GB (not measured
+# on a large machine; a normal scan uses a few hundred MB).
+MemoryMax=2G
 Nice=10
 IOSchedulingClass=idle
 

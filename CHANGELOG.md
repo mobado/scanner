@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.40.39
+* **A glob pattern can no longer stall the scan** (`persistence/ssh.rs`): matching goes back only to the last `*` (time at most pattern times name, `/d/*a*a*a*a*a*a*a*a*a*ab` against 255 `a` takes microseconds), with the same `?`, `[...]` and `\`; a pattern with more than 32 `*` is not matched and an `Include` of one is a gap ("NOT CHECKED").
+* **Unit files are read as systemd reads them** (`parse_unit`): a line goes on only after an odd number of trailing `\` with no white space trimmed first (`\ ` ends the line), comment lines (`#`, `;`) are skipped inside a continuation too, and leading white space of continued lines is dropped. Not yet compared with `systemd-analyze` in the lab.
+* **A walk holds one path, and goes at most 256 levels deep:** the folders of a walk keep only their names (one `PathBuf` grows and shrinks), a deeper folder is not entered and gives a gap and a Medium `SCAN-DIR-TOO-DEEP`; `scanner-diff.service` has `MemoryMax=2G` (a guess, not measured on a large machine).
+* **Whitelist changes lock a file of their own:** `/run/scanner/whitelist.lock` (folder 0700, file 0600, checked to be root's alone), `LOCK_NB` retried for 10 s, then a clear error; `--update-config` as root takes the same lock.
+* **The nightly run does not save a baseline after a warning:** when the watch found the whitelist or the baseline changed (or its references unsafe), the baseline is neither saved nor updated in that run, with a note why.
+* **Whitelist changes keep what is there:** the helper and the window edit the file with `toml_edit` (`config_update::edited_whitelist`): comments, layout and keys the scanner does not know stay; only settings that changed are rewritten.
+* **Small:** a wildcard SUID exception needs a package owner wherever dpkg has records (always under /opt); `debsums` counts as run only with exit 0 or 2 (else a gap); the window shows a scan or helper request that ended without an answer; the helper's watchdog starts before it reads the request; a report dated in the future does not vouch for a request; the nightly summary is flushed to disk before and after the rename.
+
 ## 0.40.38
 * **A baseline finding is never read back out of its evidence text:** `Finding` has a machine-readable `path` (set on the file findings of the baseline comparison: SUID/SGID, persistence, boot files, programs in home folders and /usr/local); `pkgverify::apply` reads only that, and `path_of` is gone. A new file named `/etc/sudoers.d/README sha256 x` or `/usr/bin/ping mode 4755` can no longer borrow the verdict of the packaged file its name starts with.
 * **dpkg's records are read once per scan** (`dpkg_index`, kept in `SysRoot` until the next scan starts): `owners`, `owned_paths`, `packages_of`, `verify_paths` and `package_records` share one index of the package lists, checksums, diversions and status. A process's `LD_PRELOAD` is judged by its distinct entries, at most 64 of them, the rest noted.

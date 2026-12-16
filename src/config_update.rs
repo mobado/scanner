@@ -194,6 +194,35 @@ fn edit_toml(text: &str, additions: &[(&str, Vec<Value>)]) -> Result<String, Sca
     Ok(doc.to_string())
 }
 
+/// The text of a whitelist after a change that gave `cfg`, made from the file as it is: a setting
+/// that did not change keeps its lines (comments and layout), a setting that did is replaced, and
+/// everything the scanner does not know (comments, other keys) stays where it is. `existing` is
+/// `None` for a file that does not exist yet.
+pub fn edited_whitelist(existing: Option<&str>, cfg: &Config, header: &str) -> Result<String, ScanError> {
+    let body = cfg.to_toml()?;
+    let Some(existing) = existing else { return Ok(format!("{header}\n{body}")) };
+    let new_doc: toml_edit::DocumentMut =
+        body.parse().map_err(|e: toml_edit::TomlError| ScanError::Config(e.to_string()))?;
+    let mut doc: toml_edit::DocumentMut =
+        existing.parse().map_err(|e: toml_edit::TomlError| ScanError::Config(e.to_string()))?;
+    // what each key means, not how it is written, decides whether it changed
+    let old_values: toml::Table = toml::from_str(existing).map_err(|e| ScanError::Config(e.to_string()))?;
+    let new_values: toml::Table = toml::from_str(&body).map_err(|e| ScanError::Config(e.to_string()))?;
+    for (key, item) in new_doc.iter() {
+        if old_values.get(key).is_some() && old_values.get(key) == new_values.get(key) {
+            continue;
+        }
+        doc.insert(key, item.clone());
+    }
+    // a setting of the scanner that is empty now is left out of the new text (`approved_findings`):
+    // it goes from the file as well. A key the scanner does not know stays.
+    let unknown = Config::unknown_keys(existing, false);
+    for key in old_values.keys().filter(|k| new_values.get(*k).is_none() && !unknown.contains(*k)) {
+        doc.remove(key);
+    }
+    Ok(doc.to_string())
+}
+
 /// Create or update a whitelist file with the defaults of this version.
 pub fn update_file(path: &Path) -> Result<Update, ScanError> {
     if !path.exists() {

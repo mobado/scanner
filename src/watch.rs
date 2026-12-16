@@ -145,6 +145,19 @@ pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
     (out, snapshot)
 }
 
+/// Why this run must not save or update the automatic baseline, given what [`check`] found: the
+/// whitelist or the baseline is not what the last nightly run left (or the references cannot be
+/// trusted). A baseline taken now could make what changed look normal; the next run that finds
+/// nothing changed (after the person has looked at the finding and saved a baseline of their own)
+/// goes on as before.
+pub fn hold_baseline(found: &[Finding]) -> Option<String> {
+    let rule =
+        found.iter().map(|f| f.rule.as_str()).find(|r| [WHITELIST_CHANGED, BASELINE_CHANGED, UNSAFE].contains(r))?;
+    Some(format!(
+        "The automatic baseline was not saved or updated in this run, because {rule} was found before the scan: look at that finding first. If the change is yours, save a new baseline as root (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json)."
+    ))
+}
+
 /// After the scan: did either file change while it ran? `written` is the SHA-256 of what this run
 /// wrote to the baseline (`None` when it wrote nothing).
 pub fn while_running(w: &Watched, snapshot: &Snapshot, written: Option<&str>) -> Vec<Finding> {

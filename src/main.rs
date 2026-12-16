@@ -292,6 +292,15 @@ fn real_main(cli: Cli) -> Result<u8> {
                 .with_context(|| format!("could not update {} as user id {}", path.display(), user.uid))?;
             return Ok(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(3));
         }
+        // as root, one change at a time, as the helper does: the same lock
+        let _lock = if scanner::sys::is_root() {
+            Some(
+                scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR))
+                    .map_err(anyhow::Error::msg)?,
+            )
+        } else {
+            None
+        };
         match update_file(path).with_context(|| format!("could not update {}", path.display()))? {
             Update::Created => println!("Whitelist created: {}", name(path)),
             Update::Added { entries, backup } => {
@@ -474,7 +483,8 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     } else {
         scanner::scan::Upkeep::Compare
     };
-    let mut report = scanner::scan::run_scan_auto(&sys, &cfg, &opts, upkeep, &|msg| {
+    let hold = scanner::watch::hold_baseline(&changed);
+    let mut report = scanner::scan::run_scan_held(&sys, &cfg, &opts, upkeep, hold.as_deref(), &|msg| {
         if interactive {
             eprintln!("» {}", shown(msg));
         }

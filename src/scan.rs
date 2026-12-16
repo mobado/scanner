@@ -155,10 +155,31 @@ pub fn run_scan_auto(
     upkeep: Upkeep,
     progress: &dyn Fn(&str),
 ) -> Report {
+    run_scan_held(sys, cfg, opts, upkeep, None, progress)
+}
+
+/// [`run_scan_auto`], with a reason (`hold`) not to write the automatic baseline in this run: the
+/// nightly run's watch found the whitelist or the baseline changed since the night before, so what
+/// this scan would save may be what a break-in wants taken as normal. The scan still compares, and
+/// the reason is a note.
+pub fn run_scan_held(
+    sys: &SysRoot,
+    cfg: &Config,
+    opts: &ScanOptions,
+    upkeep: Upkeep,
+    hold: Option<&str>,
+    progress: &dyn Fn(&str),
+) -> Report {
     let mut opts = opts.clone();
+    let mut held_note: Option<String> = None;
     let live = sys.is_live();
     let auto = upkeep != Upkeep::Off;
-    let keep = upkeep == Upkeep::Keep;
+    let mut keep = upkeep == Upkeep::Keep;
+    if let Some(why) = hold.filter(|_| keep) {
+        // compared, but nothing is written to the baseline in this run
+        keep = false;
+        held_note = Some(why.to_string());
+    }
     if auto && live && opts.baseline_compare.is_none() {
         opts.baseline_compare = crate::autobaseline::default_if_exists();
     }
@@ -170,6 +191,7 @@ pub fn run_scan_auto(
     }
     let mut report = run_scan(sys, cfg, &opts, progress);
     report.notes.extend(refused);
+    report.notes.extend(held_note);
     // record verified upgrades in the automatic baseline, so it follows the system
     if keep
         && live
@@ -457,6 +479,7 @@ fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
             "files that kept changing while they were hashed",
         ),
         count(log.odd_names.len(), "name that is not text left out", "names that are not text left out"),
+        count(log.deep_dirs.len(), "folder too deep to be searched in full", "folders too deep to be searched in full"),
         count(
             log.big_dirs.len(),
             "folder with too many names searched only in part",

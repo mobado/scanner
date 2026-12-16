@@ -263,33 +263,48 @@ pub fn without_key_installation(script: &str) -> String {
 
 // ---------------------------------------------------------------- systemd
 
-/// Parse a unit file into (section, key, value). Handles line continuation with '\'.
+/// Parse a unit file into (section, key, value), reading lines as systemd's `config_parse` does:
+///
+/// * leading white space is skipped, and a line starting with `#` or `;` is a comment, also in the
+///   middle of a continuation (it is left out and the continuation goes on);
+/// * a line goes on in the next one only when it ends in an odd number of `\` as it stands: no
+///   white space is trimmed first, so a line ending in `\ ` (a backslash and a space) is whole;
+/// * the `\` that continues a line becomes a space, and the lines are joined;
+/// * a continuation that reaches the end of the file is read as it is.
 pub fn parse_unit(text: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     let mut section = String::new();
     let mut pending = String::new();
-    for raw in text.lines() {
-        let line = raw.trim_end();
-        if pending.is_empty() {
-            let t = line.trim_start();
-            if t.is_empty() || t.starts_with('#') || t.starts_with(';') {
-                continue;
-            }
-            if t.starts_with('[') && t.ends_with(']') {
-                section = t[1..t.len() - 1].to_string();
-                continue;
-            }
+    let mut continuing = false;
+    let finish = |full: String, section: &mut String, out: &mut Vec<(String, String, String)>| {
+        let t = full.trim();
+        if t.starts_with('[') && t.ends_with(']') {
+            *section = t[1..t.len() - 1].to_string();
+        } else if let Some((k, v)) = full.split_once('=') {
+            out.push((section.clone(), k.trim().to_string(), v.trim().to_string()));
         }
-        if let Some(stripped) = line.strip_suffix('\\') {
-            pending.push_str(stripped);
+    };
+    for raw in text.lines() {
+        let line = raw.trim_start_matches([' ', '\t', '\r', '\n']);
+        if line.starts_with(['#', ';']) {
+            continue;
+        }
+        if !continuing && line.trim_end().is_empty() {
+            continue;
+        }
+        let slashes = line.bytes().rev().take_while(|b| *b == b'\\').count();
+        if slashes % 2 == 1 {
+            pending.push_str(&line[..line.len() - 1]);
             pending.push(' ');
+            continuing = true;
             continue;
         }
         pending.push_str(line);
-        let full = std::mem::take(&mut pending);
-        if let Some((k, v)) = full.split_once('=') {
-            out.push((section.clone(), k.trim().to_string(), v.trim().to_string()));
-        }
+        continuing = false;
+        finish(std::mem::take(&mut pending), &mut section, &mut out);
+    }
+    if continuing {
+        finish(std::mem::take(&mut pending), &mut section, &mut out);
     }
     out
 }

@@ -22,6 +22,7 @@ fn places(dir: &Path) -> Places {
         baselines: dir.join("var/lib/scanner"),
         reports: dir.join("var/log/scanner"),
         last_scan: dir.join("var/lib/scanner/last-scan.json"),
+        lock_dir: dir.join("run/scanner"),
         journal: false,
     }
 }

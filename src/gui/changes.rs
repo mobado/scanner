@@ -89,8 +89,11 @@ impl ScannerApp {
     ) -> Result<PathBuf, String> {
         let path = path.to_path_buf();
         scanner::helper::apply(change, &mut self.cfg);
-        let body = self.cfg.to_toml().map_err(|e| e.to_string())?;
-        let text = format!("# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n\n{body}");
+        // the file as it is: comments, layout and keys the scanner does not know are kept
+        let existing = std::fs::read_to_string(&path).ok();
+        let header = "# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n";
+        let text = scanner::config_update::edited_whitelist(existing.as_deref(), &self.cfg, header)
+            .map_err(|e| e.to_string())?;
         // a personal whitelist is written as the user, also when the window runs as root
         scanner::saving::save(&path, text.as_bytes()).map_err(|e| e.to_string())?;
         scanner::config_update::write_record(&path).map_err(|e| e.to_string())?;
@@ -121,7 +124,14 @@ impl ScannerApp {
     /// Handle the helper's reply, once it has arrived.
     pub(super) fn poll_helper(&mut self) {
         let Some(job) = &self.helper_job else { return };
-        let Ok(answer) = job.rx.try_recv() else { return };
+        let answer = match job.rx.try_recv() {
+            Ok(answer) => answer,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            // the thread that asked the helper ended without an answer (it panicked)
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                Err("the request stopped without an answer".to_string())
+            }
+        };
         let Some(job) = self.helper_job.take() else { return };
         match job.after {
             AfterHelper::Nightly => {

@@ -216,7 +216,13 @@ impl ScannerApp {
 
     pub(super) fn poll(&mut self) {
         let Some(rx) = &self.rx else { return };
-        if let Ok(msg) = rx.try_recv() {
+        // a thread that ended without sending (it panicked) must not leave the window waiting
+        let msg = match rx.try_recv() {
+            Ok(msg) => Some(msg),
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        };
+        if let Some(msg) = msg {
             match msg {
                 Msg::Scan(r, note) => {
                     if note.is_some() {
@@ -257,13 +263,26 @@ impl ScannerApp {
                 }
                 Msg::SelfTest(Err(e)) => self.status = format!("The self-test failed: {e}"),
             }
-            self.rx = None;
+        } else {
+            self.status = "The scan failed: it stopped without a result. Nothing was changed; try again.".into();
+            self.sudo_note = Some("The scan stopped without a result.".into());
         }
+        self.rx = None;
     }
 
     pub(super) fn poll_sudo(&mut self, ctx: &egui::Context) {
         let Some(rx) = &self.sudo_result else { return };
-        if let Ok(res) = rx.try_recv() {
+        let res = match rx.try_recv() {
+            Ok(res) => res,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.sudo_result = None;
+                self.sudo_note =
+                    Some("Starting the scan as administrator failed: it stopped without an answer.".into());
+                return;
+            }
+        };
+        {
             self.sudo_result = None;
             match res {
                 // the root process has started in a new window: close this one

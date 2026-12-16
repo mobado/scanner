@@ -458,6 +458,18 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
     if out.timed_out {
         col.note(format!("{} was stopped after {} s", tool.binary(), cfg.external_tool_timeout_secs));
     }
+    // debsums ends with 0 (all well) or 2 (it found changed files); anything else, a stop, or cut
+    // output means it did not look at everything: a gap, and the tool is not counted as run (what it
+    // did print is kept)
+    if tool == Tool::Debsums && !debsums_completed(&out) {
+        col.gap(format!(
+            "{}: NOT CHECKED \u{2013} the run did not finish ({}); only what it printed before is reported",
+            tool.binary(),
+            out.reason()
+        ));
+        col.findings.extend(parse_debsums(&out.stdout, &out.stderr));
+        return false;
+    }
     let findings = match tool {
         Tool::Debsums => {
             let mut found = parse_debsums(&out.stdout, &out.stderr);
@@ -481,6 +493,12 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
     col.note(format!("{} ran ({}) and gave {} finding(s)", tool.binary(), bin.display(), findings.len()));
     col.findings.extend(findings);
     true
+}
+
+/// Did `debsums -c` run to the end? Only exit code 0 and 2 say so, and only when nothing was cut,
+/// stopped or left running.
+pub fn debsums_completed(out: &CmdOutput) -> bool {
+    !out.timed_out && !out.cut && !out.unfinished && matches!(out.status, Some(0) | Some(2))
 }
 
 fn debsums_severity(path: &str) -> Severity {

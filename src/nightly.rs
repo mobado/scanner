@@ -266,7 +266,12 @@ fn settle(mark: &Path) -> io::Result<()> {
     let Some(folder) = mark.parent() else { return Ok(()) };
     match std::fs::rename(folder.join(PENDING), folder.join(KNOWN)) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+        renamed => {
+            if renamed.is_ok() {
+                let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
+            }
+            Ok(())
+        }
     }
 }
 
@@ -301,7 +306,13 @@ pub fn write_summary(path: &Path, report: &Report, mark: Option<&Path>) -> io::R
     file.write_all(b"\n")?;
     // regardless of the service's umask
     open_to_read(&new, 0o644)?;
+    // on disk before the rename, so that a power cut leaves the old summary or the whole new one
+    file.sync_all()?;
     std::fs::rename(&new, &path)?;
+    // the rename itself survives a power cut once the folder is flushed
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
+    }
     match compared {
         Some(Err(e)) => Err(io::Error::other(format!(
             "written, with everything counted as new, because what is new could not be told: {e}"

@@ -295,7 +295,7 @@ fn systemd_unit_with_tmp_exec_is_flagged() {
 #[test]
 fn unit_parser_handles_continuations() {
     let e = parse_unit("[Service]\n# kommentar\nExecStart=/bin/echo a \\\n  b\nUser=nobody\n");
-    assert_eq!(e[0], ("Service".into(), "ExecStart".into(), "/bin/echo a    b".into()));
+    assert_eq!(e[0], ("Service".into(), "ExecStart".into(), "/bin/echo a  b".into()));
     assert_eq!(e[1].1, "User");
 }
 

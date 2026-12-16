@@ -286,17 +286,17 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         return;
     }
     if whitelisted {
-        // a wildcard entry covers whatever file has such a name; under /opt, where packages are the
-        // exception, a file that no package owns is looked at
+        // a wildcard entry covers whatever file has such a name; a file that no package owns is looked
+        // at, under /opt always and elsewhere whenever dpkg's records exist to ask
         if ctx.cfg.is_suid_allowed_by_wildcard_only(&e.path)
-            && e.path.starts_with("/opt/")
+            && (e.path.starts_with("/opt/") || !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty())
             && !crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&e.path)).contains(&e.path)
         {
             col.push(
                 Finding::new(Severity::Medium, MODULE, "FS-SUID-UNKNOWN", format!("{kind} file not in the whitelist: {}", e.path))
                     .evidence(ev)
                     .about([&about])
-                    .description("The file has SUID/SGID and lies under /opt, but no package owns it; it matches only a wildcard entry of the whitelist (such as /opt/*/chrome-sandbox). Programs unpacked by hand in /opt often ship such a helper, but anyone can give a file that name. Check where it came from, and add its exact path to allowed_suid if it is yours.")
+                    .description("The file has SUID/SGID but no package owns it; it matches only a wildcard entry of the whitelist (such as /opt/*/chrome-sandbox). Programs unpacked by hand in /opt often ship such a helper, but anyone can give a file that name. Check where it came from, and add its exact path to allowed_suid if it is yours.")
                     .verify_all(verify),
             );
         }

@@ -37,6 +37,12 @@ pub const OPEN: usize = 10;
 /// folders, and the folder is noted in the read log ([`crate::sys::ReadLog::big_dirs`]).
 pub const MAX_NAMES_PER_DIR: usize = 200_000;
 
+/// How deep below its start a walk goes. A folder at this depth is not entered: it is noted in the
+/// read log ([`crate::sys::ReadLog::deep_dirs`]). Debian's own trees are far shallower; a deeper
+/// one (a user can make a path of thousands of levels) is a way to make the scan use its memory or
+/// to hide something at the bottom.
+pub const MAX_DEPTH: usize = 256;
+
 /// One file or folder found by a walk, identified by a handle on exactly that object.
 #[derive(Debug)]
 pub struct Entry {
@@ -107,7 +113,6 @@ enum Level {
 struct Folder {
     /// The depth of its contents.
     depth: usize,
-    path: PathBuf,
     /// Its name in the parent folder, and its identity (device, inode), to open it again.
     name: OsString,
     id: (u64, u64),
@@ -122,6 +127,7 @@ struct Folder {
 
 /// A folder to enter when the walk continues.
 struct Next {
+    /// Its path, for the start only; below it the walk's own path grows by `name`.
     path: PathBuf,
     depth: usize,
     name: OsString,
@@ -144,6 +150,9 @@ pub struct Walk<'a> {
     order: Option<NameOrder<'a>>,
     max_depth: usize,
     levels: Vec<Folder>,
+    /// The path of the deepest folder: one buffer for the whole walk, grown and shortened by one
+    /// name per level (a path per level takes memory in proportion to the depth squared).
+    here: PathBuf,
     next_folder: Option<Next>,
 }
 
@@ -155,15 +164,16 @@ impl<'a> Walk<'a> {
             keep_out: Box::new(keep_out),
             wanted: Vec::new(),
             order: None,
-            max_depth: usize::MAX,
+            max_depth: MAX_DEPTH,
             levels: Vec::new(),
+            here: PathBuf::new(),
             next_folder: None,
         }
     }
 
     /// Go at most this many levels below the start.
     pub fn max_depth(mut self, depth: usize) -> Self {
-        self.max_depth = depth;
+        self.max_depth = depth.min(MAX_DEPTH);
         self
     }
 
@@ -223,9 +233,13 @@ impl<'a> Walk<'a> {
             None => Level::Open(list),
         };
         self.make_room();
+        if self.levels.is_empty() {
+            self.here = next.path;
+        } else {
+            self.here.push(&next.name);
+        }
         self.levels.push(Folder {
             depth: next.depth + 1,
-            path: next.path,
             name: next.name,
             id,
             handle: Some(Arc::new(next.handle)),
@@ -252,17 +266,30 @@ impl<'a> Walk<'a> {
         for folder in &self.levels[open + 1..] {
             let found = look_in(&at, &folder.name, true)?;
             if self.sys.entered_user_fuse(&at, &found) {
-                return Err(io::Error::other(format!("{} was replaced while it was walked", folder.path.display())));
+                return Err(io::Error::other(format!(
+                    "{} was replaced while it was walked",
+                    folder.name.to_string_lossy()
+                )));
             }
             let m = found.metadata()?;
             if (m.dev(), m.ino()) != folder.id {
-                return Err(io::Error::other(format!("{} was replaced while it was walked", folder.path.display())));
+                return Err(io::Error::other(format!(
+                    "{} was replaced while it was walked",
+                    folder.name.to_string_lossy()
+                )));
             }
             at = Arc::new(found);
         }
         self.make_room();
         self.levels[last].handle = Some(at.clone());
         Ok(at)
+    }
+
+    /// Leave the deepest folder: its name goes off the path.
+    fn leave(&mut self) {
+        if self.levels.pop().is_some() {
+            self.here.pop();
+        }
     }
 
     /// The first step: the folder (or file) the walk starts at.
@@ -306,7 +333,7 @@ impl Iterator for Walk<'_> {
             };
             let name = match listed {
                 None => {
-                    self.levels.pop();
+                    self.leave();
                     continue;
                 }
                 Some(Err(e)) => return Some(Err(e)),
@@ -315,11 +342,11 @@ impl Iterator for Walk<'_> {
             top.taken += 1;
             if top.taken > MAX_NAMES_PER_DIR {
                 // the rest of this folder is left; the walk goes on elsewhere
-                self.sys.note_big_dir(&self.sys.system_path(&top.path));
-                self.levels.pop();
+                self.sys.note_big_dir(&self.sys.system_path(&self.here));
+                self.leave();
                 continue;
             }
-            let (path, depth, trail) = (top.path.join(&name), top.depth, top.trail.clone());
+            let (path, depth, trail) = (self.here.join(&name), top.depth, top.trail.clone());
             // checked before anything is asked about it
             if (self.keep_out)(&path) {
                 continue;
@@ -328,7 +355,7 @@ impl Iterator for Walk<'_> {
                 Ok(folder) => folder,
                 Err(e) => {
                     // a folder that is no longer the one listed is not walked further
-                    self.levels.pop();
+                    self.leave();
                     return Some(Err(e));
                 }
             };
@@ -351,7 +378,10 @@ impl Iterator for Walk<'_> {
             if !self.accept(&entry) {
                 continue;
             }
-            if entry.meta.is_dir() && entry.depth < self.max_depth {
+            if entry.meta.is_dir() && entry.depth >= MAX_DEPTH {
+                // too deep: not entered, and noted
+                self.sys.note_deep_dir(&self.sys.system_path(&entry.path));
+            } else if entry.meta.is_dir() && entry.depth < self.max_depth {
                 match entry.found.try_clone() {
                     Ok(handle) => {
                         let trail = self.sys.trail_below(&entry.trail, &entry.found, &entry.meta);

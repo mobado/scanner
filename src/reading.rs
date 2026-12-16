@@ -21,6 +21,7 @@ pub struct Reported {
     unsteady: BTreeSet<String>,
     odd_names: BTreeSet<String>,
     big_dirs: BTreeSet<String>,
+    deep_dirs: BTreeSet<String>,
 }
 
 /// What a file whose name is not text holds, checked here, since the checks that go by name left it
@@ -103,6 +104,22 @@ impl Reported {
                     .description("A folder with this many files is not normal on a system. Someone may have filled it so that what is hidden among the files is never reached, or a program has made a mess. What is in the rest of the folder was not looked at.")
                     .verify(Verify::cmd("ls -f").arg(&dir).pipe(Verify::cmd("wc -l")))
                     .verify(Verify::cmd("ls -ld").arg(&dir)),
+            );
+        }
+        for dir in log.deep_dirs.into_iter().filter(|dir| self.deep_dirs.insert(dir.clone())) {
+            col.gap(format!(
+                "{module}: NOT CHECKED \u{2013} {dir} lies more than {} folders deep, and nothing below it was searched",
+                crate::walk::MAX_DEPTH
+            ));
+            col.push(
+                Finding::new(Severity::Medium, module, "SCAN-DIR-TOO-DEEP", format!("A folder was not searched below: {dir}"))
+                    .evidence(format!(
+                        "{dir} lies more than {} folders below where the search started; the scan went no further down",
+                        crate::walk::MAX_DEPTH
+                    ))
+                    .about([dir.clone()])
+                    .description("No ordinary system has folders this deep. Someone may have built a very deep tree so that what is hidden at the bottom is never reached, or so that the scan runs out of memory. What lies below was not looked at.")
+                    .verify(Verify::cmd("find").arg(&dir).arg("-maxdepth").arg("300").arg("-type").arg("f")),
             );
         }
         let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
