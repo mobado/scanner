@@ -118,3 +118,45 @@ fn a_large_new_file_of_a_kind_an_older_baseline_did_not_track_is_low() {
         .expect("a finding");
     assert_eq!(new.severity, Severity::Low, "{new:?}");
 }
+
+// ------------------------------------------------------------------ TASK-02
+
+#[test]
+fn polkit_rules_are_read_with_comments_and_strings_as_javascript_reads_them() {
+    use scanner::modules::persistence::rules::judge_polkit_rule;
+    let level = |text: &str| judge_polkit_rule(text).map(|r| r.0);
+    let always = "polkit.addRule(function(a, s) { return polkit.Result.YES; });";
+    // a "/*" in a comment, or in a string, does not start a comment that eats the rest
+    assert_eq!(level(&format!("// see /etc/polkit-1/*\n{always}")), Some(Severity::Critical));
+    assert_eq!(
+        level("var x = '/*'; polkit.addRule(function(a, s) { return polkit.Result.YES; });"),
+        Some(Severity::Critical)
+    );
+    assert_eq!(
+        level("var x = \"//\"; polkit.addRule(function(a, s) { return polkit.Result.YES; });"),
+        Some(Severity::Critical)
+    );
+    // other spellings of yes
+    assert_eq!(level("polkit.addRule(function(a, s) { return 'yes'; });"), Some(Severity::Critical));
+    assert_eq!(level("polkit.addRule(function(a, s) { return \"yes\"; });"), Some(Severity::Critical));
+    assert_eq!(level("polkit.addRule(function(a, s) { return polkit.Result['YES']; });"), Some(Severity::Critical));
+    assert_eq!(level("polkit.addRule(function(a, s) { return polkit.Result[\"YES\"]; });"), Some(Severity::Critical));
+    // words in a comment at the end of a line limit nothing
+    assert_eq!(
+        level("polkit.addRule(function(a, s) { return polkit.Result.YES; // action.id subject.user\n});"),
+        Some(Severity::Critical)
+    );
+    assert_eq!(
+        level("polkit.addRule(function(a, s) { return polkit.Result.YES; /* action.id */ });"),
+        Some(Severity::Critical)
+    );
+    // a comment that is never closed is something to look at, whatever follows
+    assert!(level("/* never closed\npolkit.Result.YES").is_some_and(|s| s >= Severity::Medium));
+    // what was there before: commented-out code is no code, and limited rules are as they were
+    assert_eq!(level("// return polkit.Result.YES\n/* polkit.spawn( */\n"), None);
+    assert_eq!(level("if (subject.user == \"x\") return polkit.Result.YES;"), Some(Severity::High));
+    assert_eq!(
+        level("if (action.id == \"a.b\" && subject.isInGroup(\"g\")) return polkit.Result.YES;"),
+        Some(Severity::Medium)
+    );
+}

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+* **Polkit rules are read with their comments and strings as JavaScript reads them** (`judge_polkit_rule`): a `/*` in a `//` comment or in a string no longer hides the rest of the file, `return 'yes'`, `"yes"` and `polkit.Result['YES']` are found, `action.id` or `subject.` in a comment narrow nothing, and a block comment that is never closed is at least Medium.
 * **The baseline comparison reads a finding's file from its `path` field, not from the evidence text** (`compare_with`): a drop-in named `…/tasks.json sha256 x.conf` stays High, and a large file (whose text starts with its size) is lowered by `newly_watched` and `held_back` as any other.
 
 ## 0.40.43

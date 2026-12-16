@@ -96,31 +96,99 @@ pub(crate) fn check_system_scripts(ctx: &ScanCtx, col: &mut Collector, places: &
     }
 }
 
+/// The code of a polkit rule without its comments, and whether a block comment was never closed.
+/// Read as JavaScript reads it, as far as comments go: `//` to the end of the line and `/* */`
+/// are comments, except inside a string (`'…'`, `"…"`, or a template string `…`), where a `\`
+/// takes the next character as it is. Strings are kept, so that what they say is judged.
+fn without_comments(text: &str) -> (String, bool) {
+    enum State {
+        Code,
+        Line,
+        Block,
+        Str(char),
+    }
+    let (mut code, mut state) = (String::new(), State::Code);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match state {
+            State::Code => match (c, chars.peek()) {
+                ('/', Some('/')) => {
+                    chars.next();
+                    state = State::Line;
+                }
+                ('/', Some('*')) => {
+                    chars.next();
+                    // a comment separates words as white space does
+                    code.push(' ');
+                    state = State::Block;
+                }
+                ('\'' | '"' | '`', _) => {
+                    code.push(c);
+                    state = State::Str(c);
+                }
+                _ => code.push(c),
+            },
+            State::Line => {
+                if c == '\n' {
+                    code.push('\n');
+                    state = State::Code;
+                }
+            }
+            State::Block => {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    chars.next();
+                    state = State::Code;
+                }
+            }
+            State::Str(quote) => {
+                code.push(c);
+                if c == '\\' {
+                    if let Some(next) = chars.next() {
+                        code.push(next);
+                    }
+                } else if c == quote {
+                    state = State::Code;
+                }
+            }
+        }
+    }
+    (code, matches!(state, State::Block))
+}
+
+/// Does the code answer YES: `polkit.Result.YES` (also `polkit.Result["YES"]` or with single
+/// quotes), or `return "yes"` / `return 'yes'`?
+fn answers_yes(code: &str) -> bool {
+    let compact: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    compact.contains("polkit.Result.YES")
+        || ["polkit.Result[\"YES\"]", "polkit.Result['YES']"].iter().any(|p| compact.contains(p))
+        || ["return\"yes\"", "return'yes'"].iter().any(|p| compact.contains(p))
+}
+
 /// What a polkit rule does that is worth knowing: (severity, reason). `None` for harmless rules.
 pub fn judge_polkit_rule(text: &str) -> Option<(Severity, &'static str)> {
-    // remove comments so that an explanation does not count as code
-    let mut code = String::new();
-    let mut rest = text;
-    while let Some(start) = rest.find("/*") {
-        code.push_str(&rest[..start]);
-        rest = rest[start..].find("*/").map(|end| &rest[start + end + 2..]).unwrap_or("");
-    }
-    code.push_str(rest);
-    let code: String =
-        code.lines().map(|l| if l.trim_start().starts_with("//") { "" } else { l }).collect::<Vec<_>>().join("\n");
-    if code.contains("polkit.spawn(") {
-        return Some((Severity::High, "runs a program when someone asks for permission"));
-    }
-    if code.contains("polkit.Result.YES") || code.contains("return \"yes\"") {
+    // comments are left out, so that an explanation does not count as code
+    let (code, unclosed) = without_comments(text);
+    let judged = if code.contains("polkit.spawn(") {
+        Some((Severity::High, "runs a program when someone asks for permission"))
+    } else if answers_yes(&code) {
         let limits_action = code.contains("action.id") || code.contains("action.lookup");
         let limits_who = code.contains("subject.");
-        return Some(match (limits_action, limits_who) {
+        Some(match (limits_action, limits_who) {
             (false, false) => (Severity::Critical, "lets everyone do everything without a password"),
             (false, true) => (Severity::High, "lets a user or group do every administrator action without a password"),
             _ => (Severity::Medium, "allows some administrator actions without a password"),
-        });
+        })
+    } else {
+        code.contains("addAdminRule").then_some((Severity::Medium, "changes who counts as administrator"))
+    };
+    // a comment that is never closed hides the rest of the file from the judging, and from nobody
+    // else: that is something to look at, whatever else the file says
+    match (judged, unclosed) {
+        (None, true) => {
+            Some((Severity::Medium, "has a comment that is never closed, which hides the rest of the file"))
+        }
+        (judged, _) => judged,
     }
-    code.contains("addAdminRule").then_some((Severity::Medium, "changes who counts as administrator"))
 }
 
 fn check_polkit(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)], has_dpkg: bool) {
