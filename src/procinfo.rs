@@ -884,6 +884,14 @@ pub fn parse_socket_link(target: &str) -> Option<u64> {
     target.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
 }
 
+/// Is this the scanner's own process? Only that one is left out of the checks (it inherits the
+/// environment of whoever started it), never another process that runs the same program: the
+/// window, or a program that someone started under the scanner's name from `/usr/bin/scanner`
+/// with a `LD_PRELOAD` of their own.
+pub fn is_own_process(sys: &SysRoot, p: &ProcInfo) -> bool {
+    sys.is_live() && p.pid == std::process::id()
+}
+
 /// The scanner's own program file on the live system: its own processes (including the root copy
 /// started through sudo) are not reported.
 pub fn own_exe(sys: &SysRoot) -> Option<String> {

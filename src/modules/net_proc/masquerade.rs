@@ -25,9 +25,8 @@ fn resolve_argv0(ctx: &ScanCtx, argv0: &str) -> Option<String> {
 
 pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
     let cfg = ctx.cfg;
-    let own = crate::procinfo::own_exe(ctx.sys);
     for p in ctx.processes {
-        if p.state == 'Z' || (own.is_some() && p.exe_path() == own.as_deref()) {
+        if p.state == 'Z' || crate::procinfo::is_own_process(ctx.sys, p) {
             continue;
         }
         let kthread_like = |n: &str| cfg.kernel_thread_prefixes.iter().any(|k| n.starts_with(k.as_str()));

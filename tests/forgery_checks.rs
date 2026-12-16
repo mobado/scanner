@@ -212,7 +212,13 @@ fn a_program_is_known_by_its_path_not_its_name() {
     let then = Baseline::from_report(&with_listeners(vec![listener(40000, "kdeconnectd", real)]));
     assert_eq!(
         then.listeners,
-        [ListenerKey { proto: "udp".into(), port: 40000, process: "kdeconnectd".into(), exe: real.into() }]
+        [ListenerKey {
+            proto: "udp".into(),
+            port: 40000,
+            process: "kdeconnectd".into(),
+            exe: real.into(),
+            reach: "reachable".into()
+        }]
     );
     let new_ports = |base: &Baseline, now: Connection| {
         baseline::compare(base, &with_listeners(vec![now]).inventory, &["net_proc".into()]).0

@@ -472,9 +472,7 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
     let mut proxies: BTreeMap<String, (Severity, BTreeSet<String>)> = BTreeMap::new();
     let mut misplaced = false;
     // the scanner only inherited these from whoever started it
-    let own = crate::procinfo::own_exe(ctx.sys);
-    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && (own.is_none() || p.exe_path() != own.as_deref()))
-    {
+    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && !crate::procinfo::is_own_process(ctx.sys, p)) {
         let Some(env) = p.read_file_bytes(ctx.sys, "environ") else { continue };
         let who = |p: &ProcInfo| format!("{} (PID {})", p.display_name(), p.pid);
         for entry in env.split(|b| *b == 0) {

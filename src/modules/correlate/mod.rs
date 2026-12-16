@@ -183,6 +183,42 @@ fn on_network(c: &Connection) -> Option<String> {
         .then(|| format!("connects to {} port {}", c.remote_addr, c.remote_port))
 }
 
+/// Does a package explain why the program file of this process is gone? Either a file now lies at
+/// the same path and a package owns it (a package upgrade replaced the program), or the dpkg log
+/// shows that a package of that program was removed or purged. A path under /usr/local belongs to
+/// no package, and nothing else explains a missing file.
+pub(crate) fn package_explains_deletion(ctx: &ScanCtx, p: &ProcInfo) -> bool {
+    let Some(path) = p.exe_path().filter(|_| p.exe_deleted()) else { return false };
+    if path.starts_with("/usr/local/") || path.starts_with("/memfd:") || ctx.cfg.is_temp_path(path) {
+        return false;
+    }
+    // (a) replaced: a file is there again, and a package owns it
+    if ctx.sys.symlink_metadata(path).is_ok_and(|m| !m.is_dir())
+        && packages_of(ctx.sys, &[path.to_string()]).contains_key(path)
+    {
+        return true;
+    }
+    // (b) removed: a package of that program was removed or purged (the name of the program, or a
+    // folder of its path, is the name of the package)
+    let program = basename(path);
+    let folders: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    for log in ["/var/log/dpkg.log.1", "/var/log/dpkg.log"] {
+        let Ok(text) = ctx.sys.read_string_max(log, crate::sys::LARGE_READ) else { continue };
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            if f.len() < 4 || !matches!(f[2], "remove" | "purge") {
+                continue;
+            }
+            let package = f[3].split(':').next().unwrap_or("");
+            if !package.is_empty() && (package == program || program.starts_with(package) || folders.contains(&package))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Has the program file been deleted, with nothing put in its place? (An update replaces the file.)
 pub(crate) fn removed_itself(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     p.exe_deleted() && p.exe_path().is_some_and(|path| ctx.sys.symlink_metadata(path).is_err())
@@ -536,10 +572,9 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
 /// * it runs from such a place, and a hidden copy of the same file is in a home or temporary
 ///   folder (see [`hidden_copies`]). Nothing needs to be on the network.
 pub fn link(ctx: &ScanCtx, col: &mut Collector) {
-    let own = crate::procinfo::own_exe(ctx.sys);
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.state != 'Z' && !p.forged()) {
-        if let Some(exe) = p.exe_path().filter(|e| own.as_deref() != Some(*e)) {
+        if let Some(exe) = p.exe_path().filter(|_| !crate::procinfo::is_own_process(ctx.sys, p)) {
             processes.entry(exe.to_string()).or_default().push(p);
         }
     }

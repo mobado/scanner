@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.40.41
+* **Only the scanner's own process is left out of the checks** (`is_own_process`: its process id, not its program file): another process that runs `/usr/bin/scanner` (the window, or a program under that name with a `LD_PRELOAD` of its own) is checked like any other.
+* **A listener is known by its program and its reach:** a baseline entry holds the protocol, port, program file and who can reach the port (`reach`, `local` or `reachable`; older baselines say nothing). A port that another program now holds, or that was only local and is now reachable, is `BASE-LISTEN-NEW`; an entry without a program file counts only for an installed program of the same name. All built-in whitelist ports (`BUILTIN_PORTS`: 22, 25, 53, 631, 5353, 5355 ...) excuse a listener only when a package owns the program; ports you added hold for every program as before.
+* **`PROC-DELETED` and `NET-DELETED-SOCKET` are lowered only when a package explains the deletion:** a file lies at the same path again and a package owns it, or the dpkg log shows a removal of the package; `/usr/local` and temporary folders never count. Otherwise High (Critical for the socket).
+* **The command line never lowers the level of a listener:** `NET-LOCAL-EXPOSED` is raised to what the general judgement of an unpackaged program gives (a program in a home folder on 0.0.0.0 with `--name gradio` is High).
+* **A hash read in part is not passed on as the file's hash:** the cache holds how much was read, and `sha256_real` gives nothing for a file larger than its limit (`sha256_real_part` says so).
+* **A file that could not be read is `Verdict::Unreadable`,** neither owned nor changed, with a gap; `lynis` counts as run only with exit code 0, as `debsums` only with 0 or 2.
+
 ## 0.40.40
 * **The apt repository job can verify the packages again** (`apt-repo.yml`): the version in a file name has Debian's revision (`0.40.39-1`), the tag does not (`v0.40.39`); the revision is cut off before `gh attestation verify --source-ref`, which failed for every release since 0.40.38. CI runs the same lines on the real file name from `build-deb.sh` and checks that the result is the version in `Cargo.toml`.
 * **`LD_PRELOAD` entries beyond the limit always give a finding:** a process that names more than 64 different libraries gets `PROC-LD-PRELOAD` (at least Medium) with the number left out, whatever the judged ones were. Steam's overlay is no longer approved by its place: in a process started from the Steam client it is a Low finding (listed, never left out), anywhere else it is judged as any library in a home folder.

@@ -492,7 +492,6 @@ pub fn compare_with(
     }
 
     if both("net_proc") {
-        let old: BTreeSet<(String, u16)> = base.listeners.iter().map(|l| (l.proto.clone(), l.port)).collect();
         // Programs such as KDE Connect, Tailscale or the NFS client pick a random (ephemeral)
         // port at every start. A random port of a program that already listened when the baseline
         // was made is not new; any other new port is reported, grouped per program. Programs are
@@ -509,7 +508,8 @@ pub fn compare_with(
             .collect();
         let mut fresh: BTreeMap<(String, String), Vec<ListenerKey>> = BTreeMap::new();
         for l in listener_keys(inv) {
-            if old.contains(&(l.proto.clone(), l.port)) {
+            // the same port and program as at baseline time, and no more reachable than then
+            if crate::baseline::listener_known(&base.listeners, &l) {
                 continue;
             }
             let installed = l.exe.is_empty() || l.exe.starts_with("/usr/");

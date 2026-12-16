@@ -461,13 +461,16 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
     // debsums ends with 0 (all well) or 2 (it found changed files); anything else, a stop, or cut
     // output means it did not look at everything: a gap, and the tool is not counted as run (what it
     // did print is kept)
-    if tool == Tool::Debsums && !debsums_completed(&out) {
+    if !tool_completed(tool, &out) {
         col.gap(format!(
-            "{}: NOT CHECKED \u{2013} the run did not finish ({}); only what it printed before is reported",
+            "{}: NOT CHECKED \u{2013} the run did not finish ({}){}",
             tool.binary(),
-            out.reason()
+            out.reason(),
+            if tool == Tool::Debsums { "; only what it printed before is reported" } else { "" }
         ));
-        col.findings.extend(parse_debsums(&out.stdout, &out.stderr));
+        if tool == Tool::Debsums {
+            col.findings.extend(parse_debsums(&out.stdout, &out.stderr));
+        }
         return false;
     }
     let findings = match tool {
@@ -498,7 +501,18 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
 /// Did `debsums -c` run to the end? Only exit code 0 and 2 say so, and only when nothing was cut,
 /// stopped or left running.
 pub fn debsums_completed(out: &CmdOutput) -> bool {
-    !out.timed_out && !out.cut && !out.unfinished && matches!(out.status, Some(0) | Some(2))
+    tool_completed(Tool::Debsums, out)
+}
+
+/// Did the tool run to the end? `debsums` ends with 0 (all well) or 2 (changed files); `lynis` with
+/// 0. Any other exit code, a stop by the time limit, cut output or something left running is not
+/// "ran": a gap, and the tool is not counted as run.
+pub fn tool_completed(tool: Tool, out: &CmdOutput) -> bool {
+    let codes: &[i32] = match tool {
+        Tool::Debsums => &[0, 2],
+        Tool::Lynis => &[0],
+    };
+    !out.timed_out && !out.cut && !out.unfinished && out.status.is_some_and(|code| codes.contains(&code))
 }
 
 fn debsums_severity(path: &str) -> Severity {

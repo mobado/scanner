@@ -38,6 +38,9 @@ pub enum Verdict {
     Differs { package: String },
     /// No installed package owns the file.
     NotPackaged,
+    /// A package records a checksum for the file, but the file could not be read (or is larger
+    /// than any packaged file): nothing is known about it. Neither "owned" nor "differs".
+    Unreadable { package: String },
 }
 
 /// "/usr/bin/su" -> the paths dpkg may list it under (merged /usr moved files from /bin to /usr/bin).
@@ -132,6 +135,22 @@ fn packaged_links(sys: &SysRoot, paths: &[String]) -> HashMap<String, String> {
         .collect()
 }
 
+/// Say, as a gap, which of the files could not be read and so were not compared with their package
+/// (`who` names the check): neither owned nor changed, just not checked.
+pub fn gap_unreadable(col: &mut crate::modules::Collector, who: &str, verdicts: &HashMap<String, Verdict>) {
+    let mut files: Vec<&str> =
+        verdicts.iter().filter(|(_, v)| matches!(v, Verdict::Unreadable { .. })).map(|(p, _)| p.as_str()).collect();
+    if files.is_empty() {
+        return;
+    }
+    files.sort();
+    col.gap(format!(
+        "{who}: NOT CHECKED \u{2013} {} file(s) could not be read to compare them with their package: {}",
+        files.len(),
+        crate::modules::common::clip(&files.join(", "), 400)
+    ));
+}
+
 /// Check a set of paths against dpkg's records.
 pub fn verify_paths(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) -> HashMap<String, Verdict> {
     let links = packaged_links(sys, paths);
@@ -159,6 +178,7 @@ fn verify_files(sys: &SysRoot, paths: &[String], baseline_time: SystemTime) -> H
                     // file state, and none over 4 GiB (see SysRoot::md5_once)
                     let actual = sys.md5_once(path);
                     match list.iter().find(|(_, sum)| Some(sum) == actual.as_ref()) {
+                        None if actual.is_none() => Verdict::Unreadable { package: list[0].0.clone() },
                         None => Verdict::Differs { package: list[0].0.clone() },
                         Some((pkg, _)) => {
                             let list_file = sys.path(format!("/var/lib/dpkg/info/{pkg}.list"));
@@ -444,6 +464,8 @@ pub struct Applied {
     pub operations: Vec<String>,
     /// Boot files rewritten after their package was updated (kept as Info findings).
     pub rewritten: Vec<String>,
+    /// Files that could not be read, so that they could not be compared with their package.
+    pub unreadable: Vec<String>,
     /// Packages whose current version apt installed from a source after the baseline.
     pub packages: Vec<String>,
 }
@@ -661,6 +683,15 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
                     f.severity = Severity::Medium;
                     f.description = format!("Checked: the content matches package {}, but there is no apt install or upgrade of it since the baseline (the dpkg log may have been rotated). Check when it changed.", bare(package));
                 }
+                kept.push(f);
+            }
+            Some(Verdict::Unreadable { package }) => {
+                // not read: neither called owned nor changed; the finding stays as it is
+                applied.unreadable.push(path.clone());
+                f.description.push_str(&format!(
+                    " NOT CHECKED: the file could not be read, so it could not be compared with the checksum that package {} records.",
+                    bare(package)
+                ));
                 kept.push(f);
             }
             Some(Verdict::Differs { package }) if new_kind && unchanged(&path) => {

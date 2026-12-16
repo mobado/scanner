@@ -75,7 +75,7 @@ struct Shared {
     /// The root with every link in its own path resolved, as the kernel names the files in it.
     canonical_root: OnceLock<PathBuf>,
     /// Hashes made by [`SysRoot::sha256_once`], keyed by the file's state.
-    hashes: Mutex<BTreeMap<FileState, String>>,
+    hashes: Mutex<BTreeMap<(FileState, u64), String>>,
     /// The same for [`SysRoot::md5_once`], the checksum dpkg records.
     md5s: Mutex<BTreeMap<FileState, String>>,
     /// dpkg's records, read once per scan (see [`crate::dpkg_index`]) and when it was read.
@@ -392,14 +392,20 @@ impl SysRoot {
     /// [`ReadLog::unsteady`]), since a checksum of a file in motion matches no version of it.
     pub fn sha256_once(&self, file: fs::File, max_bytes: u64) -> Option<(String, bool)> {
         let m = file.metadata().ok()?;
-        let key = state_of(&m);
+        let state = state_of(&m);
         let whole = m.len() <= max_bytes;
-        if let Some(known) = self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).get(&key) {
+        // the hash of the first 16 MiB of a file is not the hash of its first 512 MiB: the cache
+        // key holds how much was read
+        let covered = m.len().min(max_bytes);
+        if let Some(known) =
+            self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).get(&(state, covered))
+        {
             return Some((known.clone(), whole));
         }
-        let (hash, key) = self.steady(file, |reader| sha256_of(reader.take(max_bytes)))?;
-        let whole = key.2 <= max_bytes;
-        self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).insert(key, hash.clone());
+        let (hash, state) = self.steady(file, |reader| sha256_of(reader.take(max_bytes)))?;
+        let whole = state.2 <= max_bytes;
+        let covered = state.2.min(max_bytes);
+        self.shared.hashes.lock().unwrap_or_else(|broken| broken.into_inner()).insert((state, covered), hash.clone());
         Some((hash, whole))
     }
 
@@ -469,10 +475,18 @@ impl SysRoot {
         std::mem::take(&mut *self.shared.false_listings.lock().unwrap_or_else(|broken| broken.into_inner()))
     }
 
-    /// SHA-256 of a regular file (up to `max_bytes`), as hex. `None` if it cannot be read, or if it
-    /// kept changing while it was read.
+    /// SHA-256 of a regular file as hex, when `max_bytes` covers all of it. `None` if it cannot be
+    /// read, if it kept changing while it was read, or if it is larger than `max_bytes`: the hash
+    /// of a part of a file is no hash of the file, and is not passed on as one (see
+    /// [`Self::sha256_real_part`]).
     pub fn sha256_real(&self, real: &Path, max_bytes: u64) -> Option<String> {
-        Some(self.sha256_once(self.open_real(real).ok()?, max_bytes)?.0)
+        self.sha256_real_part(real, max_bytes).filter(|(_, whole)| *whole).map(|(hash, _)| hash)
+    }
+
+    /// [`Self::sha256_real`] that also gives a hash of the first `max_bytes` of a larger file, with
+    /// whether it covers the whole file.
+    pub fn sha256_real_part(&self, real: &Path, max_bytes: u64) -> Option<(String, bool)> {
+        self.sha256_once(self.open_real(real).ok()?, max_bytes)
     }
 
     /// Is there something here that may be read: a file, or a folder to walk? Not on behalf of a

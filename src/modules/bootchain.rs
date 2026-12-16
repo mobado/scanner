@@ -178,8 +178,9 @@ fn check_kernel_files(ctx: &ScanCtx, col: &mut Collector) {
         .map(|n| format!("/boot/{n}"))
         .filter(|p| ctx.sys.open(p).is_ok())
         .collect();
-    let mut verdicts: Vec<(String, Verdict)> =
-        verify_paths(ctx.sys, &kernels, SystemTime::UNIX_EPOCH).into_iter().collect();
+    let by_path = verify_paths(ctx.sys, &kernels, SystemTime::UNIX_EPOCH);
+    crate::pkgverify::gap_unreadable(col, "bootchain", &by_path);
+    let mut verdicts: Vec<(String, Verdict)> = by_path.into_iter().collect();
     verdicts.sort_by(|a, b| a.0.cmp(&b.0));
     for (path, verdict) in verdicts {
         let (severity, title, text) = match &verdict {
@@ -362,7 +363,9 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
         .chain(["/usr/lib/grub/x86_64-efi-signed/grubx64.efi.signed".to_string()])
         .filter(|p| ctx.sys.exists(p))
         .collect();
-    for (path, verdict) in verify_paths(ctx.sys, &originals, SystemTime::UNIX_EPOCH) {
+    let originals_found = verify_paths(ctx.sys, &originals, SystemTime::UNIX_EPOCH);
+    crate::pkgverify::gap_unreadable(col, "bootchain", &originals_found);
+    for (path, verdict) in originals_found {
         if let Verdict::Differs { package } = verdict {
             changed.push(format!("{path} differs from what package {package} ships"));
         }

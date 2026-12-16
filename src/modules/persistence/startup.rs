@@ -38,6 +38,7 @@ fn check_motd(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     let files: Vec<String> =
         ctx.sys.dir_names("/etc/update-motd.d").into_iter().map(|n| format!("/etc/update-motd.d/{n}")).collect();
     let verdicts = verify_paths(ctx.sys, &files, SystemTime::UNIX_EPOCH);
+    crate::pkgverify::gap_unreadable(col, "motd", &verdicts);
     for path in files {
         record(ctx, col, &path);
         let Some(package) = changed_or_foreign(verdicts.get(&path)) else { continue };
@@ -86,6 +87,7 @@ fn check_logrotate(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     let mut files: Vec<String> = vec!["/etc/logrotate.conf".to_string()];
     files.extend(ctx.sys.dir_names("/etc/logrotate.d").into_iter().map(|n| format!("/etc/logrotate.d/{n}")));
     let verdicts = verify_paths(ctx.sys, &files, SystemTime::UNIX_EPOCH);
+    crate::pkgverify::gap_unreadable(col, "logrotate", &verdicts);
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);

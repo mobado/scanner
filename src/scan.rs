@@ -642,6 +642,13 @@ fn compare_baseline(
                 progress("Checking changed files against dpkg …");
                 let apt = crate::pkgverify::apply(sys, &mut f, &b.created_at);
                 new_since_baseline = apt.new_since.clone();
+                if !apt.unreadable.is_empty() {
+                    col.gap(format!(
+                        "baseline: NOT CHECKED \u{2013} {} file(s) could not be read to compare them with their package: {}",
+                        apt.unreadable.len(),
+                        crate::modules::common::clip(&apt.unreadable.join(", "), 400)
+                    ));
+                }
                 if !apt.upgraded.is_empty() {
                     let files: Vec<String> = apt.upgraded.iter().map(|(p, pkg)| format!("{p} ({pkg})")).collect();
                     col.notes.push(format!(

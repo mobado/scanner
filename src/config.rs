@@ -196,9 +196,31 @@ pub fn approval_mark(subject: &str) -> String {
     format!("sha256:{}", crate::finding::fingerprint(subject))
 }
 
-/// Built-in whitelist entries for the ports of applications (KDE Connect, Tailscale): they excuse
-/// a listening program only when a package owns it.
-pub const PACKAGE_ONLY_PORTS: [&str; 3] = ["tcp/1714-1764", "udp/1714-1764", "udp/41641"];
+/// The ports the whitelist expects by default (SSH, DHCP, NTP, mDNS, CUPS, DNS, LLMNR, KDE Connect,
+/// Tailscale ...). Each of these entries excuses a listening program only when a package owns it
+/// and it is what the package ships: a program in a home folder is not CUPS because it listens
+/// on port 631. A port the person added to the whitelist (any entry not in this list) holds for
+/// every program.
+pub const BUILTIN_PORTS: [&str; 16] = [
+    "tcp/22",
+    "udp/68",
+    "udp/546",
+    "udp/123",
+    "udp/5353",
+    "tcp/631",
+    "udp/631",
+    "udp/323",
+    "tcp/25",
+    "tcp/53",
+    "udp/53",
+    "tcp/5355",
+    "udp/5355",
+    // KDE Connect / GSConnect
+    "tcp/1714-1764",
+    "udp/1714-1764",
+    // Tailscale
+    "udp/41641",
+];
 
 fn s(list: &[&str]) -> Vec<String> {
     list.iter().map(|x| x.to_string()).collect()
@@ -208,26 +230,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             add_new_defaults: true,
-            allowed_listen_ports: s(&[
-                "tcp/22",
-                "udp/68",
-                "udp/546",
-                "udp/123",
-                "udp/5353",
-                "tcp/631",
-                "udp/631",
-                "udp/323",
-                "tcp/25",
-                "tcp/53",
-                "udp/53",
-                "tcp/5355",
-                "udp/5355",
-                // KDE Connect / GSConnect
-                "tcp/1714-1764",
-                "udp/1714-1764",
-                // Tailscale
-                "udp/41641",
-            ]),
+            allowed_listen_ports: s(&BUILTIN_PORTS),
             allowed_listen_processes: s(&[
                 "avahi-daemon",
                 "kdeconnectd",
@@ -1210,7 +1213,7 @@ impl Config {
     }
 
     /// [`Self::is_listen_allowed`] for a listening program. The built-in ports of applications
-    /// ([`PACKAGE_ONLY_PORTS`]) hold only when the program belongs to a package (`packaged`): a
+    /// ([`BUILTIN_PORTS`]) hold only when the program belongs to a package (`packaged`): a
     /// program in a home folder is not KDE Connect because it listens on KDE Connect's port. A port
     /// the person added to the whitelist holds for every program, as before.
     pub fn is_listen_allowed_for(&self, proto: &str, port: u16, packaged: bool) -> bool {
@@ -1218,7 +1221,7 @@ impl Config {
     }
 
     fn listen_allowed(&self, proto: &str, port: u16, packaged: bool) -> bool {
-        self.allowed_listen_ports.iter().filter(|entry| packaged || !PACKAGE_ONLY_PORTS.contains(&entry.as_str())).any(
+        self.allowed_listen_ports.iter().filter(|entry| packaged || !BUILTIN_PORTS.contains(&entry.as_str())).any(
             |entry| {
                 let Some((p, ports)) = entry.split_once('/') else { return false };
                 if p != proto {

@@ -673,6 +673,7 @@ fn random_ports_of_a_known_program_are_not_new_listeners() {
         port,
         process: process.into(),
         exe: String::new(),
+        reach: String::new(),
     };
     let conn = |proto: &str, port: u16, process: &str| Connection {
         proto: proto.into(),
@@ -784,6 +785,18 @@ fn several_updated_programs_become_one_restart_finding() {
         write(root, &format!("/proc/{pid}/cmdline"), &format!("{exe}\0"));
         symlink(format!("{exe} (deleted)"), root.join(format!("proc/{pid}/exe"))).expect("exe");
     }
+    // the two system programs were replaced by a package upgrade: the new files are there, and
+    // packages own them (a deleted program with nothing in its place and no package is High)
+    let mut list = String::new();
+    let mut sums = String::new();
+    for exe in ["/usr/libexec/flatpak-session-helper", "/usr/bin/firefox-esr"] {
+        write(root, exe, "new version");
+        list.push_str(&format!("{exe}\n"));
+        sums.push_str(&format!("{}  {}\n", md5_of("new version"), exe.trim_start_matches('/')));
+    }
+    write(root, "/var/lib/dpkg/status", "Package: upgraded\nStatus: install ok installed\n");
+    write(root, "/var/lib/dpkg/info/upgraded.list", &list);
+    write(root, "/var/lib/dpkg/info/upgraded.md5sums", &sums);
     let report = run_scan(&SysRoot::new(root), &Config::default(), &opts(&[ModuleId::ProcAudit]), &|_| {});
     let deleted: Vec<_> = report.findings.iter().filter(|f| f.rule == "PROC-DELETED").collect();
     assert_eq!(deleted.len(), 2, "{deleted:?}");

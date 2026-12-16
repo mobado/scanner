@@ -488,6 +488,7 @@ pub fn check_python(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
     let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();
     let verdicts = verify_paths(ctx.sys, &files, SystemTime::UNIX_EPOCH);
+    crate::pkgverify::gap_unreadable(col, "python", &verdicts);
     for path in files {
         let Ok(bytes) = ctx.sys.read_bytes(&path) else { continue };
         let packaged = match verdicts.get(&path) {

@@ -37,6 +37,10 @@ pub struct ListenerKey {
     /// The program's full path; empty when it could not be read, and in older baselines.
     #[serde(default)]
     pub exe: String,
+    /// Who can reach the port: `local` (only this computer, or the attached link), `reachable`
+    /// (the network, on at least one address); empty in older baselines, which say nothing.
+    #[serde(default)]
+    pub reach: String,
 }
 
 /// A program path that stays the same between starts: an AppImage is mounted in a folder with a
@@ -345,18 +349,54 @@ pub const NEWLY_TRACKED: [(&str, &str); 88] = [
 ];
 
 pub fn listener_keys(inv: &Inventory) -> Vec<ListenerKey> {
-    let set: BTreeSet<ListenerKey> = inv
-        .connections
-        .iter()
-        .filter(|c| c.listening)
-        .map(|c| ListenerKey {
-            proto: if c.proto.starts_with("tcp") { "tcp".into() } else { "udp".into() },
-            port: c.local_port,
-            process: c.process.clone().unwrap_or_else(|| "?".into()),
-            exe: c.exe.as_deref().map(program_path).unwrap_or_default(),
+    // a port that listens on several addresses is reachable if any of them is
+    let mut keys: BTreeMap<(String, u16, String, String), bool> = BTreeMap::new();
+    for c in inv.connections.iter().filter(|c| c.listening) {
+        let reachable = c
+            .local_addr
+            .parse()
+            .map(|a: std::net::IpAddr| {
+                !crate::modules::net_proc::ip_is_loopback(&a) && !crate::modules::net_proc::ip_is_link_local(&a)
+            })
+            // an address that cannot be read is not taken to be a local one
+            .unwrap_or(true);
+        let key = (
+            if c.proto.starts_with("tcp") { "tcp".to_string() } else { "udp".to_string() },
+            c.local_port,
+            c.process.clone().unwrap_or_else(|| "?".into()),
+            c.exe.as_deref().map(program_path).unwrap_or_default(),
+        );
+        *keys.entry(key).or_insert(false) |= reachable;
+    }
+    keys.into_iter()
+        .map(|((proto, port, process, exe), reachable)| ListenerKey {
+            proto,
+            port,
+            process,
+            exe,
+            reach: if reachable { "reachable" } else { "local" }.to_string(),
         })
-        .collect();
-    set.into_iter().collect()
+        .collect()
+}
+
+/// Does the baseline hold this listener: the same protocol, port and program, and not one that was
+/// only local and is now reachable from outside? A program is its file; an entry of an older
+/// baseline without a path counts for a program of the same name that is installed (under /usr) or
+/// whose path cannot be read now either.
+pub fn listener_known(base: &[ListenerKey], now: &ListenerKey) -> bool {
+    base.iter()
+        .filter(|old| old.proto == now.proto && old.port == now.port)
+        .filter(|old| {
+            if !old.exe.is_empty() && !now.exe.is_empty() {
+                old.exe == now.exe
+            } else if old.exe.is_empty() {
+                old.process == now.process && (now.exe.is_empty() || now.exe.starts_with("/usr/"))
+            } else {
+                // the path cannot be read now: the name has to be the same
+                old.process == now.process
+            }
+        })
+        .any(|old| !(old.reach == "local" && now.reach == "reachable"))
 }
 
 impl Baseline {

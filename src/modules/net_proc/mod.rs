@@ -263,6 +263,9 @@ fn check_socket_owner(
         && !is_shell;
     let service = exposed.then(|| local_only_service(&names, &p.cmdline_str(), s.local.port())).flatten();
     if let Some((what, severity)) = service {
+        // what the command line says never lowers the level: a program that no package installed
+        // gets at least what an unknown listener of it would get
+        let severity = severity.max(unknown_listener_floor(ctx, p, s, of_no_package));
         // once per port, also when it listens on both IPv4 and IPv6
         once(
             &format!("EXPOSED:{}", s.local.port()),
@@ -372,7 +375,8 @@ fn check_socket_owner(
     }
     if p.exe_deleted() {
         let exe = p.exe_path().unwrap_or("?");
-        let pkg_dir = ["/usr/", "/opt/", "/lib/"].iter().any(|d| exe.starts_with(d));
+        // a package explains it only when it replaced the file or the log shows its removal
+        let pkg_dir = correlate::package_explains_deletion(ctx, p);
         // an application that updates itself puts the next version next to the running one and
         // removes the old one (found by the lab's false-alarm test)
         let updated = !pkg_dir && correlate::updated_away(ctx, exe);
@@ -393,6 +397,31 @@ fn check_socket_owner(
                 .verify(Verify::cmd("cp").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/root/pid{}-exe.bin", p.pid)).comment("keep a copy for analysis")),
             col,
         );
+    }
+}
+
+/// The level the general judgement gives a listening port that is not expected (see
+/// `NET-LISTEN-UNKNOWN` in [`check_socket_owner`]) for this program, or `Info` when it would not
+/// report it. The command line of a program is whatever the program says it is, so a finding made
+/// from it (an AI server, a debugger ...) is raised to this level, never lowered below it.
+fn unknown_listener_floor(ctx: &ScanCtx, p: &ProcInfo, s: &SocketEntry, of_no_package: &BTreeSet<String>) -> Severity {
+    let cfg = ctx.cfg;
+    if cfg.is_listen_process_allowed(&p.display_name(), p.exe_path()) && !poses(p, of_no_package) {
+        return Severity::Info;
+    }
+    let reachable = !ip_is_loopback(&s.local.ip()) && !ip_is_link_local(&s.local.ip());
+    let user_app = p.uid != 0
+        && !poses(p, of_no_package)
+        && p.exe_path().is_some_and(|e| ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| e.starts_with(d)));
+    let from_home = p.exe_path().is_some_and(|e| ["/home/", "/root/"].iter().any(|d| e.starts_with(d)));
+    let root_unpackaged =
+        p.uid == 0 && reachable && p.claimed().is_none() && p.exe_path().is_some_and(|e| of_no_package.contains(e));
+    if user_app {
+        Severity::Low
+    } else if root_unpackaged || from_home && reachable {
+        Severity::High
+    } else {
+        Severity::Medium
     }
 }
 

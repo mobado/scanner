@@ -44,7 +44,6 @@ const STANDARD_PREFIXES: [&str; 8] =
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let cfg = ctx.cfg;
     col.inventory.process_count = ctx.processes.len();
-    let own = crate::procinfo::own_exe(ctx.sys);
     let first_finding = col.findings.len();
     let uptime: Option<f64> =
         ctx.sys.read_string("/proc/uptime").ok().and_then(|t| t.split_whitespace().next().and_then(|v| v.parse().ok()));
@@ -54,7 +53,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut writable: BTreeMap<&str, Vec<&ProcInfo>> = BTreeMap::new();
 
     for p in ctx.processes {
-        if p.is_kernel_thread() || p.state == 'Z' || (own.is_some() && p.exe_path() == own.as_deref()) {
+        if p.is_kernel_thread() || p.state == 'Z' || crate::procinfo::is_own_process(ctx.sys, p) {
             continue;
         }
 
@@ -161,7 +160,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         }
 
         if p.exe_deleted() {
-            let pkg_dir = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d));
+            // a package explains it only when it replaced the file or the log shows its removal
+            let pkg_dir = super::correlate::package_explains_deletion(ctx, p);
             // an application that updated itself: the next version is next to the old one
             let updated = !pkg_dir && super::correlate::updated_away(ctx, exe);
             // a program in a temporary folder that also deleted itself is the clearest sign there is
@@ -178,7 +178,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                     .description(if updated {
                         "The binary is gone while the process runs, and a newer version lies beside the folder it was in: an application that updated itself. Restart it to use the new version."
                     } else if pkg_dir {
-                        "The binary was replaced on disk while the process runs – usually a package upgrade. Restart the service (needrestart / checkrestart shows which)."
+                        "The binary was replaced on disk while the process runs, or its package was removed – a package upgrade or removal explains it. Restart the service (needrestart / checkrestart shows which)."
                     } else {
                         "The binary was removed from disk while the process runs. Malware often deletes itself after starting to avoid being found."
                     })
