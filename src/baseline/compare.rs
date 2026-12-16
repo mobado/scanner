@@ -673,7 +673,10 @@ pub fn compare_with(
 
     // a user's own desktop settings change in daily use; system files and other files do not
     for f in out.iter_mut().filter(|f| f.rule == "BASE-PERSIST-NEW" || f.rule == "BASE-PERSIST-CHANGED") {
-        let path = f.evidence.lines().next().unwrap_or("").split(" sha256 ").next().unwrap_or("");
+        // the file the finding is about, from its own field: never cut out of the evidence text, which
+        // a file name can shape (and which starts with a size, not a hash, for a large file); a
+        // finding without it is not lowered
+        let path = f.path.as_deref().unwrap_or("");
         let own = path.starts_with("/home/") || path.starts_with("/root/");
         if is_desktop_path(path) && own {
             f.severity = Severity::Medium;
@@ -714,9 +717,7 @@ pub fn compare_with(
     let older = base.scanner_version != env!("CARGO_PKG_VERSION");
     if older || !base.held_back.is_empty() {
         for f in out.iter_mut() {
-            // the evidence of a new file starts with "<path> sha256 <hash>"
-            let first = f.evidence.lines().next().unwrap_or("");
-            let path = first.rsplit_once(" sha256 ").map(|(p, _)| p).unwrap_or(first);
+            let Some(path) = f.path.as_deref() else { continue };
             if f.rule == "BASE-PERSIST-NEW"
                 && (base.held_back.contains(path) || older && newly_watched(inv, path, &base.scanner_version))
             {

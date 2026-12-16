@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **The baseline comparison reads a finding's file from its `path` field, not from the evidence text** (`compare_with`): a drop-in named `…/tasks.json sha256 x.conf` stays High, and a large file (whose text starts with its size) is lowered by `newly_watched` and `held_back` as any other.
+
 ## 0.40.43
 * **A change through the window is no alarm for the nightly watch:** the helper brings the nightly run's copy of the whitelist along (only when the copy was the file as it was), notes the change for one night (`CFG-WHITELIST-WINDOW`, Info; also in `journalctl -t scanner-helper`) and holds nothing. A change made any other way is `CFG-WHITELIST-CHANGED` (High) every night, with no automatic baseline, until it is acknowledged: the window's "Acknowledge…" button (it shows what changed first, and asks the helper) or `sudo scanner --acknowledge-watch`. The finding's text says so, and docs/usage.md, README, the man page and CHECKS.md describe it.
 * **Desktop files are read as the specification says** (`modules/desktop_file.rs`): white space around `=`, keys compared exactly, every `Exec` of the file (all groups, all lines) judged, the last one in the entry being the one that runs. Used for autostart, menu entries, the starts of persistence and desktop icons.
