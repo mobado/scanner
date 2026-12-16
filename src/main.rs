@@ -206,7 +206,17 @@ fn main() -> ExitCode {
         #[cfg(not(feature = "gui"))]
         return ExitCode::from(1);
     }
-    let cli = Cli::parse();
+    // a flag that is wrong is a mistake in the command, not a finding: its own exit code (64, as
+    // sysexits.h calls EX_USAGE), never 2, which means Critical, or 1, which means High
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(e) => {
+            use clap::error::ErrorKind;
+            let asked = matches!(e.kind(), ErrorKind::DisplayHelp | ErrorKind::DisplayVersion);
+            let _ = e.print();
+            return ExitCode::from(if asked { 0 } else { 64 });
+        }
+    };
     match real_main(cli) {
         Ok(code) => ExitCode::from(code),
         Err(e) => {
@@ -637,6 +647,12 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     if let (Some(keep), Some(output)) = (cli.keep_reports, &cli.output) {
         if let Err(e) = scanner::nightly::remove_old_reports(output, keep) {
             eprintln!("scanner: old reports could not be removed: {}", shown(&e.to_string()));
+        }
+    }
+    if nightly_on_this_system {
+        // the changes made through the window that this run has told are told
+        if let Err(e) = scanner::watch::consume_helper_notes(&watched, snapshot.helper_notes) {
+            eprintln!("scanner: {}", shown(&e.to_string()));
         }
     }
     if nightly_on_this_system && watch_shut {

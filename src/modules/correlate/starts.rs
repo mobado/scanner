@@ -79,7 +79,8 @@ pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
             .map(|command| (command.clone(), command))
             .collect()
     } else if name.ends_with(".desktop") {
-        lines().filter_map(|l| Some((l.to_string(), l.strip_prefix("Exec=")?.to_string()))).collect()
+        // every Exec of the file, read as the desktop reads it (`Exec = ...` too)
+        crate::modules::desktop_file::exec_lines(text)
     } else if name.ends_with(".rules") && file.contains("udev") {
         lines()
             .flat_map(|l| {

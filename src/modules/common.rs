@@ -15,10 +15,39 @@ use std::os::unix::fs::MetadataExt;
 thread_local! {
     /// Searches in the running scan that stopped at their limit.
     static CUT_SHORT: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+    /// The same searches as (what, limit), for the finding about a folder a user controls.
+    static CUT_PLACES: RefCell<BTreeSet<(String, usize)>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// The searches that stopped at their limit in a folder that a user controls (a home folder, the
+/// autostart and menu folders in it), since the last call: `(what, limit)`. A person, or a
+/// program running as that person, can fill such a folder so that what is hidden among the files
+/// is never reached, so it is more than a note.
+pub fn take_cut_user_places() -> Vec<(String, usize)> {
+    CUT_PLACES
+        .with(|s| std::mem::take(&mut *s.borrow_mut()))
+        .into_iter()
+        .filter(|(what, _)| {
+            let folder = what.split(" for ").next().unwrap_or(what);
+            ["/home/", "/root/"].iter().any(|d| folder.starts_with(d))
+                || ["/autostart", "/share/applications", "/.config/", "/.local/"].iter().any(|d| folder.contains(d))
+        })
+        .collect()
+}
+
+/// The finding for a folder that a user controls and whose search stopped at its limit.
+pub fn cut_place_finding(module: &str, what: &str, limit: usize) -> crate::finding::Finding {
+    let folder = what.split(" for ").next().unwrap_or(what).to_string();
+    crate::finding::Finding::new(Severity::Medium, module, "SCAN-DIR-TOO-BIG", format!("A folder was not searched in full: {folder}"))
+        .evidence(format!("The search of {what} stopped at its limit of {limit}; the rest of it was not looked at"))
+        .about([folder.clone()])
+        .description("A folder that a user controls holds more than any ordinary one. Someone may have filled it so that what is hidden among the files is never reached, or a program has made a mess. What is in the rest of the folder was not looked at.")
+        .verify(crate::verify::Verify::cmd("ls -f").arg(&folder).pipe(crate::verify::Verify::cmd("wc -l")))
 }
 
 /// Record that a search stopped at its limit, so that an incomplete scan does not look clean.
 pub fn cut_short(what: &str, limit: usize) {
+    CUT_PLACES.with(|s| s.borrow_mut().insert((what.to_string(), limit)));
     CUT_SHORT.with(|s| {
         s.borrow_mut().insert(format!(
             "Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at"

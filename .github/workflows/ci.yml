@@ -93,6 +93,34 @@ jobs:
           name: scanner-static-x86_64
           path: target/x86_64-unknown-linux-gnu/release/scanner
 
+  # The tests that need real root, run in a container where the user is root: the attacks through
+  # planted links and edited files (root-write-test.sh), a FUSE file system that never answers
+  # (fuse-test.sh) and a mount namespace of one's own (namespace-test.sh). They use the static
+  # program the test job built. The container is privileged for them to make namespaces; it holds
+  # nothing of the runner's.
+  root-tests:
+    needs: [test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: scanner-static-x86_64
+          path: bin
+      - name: The tests as root, in Debian 13
+        run: |
+          set -eu
+          chmod +x bin/scanner
+          image="$(sed -n 's/^FROM //p' packaging/builder/Dockerfile)"
+          docker run --rm --privileged -v "$PWD:/src:ro" -w /src "$image" sh -euc '
+            apt-get update
+            apt-get install -y --no-install-recommends uidmap bubblewrap fuse3 util-linux openssh-client
+            sh scripts/root-write-test.sh bin/scanner
+            sh scripts/fuse-test.sh bin/scanner
+            sh scripts/namespace-test.sh bin/scanner'
+
   # The .deb is built in the image of packaging/builder/Dockerfile: Debian 13 pinned by digest
   # with its packages as of one day, and one Rust. Its dependencies therefore match Debian's
   # libraries. No cache: what is released is built from the sources alone.
@@ -178,7 +206,7 @@ jobs:
   # The tag must match the version in Cargo.toml. A version that is released is left as it is:
   # its files never change under someone's feet.
   release:
-    needs: [test, deb, rebuild]
+    needs: [test, deb, rebuild, root-tests]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

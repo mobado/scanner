@@ -18,6 +18,18 @@ pub(super) enum HideAction {
         confirmed: Option<String>,
     },
     Process(String),
+    /// "Acknowledge" was pressed on a change of the whitelist or the baseline: show it, then ask.
+    AskAcknowledge {
+        rule: String,
+        /// What the finding says changed (the difference), shown before anything is done.
+        evidence: String,
+    },
+}
+
+/// The dialog that shows a reported change of the whitelist or the baseline before it is acknowledged.
+pub(super) struct AckConfirm {
+    pub(super) rule: String,
+    pub(super) evidence: String,
 }
 
 /// A running request to the administrator helper, and what to do with its reply.
@@ -269,7 +281,7 @@ impl ScannerApp {
                 severity: f.severity,
                 subjects: f.subjects.clone(),
             },
-            HideAction::AskRule { .. } => return,
+            HideAction::AskRule { .. } | HideAction::AskAcknowledge { .. } => return,
             HideAction::Rule { rule, confirmed } => {
                 Request::HideRule { rule: rule.clone(), confirm_rule_id: confirmed.clone() }
             }
@@ -285,12 +297,67 @@ impl ScannerApp {
                     "The finding is hidden until something new is added to it or it grows more serious"
                 }
             }
-            HideAction::AskRule { .. } => return,
+            HideAction::AskRule { .. } | HideAction::AskAcknowledge { .. } => return,
             HideAction::Rule { .. } => "Every finding of that rule is hidden",
             HideAction::Process(_) => "The program's listening ports are trusted",
         };
         // refused or not saved: nothing is hidden (whitelist_changed says so)
         self.change_whitelist(change, AfterHelper::Whitelist { action: Some(action), what: what.to_string() });
+    }
+
+    /// The dialog that shows what changed, and acknowledges it when the administrator says so: the
+    /// nightly scan then compares with the whitelist and baseline as they are now, and saves a
+    /// baseline again (`scanner --acknowledge-watch`).
+    pub(super) fn acknowledge_dialog(&mut self, ctx: &egui::Context) {
+        let Some(ask) = &self.ack_confirm else { return };
+        let mut answer = None;
+        egui::Modal::new(egui::Id::unique("acknowledge-watch")).show(ctx, |ui| {
+            ui.set_max_width(520.0);
+            ui.label(RichText::new("Acknowledge this change?").size(17.0).strong());
+            ui.add_space(6.0);
+            ui.label("This is what the nightly watch found changed:");
+            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                ui.label(RichText::new(ask.evidence.as_str()).monospace().size(12.0));
+            });
+            ui.add_space(6.0);
+            ui.label(format!(
+                "If you made this change, or know who did, acknowledge it: the nightly scan then takes the whitelist and the baseline as they are now and saves a baseline again. If you do not know it, do not: look at it first ({}).",
+                ask.rule
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Acknowledge").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => {
+                self.ack_confirm = None;
+                let what = "The change is acknowledged: the nightly scan compares with it from tonight on".to_string();
+                if self.is_root {
+                    match scanner::watch::acknowledge(&scanner::watch::Watched::system()) {
+                        Ok(()) => self.status = format!("{what}."),
+                        Err(e) => self.status = format!("The change was not acknowledged: {e}"),
+                    }
+                } else if self.helper {
+                    self.start_helper(
+                        scanner::helper::Request::AcknowledgeWatch {},
+                        AfterHelper::Whitelist { action: None, what },
+                        "acknowledging the change",
+                    );
+                } else {
+                    self.status =
+                        "Acknowledging needs the administrator helper or root: run sudo scanner --acknowledge-watch"
+                            .into();
+                }
+            }
+            Some(false) => self.ack_confirm = None,
+            None => {}
+        }
     }
 
     /// The dialog that confirms hiding a whole rule (see [`RuleConfirm`]).

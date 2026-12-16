@@ -106,6 +106,24 @@ impl Reported {
                     .verify(Verify::cmd("ls -ld").arg(&dir)),
             );
         }
+        for (path, package) in log.replaced_by_link {
+            let program =
+                ["/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/"].iter().any(|d| path.starts_with(d));
+            col.push(
+                Finding::new(
+                    if program { Severity::High } else { Severity::Medium },
+                    module,
+                    "FS-PACKAGE-LINK",
+                    format!("A file of package {package} has been replaced by a link: {path}"),
+                )
+                .evidence(format!("{path} is a link now, but package {package} ships a regular file there (it records a checksum for it)"))
+                .about([path.clone()])
+                .description("Packages ship a link as a link; here a regular file was shipped and a link stands in its place. Such a replacement makes a system program run something else, or hides the change from a check that only reads where the link leads. Wherever it points, look at who made it. Reinstalling the package restores the file.")
+                .verify(Verify::cmd("ls -l").arg(&path))
+                .verify(Verify::cmd("dpkg -S").arg(&path))
+                .verify(Verify::cmd("debsums -s").arg(&package)),
+            );
+        }
         if !log.unread.is_empty() {
             let files: Vec<String> = log.unread.iter().take(20).cloned().collect();
             col.gap(format!(

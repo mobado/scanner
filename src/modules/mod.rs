@@ -6,6 +6,7 @@ pub mod browsers;
 pub mod common;
 pub mod correlate;
 pub mod debianfs;
+pub mod desktop_file;
 pub mod desktop_session;
 pub mod filemarks;
 pub mod firewall;
@@ -95,6 +96,10 @@ pub struct Inventory {
     /// Editor extensions ("folder: id"); `None` when persistence did not run.
     #[serde(default)]
     pub editor_plugins: Option<Vec<String>>,
+    /// The files that have capabilities: path -> the capabilities, comma separated; `None` when
+    /// fs_perms did not run (compared with the baseline).
+    #[serde(default)]
+    pub capabilities: Option<BTreeMap<String, String>>,
     /// Programs in home folders, their download folders and `~/.local/bin`: path -> description and
     /// SHA-256; `None` when fs_perms did not run.
     #[serde(default)]

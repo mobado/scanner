@@ -65,6 +65,9 @@ The package sets this up by itself:
 * Your desktop shows a notification when a scan found High or Critical things, or did not finish.
 * If you install an alert program at `/etc/scanner/alert`, it is run after such a night. It can
   send an e-mail or ping a service outside the computer.
+* It watches its own whitelist and baseline. A change made any other way than through the window
+  or a package upgrade is reported every night, and no baseline is saved, until you have looked at
+  it and acknowledged it: "Acknowledge" in the window, or `sudo scanner --acknowledge-watch`.
 
 Details are in [docs/nightly.md](docs/nightly.md).
 

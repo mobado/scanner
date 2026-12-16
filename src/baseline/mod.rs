@@ -99,6 +99,10 @@ pub struct Baseline {
     pub package_sums: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub home_programs: Option<BTreeMap<String, String>>,
+    /// The files that have capabilities (path -> capabilities); `None` in a baseline made before
+    /// they were kept.
+    #[serde(default)]
+    pub capabilities: Option<BTreeMap<String, String>>,
     #[serde(default)]
     pub enabled_units: Option<BTreeMap<String, String>>,
     #[serde(default)]
@@ -426,6 +430,7 @@ impl Baseline {
             installed_packages: r.inventory.installed_packages.clone(),
             package_sums: r.inventory.package_sums.clone(),
             home_programs: r.inventory.home_programs.clone(),
+            capabilities: r.inventory.capabilities.clone(),
             enabled_units: r.inventory.enabled_units.clone(),
             local_programs: r.inventory.local_programs.clone(),
             shell_addons: r.inventory.shell_addons.clone(),
@@ -528,6 +533,7 @@ impl Baseline {
             + list(&self.installed_packages)
             + map(&self.package_sums)
             + map(&self.home_programs)
+            + map(&self.capabilities)
             + map(&self.enabled_units)
             + map(&self.local_programs)
             + list(&self.shell_addons)

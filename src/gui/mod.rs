@@ -101,6 +101,8 @@ pub struct ScannerApp {
     selected: Option<usize>,
     /// "Hide every ... finding", waiting for the user to confirm.
     rule_confirm: Option<RuleConfirm>,
+    /// "Acknowledge" on a change of the whitelist or the baseline, waiting for the user to confirm.
+    ack_confirm: Option<AckConfirm>,
     /// The administrator helper at work: the desktop's password dialog, then the request. It runs
     /// in its own thread, so the window keeps drawing (a scan as administrator can take minutes).
     helper_job: Option<HelperJob>,
@@ -181,6 +183,7 @@ impl ScannerApp {
             scan_warning: None,
             selected: None,
             rule_confirm: None,
+            ack_confirm: None,
             helper_job: None,
             lab_report: std::env::var_os(LAB_REPORT_ENV).map(PathBuf::from),
             close_now: false,
@@ -297,6 +300,7 @@ impl ScannerApp {
             },
         );
         self.rule_dialog(ui.ctx());
+        self.acknowledge_dialog(ui.ctx());
     }
 }
 

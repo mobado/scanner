@@ -86,6 +86,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         col.note("/proc/mounts could not be parsed – file systems are filtered by path only");
     }
 
+    // the files with capabilities are collected by the checks of programs, here and in /tmp
+    col.inventory.capabilities = Some(Default::default());
     let mut entries: Vec<SuidEntry> = Vec::new();
     let mut ww_count = 0usize;
     let mut ww_extra = 0usize;

@@ -252,6 +252,10 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         base.firewall_rules = report.inventory.firewall_rules.clone();
         added.push("the firewall rules".to_string());
     }
+    if base.capabilities.is_none() && report.inventory.capabilities.is_some() && ran("fs_perms") {
+        base.capabilities = report.inventory.capabilities.clone();
+        added.push("the capabilities of files".to_string());
+    }
     if base.home_programs.is_none() && report.inventory.home_programs.is_some() && ran("fs_perms") {
         base.home_programs = report.inventory.home_programs.clone();
         added.push("the programs in home folders".to_string());

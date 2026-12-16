@@ -120,7 +120,15 @@ pub(super) fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding
     ui.separator();
     // a change to the whitelist or the baseline: nothing may hide its report
     if !scanner::rules::can_be_hidden(&f.rule) {
-        ui.label(RichText::new("This finding cannot be hidden: it reports a change to what the scanner hides or compares with, and hiding it would let such a change silence itself. If you made the change, it goes away at the next nightly scan.").color(MUTED));
+        ui.label(RichText::new("This finding cannot be hidden: it reports a change to what the scanner hides or compares with, and hiding it would let such a change silence itself. It comes every night, and no baseline is saved, until you have looked at the change and acknowledged it.").color(MUTED));
+        if (f.rule == scanner::watch::WHITELIST_CHANGED || f.rule == scanner::watch::BASELINE_CHANGED)
+            && ui
+                .button("Acknowledge…")
+                .on_hover_text("Shows what changed, and asks. Acknowledging says that the change is known: the same as sudo scanner --acknowledge-watch.")
+                .clicked()
+        {
+            return Some(HideAction::AskAcknowledge { rule: f.rule.clone(), evidence: f.evidence.clone() });
+        }
         return None;
     }
     ui.label(RichText::new("Checked it and it is fine on this machine?").strong().color(MUTED));
@@ -435,6 +443,9 @@ impl ScannerApp {
                 // the rule id must be typed for a High or Critical finding, and for every rule that can be one
                 let strict = severity >= Severity::High || scanner::rules::can_be_serious(&rule);
                 self.rule_confirm = Some(RuleConfirm { rule, strict, typed: String::new() })
+            }
+            Some(HideAction::AskAcknowledge { rule, evidence }) => {
+                self.ack_confirm = Some(AckConfirm { rule, evidence })
             }
             Some(a) => self.apply_hide(a),
             None => {}

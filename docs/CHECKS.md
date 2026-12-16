@@ -386,14 +386,17 @@ every network, to one address, or only to this computer.
 | `INT-JOURNAL-CORRUPT` / `-VOLATILE` | Medium/Low | Journal fails verification (root, full scan only, at most `journal_verify_secs` = 90 s; Low when only the `.journal~` files journald set aside after an unclean shutdown are damaged) / not kept across reboots |
 | `INT-CLOCK` | Medium/Low | Automatic time setting off or clock not synchronised |
 | `INT-SCAN-UNFINISHED` | Medium | The nightly scan before this one left no report: stopped by its two hour time limit, a crash or a shutdown. The report also says so at the top |
-| `CFG-WHITELIST-CHANGED` | High | Nightly scan only: the system whitelist (`/etc/scanner/whitelist.toml`) is not the one the last nightly scan saw, or changed while the nightly scan ran. The finding lists every entry it hides now that it did not before (`hidden now: ignore_rules: …`, approvals, trusted programs, allowed files), settings that changed, and what is shown again. A copy of the whitelist is kept in `/var/lib/scanner/whitelist-last-night.toml` after each nightly scan. Changes made through the window are also in the journal (`journalctl -t scanner-helper`) |
+| `CFG-WHITELIST-CHANGED` | High | Nightly scan only: the system whitelist (`/etc/scanner/whitelist.toml`) is not the one the last nightly scan saw, or changed while the nightly scan ran. The finding lists every entry it hides now that it did not before (`hidden now: ignore_rules: …`, approvals, trusted programs, allowed files), settings that changed, and what is shown again. A copy of the whitelist is kept in `/var/lib/scanner/whitelist-last-night.toml` after each nightly scan. Changes made through the window are followed by the copy and told once as `CFG-WHITELIST-WINDOW`; any other change comes every night, and no automatic baseline is saved, until it is acknowledged (the window's "Acknowledge…" or `sudo scanner --acknowledge-watch`) |
+| `CFG-WHITELIST-WINDOW` | Info | Nightly scan only: the whitelist was changed through the scanner's own window (the helper) since the last nightly scan. Told once, with what was changed (also in `journalctl -t scanner-helper`); no alarm and no hold on the baseline |
 | `CFG-BASELINE-CHANGED` | High | Nightly scan only: the automatic baseline (`/var/lib/scanner/baseline.json`) is not what the last nightly scan left (its SHA-256 is kept in `/var/lib/scanner/baseline-last-night.sha256`). Only the nightly scan saves it (also the verified apt upgrades it brings into it); saved baselines belong in `/var/lib/scanner/saved/`, and a scan from the window or with `sudo scanner` never writes it. A change made while the nightly scan runs is reported at the end of that run and again the next night: what is kept for the next night is what the run read before its scan, and what it wrote itself |
 
 **`CFG-WHITELIST-CHANGED` and `CFG-BASELINE-CHANGED` cannot be hidden.** They report a change to
 what the scanner hides or compares with, so `ignore_rules`, `ignore_evidence_containing`,
 `ignore_findings` and approvals have no effect on them, and the window offers no button to hide
-them (`config::UNHIDEABLE`). A change you made yourself is reported once, at the next nightly
-scan, and then compared with.
+them (`config::UNHIDEABLE`). A change you made through the window, or that a package upgrade made,
+is followed by the nightly scan's copy and told once. Any other change, yours by hand included, is
+reported every night, and no automatic baseline is saved, until you have acknowledged it
+(`sudo scanner --acknowledge-watch`, or "Acknowledge…" in the window).
 
 ## Processes and run paths (`proc_audit`)
 
@@ -453,6 +456,7 @@ scan, and then compared with.
 | `FS-NAME-NOT-UTF8` | Critical/High | A file whose name is not text (UTF-8), found by any folder listing or walk, anywhere but under `/home`, `/media`, `/mnt` and `/run/media` (there it is a note): `/etc`, `/usr`, `/tmp`, `/var/tmp`, `/dev/shm`, `/opt`, `/srv`, `/var`, `/run` and the rest, whoever owns the folder, since malicious code puts its files in such folders and can give them any owner. sshd, sudo and the shell read such files like any other, and Debian names none of its files this way; the scanner's checks that go by name leave it out, so it is a way to hide a file. Its content is checked here instead, for every such file before the level is set (at most 2000 files and 64 MB in all, the first 1 MB of each; a note says when that was reached): Critical when one holds a command typical of a break-in |
 | `FS-READ-CUT` | Medium | A settings file or script of a person's too large to be read whole (more than 16 MB) |
 | `FS-SYSTEM-CHANGED` | Critical | `su`, `sudo`, `sshd`, systemd, `pkexec`, `ps`, `ls`, a PAM module, libpam, libc … differs from the checksum its package ships (dpkg records MD5) |
+| `FS-PACKAGE-LINK` | High/Medium | A file that a package ships as a regular file (dpkg records a checksum for it) is a link now, whatever it points at: High for a program in a `bin`, `sbin` or `libexec` folder, else Medium |
 | `FS-PACKAGE-CHANGED` | Critical | Any program in `/usr/bin` or `/usr/sbin` rewritten after its package was installed and no longer matching it |
 | `FS-TIMESTAMP` | Medium/Low | Times that do not fit (timestomping): a modification time later than the change time, or a file from no package in `/usr/bin`, `/usr/sbin` or startup folders in `/etc` dated long before it last changed. A settings file that still is what its package put there (the checksum `ucf` recorded, or `sshd_config` equal to its template) keeps that date and is not listed |
 | `FS-SYSTEM-UNPACKAGED` | High | A PAM module that no package installed |
@@ -666,6 +670,7 @@ than Medium. `auth.log` has no such fields, and its findings say that they may b
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
 | `BASE-SUID-NEW` | **Critical** | A new SUID/SGID file since the baseline (Low when apt installed it and it matches the package) |
+| `BASE-CAPS-NEW` / `BASE-CAPS-CHANGED` | High/Medium | A file has capabilities that it did not have when the baseline was made, or other ones (High when one of them gives root's power over the machine). A file that lost its capabilities is not reported |
 | `BASE-SUID-CHANGED` | Critical/Medium | A SUID/SGID file changed. Not reported when verified as an apt upgrade; Medium if it matches its package but apt did not touch it; Critical if it differs or no package owns it |
 | `BASE-SUID-PERMS` / `-REMOVED` | High/Low | Changed permissions / file gone |
 | `BASE-LISTEN-NEW` | High/Medium | A new listening port. Random ports are ignored only for a program the baseline knows by its full path (older baselines know names, which are then believed for programs under `/usr`) |

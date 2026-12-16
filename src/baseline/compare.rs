@@ -239,6 +239,33 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
 /// The maximum number of new or changed home folder programs listed one by one.
 const HOME_PROGRAMS_SHOWN: usize = 30;
 
+/// A file whose capabilities are not what the baseline had: new ones, or other ones. A file that
+/// lost them is not reported.
+fn compare_capabilities(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
+    let (Some(old), Some(new)) = (&base.capabilities, &inv.capabilities) else { return };
+    for (path, now) in new {
+        let before = old.get(path);
+        if before == Some(now) {
+            continue;
+        }
+        // root's power in the capabilities (or a file in a place a user writes) is serious
+        let root_power = now.split(',').any(crate::modules::filemarks::is_root_capability);
+        let (rule, title) = match before {
+            None => ("BASE-CAPS-NEW", format!("A file has capabilities that it did not have at the baseline: {path}")),
+            Some(_) => ("BASE-CAPS-CHANGED", format!("The capabilities of a file changed since the baseline: {path}")),
+        };
+        out.push(
+            Finding::new(if root_power { Severity::High } else { Severity::Medium }, MODULE, rule, title)
+                .path(path)
+                .evidence(format!("{path} now {now}\npreviously {}\n(compared with {src})", before.map_or("none", String::as_str)))
+                .about([format!("{path} {now}")])
+                .description("Capabilities give a program parts of root's power without SUID. A program that gets them, or gets other ones, may have been given a way to take over the machine. After a package upgrade that is expected for the programs below; otherwise remove them with setcap -r.")
+                .verify(Verify::cmd("/usr/sbin/getcap").arg(path).comment("package libcap2-bin"))
+                .verify(Verify::cmd("dpkg -S").arg(path)),
+        );
+    }
+}
+
 /// Programs added to a home folder, its download folders or `~/.local/bin` since the baseline,
 /// and compiled programs that changed. Packed programs are High and listed first.
 fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
@@ -488,6 +515,7 @@ pub fn compare_with(
     }
 
     if both("fs_perms") {
+        compare_capabilities(base, inv, &src, &mut out);
         compare_home_programs(base, inv, &src, &mut out, &mut notes);
     }
 

@@ -245,7 +245,12 @@ fn check_desktop_folder(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             }
             if name.ends_with(".desktop") {
                 let text = ctx.sys.read_string(&path).unwrap_or_default();
-                let command = text.lines().find_map(|l| l.trim().strip_prefix("Exec=")).unwrap_or("");
+                // every Exec of the file is judged; the command with the worst reasons is shown
+                let command = crate::modules::desktop_file::exec_values(&text)
+                    .into_iter()
+                    .max_by_key(|c| analyze_user_command(c, ctx.cfg).iter().map(|i| i.severity).max())
+                    .unwrap_or_default();
+                let command = command.as_str();
                 let worst = analyze_user_command(command, ctx.cfg)
                     .into_iter()
                     .filter(|i| i.severity >= Severity::High)

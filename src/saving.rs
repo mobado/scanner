@@ -127,10 +127,18 @@ pub fn save_as(user: User, path: &Path, data: &[u8]) -> io::Result<()> {
 }
 
 fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option<&[u8]>) -> io::Result<()> {
-    let mut command = crate::external_tools::trusted_command(program).map_err(io::Error::other)?;
+    // a file written by `tee` is the writer's alone: the child sets the umask before it creates it
+    // (a file that exists keeps its mode)
+    let mut command = if program == "/usr/bin/tee" {
+        let mut sh = crate::external_tools::trusted_command("/bin/sh").map_err(io::Error::other)?;
+        sh.args(["-c", "umask 077 && exec /usr/bin/tee -- \"$1\"", "sh"]);
+        sh
+    } else {
+        let mut plain = crate::external_tools::trusted_command(program).map_err(io::Error::other)?;
+        plain.args(options).arg("--");
+        plain
+    };
     let mut child = command
-        .args(options)
-        .arg("--")
         .arg(path)
         // the standard library also drops root's supplementary groups (setgroups) before setuid
         .gid(user.gid)

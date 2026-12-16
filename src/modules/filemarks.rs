@@ -156,6 +156,63 @@ pub fn read_capabilities(found: &fs::File) -> Result<Vec<&'static str>, String> 
     }
 }
 
+/// Is this capability one that gives root's power over the machine?
+pub fn is_root_capability(name: &str) -> bool {
+    ROOT_CAPS.contains(&name)
+}
+
+/// The capabilities the built-in entries of `allowed_capability_files` expect: (path or pattern,
+/// capabilities). A file gets by on that entry only with these, or fewer, and only while a package
+/// owns it and its content is what the package ships. `"*"` stands for any capability that is not
+/// one of root's ([`ROOT_CAPS`]), for helpers whose exact set is not the same in every version.
+const EXPECTED_CAPS: [(&str, &[&str]); 25] = [
+    ("/usr/bin/ping", &["cap_net_raw"]),
+    ("/usr/bin/fping", &["cap_net_raw"]),
+    ("/usr/bin/mtr-packet", &["cap_net_raw"]),
+    ("/usr/sbin/arping", &["cap_net_raw"]),
+    ("/usr/bin/arping", &["cap_net_raw"]),
+    ("/usr/bin/newuidmap", &["cap_setuid"]),
+    ("/usr/bin/newgidmap", &["cap_setgid"]),
+    ("/usr/bin/dumpcap", &["cap_net_admin", "cap_net_raw"]),
+    ("/usr/bin/i3status", &["cap_net_admin"]),
+    ("/usr/bin/kwin_wayland", &["cap_sys_nice"]),
+    ("/usr/bin/gnome-shell", &["cap_sys_nice"]),
+    ("/usr/bin/gnome-keyring-daemon", &["cap_ipc_lock"]),
+    ("/usr/bin/sway", &["cap_sys_nice"]),
+    ("/usr/lib/*/gstreamer1.0/gstreamer-1.0/gst-ptp-helper", &["cap_net_bind_service", "cap_net_admin"]),
+    ("/usr/lib/*/libexec/ksystemstats_intel_helper", &["*"]),
+    ("/usr/lib/*/libexec/ksgrd_network_helper", &["cap_net_raw"]),
+    ("/usr/lib/*/libexec/ksysguard/ksgrd_network_helper", &["cap_net_raw"]),
+    ("/usr/lib/*/libexec/org_kde_powerdevil", &["*"]),
+    ("/usr/lib/*/libexec/kf6/ksystemstats_intel_helper", &["*"]),
+    ("/usr/lib/*/libexec/kf6/kdenetwork-filesharing", &["*"]),
+    ("/usr/libexec/ksysguard/ksgrd_network_helper", &["cap_net_raw"]),
+    ("/usr/lib/nmap/nmap", &["cap_net_raw", "cap_net_admin", "cap_net_bind_service"]),
+    ("/usr/bin/rcp", &["cap_net_bind_service"]),
+    ("/usr/bin/rsh", &["cap_net_bind_service"]),
+    ("/usr/bin/rlogin", &["cap_net_bind_service"]),
+];
+
+/// Does the file have only the capabilities its built-in entry expects, and does a package own it
+/// with the content the package ships (where dpkg has records to ask)?
+fn as_expected(ctx: &ScanCtx, path: &str, caps: &[&str]) -> bool {
+    let Some((_, expected)) = EXPECTED_CAPS.iter().find(|(pattern, _)| crate::config::glob_match(pattern, path)) else {
+        return false;
+    };
+    let within =
+        caps.iter().all(|c| if expected.contains(&"*") { !ROOT_CAPS.contains(c) } else { expected.contains(c) });
+    if !within {
+        return false;
+    }
+    if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
+        return true;
+    }
+    matches!(
+        pkgverify::verify_paths(ctx.sys, &[path.to_string()], SystemTime::UNIX_EPOCH).remove(path),
+        Some(pkgverify::Verdict::Upgraded { .. } | pkgverify::Verdict::MatchesButNoUpgrade { .. })
+    )
+}
+
 /// Capabilities that Debian's own packages give their programs: (program, package, capabilities).
 /// They are expected only while the file is exactly what that package ships.
 const PACKAGE_CAPS: [(&str, &str, &[&str]); 1] = [
@@ -189,7 +246,12 @@ pub fn judge_capabilities(ctx: &ScanCtx, path: &str, caps: &[&str], detail: &str
         Severity::Critical
     } else if risky_place {
         Severity::High
-    } else if ctx.cfg.is_capability_allowed(path) || from_its_package(ctx, path, caps) {
+    } else if ctx.cfg.is_capability_allowed_by_person(path)
+        || as_expected(ctx, path, caps)
+        || from_its_package(ctx, path, caps)
+    {
+        // (an entry the person added holds for the file as it is; a built-in one for the
+        // capabilities it expects, on a file its package ships)
         return;
     } else if root_power {
         Severity::High
@@ -220,6 +282,10 @@ pub(crate) fn check_capabilities(ctx: &ScanCtx, col: &mut Collector, path: &str,
         }
     };
     if !caps.is_empty() {
+        // kept for the baseline, which tells when they change
+        if let Some(map) = col.inventory.capabilities.as_mut() {
+            map.insert(path.to_string(), caps.join(","));
+        }
         let detail = format!("mode {} owner {}:{}", mode_string(meta.mode()), meta.uid(), meta.gid());
         judge_capabilities(ctx, path, &caps, &detail, col);
     }

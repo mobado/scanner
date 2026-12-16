@@ -83,7 +83,7 @@ to pass other programs off as installed ones with bubblewrap, and
 `sh scripts/fuse-test.sh target/release/scanner` scans past a FUSE file system that never
 answers.
 
-**Exit codes:** `0` no high/critical findings · `1` at least one high · `2` at least one critical · `3` error, or a scan that found nothing serious but was incomplete (a core module failed, or the baseline could not be read: the verdict says "Scan incomplete").
+**Exit codes:** `0` no high/critical findings · `1` at least one high · `2` at least one critical · `3` error, or a scan that found nothing serious but was incomplete (a core module failed, or the baseline could not be read: the verdict says "Scan incomplete") · `64` a flag or value of the command that is wrong (nothing was scanned).
 
 Every finding has *evidence* (paths, command lines, file lines) and *concrete
 commands for manual verification*, e.g. `ls -l /proc/1234/exe`, `dpkg -S`,
@@ -138,6 +138,15 @@ program, a new PAM module …) apply as soon as the newer program loads your fil
 and upgrade). Your own entries, settings and comments are kept, the previous file is saved as
 `whitelist.toml.bak`, and entries you remove stay removed (remembered in
 `whitelist.defaults.json`). Set `add_new_defaults = false` to use exactly your own lists.
+
+**Changes the nightly scan reports.** The nightly scan keeps a copy of the whitelist and the
+baseline's checksum. A change made through the window (the helper) or by a package upgrade is
+followed by the copy, and told once as an Info finding (`CFG-WHITELIST-WINDOW`, also in
+`journalctl -t scanner-helper`). Any other change gives `CFG-WHITELIST-CHANGED` or
+`CFG-BASELINE-CHANGED` (High) every night, and no automatic baseline is saved, until you have
+looked at it and acknowledged it: the "Acknowledge…" button in the window (it shows what
+changed first) or, as root, `sudo scanner --acknowledge-watch`. Saving a baseline of your own to
+`/var/lib/scanner/baseline.json` as root counts as well.
 Important fields: `allowed_listen_ports` (`"tcp/22"` or a range `"udp/1714-1764"`),
 `allowed_listen_processes` (trusted programs under `/usr`, by the name of the program file;
 never an interpreter), `allowed_suid` (supports `*`),

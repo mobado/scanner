@@ -6,6 +6,7 @@ use crate::modules::common::{
     analyze_command, analyze_user_command, capped, clip, max_severity, program_words, reasons, risky_home_place,
     CmdIssue,
 };
+use crate::modules::desktop_file;
 use crate::modules::persistence::record;
 use crate::modules::persistence::rules::{check_system_scripts, files_at, script_issues, session_finding};
 use crate::modules::{Collector, ScanCtx};
@@ -122,21 +123,35 @@ fn check_display_manager(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// The first `Exec=` line, and whether the entry is disabled, from the `[Desktop Entry]` group.
+/// The `Exec` that runs, and whether the entry is disabled, from the `[Desktop Entry]` group (read
+/// as [`desktop_file`] reads it). The other `Exec` lines of the file are judged too, see
+/// [`other_execs`].
 fn desktop_entry(text: &str) -> (Option<String>, bool) {
-    let (mut exec, mut hidden, mut inside) = (None, false, true);
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            inside = line == "[Desktop Entry]";
-        } else if inside {
-            if let Some(v) = line.strip_prefix("Exec=") {
-                exec.get_or_insert_with(|| v.to_string());
-            } else if let Some(v) = line.strip_prefix("Hidden=") {
-                hidden = v.trim().eq_ignore_ascii_case("true");
-            }
+    (desktop_file::effective_exec(text), desktop_file::is_hidden(text))
+}
+
+/// The `Exec` values of the file besides the one that runs: another line that a reader of the
+/// file may take, or an action of the entry. Each is judged like the one that runs.
+fn other_execs(text: &str) -> Vec<String> {
+    let effective = desktop_file::effective_exec(text);
+    let mut all = desktop_file::exec_values(text);
+    // the one that runs is judged on its own; take it out once
+    if let Some(at) = effective.as_ref().and_then(|e| all.iter().rposition(|v| v == e)) {
+        all.remove(at);
+    }
+    all
+}
+
+/// Of these `Exec` values, the one whose command is the most suspicious (the first of equals).
+fn worst_exec(ctx: &ScanCtx, execs: impl Iterator<Item = String>) -> String {
+    let mut best: Option<(Option<Severity>, String)> = None;
+    for exec in execs {
+        let level = max_severity(&analyze_user_command(&exec, ctx.cfg));
+        if best.as_ref().is_none_or(|(b, _)| level > *b) {
+            best = Some((level, exec));
         }
     }
-    (exec, hidden)
+    best.map(|(_, e)| e).unwrap_or_default()
 }
 
 /// Does the command start an installed program (and not a script of its own)?
@@ -214,6 +229,17 @@ pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(Stri
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);
             let (Some(exec), hidden) = desktop_entry(&text) else { continue };
+            // every other Exec of the file is judged as well (the last one in the entry runs)
+            if !hidden {
+                for extra in other_execs(&text) {
+                    let programs = program_words(&extra)
+                        .iter()
+                        .filter_map(|w| program_file(ctx, w))
+                        .filter(|p| ["/usr/", "/bin/", "/sbin/", "/opt/"].iter().any(|d| p.starts_with(d)))
+                        .collect();
+                    entries.push(Entry { path: path.clone(), exec: extra, in_home, programs });
+                }
+            }
             let words = program_words(&exec);
             if !in_home {
                 if let Some(first) = words.first() {
@@ -303,10 +329,12 @@ pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[
             let path = format!("{dir}/{name}");
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);
-            let (Some(exec), hidden) = desktop_entry(&text) else { continue };
+            let (Some(effective), hidden) = desktop_entry(&text) else { continue };
             if hidden {
                 continue;
             }
+            // the Exec with the worst command among all of the file's is the one shown and judged
+            let exec = worst_exec(ctx, std::iter::once(effective).chain(other_execs(&text)));
             let issues: Vec<CmdIssue> =
                 analyze_user_command(&exec, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
             let words = program_words(&exec);
@@ -415,7 +443,12 @@ pub(super) fn check_mime_handlers(ctx: &ScanCtx, col: &mut Collector, homes: &[(
             else {
                 continue;
             };
-            let Some(exec) = ctx.sys.read_string(&path).ok().and_then(|t| desktop_entry(&t).0) else { continue };
+            let Some(exec) = ctx.sys.read_string(&path).ok().and_then(|t| {
+                let (effective, _) = desktop_entry(&t);
+                effective.map(|e| worst_exec(ctx, std::iter::once(e).chain(other_execs(&t))))
+            }) else {
+                continue;
+            };
             let issues: Vec<CmdIssue> =
                 analyze_user_command(&exec, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
             let line = format!("{kind} → {path}\n  Exec={}", crate::modules::common::clip_id(&exec, 200));

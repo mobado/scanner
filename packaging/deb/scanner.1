@@ -106,6 +106,12 @@ the programs in home folders and /usr/local.
 Compare with a saved baseline. Without it the automatic baseline is used. As root the file
 must be one that only root can change.
 .TP
+.B \-\-acknowledge\-watch
+As root: say that the change the nightly scan reported (CFG\-WHITELIST\-CHANGED or
+CFG\-BASELINE\-CHANGED) is known. Until then the finding comes every night and no automatic
+baseline is saved. The nightly scan then compares with the whitelist and baseline as they are now.
+The window's "Acknowledge" button does the same, after showing what changed.
+.TP
 .B \-\-no\-auto\-baseline
 Do not save or use the automatic baseline.
 .TP

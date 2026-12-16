@@ -1202,6 +1202,15 @@ impl Config {
         self.is_suid_allowed(path) && !mine
     }
 
+    /// Is the path allowed by an entry of `allowed_capability_files` that the person added (one the
+    /// scanner does not ship)? Such an entry holds for the file as it is. The built-in entries hold
+    /// only for the capabilities they expect, on a file its package ships.
+    pub fn is_capability_allowed_by_person(&self, path: &str) -> bool {
+        static BUILTIN: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let builtin = BUILTIN.get_or_init(|| Config::default().allowed_capability_files);
+        self.allowed_capability_files.iter().any(|p| !builtin.contains(p) && glob_match(p, path))
+    }
+
     /// Is the path in `allowed_capability_files`?
     pub fn is_capability_allowed(&self, path: &str) -> bool {
         self.allowed_capability_files.iter().any(|p| glob_match(p, path))

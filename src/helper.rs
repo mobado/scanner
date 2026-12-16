@@ -194,6 +194,9 @@ pub enum Request {
     },
     /// Show everything the user hid again; the defaults stay.
     ShowEverything {},
+    /// Say that the change the nightly watch reported (`CFG-WHITELIST-CHANGED` or
+    /// `CFG-BASELINE-CHANGED`) is known: the same as `scanner --acknowledge-watch`.
+    AcknowledgeWatch {},
 }
 
 impl Request {
@@ -218,6 +221,7 @@ impl Request {
             Request::UntrustListenProcess { .. } => "untrust-listen-process",
             Request::ShowFinding { .. } => "show-finding",
             Request::ShowEverything {} => "show-everything",
+            Request::AcknowledgeWatch {} => "acknowledge-watch",
         }
     }
 }
@@ -333,7 +337,7 @@ pub fn check(request: &Request) -> Result<(), String> {
             }
             Ok(())
         }
-        Request::NightlyReport {} | Request::ShowEverything {} => Ok(()),
+        Request::NightlyReport {} | Request::ShowEverything {} | Request::AcknowledgeWatch {} => Ok(()),
         Request::ApproveFinding { rule, title, subjects, .. } => {
             hideable_rule(rule)?;
             plain_text("the title", title, 500)?;
@@ -504,6 +508,20 @@ fn perform(request: &Request, places: &Places) -> Reply {
             Ok((_, report)) => Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() },
             Err(why) => Reply::refused(why),
         },
+        Request::AcknowledgeWatch {} => {
+            let _lock = match lock_whitelist(places) {
+                Ok(lock) => lock,
+                Err(why) => return Reply::refused(why),
+            };
+            match crate::watch::acknowledge(&watched_for(places)) {
+                Ok(()) => Reply {
+                    ok: true,
+                    logged: Some("acknowledged the change of the whitelist or the automatic baseline reported by the nightly watch".into()),
+                    ..Reply::default()
+                },
+                Err(e) => Reply::refused(format!("the nightly run's references were not brought up to date: {e}")),
+            }
+        }
         change => {
             // one change at a time: a second helper waits until this one has written its change,
             // and then reads the whitelist with it
@@ -533,6 +551,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
             }
             let mut after = before.clone();
             apply(change, &mut after);
+            let text_before = std::fs::read_to_string(&places.whitelist).ok();
             match save_whitelist(places, &after) {
                 Ok(path) => {
                     let changes = crate::config::whitelist_changes(&before, &after);
@@ -543,6 +562,18 @@ fn perform(request: &Request, places: &Places) -> Reply {
                         list(&changes.hidden_now),
                         list(&changes.shown_again)
                     );
+                    // the nightly watch is told, so that this change is not taken for someone else's
+                    let text_after = std::fs::read_to_string(&places.whitelist).unwrap_or_default();
+                    let followed = crate::watch::follow_helper_change(
+                        &watched_for(places),
+                        text_before.as_deref(),
+                        &text_after,
+                        &format!("{}: {logged}", change.name()),
+                    );
+                    let logged = match followed {
+                        Ok(_) => logged,
+                        Err(e) => format!("{logged} (the nightly watch was not told: {e})"),
+                    };
                     Reply {
                         ok: true,
                         saved: Some(path.display().to_string()),
@@ -720,7 +751,19 @@ pub fn apply(request: &Request, cfg: &mut Config) {
             cfg.show_finding_again(key);
         }
         Request::ShowEverything {} => cfg.show_everything_again(),
-        Request::Scan { .. } | Request::NightlyReport {} => {}
+        Request::Scan { .. } | Request::NightlyReport {} | Request::AcknowledgeWatch {} => {}
+    }
+}
+
+/// What the nightly watch compares with, as the helper sees it: the whitelist and the automatic
+/// baseline of these places, and the nightly run's copies of them.
+pub fn watched_for(places: &Places) -> crate::watch::Watched {
+    crate::watch::Watched {
+        whitelist: places.whitelist.clone(),
+        whitelist_copy: places.baselines.join("whitelist-last-night.toml"),
+        baseline: places.automatic_baseline(),
+        baseline_record: places.baselines.join("baseline-last-night.sha256"),
+        guard: if places.journal { crate::watch::root_only } else { |_| None },
     }
 }
 

@@ -30,6 +30,8 @@ pub const WHITELIST_CHANGED: &str = "CFG-WHITELIST-CHANGED";
 pub const BASELINE_CHANGED: &str = "CFG-BASELINE-CHANGED";
 pub const UNSAFE: &str = "CFG-WATCH-UNSAFE";
 pub const WHITELIST_BROKEN: &str = "CFG-WHITELIST-BROKEN";
+/// The whitelist was changed through the scanner's own window (the helper): told for one night.
+pub const WHITELIST_VIA_WINDOW: &str = "CFG-WHITELIST-WINDOW";
 /// The baseline record when there was no baseline.
 const NONE: &str = "none";
 
@@ -121,12 +123,16 @@ pub struct Snapshot {
     pub whitelist: Option<String>,
     /// SHA-256 of the baseline, or "none".
     pub baseline: String,
+    /// How many notes of changes through the window the run read (and reports); see
+    /// [`consume_helper_notes`].
+    pub helper_notes: usize,
 }
 
 /// Read both files once, before the scan (which may save the automatic baseline itself), and
 /// report what changed since the last nightly run.
 pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
-    let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline) };
+    let notes = helper_notes(w);
+    let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline), helper_notes: notes.len() };
     let mut out = Vec::new();
     // references that someone else can change are not to be believed: they are not read
     if let Some(why) = w.unsafe_references() {
@@ -144,7 +150,73 @@ pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
             out.push(baseline_finding(w, &recorded, &snapshot.baseline, false));
         }
     }
+    if !notes.is_empty() {
+        out.push(window_finding(&notes));
+    }
     (out, snapshot)
+}
+
+/// Where the helper notes what it changed in the whitelist, next to the nightly run's copy of it.
+fn helper_notes_path(w: &Watched) -> PathBuf {
+    w.whitelist_copy.with_file_name("whitelist-helper-changes")
+}
+
+/// The changes made through the window since the last nightly run, one line each.
+fn helper_notes(w: &Watched) -> Vec<String> {
+    if w.unsafe_references().is_some() {
+        return Vec::new();
+    }
+    read(&helper_notes_path(w)).map(|text| text.lines().map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// The nightly run has reported the first `count` notes of changes through the window: they go.
+pub fn consume_helper_notes(w: &Watched, count: usize) -> io::Result<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let rest: Vec<String> = helper_notes(w).into_iter().skip(count).collect();
+    if rest.is_empty() {
+        match std::fs::remove_file(helper_notes_path(w)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        write(&helper_notes_path(w), &format!("{}\n", rest.join("\n")))
+    }
+}
+
+fn window_finding(notes: &[String]) -> Finding {
+    Finding::new(Severity::Info, MODULE, WHITELIST_VIA_WINDOW, "The whitelist was changed through the scanner window")
+        .evidence(notes.join("\n"))
+        .about(notes.iter().map(String::as_str))
+        .description("These changes were made in the scanner's own window, by someone who proved they were an administrator (a password asked by the system). The helper wrote them and recorded them in the system log (journalctl -t scanner-helper). They are told once. A change made any other way is reported as CFG-WHITELIST-CHANGED.")
+        .verify("journalctl -t scanner-helper --since=-2days")
+}
+
+/// The helper has changed the whitelist (`old` is the file as it was, `new` as it is, `note` what
+/// was changed). The nightly run's copy follows it, so the change does not look like someone
+/// else's, and the change is noted for one night. Only when the copy is exactly the old file: a
+/// change made by hand before this one is still different from it, and is reported. Returns whether
+/// the copy followed.
+pub fn follow_helper_change(w: &Watched, old: Option<&str>, new: &str, note: &str) -> io::Result<bool> {
+    if w.unsafe_references().is_some() {
+        return Ok(false);
+    }
+    // a missing whitelist is stored as an empty copy; no copy at all means no night has run yet
+    match read(&w.whitelist_copy) {
+        Some(copy) if copy == old.unwrap_or("") => {}
+        _ => return Ok(false),
+    }
+    write(&w.whitelist_copy, new)?;
+    let mut lines = helper_notes(w);
+    lines.push(format!(
+        "{}: {}",
+        crate::clock::local(crate::clock::now(), crate::clock::STAMP),
+        crate::display::line(note)
+    ));
+    let keep = lines.len().saturating_sub(50);
+    write(&helper_notes_path(w), &format!("{}\n", lines[keep..].join("\n")))?;
+    Ok(true)
 }
 
 /// Why this run must not save or update the automatic baseline, given what [`check`] found: the
@@ -244,9 +316,11 @@ fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool)
         .about(changes.hidden_now.iter().map(|e| format!("hidden now: {e}")))
         .evidence(evidence)
         .description(
-            "The system whitelist decides what the scanner, and the nightly scan, do not report. It is not what the last nightly scan saw. \
-             If you hid or approved these yourself, this is expected and goes away at the next nightly scan. If not, a program with an \
-             administrator's rights may be hiding its traces: look at what is hidden now. This finding cannot be hidden.",
+            "The system whitelist decides what the scanner, and the nightly scan, do not report. It is not what the last nightly scan saw, \
+             and no change through the scanner's own window or an upgrade of the package explains it. A program with an administrator's \
+             rights may be hiding its traces: look at what is hidden now. This finding comes every night, and no automatic baseline is saved, \
+             until you have looked at it and say that it is known: in the window with \"Acknowledge\", or as root with \
+             `sudo scanner --acknowledge-watch`. This finding cannot be hidden.",
         )
         .verify(Verify::cmd("diff -u").arg(w.whitelist_copy.display()).arg(w.whitelist.display()))
         .verify(Verify::cmd("journalctl -t scanner-helper --since=-2days"))
@@ -282,7 +356,9 @@ fn baseline_finding(w: &Watched, recorded: &str, now: &str, during: bool) -> Fin
         .description(
             "Later scans compare with the automatic baseline and report only what is new since it. Only the nightly scan saves it, \
              and it is not what that scan left. Something that rewrites it can make its own traces part of what is \"known\". \
-             If you saved it on purpose (as root, with --baseline-save), this goes away at the next nightly scan. This finding cannot be hidden.",
+             This finding comes every night, and no automatic baseline is saved, until you have looked at it and say that it is known: \
+             in the window with \"Acknowledge\", or as root with `sudo scanner --acknowledge-watch` (saving a baseline of your own as \
+             root with --baseline-save does the same). This finding cannot be hidden.",
         )
         .verify(Verify::cmd("ls -l --time-style=full-iso").arg(w.baseline.display()))
         .verify(Verify::cmd("sha256sum").arg(w.baseline.display()))
@@ -301,7 +377,7 @@ pub fn stays_shut(found: &[Finding]) -> bool {
 /// Root has looked at the change: from now on the whitelist and the baseline as they are count as
 /// what the nightly run compares with. The next nightly run saves the baseline again as before.
 pub fn acknowledge(w: &Watched) -> io::Result<()> {
-    let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline) };
+    let snapshot = Snapshot { whitelist: read(&w.whitelist), baseline: digest(&w.baseline), helper_notes: 0 };
     record(w, &snapshot, None)
 }
 

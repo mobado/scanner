@@ -312,6 +312,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     // left over from an earlier scan in this thread
     sys.take_false_listings();
     crate::modules::common::take_cut_short();
+    crate::modules::common::take_cut_user_places();
     crate::modules::homeindex::forget();
     let mut modules_run = Vec::new();
     let mut module_status = Vec::new();
@@ -387,6 +388,9 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     // what the tools and the post-module checks (the baseline's package checks) left out
     for note in crate::modules::common::take_cut_short() {
         col.note(note);
+    }
+    for (what, limit) in crate::modules::common::take_cut_user_places() {
+        col.push(crate::modules::common::cut_place_finding("integrity", &what, limit));
     }
     reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col, sys, cfg);
 
@@ -542,6 +546,9 @@ fn run_module(
     // searches that stopped at their limit, and tools that did not finish
     for note in crate::modules::common::take_cut_short() {
         col.gap(format!("{}: {note}", m.id()));
+    }
+    for (what, limit) in crate::modules::common::take_cut_user_places() {
+        col.push(crate::modules::common::cut_place_finding(m.id(), &what, limit));
     }
     let log = ctx.sys.take_read_log();
     let mut gaps = gaps_of(&log);

@@ -162,6 +162,9 @@ pub struct ReadLog {
     /// Files that could not be read to compare them with the checksum their package records: they
     /// were not counted as the package's.
     pub unread: BTreeSet<String>,
+    /// Files that a package ships as regular files (it records a checksum for them) and that are
+    /// links now: path -> package.
+    pub replaced_by_link: BTreeMap<String, String>,
     /// Folders a walk did not enter because they lie deeper than [`crate::walk::MAX_DEPTH`], as shown.
     pub deep_dirs: BTreeSet<String>,
 }
@@ -858,6 +861,11 @@ impl SysRoot {
         self.log().big_dirs.insert(shown_name(abs));
     }
 
+    /// Note a file of a package that has been replaced by a link.
+    pub fn note_replaced_by_link(&self, abs: &str, package: &str) {
+        self.log().replaced_by_link.insert(shown_name(Path::new(abs)), package.to_string());
+    }
+
     /// Note a file that could not be read to compare it with its package.
     pub fn note_unread(&self, abs: &str) {
         self.log().unread.insert(shown_name(Path::new(abs)));
@@ -898,7 +906,17 @@ impl SysRoot {
         // the folder is found and checked first, then exactly that folder is listed
         let (found, _) = self.find_for_reading(&self.path(abs))?;
         let same = format!("/proc/self/fd/{}", found.as_raw_fd());
-        let mut names: Vec<OsString> = fs::read_dir(same)?.filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
+        // at most as many names as a walk takes up from one folder: a folder with millions of names
+        // (a user can make them) must not fill the scan's memory; the folder is noted
+        let mut names: Vec<OsString> = fs::read_dir(same)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name())
+            .take(crate::walk::MAX_NAMES_PER_DIR + 1)
+            .collect();
+        if names.len() > crate::walk::MAX_NAMES_PER_DIR {
+            names.truncate(crate::walk::MAX_NAMES_PER_DIR);
+            self.note_big_dir(&self.system_path(abs));
+        }
         names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
         Ok(names)
     }

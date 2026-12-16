@@ -317,6 +317,12 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
             continue;
         };
         if meta.file_type().is_symlink() {
+            // a package that records a checksum for this path ships a regular file here: a link
+            // in its place is a replacement, whatever it points at (a program of the system, say)
+            if names_of.get(path).is_some_and(|names| names.iter().any(|n| index.sums.contains_key(n))) {
+                sys.note_replaced_by_link(path, bare(&first));
+                continue;
+            }
             let runs = |to: &String| {
                 sys.symlink_metadata(to)
                     .is_ok_and(|m| m.is_file() && (is_code(sys, to, m.mode()) || UNITS.iter().any(|u| to.ends_with(u))))
