@@ -190,30 +190,39 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         // each entry is judged once, and at most PRELOAD_ENTRIES of them: a process can name the same
         // library thousands of times to make the scan slow
         let (entries, dropped) = preload_entries(p.ld_preload.as_deref().unwrap_or(""));
-        if dropped > 0 {
-            col.note(format!("proc_audit: {} more LD_PRELOAD entries of process {} were not judged", dropped, p.pid));
-        }
-        let preload = p.ld_preload.as_ref().filter(|_| {
-            // skip known harmless libraries (Firefox sandbox, Flatpak and so on)
-            !entries.iter().all(|&l| {
-                // a bare name (Firefox sets LD_PRELOAD=libmozsandbox.so) is looked for beside the
-                // program that runs, and is approved only if that file is where it belongs
-                let beside = (!l.contains('/'))
-                    .then(|| p.exe_path().and_then(|e| e.rsplit_once('/')).map(|(dir, _)| format!("{dir}/{l}")))
-                    .flatten();
-                // Mozilla's own sandbox library beside a Mozilla program, also one unpacked in a
-                // home folder (a downloaded Firefox): no package owns that
-                let mozilla = l == "libmozsandbox.so"
-                    && p.exe_path().and_then(|e| e.rsplit('/').next()).is_some_and(|name| {
-                        ["firefox", "plugin-container", "thunderbird", "librewolf", "waterfox"]
-                            .iter()
-                            .any(|m| name.starts_with(m))
-                    })
-                    && beside.as_deref().is_some_and(|f| ctx.sys.exists(f));
-                mozilla || cfg.allowed_preload(Some(ctx.sys), Some(p), beside.as_deref().unwrap_or(l))
-            })
-        });
+        // Steam's overlay in Steam's own folders, in a process that started from the Steam client:
+        // reported, quietly (Low), never left out
+        let from_steam = entries.iter().any(|l| cfg.is_steam_library(Some(ctx.sys), l))
+            && crate::modules::sandboxes::started_by_steam(p, ctx.processes);
+        let approved = |l: &str| {
+            // a bare name (Firefox sets LD_PRELOAD=libmozsandbox.so) is looked for beside the
+            // program that runs, and is approved only if that file is where it belongs
+            let beside = (!l.contains('/'))
+                .then(|| p.exe_path().and_then(|e| e.rsplit_once('/')).map(|(dir, _)| format!("{dir}/{l}")))
+                .flatten();
+            // Mozilla's own sandbox library beside a Mozilla program, also one unpacked in a
+            // home folder (a downloaded Firefox): no package owns that
+            let mozilla = l == "libmozsandbox.so"
+                && p.exe_path().and_then(|e| e.rsplit('/').next()).is_some_and(|name| {
+                    ["firefox", "plugin-container", "thunderbird", "librewolf", "waterfox"]
+                        .iter()
+                        .any(|m| name.starts_with(m))
+                })
+                && beside.as_deref().is_some_and(|f| ctx.sys.exists(f));
+            mozilla || cfg.allowed_preload(Some(ctx.sys), Some(p), beside.as_deref().unwrap_or(l))
+        };
+        let steam_entry = |l: &str| from_steam && cfg.is_steam_library(Some(ctx.sys), l);
+        // entries that are not skipped were not approved: Steam's own are the exception that is
+        // still reported
+        let unapproved = entries.iter().any(|&l| !approved(l) && !steam_entry(l));
+        let steam_only = !unapproved && entries.iter().any(|&l| steam_entry(l));
+        // entries that were not judged at all (more than the limit) always give a finding: what
+        // they name could be anything, whatever the judged ones were
+        let preload = p.ld_preload.as_ref().filter(|_| unapproved || steam_only || dropped > 0);
         if let Some(pre) = preload {
+            if dropped > 0 {
+                col.note(format!("proc_audit: {dropped} more LD_PRELOAD entries of process {} were not judged", p.pid));
+            }
             let libs: Vec<&str> = entries.clone();
             // as the loader walks each path: a `..` or a link cannot hide a temporary folder
             let risky = libs.iter().any(|l| {
@@ -222,7 +231,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                     .iter()
                     .any(|l| cfg.is_temp_path(l) || l.starts_with("/home/") || l.starts_with("/dev/shm"))
             });
-            let sev = if risky {
+            let sev = if steam_only && dropped == 0 {
+                Severity::Low
+            } else if risky && !steam_only {
                 Severity::Critical
             } else if p.uid == 0 {
                 Severity::High
@@ -233,7 +244,13 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 Finding::new(sev, MODULE, "PROC-LD-PRELOAD", format!("Process runs with LD_PRELOAD: {}", p.display_name()))
                     .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), entries.join(":")))
                     .about(libs.iter().map(|lib| format!("{} loads {lib}", p.subject(ctx))))
-                    .description("LD_PRELOAD loads a library before all others and is used by user-mode rootkits to hide files and processes.")
+                    .description(if dropped > 0 {
+                        format!("LD_PRELOAD loads libraries before all others and is used by user-mode rootkits to hide files and processes. This process names {dropped} more entries than the scanner judges (at most {PRELOAD_ENTRIES} different ones), so those were not looked at.")
+                    } else if steam_only {
+                        "The Steam client's overlay is loaded into a game, as Steam does it. It lies in a folder the user can write to, so it is listed, quietly, and never left out.".to_string()
+                    } else {
+                        "LD_PRELOAD loads a library before all others and is used by user-mode rootkits to hide files and processes.".to_string()
+                    })
                     .verify(Verify::cmd("tr '\\0' '\\n' <").arg(format!("/proc/{}/environ", p.pid)).pipe(Verify::cmd("grep LD_PRELOAD")))
                     .verify(Verify::cmd("ls -l").arg(pre)),
             );

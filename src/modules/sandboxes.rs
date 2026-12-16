@@ -175,6 +175,13 @@ fn from_steam(p: &ProcInfo, by_pid: &HashMap<u32, &ProcInfo>, roots: &BTreeSet<u
     false
 }
 
+/// Did the process start from a running Steam client (is the client, or one of its ancestors, a
+/// Steam program in Steam's own folders)?
+pub(crate) fn started_by_steam(p: &ProcInfo, processes: &[ProcInfo]) -> bool {
+    let by_pid: HashMap<u32, &ProcInfo> = processes.iter().map(|q| (q.pid, q)).collect();
+    from_steam(p, &by_pid, &steam_roots(processes))
+}
+
 /// Steam's client or its browser, in a Steam folder and started from Steam's main program.
 pub(crate) fn is_steam_client(p: &ProcInfo, processes: &[ProcInfo]) -> bool {
     let by_pid: HashMap<u32, &ProcInfo> = processes.iter().map(|q| (q.pid, q)).collect();

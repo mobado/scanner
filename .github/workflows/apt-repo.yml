@@ -87,6 +87,8 @@ jobs:
             name="$(basename "$deb")"
             version="${name#scanner_}"
             version="${version%%_*}"
+            # the file name has Debian's revision (0.40.39-1); the tag does not (v0.40.39)
+            version="${version%-*}"
             gh attestation verify "$deb" --repo "$REPO" \
               --signer-workflow "$REPO/.github/workflows/ci.yml" \
               --source-ref "refs/tags/v$version" > /dev/null

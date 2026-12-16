@@ -170,6 +170,22 @@ pub fn run_scan_held(
     hold: Option<&str>,
     progress: &dyn Fn(&str),
 ) -> Report {
+    run_scan_guarded(sys, cfg, opts, upkeep, hold, None, progress)
+}
+
+/// [`run_scan_held`], and the SHA-256 of the automatic baseline as the nightly watch read it before
+/// the scan (`baseline_read`, "none" for no file). When the file on disk is another one by the time
+/// the run would write to it, the run writes nothing: a baseline made from the old file would take
+/// back what changed it. The watch reports the change, as it does for any other.
+pub fn run_scan_guarded(
+    sys: &SysRoot,
+    cfg: &Config,
+    opts: &ScanOptions,
+    upkeep: Upkeep,
+    hold: Option<&str>,
+    baseline_read: Option<&str>,
+    progress: &dyn Fn(&str),
+) -> Report {
     let mut opts = opts.clone();
     let mut held_note: Option<String> = None;
     let live = sys.is_live();
@@ -192,6 +208,13 @@ pub fn run_scan_held(
     let mut report = run_scan(sys, cfg, &opts, progress);
     report.notes.extend(refused);
     report.notes.extend(held_note);
+    if let (true, Some(read)) = (keep, baseline_read) {
+        let now = crate::watch::digest(&crate::autobaseline::default_path());
+        if now != read {
+            keep = false;
+            report.notes.push("The automatic baseline was not saved or updated in this run: the file changed after the nightly watch read it (CFG-BASELINE-CHANGED). Look at that finding first.".to_string());
+        }
+    }
     // record verified upgrades in the automatic baseline, so it follows the system
     if keep
         && live

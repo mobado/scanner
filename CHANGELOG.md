@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.40.40
+* **The apt repository job can verify the packages again** (`apt-repo.yml`): the version in a file name has Debian's revision (`0.40.39-1`), the tag does not (`v0.40.39`); the revision is cut off before `gh attestation verify --source-ref`, which failed for every release since 0.40.38. CI runs the same lines on the real file name from `build-deb.sh` and checks that the result is the version in `Cargo.toml`.
+* **`LD_PRELOAD` entries beyond the limit always give a finding:** a process that names more than 64 different libraries gets `PROC-LD-PRELOAD` (at least Medium) with the number left out, whatever the judged ones were. Steam's overlay is no longer approved by its place: in a process started from the Steam client it is a Low finding (listed, never left out), anywhere else it is judged as any library in a home folder.
+* **An upgrade that adds default whitelist entries is not a whitelist change:** `--update-config` brings the nightly run's copy of the whitelist along, but only when the copy is exactly the file as it was before; a change made by hand is still reported as `CFG-WHITELIST-CHANGED`.
+* **The nightly run does not write over a baseline that changed after the watch read it:** the baseline is neither saved nor updated, and the watch reports `CFG-BASELINE-CHANGED` as before.
+
 ## 0.40.39
 * **A glob pattern can no longer stall the scan** (`persistence/ssh.rs`): matching goes back only to the last `*` (time at most pattern times name, `/d/*a*a*a*a*a*a*a*a*a*ab` against 255 `a` takes microseconds), with the same `?`, `[...]` and `\`; a pattern with more than 32 `*` is not matched and an `Include` of one is a gap ("NOT CHECKED").
 * **Unit files are read as systemd reads them** (`parse_unit`): a line goes on only after an odd number of trailing `\` with no white space trimmed first (`\ ` ends the line), comment lines (`#`, `;`) are skipped inside a continuation too, and leading white space of continued lines is dropped. Not yet compared with `systemd-analyze` in the lab.

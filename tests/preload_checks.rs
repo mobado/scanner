@@ -46,7 +46,11 @@ fn a_known_name_is_excused_only_in_its_place() {
     assert!(!cfg.allowed_preload(None, None, "/usr/lib/x86_64-linux-gnu/libjemalloc.so.2"), "nothing proves ownership");
     // flatpak and steam at their usual places
     assert!(!ok("/app/lib/libzypak-preload.so"), "a computer has no /app");
-    assert!(ok("/home/anna/.local/share/Steam/ubuntu12_32/gameoverlayrenderer.so"));
+    // Steam's overlay is no longer approved by its place alone: it is Low in a process of the
+    // Steam client, and judged as any library in a home folder elsewhere
+    assert!(!ok("/home/anna/.local/share/Steam/ubuntu12_32/gameoverlayrenderer.so"));
+    assert!(cfg.is_steam_library(Some(&sys), "/home/anna/.local/share/Steam/ubuntu12_32/gameoverlayrenderer.so"));
+    assert!(!cfg.is_steam_library(Some(&sys), "/home/anna/Downloads/gameoverlayrenderer.so"));
     assert!(!ok("/home/anna/Downloads/gameoverlayrenderer.so"));
     // the environment variable is judged the same way
     assert!(judge_variable_on(Some(&sys), &cfg, "LD_AUDIT", "/usr/lib/x86_64-linux-gnu/libjemalloc.so.2").is_none());

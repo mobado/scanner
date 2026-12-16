@@ -1317,22 +1317,32 @@ impl Config {
         if path.starts_with("/app/") {
             return matches!((sys, process), (Some(sys), Some(p)) if p.in_flatpak(sys));
         }
-        let steam =
-            name.starts_with("gameoverlayrenderer") || name.starts_with("libsteam") || name.starts_with("steamclient");
-        if steam
-            && ["/.steam/", "/.local/share/Steam/", "/.var/app/com.valvesoftware.Steam/"]
-                .iter()
-                .any(|at| path.contains(at))
-            && path.starts_with("/home/")
-        {
-            return true;
-        }
         let system =
             ["/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/", "/usr/libexec/"].iter().any(|dir| path.starts_with(dir));
         match sys {
             Some(sys) if system => crate::pkgverify::owned_paths(sys, std::slice::from_ref(&path)).contains(&path),
             _ => false,
         }
+    }
+
+    /// Is this a library of the Steam client (its overlay) at the place Steam puts it? It names a
+    /// library the whitelist knows and lies in Steam's own folders in a home folder. That alone
+    /// excuses nothing: a Steam library is Low only in a process that started from the Steam client
+    /// (see `proc_audit`); anywhere else it is judged as any library in a home folder.
+    pub fn is_steam_library(&self, sys: Option<&crate::sys::SysRoot>, path: &str) -> bool {
+        if !path.starts_with('/') {
+            return false;
+        }
+        let path = self.preload_path(sys, path);
+        let name = path.rsplit('/').next().unwrap_or("");
+        let steam =
+            name.starts_with("gameoverlayrenderer") || name.starts_with("libsteam") || name.starts_with("steamclient");
+        steam
+            && self.preload_name_listed(name)
+            && ["/.steam/", "/.local/share/Steam/", "/.var/app/com.valvesoftware.Steam/"]
+                .iter()
+                .any(|at| path.contains(at))
+            && path.starts_with("/home/")
     }
 
     pub fn is_temp_path(&self, path: &str) -> bool {

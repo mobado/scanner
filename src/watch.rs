@@ -105,7 +105,8 @@ fn read(path: &Path) -> Option<String> {
     read_bytes(path).ok().map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn digest(path: &Path) -> String {
+/// SHA-256 of the file as the nightly run records it, or "none" when it cannot be read.
+pub fn digest(path: &Path) -> String {
     match read_bytes(path) {
         Ok(bytes) => format!("{:x}", Sha256::digest(&bytes)),
         Err(_) => NONE.to_string(),
@@ -156,6 +157,25 @@ pub fn hold_baseline(found: &[Finding]) -> Option<String> {
     Some(format!(
         "The automatic baseline was not saved or updated in this run, because {rule} was found before the scan: look at that finding first. If the change is yours, save a new baseline as root (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json)."
     ))
+}
+
+/// `scanner --update-config` has written new default entries to the system whitelist (`old` is the
+/// file as it was, `new` as it is). The nightly run's copy of the whitelist is brought along, so
+/// that an upgrade does not look like someone changed the whitelist. Only when the copy is exactly
+/// the old file: a change made by hand before the upgrade is still different from the copy, and the
+/// next nightly run reports it. Nothing is written where the references cannot be trusted.
+/// Returns whether the copy was changed.
+pub fn follow_update(w: &Watched, old: &str, new: &str) -> io::Result<bool> {
+    if w.unsafe_references().is_some() {
+        return Ok(false);
+    }
+    match read(&w.whitelist_copy) {
+        Some(copy) if copy == old => {
+            crate::saving::save(&w.whitelist_copy, new.as_bytes())?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
 }
 
 /// After the scan: did either file change while it ran? `written` is the SHA-256 of what this run

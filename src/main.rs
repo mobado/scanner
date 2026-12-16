@@ -301,9 +301,23 @@ fn real_main(cli: Cli) -> Result<u8> {
         } else {
             None
         };
+        let before = std::fs::read_to_string(path).ok();
         match update_file(path).with_context(|| format!("could not update {}", path.display()))? {
             Update::Created => println!("Whitelist created: {}", name(path)),
             Update::Added { entries, backup } => {
+                // the upgrade changed the whitelist, and is not what the nightly run should report
+                if scanner::sys::is_root() && path.as_path() == std::path::Path::new(scanner::config::SYSTEM_WHITELIST)
+                {
+                    let after = std::fs::read_to_string(path).ok();
+                    if let (Some(old), Some(new)) = (&before, &after) {
+                        if let Err(e) = scanner::watch::follow_update(&scanner::watch::Watched::system(), old, new) {
+                            eprintln!(
+                                "scanner: the nightly run's copy of the whitelist was not brought along: {}",
+                                shown(&e.to_string())
+                            );
+                        }
+                    }
+                }
                 println!(
                     "Whitelist updated: {} new default entries added to {} (old file saved as {})",
                     entries.len(),
@@ -484,11 +498,19 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         scanner::scan::Upkeep::Compare
     };
     let hold = scanner::watch::hold_baseline(&changed);
-    let mut report = scanner::scan::run_scan_held(&sys, &cfg, &opts, upkeep, hold.as_deref(), &|msg| {
-        if interactive {
-            eprintln!("» {}", shown(msg));
-        }
-    });
+    let mut report = scanner::scan::run_scan_guarded(
+        &sys,
+        &cfg,
+        &opts,
+        upkeep,
+        hold.as_deref(),
+        nightly_on_this_system.then_some(snapshot.baseline.as_str()),
+        &|msg| {
+            if interactive {
+                eprintln!("» {}", shown(msg));
+            }
+        },
+    );
     report.notes.extend(warning);
     report.notes.extend(mark_error);
     if nightly_on_this_system {

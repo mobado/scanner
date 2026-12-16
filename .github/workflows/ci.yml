@@ -107,6 +107,19 @@ jobs:
         run: docker build -t scanner-builder packaging/builder
       - name: Build the .deb
         run: docker run --rm -v "$PWD:/src" -w /src scanner-builder sh scripts/build-deb.sh
+      - name: The release tag can be read from the file name
+        # the same lines as in apt-repo.yml, which verifies each .deb against the tag of its version
+        run: |
+          set -eu
+          expected="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          for deb in dist/scanner_*.deb; do
+            name="$(basename "$deb")"
+            version="${name#scanner_}"
+            version="${version%%_*}"
+            version="${version%-*}"
+            test "$version" = "$expected" || { echo "tag from $name is $version, expected $expected"; exit 1; }
+            echo "$name -> v$version"
+          done
       - name: Install it on a plain Debian 13 and try it
         run: |
           image="$(sed -n 's/^FROM //p' packaging/builder/Dockerfile)"
