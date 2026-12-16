@@ -117,6 +117,9 @@ jobs:
           docker run --rm --privileged -v "$PWD:/src:ro" -w /src "$image" sh -euc '
             apt-get update
             apt-get install -y --no-install-recommends uidmap bubblewrap fuse3 util-linux openssh-client
+            # unshare --map-auto maps the ids root owns in /etc/subuid and /etc/subgid; a fresh container has none
+            echo root:100000:65536 >> /etc/subuid
+            echo root:100000:65536 >> /etc/subgid
             sh scripts/root-write-test.sh bin/scanner
             sh scripts/fuse-test.sh bin/scanner
             sh scripts/namespace-test.sh bin/scanner'
