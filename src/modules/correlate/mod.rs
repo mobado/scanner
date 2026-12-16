@@ -204,29 +204,18 @@ pub(crate) fn package_explains_deletion(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     // name. Without the time the removal may be older than the process, and a name alone is no proof.
     let Some(started) = p.started_ns(ctx.sys) else { return false };
     let program = basename(path);
-    for log in ["/var/log/dpkg.log.1", "/var/log/dpkg.log"] {
-        let Ok(text) = ctx.sys.read_string_max(log, crate::sys::LARGE_READ) else { continue };
-        for line in text.lines() {
-            let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() < 4 || !matches!(f[2], "remove" | "purge") {
-                continue;
-            }
-            let removed_at = clock::parse_wall(&format!("{} {}", f[0], f[1]))
-                .and_then(clock::earliest)
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as i128);
-            if !removed_at.is_some_and(|at| at >= started) {
-                continue;
-            }
-            let package = f[3].split(':').next().unwrap_or("");
-            let listed = !package.is_empty()
-                && ctx
-                    .sys
-                    .read_string(format!("/var/lib/dpkg/info/{package}.list"))
-                    .is_ok_and(|list| list.lines().any(|l| l.trim_end_matches('/') == path));
-            if listed || (!package.is_empty() && package == program) {
-                return true;
-            }
+    // the removals in the dpkg logs are read once for the scan
+    for (removed_at, package) in ctx.sys.dpkg_removals().iter() {
+        if *removed_at < started {
+            continue;
+        }
+        let listed = !package.is_empty()
+            && ctx
+                .sys
+                .read_string(format!("/var/lib/dpkg/info/{package}.list"))
+                .is_ok_and(|list| list.lines().any(|l| l.trim_end_matches('/') == path));
+        if listed || (!package.is_empty() && package == program) {
+            return true;
         }
     }
     false
@@ -404,15 +393,18 @@ fn linked<'a>(
     program: &str,
     group: &[&ProcInfo],
     programs: &BTreeMap<String, Vec<&'a ProcInfo>>,
+    removed_by_pid: &BTreeMap<u32, bool>,
 ) -> Vec<(String, Option<&'a ProcInfo>)> {
     let mut out = Vec::new();
-    if let Some(p) = group.iter().find(|p| removed_itself(ctx, p)) {
+    // worked out once for each process by the caller, not again for each program it is compared with
+    let removed_itself = |p: &ProcInfo| removed_by_pid.get(&p.pid).copied().unwrap_or(false);
+    if let Some(p) = group.iter().find(|p| removed_itself(p)) {
         out.push((format!("PID {} removed the file it was started from: {program}", p.pid), None));
     }
     let folder = program.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
     for (other, processes) in programs.iter().filter(|(other, _)| other.as_str() != program) {
         for q in processes {
-            let removed = removed_itself(ctx, q);
+            let removed = removed_itself(q);
             // the parts of one application start together from its folder
             let same_application = !removed && !loose_in_home(program) && other.starts_with(&format!("{folder}/"));
             let Some(sign) = sign(ctx, other, removed).filter(|_| !same_application) else { continue };
@@ -591,6 +583,9 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
             processes.entry(exe.to_string()).or_default().push(p);
         }
     }
+    // whether a process deleted its own file: asked once for each process
+    let removed_by_pid: BTreeMap<u32, bool> =
+        processes.values().flatten().map(|p| (p.pid, removed_itself(ctx, p))).collect();
     let paths: Vec<String> = processes.keys().cloned().collect();
     let free = of_no_package(ctx, &paths);
     processes.retain(|path, _| free.contains(path));
@@ -630,7 +625,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         let internet: BTreeSet<String> = its.iter().filter_map(|c| to_the_internet(c)).collect();
         let loose_root = as_root.filter(|_| in_writable_place(program) && !internet.is_empty());
         // what hides, or ties it to the system's files
-        let mut ties = linked(ctx, program, group, &processes);
+        let mut ties = linked(ctx, program, group, &processes, &removed_by_pid);
         let mut tie_files = Vec::new();
         if as_root.is_some() {
             for (what, file) in system_signs(ctx, col, program, group, &starts) {
@@ -657,7 +652,7 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         }
         let persisted = !starts.is_empty() && !network.is_empty() && !ties.is_empty();
         let vanished = !network.is_empty()
-            && group.iter().any(|p| p.claimed().is_none() && removed_itself(ctx, p))
+            && group.iter().any(|p| p.claimed().is_none() && removed_by_pid.get(&p.pid).copied().unwrap_or(false))
             && (in_writable_place(program) || program.starts_with("/memfd:"))
             && !updated_away(ctx, program);
         // a program dropped and started by one that deleted itself does the talking for it; a

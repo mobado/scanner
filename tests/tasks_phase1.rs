@@ -6,7 +6,7 @@ use scanner::baseline::Baseline;
 use scanner::config::Config;
 use scanner::{run_scan, ModuleId, ScanOptions, Severity, SysRoot};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 fn write(root: &Path, abs: &str, content: &str) {
@@ -404,4 +404,37 @@ fn files_of_a_user_are_hashed_within_a_total_budget() {
     let again = run_scan(&sys, &Config::default(), &opts, &|_| {});
     assert!(again.notes.iter().any(|n| n.contains("NOT CHECKED") && n.contains("hash")));
     assert!(sys.hashed_bytes() <= 60 * 1024 * 1024, "{} bytes in the second scan", sys.hashed_bytes());
+}
+
+// ------------------------------------------------------------------ TASK-07
+
+#[test]
+fn why_a_program_was_deleted_is_worked_out_once_however_many_sockets_it_holds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/var/log/dpkg.log", "2026-12-15 10:00:00 remove x:amd64 1.0 <none>\n");
+    write(root, "/proc/uptime", "300000.00 1000.00\n");
+    write(root, "/proc/300/stat", "300 (x) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
+    write(root, "/proc/300/status", "Name:\tx\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
+    write(root, "/proc/300/cmdline", "x");
+    symlink("/usr/bin/x (deleted)", root.join("proc/300/exe")).expect("exe");
+    let hdr = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+    let mut table = String::from(hdr);
+    for n in 0..300u32 {
+        let (port, inode) = (20000 + n, 7000 + n);
+        table.push_str(&format!("   {n}: 00000000:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 {inode} 1 0 100 0 0 10 0\n"));
+        let fd = root.join(format!("proc/300/fd/{}", 10 + n));
+        fs::create_dir_all(fd.parent().expect("fd folder")).expect("mkdir");
+        symlink(format!("socket:[{inode}]"), fd).expect("socket");
+    }
+    write(root, "/proc/net/tcp", &table);
+    let sys = SysRoot::new(root);
+    let opts = ScanOptions { modules: vec![ModuleId::NetProc], ..ScanOptions::default() };
+    let report = run_scan(&sys, &Config::default(), &opts, &|_| {});
+    assert_eq!(sys.removal_log_reads(), 1, "the log is read once for the scan");
+    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "NET-DELETED-SOCKET").collect();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].subjects.len(), 300, "every socket is a subject");
+    // the removal explains the deletion, as before: Medium
+    assert_eq!(found[0].severity, Severity::Medium);
 }

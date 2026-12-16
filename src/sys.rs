@@ -54,6 +54,9 @@ pub enum Unproven {
     NoSuchPackage,
 }
 
+/// The removals in the dpkg logs: (when, in nanoseconds since 1970, the package).
+pub type Removals = Arc<Vec<(i128, String)>>;
+
 /// How many bytes of files that root does not own a scan hashes in all. A user can make files of
 /// any size almost for free (sparse files); without a total, enough of them would use up the whole
 /// time the nightly service has. Files that root owns are never counted: only root can make those.
@@ -92,6 +95,9 @@ struct Shared {
     host_mounts: Mutex<Option<HostMounts>>,
     /// The root with every link in its own path resolved, as the kernel names the files in it.
     canonical_root: OnceLock<PathBuf>,
+    /// The removals in the dpkg logs, read once for a scan (see [`SysRoot::dpkg_removals`]).
+    removals: Mutex<Option<Removals>>,
+    removal_reads: std::sync::atomic::AtomicUsize,
     /// What a scan may still hash of files that root does not own (see [`HASH_BUDGET`]).
     hash_budget: Mutex<HashBudget>,
     /// Hashes made by [`SysRoot::sha256_once`], keyed by the file's state.
@@ -897,7 +903,43 @@ impl SysRoot {
         self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner()).used
     }
 
+    /// How many times the dpkg logs were read for the removals in them (for tests).
+    pub fn removal_log_reads(&self) -> usize {
+        self.shared.removal_reads.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The packages the dpkg logs show removed or purged: (when, in nanoseconds since 1970, the
+    /// package). Read once for a scan, however many programs ask.
+    pub fn dpkg_removals(&self) -> Removals {
+        let mut slot = self.shared.removals.lock().unwrap_or_else(|broken| broken.into_inner());
+        if let Some(known) = slot.as_ref() {
+            return known.clone();
+        }
+        self.shared.removal_reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut found = Vec::new();
+        for log in ["/var/log/dpkg.log.1", "/var/log/dpkg.log"] {
+            let Ok(text) = self.read_string_max(log, LARGE_READ) else { continue };
+            for line in text.lines() {
+                let f: Vec<&str> = line.split_whitespace().collect();
+                if f.len() < 4 || !matches!(f[2], "remove" | "purge") {
+                    continue;
+                }
+                let at = crate::clock::parse_wall(&format!("{} {}", f[0], f[1]))
+                    .and_then(crate::clock::earliest)
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos() as i128);
+                if let Some(at) = at {
+                    found.push((at, f[3].split(':').next().unwrap_or("").to_string()));
+                }
+            }
+        }
+        let found = Arc::new(found);
+        *slot = Some(found.clone());
+        found
+    }
+
     pub fn reset_dpkg_index(&self) {
+        *self.shared.removals.lock().unwrap_or_else(|broken| broken.into_inner()) = None;
         // a scan starts with the whole budget for hashing what users own
         {
             let mut budget = self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner());

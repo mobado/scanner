@@ -197,6 +197,8 @@ fn check_socket_owner(
         format!("{} {end}", p.subject(ctx))
     });
     // one finding per process and rule; every further socket becomes another subject
+    // asked before `once` borrows the set: has this process's deleted program been reported already?
+    let deleted_seen = p.exe_deleted() && reported.contains(&("NET-DELETED-SOCKET".to_string(), p.pid));
     // `key` says what is reported once per process (a rule, or a rule and a port); the finding that
     // was made first is found again by its own rule id, which is not the same text
     let mut once = |key: &str, f: Finding, col: &mut Collector| {
@@ -376,7 +378,11 @@ fn check_socket_owner(
             );
         }
     }
-    if p.exe_deleted() {
+    if deleted_seen {
+        // already reported for this process: this socket is one more thing it is about, and why the
+        // program is gone is not worked out again
+        once("NET-DELETED-SOCKET", Finding::new(Severity::Critical, MODULE, "NET-DELETED-SOCKET", ""), col);
+    } else if p.exe_deleted() {
         let exe = p.exe_path().unwrap_or("?");
         // a package explains it only when it replaced the file or the log shows its removal
         let pkg_dir = correlate::package_explains_deletion(ctx, p);
