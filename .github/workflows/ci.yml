@@ -116,7 +116,7 @@ jobs:
           image="$(sed -n 's/^FROM //p' packaging/builder/Dockerfile)"
           docker run --rm --privileged -v "$PWD:/src:ro" -w /src "$image" sh -euc '
             apt-get update
-            apt-get install -y --no-install-recommends uidmap bubblewrap fuse3 util-linux openssh-client
+            apt-get install -y --no-install-recommends uidmap bubblewrap fuse3 util-linux openssh-client python3
             # unshare --map-auto maps the ids root owns in /etc/subuid and /etc/subgid; a fresh container has none
             echo root:100000:65536 >> /etc/subuid
             echo root:100000:65536 >> /etc/subgid
