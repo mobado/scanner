@@ -93,11 +93,13 @@ jobs:
           name: scanner-static-x86_64
           path: target/x86_64-unknown-linux-gnu/release/scanner
 
-  # The tests that need real root, run in a container where the user is root: the attacks through
-  # planted links and edited files (root-write-test.sh), a FUSE file system that never answers
-  # (fuse-test.sh) and a mount namespace of one's own (namespace-test.sh). They use the static
-  # program the test job built. The container is privileged for them to make namespaces; it holds
-  # nothing of the runner's.
+  # The tests that need real root, run in a Debian 13 container: the attacks through planted links
+  # and edited files (root-write-test.sh) and a FUSE file system that never answers (fuse-test.sh)
+  # run as root. The mount namespace test (namespace-test.sh) is made for an ordinary user and
+  # refuses to run as root, so it runs as a user made in the container. They use the static program
+  # the test job built. The container is privileged for them to make namespaces; it holds nothing of
+  # the runner's. Ubuntu on GitHub's machines may stop ordinary users from making user namespaces
+  # (AppArmor), which bubblewrap needs, so that is switched off on the machine first.
   root-tests:
     needs: [test]
     runs-on: ubuntu-latest
@@ -114,6 +116,7 @@ jobs:
           set -eu
           chmod +x bin/scanner
           image="$(sed -n 's/^FROM //p' packaging/builder/Dockerfile)"
+          sudo sysctl -e -w kernel.apparmor_restrict_unprivileged_userns=0
           docker run --rm --privileged -v "$PWD:/src:ro" -w /src "$image" sh -euc '
             apt-get update
             apt-get install -y --no-install-recommends uidmap bubblewrap fuse3 util-linux openssh-client python3
@@ -122,7 +125,19 @@ jobs:
             echo root:100000:65536 >> /etc/subgid
             sh scripts/root-write-test.sh bin/scanner
             sh scripts/fuse-test.sh bin/scanner
-            sh scripts/namespace-test.sh bin/scanner'
+            # the mount namespace test as an ordinary user; its output is kept to see that its checks ran
+            useradd --create-home tester
+            if ! runuser -u tester -- sh scripts/namespace-test.sh bin/scanner >/tmp/namespace-test.log 2>&1; then
+                cat /tmp/namespace-test.log
+                echo "namespace-test.sh failed"
+                exit 1
+            fi
+            cat /tmp/namespace-test.log
+            # the checks were run, not skipped: a skipped test also ends well, and so does an empty log
+            if grep -q "^skipped" /tmp/namespace-test.log; then echo "namespace-test.sh was skipped"; exit 1; fi
+            grep -q "\[OK  \] the program posing as ssh-agent is reported" /tmp/namespace-test.log
+            grep -q "\[OK  \] a program in a temporary folder of its own namespace is still seen there" /tmp/namespace-test.log
+            grep -q "^All checks passed" /tmp/namespace-test.log'
 
   # The .deb is built in the image of packaging/builder/Dockerfile: Debian 13 pinned by digest
   # with its packages as of one day, and one Rust. Its dependencies therefore match Debian's

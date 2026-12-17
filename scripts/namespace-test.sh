@@ -2,13 +2,19 @@
 # Tries to fool the scanner with a mount namespace of one's own: bubblewrap puts another program
 # (or another library) at an installed one's path, which then looks installed to anyone who reads
 # /proc/<pid>/exe or /proc/<pid>/maps. Also checks that honest programs in such a namespace, and a
-# running Flatpak app if there is one, raise no alarm. Needs no root. Everything it writes goes in
-# a new temporary folder; the processes it starts are ended afterwards.
+# running Flatpak app if there is one, raise no alarm. It is made for an ordinary user and refuses to
+# run as root: as root the report is refused in /tmp (the scanner writes only where root alone can
+# change the whole path) and bubblewrap makes no user namespace, so the checks would find nothing.
+# Everything it writes goes in a new temporary folder; the processes it starts are ended afterwards.
 #
 #   sh scripts/namespace-test.sh target/release/scanner
 #
 # Needs bubblewrap (package bubblewrap) and unprivileged user namespaces.
 set -eu
+if [ "$(id -u)" = 0 ]; then
+    echo "error: scripts/namespace-test.sh must not run as root (run it as an ordinary user, for example: runuser -u USER -- sh scripts/namespace-test.sh PROGRAM)" >&2
+    exit 2
+fi
 scanner=$(readlink -f "${1:?path of the scanner program}")
 for tool in bwrap ssh-agent; do
     command -v "$tool" >/dev/null 2>&1 || { echo "skipped: $tool is not installed"; exit 0; }
@@ -80,7 +86,13 @@ for p in /proc/[0-9]*; do
     esac
 done
 
-"$scanner" --cli --no-sudo --no-auto-baseline --modules proc_audit --json --output "$d/report.json" >/dev/null 2>&1 || true
+"$scanner" --cli --no-sudo --no-auto-baseline --modules proc_audit --json --output "$d/report.json" >/dev/null 2>"$d/scanner.err" || true
+# without a report every check below would fail, or worse, pass for nothing: stop here, with the error
+if [ ! -s "$d/report.json" ]; then
+    echo "error: the scanner wrote no report. What it said:" >&2
+    cat "$d/scanner.err" >&2
+    exit 2
+fi
 # one finding's text, by rule
 find='import json,sys
 r=json.load(open(sys.argv[1]))
