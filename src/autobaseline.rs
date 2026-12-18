@@ -47,6 +47,25 @@ pub fn auto_save_to(report: &Report, path: &std::path::Path) -> AutoBaseline {
 }
 
 /// [`auto_save_to`], plus the SHA-256 of the file it wrote, if it wrote one.
+/// The core modules that ran but did not look at everything (`limited`), or failed: a baseline made
+/// from such a scan would count what they did not see as known. With the reason, naming them.
+fn not_everything_seen(report: &Report) -> Option<String> {
+    let names: Vec<String> = report
+        .module_status
+        .iter()
+        .filter(|s| {
+            ModuleId::CORE.iter().any(|m| m.id() == s.module) && matches!(s.outcome.as_str(), "limited" | "failed")
+        })
+        .map(|s| format!("{} ({})", s.module, s.outcome))
+        .collect();
+    (!names.is_empty()).then(|| {
+        format!(
+            "No baseline saved or completed automatically, because {} did not look at everything: what they did not see would count as known the next night. Look at what they say they could not check; a baseline can still be saved by hand with --baseline-save.",
+            names.join(", ")
+        )
+    })
+}
+
 pub fn auto_save_written(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
     if report.scan_root != "/" {
         return (AutoBaseline::NotNeeded, None);
@@ -66,6 +85,9 @@ fn auto_save_new(report: &Report, path: &std::path::Path) -> (AutoBaseline, Opti
         ModuleId::CORE.iter().map(|m| m.id()).filter(|id| !report.modules.iter().any(|m| m == id)).collect();
     if !missing.is_empty() {
         return skipped(format!("No baseline yet – it is saved after a scan that includes {}.", missing.join(", ")));
+    }
+    if let Some(why) = not_everything_seen(report) {
+        return skipped(why);
     }
     if report.summary.critical > 0 || report.summary.high > 0 {
         return skipped(
@@ -215,6 +237,10 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
 /// clean scan as root that included that part, add it, so that it is compared from now on.
 fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
     if !report.running_as_root || report.summary.critical > 0 || report.summary.high > 0 {
+        return (AutoBaseline::NotNeeded, None);
+    }
+    // (a baseline that lacks a part is completed only from a scan that saw everything)
+    if not_everything_seen(report).is_some() {
         return (AutoBaseline::NotNeeded, None);
     }
     let Ok(mut base) = Baseline::load(path) else { return (AutoBaseline::NotNeeded, None) };

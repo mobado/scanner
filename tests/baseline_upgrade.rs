@@ -172,6 +172,8 @@ fn leaving_a_module_out_does_not_make_watched_files_look_new() {
     let as_root = |mut report: Report| {
         report.scan_root = "/".into();
         report.running_as_root = true;
+        // a bare made-up root has gaps of its own; these tests are about a scan that saw everything
+        report.module_status.iter_mut().for_each(|s| s.outcome = "complete".into());
         report.findings.clear();
         report.summary = Default::default();
         report
@@ -465,6 +467,8 @@ fn a_file_added_after_a_baseline_of_a_version_that_records_it_is_high_and_not_ta
         // the worst case: a night with no High finding, when the baseline takes in what is new to it
         report.scan_root = "/".into();
         report.running_as_root = true;
+        // a bare made-up root has gaps of its own; these tests are about a scan that saw everything
+        report.module_status.iter_mut().for_each(|s| s.outcome = "complete".into());
         report.findings.clear();
         report.summary = Default::default();
         auto_save_to(&report, &file);
@@ -514,6 +518,8 @@ fn only_files_that_were_there_before_an_old_baseline_are_taken_into_it() {
         assert_eq!(report.new_since_baseline, vec!["/etc/default/x".to_string()], "night {night}");
         report.scan_root = "/".into();
         report.running_as_root = true;
+        // a bare made-up root has gaps of its own; these tests are about a scan that saw everything
+        report.module_status.iter_mut().for_each(|s| s.outcome = "complete".into());
         report.findings.clear();
         report.summary = Default::default();
         auto_save_to(&report, &file);

@@ -120,6 +120,8 @@ fn a_planted_package_that_claims_to_be_debians_is_seen() {
     let mut report = faked.clone();
     report.scan_root = "/".into();
     report.running_as_root = true;
+    // a bare made-up root has gaps of its own; these tests are about a scan that saw everything
+    report.module_status.iter_mut().for_each(|s| s.outcome = "complete".into());
     report.summary = Default::default();
     assert!(matches!(auto_save_to(&report, &path), AutoBaseline::Completed(..)));
     let completed = Baseline::load(&path).expect("load");

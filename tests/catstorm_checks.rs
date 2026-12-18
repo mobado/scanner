@@ -246,6 +246,8 @@ fn the_first_scan_of_an_infected_machine_finds_it_and_lists_it_once() {
     let mut live = report.clone();
     live.scan_root = "/".into();
     live.running_as_root = true;
+    // a bare made-up root has gaps of its own; these tests are about a scan that saw everything
+    live.module_status.iter_mut().for_each(|s| s.outcome = "complete".into());
     assert!(matches!(auto_save_to(&live, &dir.path().join("baseline.json")), AutoBaseline::Skipped(_)));
 }
 

@@ -294,6 +294,8 @@ fn an_older_baseline_gets_the_file_lists_from_a_clean_scan() {
     assert!(of(&report, "BASE-PACKAGE-REPLACED").is_empty());
     report.scan_root = "/".into();
     report.running_as_root = true;
+    // a bare made-up root has gaps of its own; these tests are about a scan that saw everything
+    report.module_status.iter_mut().for_each(|s| s.outcome = "complete".into());
     let AutoBaseline::Completed(_, parts) = auto_save_to(&report, &path) else { panic!("not completed") };
     assert!(parts.iter().any(|p| p.contains("file lists")), "{parts:?}");
     let new = Baseline::load(&path).expect("load");

@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+* **No automatic baseline is saved or completed from a scan in which a core module was `limited` or `failed`** (`autobaseline::not_everything_seen`): what such a module did not see would count as known the next night. The note names the modules; a baseline can still be saved by hand with `--baseline-save`.
+
 ## 0.40.45
 * **Fix: the system whitelist was unreadable for everyone but root since 0.40.43.** `saving::save` gave a new file mode 0600 (right for a report), and `--update-config`, which the package runs, made `/etc/scanner/whitelist.toml`, its record of defaults and its `.bak` with it: the window and every scan of an ordinary user then stopped with "could not read the whitelist: Permission denied" (exit 3). Those files are written by `saving::save_readable` (0644 when new); reports stay 0600. A computer that has such a whitelist from 0.40.43 or 0.40.44 gets the mode back when this version is installed (`update_file` gives the whitelist, its record and its `.bak` mode 0644 again); `sudo chmod 0644 /etc/scanner/whitelist.toml /etc/scanner/whitelist.defaults.json` does it at once. The offline lab's helper test found it: its guest script now also prints what the window said.
 
