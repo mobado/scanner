@@ -940,3 +940,75 @@ mod a_whitelist_left_unreadable_by_an_earlier_version {
         }
     }
 }
+
+// ------------------------------------------------------------------ F5 and F11: the deep check for hidden PIDs
+
+mod deep_pid_check {
+    use super::*;
+    use scanner::modules::net_proc::find_hidden_deep;
+    use scanner::modules::{Collector, ScanCtx};
+    use std::collections::{BTreeSet, HashSet};
+
+    fn stat(pid: u32, started: u64) -> String {
+        format!("{pid} (x) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 {started}\n")
+    }
+
+    fn proc_with(root: &Path, pid: u32, tgid: u32, started: u64) {
+        write(root, &format!("/proc/{pid}/status"), &format!("Name:\tx\nTgid:\t{tgid}\nPPid:\t1\n"));
+        write(root, &format!("/proc/{pid}/stat"), &stat(pid, started));
+    }
+
+    fn found(root: &Path, between: &dyn Fn(u32)) -> BTreeSet<u32> {
+        let (cfg, sys) = (Config::default(), SysRoot::new(root));
+        let ctx = ScanCtx {
+            sys: &sys,
+            cfg: &cfg,
+            deep_pid_scan: true,
+            wallet_watch_secs: 0,
+            privileged: true,
+            processes: &[],
+            accounts: Vec::new(),
+        };
+        let _ = Collector::default();
+        // the listing never shows the pid: that is what hiding it means
+        let list = || HashSet::new();
+        find_hidden_deep(&ctx, &HashSet::new(), &BTreeSet::new(), 900, &list, between)
+    }
+
+    #[test]
+    fn a_process_that_ends_during_the_check_is_not_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        proc_with(root, 777, 777, 100);
+        let gone = |pid: u32| {
+            if pid == 777 {
+                fs::remove_dir_all(root.join("proc/777")).expect("the process ends");
+            }
+        };
+        assert!(found(root, &gone).is_empty());
+    }
+
+    #[test]
+    fn a_pid_that_another_process_took_during_the_check_is_not_reported() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        proc_with(root, 777, 777, 100);
+        // the same number, another process: it started later
+        let reused = |pid: u32| {
+            if pid == 777 {
+                fs::write(root.join("proc/777/stat"), stat(777, 99_999)).expect("reused");
+            }
+        };
+        assert!(found(root, &reused).is_empty());
+    }
+
+    #[test]
+    fn a_process_that_is_really_hidden_is_still_found_and_a_thread_is_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        proc_with(root, 777, 777, 100);
+        // a thread of process 1: not a process of its own
+        proc_with(root, 778, 1, 100);
+        assert_eq!(found(root, &|_| {}), BTreeSet::from([777]));
+    }
+}

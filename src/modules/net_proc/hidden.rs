@@ -4,6 +4,7 @@
 
 #[allow(unused_imports)]
 use super::*;
+use std::collections::BTreeMap;
 /// A listening socket as `ss` and `/proc/net` both show it. With the socket's inode (`ss -e` writes
 /// it as `ino:`, and `/proc/net/*` has the same number) the two are matched exactly, so two sockets
 /// on one address and port (`SO_REUSEPORT`) are two. Without it, by protocol, local address and
@@ -338,7 +339,8 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
 
-    let mut hidden: BTreeSet<u32> = BTreeSet::new();
+    // pid -> how it was found: in the scheduler's list (true), or by looking at /proc/<pid>/status (false)
+    let mut hidden: BTreeMap<u32, bool> = BTreeMap::new();
     match &sched_pids {
         Some(sp) => {
             for pid in sp {
@@ -348,7 +350,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                 match is_thread_of_other(ctx, *pid) {
                     Some(true) => continue, // thread – not in the listing but normal
                     _ => {
-                        hidden.insert(*pid);
+                        hidden.insert(*pid, true);
                     }
                 }
             }
@@ -356,7 +358,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
             if ctx.sys.is_live() && !hidden.is_empty() {
                 let again: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
                 let sched_again = ctx.sys.read_string(used).map(|t| parse_sched_debug(&t)).unwrap_or_default();
-                hidden.retain(|p| !again.contains(p) && sched_again.contains(p));
+                hidden.retain(|p, _| !again.contains(p) && sched_again.contains(p));
             }
         }
         None => col.gap("/proc/sched_debug and /sys/kernel/debug/sched/debug could not be read (needs root and debugfs) – the scheduler comparison was skipped"),
@@ -370,26 +372,22 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
             .and_then(|s| s.trim().parse().ok())
             .unwrap_or(4_194_304)
             .min(4_194_304);
-        for pid in 1..=max {
-            if visible.contains(&pid) || hidden.contains(&pid) {
-                continue;
-            }
-            // proc-unchecked: a pid from the scheduler's list, to see whether /proc shows it: not a listed process
-            if ctx.sys.exists(format!("/proc/{pid}/status")) && is_thread_of_other(ctx, pid) == Some(false) {
-                let again = crate::procinfo::list_pids(ctx.sys);
-                if !again.contains(&pid) {
-                    hidden.insert(pid);
-                }
-            }
+        let skip: BTreeSet<u32> = hidden.keys().copied().collect();
+        let list = || crate::procinfo::list_pids(ctx.sys).into_iter().collect::<HashSet<u32>>();
+        for pid in find_hidden_deep(ctx, &visible, &skip, max, &list, &|_| {}) {
+            hidden.insert(pid, false);
         }
     }
 
-    for pid in hidden {
+    for (pid, from_scheduler) in hidden {
         let info = crate::procinfo::read_proc(ctx.sys, pid);
-        let evidence = match &info {
+        let evidence = match (&info, from_scheduler) {
             // proc-unchecked: text for the person, not a read
-            Some(p) => format!("PID {pid} can be read directly (/proc/{pid}/status) but is missing from the /proc directory\nexe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)),
-            None => format!("PID {pid} is in the scheduler ({used}) but not in /proc"),
+            (Some(p), _) => format!("PID {pid} can be read directly (/proc/{pid}/status) but is missing from the /proc directory\nexe={} cmdline=\"{}\"", p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)),
+            (None, true) => format!("PID {pid} is in the scheduler ({used}) but not in /proc"),
+            // seen by looking at its status file, which a rootkit can leave out of the listing
+            // proc-unchecked: text for the person, not a read
+            (None, false) => format!("PID {pid} answered at /proc/{pid}/status and is missing from the /proc directory, but it could not be read in full"),
         };
         col.push(
             Finding::new(Severity::High, MODULE, "NET-HIDDEN-PID", format!("Hidden process: PID {pid}"))
@@ -402,6 +400,61 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                 .verify("unhide proc   # if the unhide package is installed"),
         );
     }
+}
+
+/// The deep check: every pid up to `max` that is not in `visible` or `skip`, looked at on its own.
+/// A pid counts as hidden only if it answers at `/proc/<pid>/status` and is not a thread of another
+/// process, is still missing from the listing when `list` is asked again, and still answers, as the
+/// same process (the same start time), at the end: a process that began and ended during the check,
+/// or whose number another process took, is not reported. On a live system `kill(pid, 0)` first
+/// says which numbers are in use at all, which spares millions of paths followed one step at a time.
+/// `between(pid)` is called between the first look and the new listing (a hook for tests).
+pub fn find_hidden_deep(
+    ctx: &ScanCtx,
+    visible: &HashSet<u32>,
+    skip: &BTreeSet<u32>,
+    max: u32,
+    list: &dyn Fn() -> HashSet<u32>,
+    between: &dyn Fn(u32),
+) -> BTreeSet<u32> {
+    let started = |pid: u32| {
+        // proc-unchecked: a pid that /proc may not list, to see whether the kernel has it: not a listed process
+        ctx.sys.read_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| crate::procinfo::start_ticks_of(&stat))
+    };
+    let live = ctx.sys.is_live();
+    let mut found = BTreeSet::new();
+    for pid in 1..=max {
+        if visible.contains(&pid) || skip.contains(&pid) {
+            continue;
+        }
+        // the number is not in use: nothing to look at (only on the running system, whose kernel is asked)
+        if live && !pid_in_use(pid) {
+            continue;
+        }
+        // proc-unchecked: a pid from the scheduler's list, to see whether /proc shows it: not a listed process
+        if !(ctx.sys.exists(format!("/proc/{pid}/status")) && is_thread_of_other(ctx, pid) == Some(false)) {
+            continue;
+        }
+        let first = started(pid);
+        between(pid);
+        if list().contains(&pid) {
+            continue;
+        }
+        // still there, and still the same process
+        // proc-unchecked: the same pid looked at again, with its start time compared just after
+        let still = ctx.sys.exists(format!("/proc/{pid}/status")) && is_thread_of_other(ctx, pid) == Some(false);
+        if still && started(pid) == first {
+            found.insert(pid);
+        }
+    }
+    found
+}
+
+/// Does the kernel have a process or thread with this number? (`kill(pid, 0)` sends nothing:
+/// "no such process" is no, and "not permitted" is yes.)
+fn pid_in_use(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return false };
+    !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
 }
 
 /// Processes that were in /proc both before and after `ps` ran but that `ps` did not show, and

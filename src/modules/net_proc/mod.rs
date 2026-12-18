@@ -25,6 +25,7 @@ mod masquerade;
 pub(crate) use masquerade::*;
 
 mod hidden;
+pub use hidden::find_hidden_deep;
 pub use hidden::*;
 
 pub const MODULE: &str = "net_proc";

@@ -754,7 +754,7 @@ fn program_file(sys: &SysRoot, pid: u32) -> Option<(u64, u64)> {
     crate::mounts::FileId::of(sys, &format!("/proc/{pid}/exe")).map(|id| (id.dev, id.ino))
 }
 
-fn start_ticks_of(stat: &str) -> Option<u64> {
+pub(crate) fn start_ticks_of(stat: &str) -> Option<u64> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
