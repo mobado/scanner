@@ -90,11 +90,44 @@ fn save_with_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     }
 }
 
-/// Write a regular file whole: a new file next to it, flushed, then renamed over it, keeping the
-/// old file's permissions, and the folder flushed. Readers see the old content or the new, never a
-/// part. Anything that is not a regular file (a device, a pipe) is written to directly.
-fn replace_whole(path: &Path, data: &[u8], new_mode: u32) -> io::Result<()> {
+/// The mode of a file written by [`atomic_write`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileMode {
+    /// This mode, whatever the file had before.
+    Exactly(u32),
+    /// A file that exists keeps its mode; a new one gets this.
+    KeepOrNew(u32),
+}
+
+/// Write `data` to `new`, a file that must not exist yet (a leftover of an interrupted run is
+/// removed first, and a link there is removed, not followed), with `mode` whatever the umask says,
+/// and flush it to disk. The first half of every replacement of a file; [`atomic_write`] does the
+/// second half.
+pub fn write_new_file(new: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    match std::fs::remove_file(new) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(new)?;
+    file.write_all(data)?;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    file.sync_all()
+}
+
+/// Flush a folder's entries to disk, so that a rename in it survives a power cut.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    std::fs::File::open(folder)?.sync_all()
+}
+
+/// Write a regular file whole: a new file next to it, flushed, then renamed over it, and the
+/// folder flushed. Readers see the old content or the new, never a part. Anything that is not a
+/// regular file (a device, a pipe) is written to directly. This is the one way the scanner replaces
+/// a file (reports, the whitelist's record and backup, the nightly summary, the watch's references,
+/// the helper's last scan).
+pub fn atomic_write(path: &Path, data: &[u8], mode: FileMode) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     let old = std::fs::symlink_metadata(path).ok();
     if old.as_ref().is_some_and(|m| !m.is_file()) {
         return std::fs::write(path, data);
@@ -107,24 +140,22 @@ fn replace_whole(path: &Path, data: &[u8], new_mode: u32) -> io::Result<()> {
     name.push(path.file_name().unwrap_or_default());
     name.push(format!(".new-{}", std::process::id()));
     let new = folder.join(name);
-    // a new file has the mode it was asked for; an old one keeps the mode it had
-    let mode = old.as_ref().map_or(new_mode, |m| crate::perms::bits(m.mode()));
-    let written = (|| {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
-        file.write_all(data)?;
-        if old.is_some() {
-            file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-        }
-        file.sync_all()?;
-        std::fs::rename(&new, path)
-    })();
+    let mode = match (mode, old.as_ref()) {
+        (FileMode::Exactly(m), _) | (FileMode::KeepOrNew(m), None) => m,
+        (FileMode::KeepOrNew(_), Some(m)) => crate::perms::bits(m.mode()),
+    };
+    let written = write_new_file(&new, data, mode).and_then(|()| std::fs::rename(&new, path));
     if written.is_err() {
         let _ = std::fs::remove_file(&new);
     }
     written?;
     // the rename has happened; flushing the folder only makes it survive a power cut
-    let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
+    let _ = sync_folder(folder);
     Ok(())
+}
+
+fn replace_whole(path: &Path, data: &[u8], new_mode: u32) -> io::Result<()> {
+    atomic_write(path, data, FileMode::KeepOrNew(new_mode))
 }
 
 /// Create the folders and write the file in child processes that run as `user`; privileges are

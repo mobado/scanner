@@ -893,35 +893,14 @@ fn lock_whitelist(places: &Places) -> Result<std::fs::File, String> {
     lock_whitelist_in(&places.lock_dir)
 }
 
-/// Write `data` to `path` whole: a new file next to it, flushed to disk, renamed over it, and the
-/// folder flushed so that the rename survives a power cut. A leftover from an interrupted run is
-/// replaced; `path` is either the old file or the new one, never a mix.
+/// Write `data` to `path` whole (see [`crate::saving::atomic_write`]), with exactly this mode.
 fn replace_file(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let folder = path.parent().unwrap_or(Path::new("/"));
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".new");
-    let new = folder.join(name);
-    match std::fs::remove_file(&new) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
-    }
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
-    file.write_all(data)?;
-    file.set_permissions(std::fs::Permissions::from_mode(mode))?;
-    file.sync_all()?;
-    drop(file);
-    if let Err(e) = std::fs::rename(&new, path) {
-        let _ = std::fs::remove_file(&new);
-        return Err(e);
-    }
-    sync_folder(folder)
+    crate::saving::atomic_write(path, data, crate::saving::FileMode::Exactly(mode))
 }
 
 /// Flush a folder's entries to disk.
 fn sync_folder(folder: &Path) -> std::io::Result<()> {
-    std::fs::File::open(folder)?.sync_all()
+    crate::saving::sync_folder(folder)
 }
 
 /// Write the whole whitelist, as one transaction as far as a file system allows:
@@ -935,7 +914,6 @@ fn sync_folder(folder: &Path) -> std::io::Result<()> {
 /// A failure before step 4 leaves the whitelist as it was, and says so; only step 4 changes it.
 /// Refused when others could change the folder.
 pub fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let unchanged = |why: String| format!("the whitelist was not changed: {why}");
     let path = &places.whitelist;
     // the file as it is: comments, layout and keys the scanner does not know are kept
@@ -945,17 +923,7 @@ pub fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> 
         .map_err(|e| unchanged(e.to_string()))?;
     let folder = whitelist_folder(places).map_err(unchanged)?;
     let new = path.with_extension("toml.new");
-    match std::fs::remove_file(&new) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(unchanged(format!("{}: {e}", new.display()))),
-    }
-    let written = (|| -> std::io::Result<()> {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new)?;
-        file.write_all(text.as_bytes())?;
-        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
-        file.sync_all()
-    })();
+    let written = crate::saving::write_new_file(&new, text.as_bytes(), 0o644);
     let fail = |why: String| {
         let _ = std::fs::remove_file(&new);
         unchanged(why)
@@ -1057,17 +1025,28 @@ pub fn call(request: &Request) -> Result<Reply, String> {
     }
     // pkexec: checked just above (`changeable_by_others`), and it must be run by its own path
     #[allow(clippy::disallowed_methods)]
-    let mut child = Command::new(PKEXEC)
-        .arg(request.mode().wrapper())
+    let mut command = Command::new(PKEXEC);
+    command.arg(request.mode().wrapper());
+    let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    exchange(command, body, TIME_LIMIT)
+}
+
+/// Run `command`, give it `body` on its standard input and read its reply, for at most `limit`.
+/// The request is written by a thread of its own while the reply and the error output are read,
+/// so a helper that does not read its input (it has stopped, or it answers without waiting for
+/// the request) cannot hold the window in a write that never ends: the time limit holds either way.
+pub fn exchange(mut command: Command, body: Vec<u8>, limit: Duration) -> Result<Reply, String> {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("pkexec could not be started: {e}"))?;
-    let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-    if let Some(mut input) = child.stdin.take() {
-        input.write_all(&body).map_err(|e| format!("the request could not be sent: {e}"))?;
-    }
+    // the thread ends when the whole request is written or the helper's end of the pipe is closed;
+    // it is not waited for after the time is up
+    let sender = child.stdin.take().map(|mut input| {
+        std::thread::spawn(move || input.write_all(&body).and_then(|()| input.flush()).map_err(|e| e.to_string()))
+    });
     let mut stdout = child.stdout.take().ok_or("no reply")?;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -1081,9 +1060,15 @@ pub fn call(request: &Request) -> Result<Reply, String> {
         text
     });
     let started = Instant::now();
-    let status = wait_until(&mut child, started, TIME_LIMIT)?;
+    let status = wait_until(&mut child, started, limit)?;
     let bytes = reader.join().unwrap_or_default();
     let said = errors.join().unwrap_or_default();
+    // the helper has ended, so the pipe is closed and the sender is done; one that is not (something
+    // else holds the pipe open) is left to end by itself
+    let sent = match sender {
+        Some(t) if t.is_finished() => t.join().unwrap_or_else(|_| Err("the sending stopped".into())),
+        _ => Ok(()),
+    };
     match status.code() {
         // pkexec's own exit codes: not allowed, or the dialog was closed
         Some(126) => {
@@ -1099,8 +1084,10 @@ pub fn call(request: &Request) -> Result<Reply, String> {
     if bytes.len() > MOST_REPLY {
         return Err("the helper's reply is too large".into());
     }
-    let reply: Reply =
-        serde_json::from_slice(&bytes).map_err(|_| format!("the helper gave no reply{}", last_line(&said)))?;
+    let reply: Reply = serde_json::from_slice(&bytes).map_err(|_| match &sent {
+        Err(e) => format!("the request could not be sent: {e}{}", last_line(&said)),
+        Ok(()) => format!("the helper gave no reply{}", last_line(&said)),
+    })?;
     match (reply.ok, &reply.error) {
         (true, _) => Ok(reply),
         (false, Some(why)) => Err(why.clone()),

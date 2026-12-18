@@ -8,15 +8,30 @@ How the source is laid out and how a scan runs. Back to the [README](../README.m
 src/
 ├── lib.rs              the library (all detection)
 ├── main.rs             CLI with clap (+ the window with the "gui" feature)
-├── gui.rs              the window (eframe/egui) and the sudo password window
+├── gui/                the window (eframe/egui): mod.rs (state and frame), scan.rs (background scans),
+│                       findings.rs, changes.rs (whitelist changes through the helper), views.rs,
+│                       theme.rs, and askpass.rs (the password window, used only where pkexec or
+│                       the helper is missing)
 ├── offscreen.rs        draws the window's picture without a screen (--screenshot when locked)
-├── elevate.rs          asks for the sudo password and restarts as root
+├── elevate.rs          the fallback where pkexec or the helper is missing: asks for the sudo password and
+│                       restarts as root (the window normally asks the helper for each change instead)
 ├── finding.rs          Finding { severity, module, rule, title, evidence, description, verify }
 ├── display.rs          control and direction characters written out before anything is shown
 ├── error.rs            ScanError (thiserror); anyhow is only used in main
 ├── config.rs           whitelist in TOML/JSON with Debian 13 defaults
+├── config_check.rs     mistakes in the whitelist (entries that match nothing)
+├── config_update.rs    new defaults added to an existing whitelist, its record and backup
+├── exceptions.rs       the built-in allowances, in one place
+├── clock.rs            dates and times in the machine's time zone
 ├── sys.rs              all file access goes through a selectable root (/ or a test directory)
 ├── procinfo.rs         reads /proc/<pid>/{stat,status,cmdline,exe,fd,environ}
+├── scanctx.rs          what a check is given to run (the system, the settings, the processes)
+├── notes.rs            the trait the lower layers write notes, gaps and findings to
+├── cutshort.rs         searches that stopped at their limit, kept for the running scan
+├── mounttable.rs       the one reader of /proc/mounts, which decodes it
+├── dpkg_index.rs       dpkg's records read once per scan
+├── apt_history.rs      what apt and aptitude did and when (their logs)
+├── content.rs          what a file holds, read once, with the reason when it could not be
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)
 ├── reading.rs          what was read in part, or not read for a person, said in the report
 ├── walk.rs             folder walks that ask before they open
@@ -53,6 +68,13 @@ src/
 │   │   ├── input.rs    keyboard readers, Wayland or X11
 │   │   ├── session.rs  automatic login, sessions, open X servers, typing tools
 │   │   └── media.rs    PipeWire, recording, camera and microphone, portal permissions
+│   ├── auth_logs.rs    logins, sudo and su from the journal or auth.log
+│   ├── kernel.rs       kernel modules, sysctl settings, FUSE
+│   ├── netwatch.rs     routes, NAT redirects, connections that change
+│   ├── services.rs     what runs as a service, and as whom
+│   ├── integrity.rs    the scan's own state: unfinished runs, searches that stopped
+│   ├── homeindex.rs    which home folders there are (shared by the modules)
+│   ├── desktop_file.rs reading .desktop files
 │   ├── persistence.rs  systemd units and timers, cron, at, rc.local, ld.so.preload
 │   │   ├── keys.rs     GnuPG programs, PKCS#11 libraries
 │   │   ├── python.rs   .pth, sitecustomize, usercustomize

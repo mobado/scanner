@@ -566,20 +566,8 @@ fn record_as_asked(w: &Watched, snapshot: &Snapshot, written: Option<&str>, over
 }
 
 fn write(path: &Path, text: &str) -> io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let new = path.with_extension("new");
-    let _ = std::fs::remove_file(&new);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    std::fs::rename(&new, path)?;
-    // the rename itself survives a power cut once the folder is flushed
-    if let Some(folder) = path.parent() {
-        std::fs::File::open(folder)?.sync_all()?;
-    }
-    Ok(())
+    crate::saving::atomic_write(path, text.as_bytes(), crate::saving::FileMode::Exactly(0o600))
 }

@@ -155,3 +155,44 @@ fn a_process_is_read_through_the_checks_that_it_is_still_the_same_one() {
 fn the_module_name_pkgverify_reports_under_is_the_persistence_module() {
     assert_eq!(scanner::pkgverify::PERSISTENCE, scanner::modules::persistence::MODULE);
 }
+
+#[test]
+fn every_file_and_folder_that_the_architecture_page_names_exists() {
+    fn find(dir: &std::path::Path, name: &str, folder: bool, found: &mut bool) {
+        for entry in fs::read_dir(dir).expect("read").flatten() {
+            let path = entry.path();
+            if path.file_name().is_some_and(|n| n == name) && path.is_dir() == folder {
+                *found = true;
+            }
+            if path.is_dir() {
+                find(&path, name, folder, found);
+            }
+        }
+    }
+    let text = fs::read_to_string("docs/architecture.md").expect("page");
+    // the tree is the first code block
+    let tree = text.split("```").nth(1).expect("tree");
+    let mut missing = Vec::new();
+    for line in tree.lines().filter(|l| l.starts_with(['├', '│', '└'])) {
+        // "├── name   what it is": the name is the first word after the drawing characters
+        let Some(word) = line.trim_start_matches(|c: char| "│├└─ ".contains(c)).split_whitespace().next()
+        else {
+            continue;
+        };
+        let (name, folder) = match word.strip_suffix('/') {
+            Some(name) => (name, true),
+            None if word.ends_with(".rs") => (word, false),
+            None => continue,
+        };
+        // the tree's own root folder and the top-level folders outside src
+        if name == "src" || ["tests", "packaging", "scripts"].contains(&name) {
+            continue;
+        }
+        let mut found = false;
+        find(std::path::Path::new("src"), name, folder, &mut found);
+        if !found {
+            missing.push(word.to_string());
+        }
+    }
+    assert!(missing.is_empty(), "docs/architecture.md names what is not in src/: {missing:?}");
+}

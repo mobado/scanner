@@ -114,3 +114,84 @@ fn a_whitelist_others_can_change_is_not_for_root() {
         assert!(scanner::config::load_whitelist(&own).is_ok());
     }
 }
+
+mod one_way_to_replace_a_file {
+    use scanner::saving::{atomic_write, FileMode};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn mode(path: &std::path::Path) -> u32 {
+        fs::metadata(path).expect("meta").permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_new_file_gets_the_mode_asked_for_and_leaves_nothing_beside_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("out.json");
+        atomic_write(&path, b"one", FileMode::Exactly(0o644)).expect("written");
+        assert_eq!((fs::read(&path).expect("read"), mode(&path)), (b"one".to_vec(), 0o644));
+        assert_eq!(fs::read_dir(dir.path()).expect("dir").count(), 1, "no temporary file is left");
+    }
+
+    #[test]
+    fn exactly_changes_the_mode_of_an_old_file_and_keep_or_new_does_not() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("a");
+        fs::write(&path, "old").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("chmod");
+        atomic_write(&path, b"new", FileMode::KeepOrNew(0o600)).expect("written");
+        assert_eq!((fs::read(&path).expect("read"), mode(&path)), (b"new".to_vec(), 0o640));
+        atomic_write(&path, b"newer", FileMode::Exactly(0o600)).expect("written");
+        assert_eq!((fs::read(&path).expect("read"), mode(&path)), (b"newer".to_vec(), 0o600));
+    }
+
+    #[test]
+    fn a_leftover_of_an_interrupted_run_or_a_planted_link_is_replaced_not_followed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("record");
+        let target = dir.path().join("target");
+        fs::write(&target, "untouched").expect("write");
+        let leftover = dir.path().join(format!(".record.new-{}", std::process::id()));
+        std::os::unix::fs::symlink(&target, &leftover).expect("link");
+        atomic_write(&path, b"data", FileMode::Exactly(0o600)).expect("written");
+        assert_eq!(fs::read_to_string(&target).expect("read"), "untouched");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "data");
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_file_and_no_temporary_one() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("gone/record");
+        assert!(atomic_write(&path, b"data", FileMode::Exactly(0o600)).is_err());
+        assert!(!path.exists());
+    }
+
+    /// The files that replace a file go through `saving`: no copy of the write-flush-rename dance.
+    #[test]
+    fn nothing_else_writes_a_new_file_and_renames_it_over_another() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in fs::read_dir(dir).expect("read").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        rust_files(std::path::Path::new("src"), &mut files);
+        let mut copies = Vec::new();
+        for path in files {
+            let text = fs::read_to_string(&path).expect("read");
+            // `create_new(true)` together with `rename(` is a file written next to its target
+            if path.ends_with("saving.rs") {
+                continue;
+            }
+            if text.contains("create_new(true)") && text.contains("fs::rename(") {
+                copies.push(path.display().to_string());
+            }
+        }
+        assert!(copies.is_empty(), "use saving::atomic_write instead: {copies:?}");
+    }
+}

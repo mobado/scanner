@@ -19,7 +19,7 @@ use crate::sys::{SysRoot, LARGE_READ};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 /// Where the nightly service writes the summary (systemd's `CacheDirectory=`, world-readable).
@@ -301,7 +301,7 @@ fn settle(mark: &Path) -> io::Result<()> {
 /// Write a summary atomically, readable by everyone; as root, only into a folder nobody but root
 /// can change.
 fn write_summary_file(path: &Path, summary: &Summary) -> io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let path = std::path::absolute(path)?;
     if crate::saving::writer(&path)?.is_some() {
         return Err(io::Error::new(
@@ -315,21 +315,8 @@ fn write_summary_file(path: &Path, summary: &Summary) -> io::Result<()> {
         open_to_read(folder, 0o755)?;
     }
     let text = serde_json::to_string(summary).map_err(io::Error::other)?;
-    // written atomically, so a reader never sees a partial file
-    let new = path.with_extension("new");
-    let _ = std::fs::remove_file(&new);
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&new)?;
-    file.write_all(text.as_bytes())?;
-    file.write_all(b"\n")?;
-    // regardless of the service's umask
-    open_to_read(&new, 0o644)?;
-    // on disk before the rename, so that a power cut leaves the old summary or the whole new one
-    file.sync_all()?;
-    std::fs::rename(&new, &path)?;
-    // the rename itself survives a power cut once the folder is flushed
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::File::open(folder).and_then(|f| f.sync_all());
-    }
+    // written atomically, so a reader never sees a partial file, with the same mode whatever the service's umask
+    crate::saving::atomic_write(&path, format!("{text}\n").as_bytes(), crate::saving::FileMode::Exactly(0o644))?;
     Ok(())
 }
 

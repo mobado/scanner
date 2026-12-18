@@ -539,8 +539,12 @@ fn a_change_that_cannot_be_finished_leaves_the_whitelist_as_it_was() {
     // leftovers of an interrupted run are replaced
     fs::write(places.whitelist.with_extension("toml.new"), "half a file").expect("write");
     let record = scanner::config_update::record_path(&places.whitelist);
-    let mut leftover = record.clone().into_os_string();
-    leftover.push(".new");
+    // the temporary file of `saving::atomic_write` is named after the file and this process
+    let leftover = record.with_file_name(format!(
+        ".{}.new-{}",
+        record.file_name().expect("name").to_string_lossy(),
+        std::process::id()
+    ));
     fs::write(&leftover, "half").expect("write");
     // the record cannot be written: a folder is in its place
     let kept = record.with_extension("kept");
@@ -558,7 +562,7 @@ fn a_change_that_cannot_be_finished_leaves_the_whitelist_as_it_was() {
     let cfg = Config::load(&places.whitelist).expect("load");
     assert!(cfg.ignore_rules.contains(&"INT-WTMP".to_string()));
     assert_eq!(fs::read(places.whitelist.with_extension("toml.bak")).expect("backup"), before);
-    assert!(!places.whitelist.with_extension("toml.new").exists() && !Path::new(&leftover).exists());
+    assert!(!places.whitelist.with_extension("toml.new").exists() && !leftover.exists());
 }
 
 #[test]
@@ -813,5 +817,51 @@ fn the_list_of_the_helpers_programs_names_what_the_wrappers_run() {
     // and each wrapper is itself in the list, as the file that pkexec runs
     for wrapper in [scanner::helper::Mode::Read.wrapper(), scanner::helper::Mode::Change.wrapper()] {
         assert!(listed.contains(&wrapper), "{wrapper}");
+    }
+}
+
+mod the_request_is_sent_while_the_reply_is_read {
+    #![allow(clippy::disallowed_methods)]
+    use scanner::helper::exchange;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    fn shell(script: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command.arg("-c").arg(script);
+        command
+    }
+
+    #[test]
+    fn a_helper_that_never_reads_its_input_ends_with_the_time_limit_not_in_a_blocked_write() {
+        // far more than a pipe holds (64 KB): the write cannot finish while nothing reads
+        let body = vec![b'x'; 600 * 1024];
+        let started = Instant::now();
+        let answer = exchange(shell("sleep 20"), body, Duration::from_secs(1));
+        let took = started.elapsed();
+        assert_eq!(answer.expect_err("no reply"), "the helper did not answer in time");
+        assert!(took < Duration::from_secs(5), "the limit held: {took:?}");
+    }
+
+    #[test]
+    fn a_helper_that_answers_without_reading_a_large_request_is_still_heard() {
+        let body = vec![b'x'; 600 * 1024];
+        let answer = exchange(shell(r#"echo '{"ok":false,"error":"refused at once"}'"#), body, Duration::from_secs(20));
+        assert_eq!(answer.expect_err("refused"), "refused at once");
+    }
+
+    #[test]
+    fn a_helper_that_reads_the_request_and_answers_works_as_before() {
+        let body = br#"{"request":"x"}"#.to_vec();
+        let answer = exchange(shell(r#"cat > /dev/null; echo '{"ok":true}'"#), body, Duration::from_secs(20));
+        assert!(answer.expect("ok").ok);
+    }
+
+    #[test]
+    fn the_friendly_messages_for_a_cancelled_or_refused_password_are_kept() {
+        let denied = exchange(shell("exit 126"), vec![], Duration::from_secs(20)).expect_err("denied");
+        assert!(denied.starts_with("not allowed"), "{denied}");
+        let none = exchange(shell("exit 127"), vec![], Duration::from_secs(20)).expect_err("no agent");
+        assert!(none.starts_with("no administrator password could be asked for"), "{none}");
     }
 }

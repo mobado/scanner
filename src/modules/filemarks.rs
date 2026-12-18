@@ -547,22 +547,24 @@ const DAY: i64 = 86_400;
 const TIMED_ETC: [&str; 6] =
     ["/etc/cron", "/etc/systemd/system", "/etc/profile.d", "/etc/init.d", "/etc/ssh", "/etc/ld.so"];
 
-/// Which package lists each requested file: path -> time the package's file list was written.
-fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String, i64> {
+/// Which package lists each requested file: path -> time the newest of the file lists that hold it
+/// was written. The lists are the ones the scan's dpkg index has already read; only the lists of
+/// packages that hold a requested file are looked at again, for their time.
+pub fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String, i64> {
+    let index = ctx.sys.dpkg_index();
+    let mut written: HashMap<&str, Option<i64>> = HashMap::new();
     let mut out = HashMap::new();
-    for file in ctx.sys.dir_names("/var/lib/dpkg/info") {
-        if !file.ends_with(".list") {
-            continue;
-        }
-        let list = format!("/var/lib/dpkg/info/{file}");
-        let Ok(written) = ctx.sys.metadata(&list).map(|m| m.ctime()) else { continue };
-        for line in ctx.sys.read_string(&list).unwrap_or_default().lines() {
-            // before the merged-/usr move, packages listed /bin and /sbin
-            let moved = ["/bin/", "/sbin/"].iter().any(|d| line.starts_with(d)).then(|| format!("/usr{line}"));
-            for path in std::iter::once(line.to_string()).chain(moved) {
-                if wanted.contains(&path) {
-                    let time = out.entry(path).or_insert(written);
-                    *time = (*time).max(written);
+    for path in wanted {
+        // before the merged-/usr move, packages listed /bin and /sbin
+        let old = path.strip_prefix("/usr").filter(|rest| rest.starts_with("/bin/") || rest.starts_with("/sbin/"));
+        for key in std::iter::once(path.as_str()).chain(old) {
+            for package in index.listed.get(key.trim_start_matches('/')).into_iter().flatten() {
+                let time = *written.entry(package.as_str()).or_insert_with(|| {
+                    ctx.sys.metadata(format!("/var/lib/dpkg/info/{package}.list")).ok().map(|m| m.ctime())
+                });
+                if let Some(time) = time {
+                    let latest = out.entry(path.clone()).or_insert(time);
+                    *latest = (*latest).max(time);
                 }
             }
         }
