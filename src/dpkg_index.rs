@@ -31,10 +31,7 @@ pub struct DpkgIndex {
 
 impl DpkgIndex {
     pub fn build(sys: &SysRoot) -> DpkgIndex {
-        let diversions = sys
-            .read_string("/var/lib/dpkg/diversions")
-            .map(|t| crate::modules::debianfs::diversions(&t))
-            .unwrap_or_default();
+        let diversions = sys.read_string("/var/lib/dpkg/diversions").map(|t| diversions(&t)).unwrap_or_default();
         let mut index = DpkgIndex { diversions, ..DpkgIndex::default() };
         index.read_status(sys);
         for file in sys.dir_names("/var/lib/dpkg/info") {
@@ -97,4 +94,11 @@ impl DpkgIndex {
             }
         }
     }
+}
+
+/// (original path, new name, package) from `/var/lib/dpkg/diversions`; the package ":" means someone
+/// ran `dpkg-divert` by hand.
+pub fn diversions(text: &str) -> Vec<(String, String, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    lines.as_chunks::<3>().0.iter().map(|c| (c[0].to_string(), c[1].to_string(), c[2].to_string())).collect()
 }

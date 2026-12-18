@@ -8,32 +8,10 @@ use crate::finding::Severity;
 pub use crate::verify::shq;
 use jiff::civil::DateTime;
 use jiff::SignedDuration;
-use std::cell::RefCell;
-use std::collections::BTreeSet;
 use std::os::unix::fs::MetadataExt;
 
-thread_local! {
-    /// Searches in the running scan that stopped at their limit.
-    static CUT_SHORT: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
-    /// The same searches as (what, limit), for the finding about a folder a user controls.
-    static CUT_PLACES: RefCell<BTreeSet<(String, usize)>> = const { RefCell::new(BTreeSet::new()) };
-}
-
-/// The searches that stopped at their limit in a folder that a user controls (a home folder, the
-/// autostart and menu folders in it), since the last call: `(what, limit)`. A person, or a
-/// program running as that person, can fill such a folder so that what is hidden among the files
-/// is never reached, so it is more than a note.
-pub fn take_cut_user_places() -> Vec<(String, usize)> {
-    CUT_PLACES
-        .with(|s| std::mem::take(&mut *s.borrow_mut()))
-        .into_iter()
-        .filter(|(what, _)| {
-            let folder = what.split(" for ").next().unwrap_or(what);
-            ["/home/", "/root/"].iter().any(|d| folder.starts_with(d))
-                || ["/autostart", "/share/applications", "/.config/", "/.local/"].iter().any(|d| folder.contains(d))
-        })
-        .collect()
-}
+pub use crate::cutshort::{note_later, take_cut_short, take_cut_user_places};
+use crate::cutshort::{CUT_PLACES, CUT_SHORT};
 
 /// The finding for a folder that a user controls and whose search stopped at its limit.
 pub fn cut_place_finding(module: &str, what: &str, limit: usize) -> crate::finding::Finding {
@@ -53,16 +31,6 @@ pub fn cut_short(what: &str, limit: usize) {
             "Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at"
         ))
     });
-}
-
-/// Add a note for the report from code that has no collector at hand.
-pub fn note_later(note: String) {
-    CUT_SHORT.with(|s| s.borrow_mut().insert(note));
-}
-
-/// The notes about searches that stopped early, since the last call.
-pub fn take_cut_short() -> Vec<String> {
-    CUT_SHORT.with(|s| std::mem::take(&mut *s.borrow_mut())).into_iter().collect()
 }
 
 /// Like `take(limit)`, but records when there was more.

@@ -4,8 +4,8 @@
 use crate::exceptions;
 use crate::finding::UNKNOWN;
 use crate::mapped::in_writable_place;
-use crate::modules::ScanCtx;
 use crate::mounts::{self, executable_mappings, Mounts};
+use crate::scanctx::ScanCtx;
 use crate::sys::SysRoot;
 use serde::{Deserialize, Serialize};
 
@@ -203,7 +203,7 @@ impl ProcInfo {
     /// For a shell, an interpreter or a network tool: "[command line: ...]" with what it claims to
     /// run, or "[command line names no script: ...]" with where it reads its program from.
     fn task(&self, ctx: &ScanCtx) -> Option<String> {
-        use crate::modules::common::clip_id;
+        use crate::display::clip_id;
         let names = self.candidate_names();
         let listed = names.iter().any(|n| ctx.cfg.is_shell(n) || ctx.cfg.is_interpreter(n));
         if !listed && !self.exe_basename().is_some_and(runs_any_code) {
@@ -341,9 +341,9 @@ impl ProcInfo {
             || ["/dev/null", "/proc/", "/sys/"].iter().any(|d| path.starts_with(d))
             || path.starts_with("/dev/") && !path.starts_with("/dev/shm/")
         {
-            return format!("reads from {} {UNKNOWN}", crate::modules::common::clip_id(&link, 200));
+            return format!("reads from {} {UNKNOWN}", crate::display::clip_id(&link, 200));
         }
-        let shown = format!("reads its program from {}", crate::modules::common::clip_id(&link, 200));
+        let shown = format!("reads its program from {}", crate::display::clip_id(&link, 200));
         // a file in a user's FUSE file system might never answer
         if ctx.sys.in_user_fuse(path) || self.mounts.as_ref().is_some_and(|m| m.in_fuse(path)) {
             return format!("{shown} (content not checked)");
@@ -411,13 +411,10 @@ impl ProcInfo {
                 Some(cwd) if cwd.starts_with('/') => {
                     format!("{}/{}", cwd.trim_end_matches('/'), word.trim_start_matches("./"))
                 }
-                _ => {
-                    return looks
-                        .then(|| format!("{} (content not checked)", crate::modules::common::clip_id(word, 200)))
-                }
+                _ => return looks.then(|| format!("{} (content not checked)", crate::display::clip_id(word, 200))),
             }
         };
-        let shown = crate::modules::common::clip_id(&path, 200);
+        let shown = crate::display::clip_id(&path, 200);
         match self.open_script(ctx.sys, &path) {
             Ok(file) => {
                 // the links on the path: one that was pointed elsewhere and back is also a change

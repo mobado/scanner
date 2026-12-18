@@ -33,28 +33,11 @@ pub mod tunnels;
 pub mod updates;
 pub mod wallet;
 
-use crate::config::Config;
 use crate::finding::Finding;
-use crate::procinfo::{Account, ProcInfo};
-use crate::sys::SysRoot;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// What a module needs to run.
-pub struct ScanCtx<'a> {
-    pub sys: &'a SysRoot,
-    pub cfg: &'a Config,
-    /// Walk the whole PID range to find hidden processes (slower).
-    pub deep_pid_scan: bool,
-    /// How long to listen for requests to the password wallet (0 = not at all).
-    pub wallet_watch_secs: u64,
-    /// Is the scanner running as root (or against a test root, where everything is readable)?
-    pub privileged: bool,
-    /// Processes read once and shared between the modules.
-    pub processes: &'a [ProcInfo],
-    /// The accounts of /etc/passwd, read once.
-    pub accounts: Vec<Account>,
-}
+pub use crate::scanctx::ScanCtx;
 
 /// Data collected besides findings, needed for baselines and the window.
 ///
@@ -149,6 +132,18 @@ pub struct Collector {
     pub inventory: Inventory,
     /// Programs that several findings point to, with what belongs to each.
     pub linked: Vec<correlate::Linked>,
+}
+
+impl crate::notes::Notes for Collector {
+    fn note(&mut self, text: String) {
+        Collector::note(self, text);
+    }
+    fn gap(&mut self, text: String) {
+        Collector::gap(self, text);
+    }
+    fn add_findings(&mut self, findings: Vec<Finding>) {
+        self.findings.extend(findings);
+    }
 }
 
 impl Collector {

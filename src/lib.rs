@@ -10,6 +10,7 @@
 //! * All modules read through [`sys::SysRoot`], so the same code runs against a made-up file
 //!   system in a temporary directory (tests and the self-test).
 
+pub mod apt_history;
 pub mod autobaseline;
 pub mod baseline;
 pub mod clock;
@@ -18,6 +19,7 @@ pub mod config_check;
 pub mod config_update;
 pub mod content;
 pub mod context;
+pub mod cutshort;
 pub mod display;
 pub mod dpkg_index;
 pub mod error;
@@ -31,6 +33,7 @@ pub mod modules;
 pub mod mounts;
 pub mod mounttable;
 pub mod nightly;
+pub mod notes;
 mod offspring;
 pub mod perms;
 pub mod pkgverify;
@@ -42,6 +45,7 @@ pub mod rules;
 pub mod sandbox;
 pub mod saving;
 pub mod scan;
+pub mod scanctx;
 pub mod second_look;
 pub mod sys;
 pub mod trust;

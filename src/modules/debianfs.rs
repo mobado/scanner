@@ -38,12 +38,7 @@ fn check_usr_merge(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// (original path, new name, package) from `/var/lib/dpkg/diversions`; the package ":" means someone
-/// ran `dpkg-divert` by hand.
-pub fn diversions(text: &str) -> Vec<(String, String, String)> {
-    let lines: Vec<&str> = text.lines().collect();
-    lines.as_chunks::<3>().0.iter().map(|c| (c[0].to_string(), c[1].to_string(), c[2].to_string())).collect()
-}
+pub use crate::dpkg_index::diversions;
 
 fn check_diversions(ctx: &ScanCtx, col: &mut Collector) {
     let path = "/var/lib/dpkg/diversions";

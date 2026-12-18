@@ -11,10 +11,10 @@
 //! Only a file that passes all three is accepted as "changed by an upgrade". Everything else is
 //! still reported, with the reason.
 
+use crate::apt_history::{explained_by_apt, written_during_apt};
 use crate::baseline::{FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REPLACED, UNIT_ENABLED};
 use crate::clock;
 use crate::finding::{Finding, Severity};
-use crate::modules::persistence::packages::{explained_by_apt, written_during_apt};
 use crate::sys::SysRoot;
 use crate::sys::{Unproven, LARGE_READ};
 use crate::verify::Verify;
@@ -135,9 +135,12 @@ fn packaged_links(sys: &SysRoot, paths: &[String]) -> HashMap<String, String> {
         .collect()
 }
 
+/// The module that reports a false listing (`modules::persistence::MODULE`; a test keeps the two equal).
+pub const PERSISTENCE: &str = "persistence";
+
 /// Say, as a gap, which of the files could not be read and so were not compared with their package
 /// (`who` names the check): neither owned nor changed, just not checked.
-pub fn gap_unreadable(col: &mut crate::modules::Collector, who: &str, verdicts: &HashMap<String, Verdict>) {
+pub fn gap_unreadable(col: &mut dyn crate::notes::Notes, who: &str, verdicts: &HashMap<String, Verdict>) {
     let mut files: Vec<&str> =
         verdicts.iter().filter(|(_, v)| matches!(v, Verdict::Unreadable { .. })).map(|(p, _)| p.as_str()).collect();
     if files.is_empty() {
@@ -147,7 +150,7 @@ pub fn gap_unreadable(col: &mut crate::modules::Collector, who: &str, verdicts: 
     col.gap(format!(
         "{who}: NOT CHECKED \u{2013} {} file(s) could not be read to compare them with their package: {}",
         files.len(),
-        crate::modules::common::clip(&files.join(", "), 400)
+        crate::display::clip(&files.join(", "), 400)
     ));
 }
 
@@ -432,7 +435,7 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
             format!("listed as part of {package}, but {what}"),
         );
         findings.push(
-            Finding::new(Severity::High, crate::modules::persistence::MODULE, FALSE_LISTING, title)
+            Finding::new(Severity::High, PERSISTENCE, FALSE_LISTING, title)
                 .path(&path)
 .evidence(format!("{path}\n{what}\n{content}"))
                 .about([format!("{path} {content}")])
@@ -446,7 +449,7 @@ pub fn report_false_listings(sys: &SysRoot, findings: &mut Vec<Finding>) {
         findings.push(
             Finding::new(
                 Severity::High,
-                crate::modules::persistence::MODULE,
+                PERSISTENCE,
                 FALSE_LISTING,
                 "More files that packages list without a checksum for them",
             )

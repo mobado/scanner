@@ -4,10 +4,10 @@
 //! continues. The tools run with a timeout, and their output is turned into [`Finding`]s.
 
 use crate::config::Config;
+use crate::display::clip;
 use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::clip;
-use crate::modules::Collector;
+use crate::notes::Notes;
 use crate::offspring;
 use crate::verify::Verify;
 use serde::{Deserialize, Serialize};
@@ -384,16 +384,14 @@ fn run(
     let cut = cut_out || cut_err;
     let name = crate::procinfo::basename(&tool);
     if cut {
-        crate::modules::common::note_later(format!(
+        crate::cutshort::note_later(format!(
             "Incomplete: {name} wrote more than {} MB; the rest was left out",
             limit >> 20
         ));
     }
     if left_behind {
         let how = if finished { "it was stopped" } else { "it could not be stopped, and was left behind" };
-        crate::modules::common::note_later(format!(
-            "Incomplete: {name}, or something it started, did not finish; {how}"
-        ));
+        crate::cutshort::note_later(format!("Incomplete: {name}, or something it started, did not finish; {how}"));
     }
     // reap processes that exited meanwhile
     drop(run);
@@ -410,7 +408,7 @@ fn run(
 /// Run a tool if it is installed and add its findings to `col`.
 /// Returns whether the tool was run (false: it is missing, had no folder for its report, or could
 /// not be started).
-pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
+pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
     let Some(bin) = find_binary(tool.binary()) else {
         col.note(format!("{} is missing – skipped (install with: apt install {})", tool.binary(), tool.binary()));
         return false;
@@ -469,7 +467,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
             if tool == Tool::Debsums { "; only what it printed before is reported" } else { "" }
         ));
         if tool == Tool::Debsums {
-            col.findings.extend(parse_debsums(&out.stdout, &out.stderr));
+            col.add_findings(parse_debsums(&out.stdout, &out.stderr));
         }
         return false;
     }
@@ -494,7 +492,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut Collector) -> bool {
         }
     };
     col.note(format!("{} ran ({}) and gave {} finding(s)", tool.binary(), bin.display(), findings.len()));
-    col.findings.extend(findings);
+    col.add_findings(findings);
     true
 }
 

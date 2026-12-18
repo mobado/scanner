@@ -21,6 +21,26 @@ const LOWEST: [&str; 13] = [
     "src/rules.rs",
 ];
 
+/// The core above it: reading processes, running tools, comparing files with their package, apt's
+/// history, the dpkg records and what a check is handed. These are what the modules are built on,
+/// so they do not name a module (a cycle such as sys -> dpkg_index -> debianfs -> sys is the way
+/// that goes wrong).
+const CORE: [&str; 13] = [
+    "src/apt_history.rs",
+    "src/cutshort.rs",
+    "src/dpkg_index.rs",
+    "src/external_tools.rs",
+    "src/mounttable.rs",
+    "src/notes.rs",
+    "src/pkgverify.rs",
+    "src/procinfo.rs",
+    "src/scanctx.rs",
+    "src/second_look.rs",
+    "src/content.rs",
+    "src/programs.rs",
+    "src/offspring.rs",
+];
+
 /// What the lowest layer may not name: the modules, the scan that runs them, the report built from
 /// them and the window.
 const ABOVE: [&str; 5] = ["crate::modules", "super::modules", "crate::scan::", "crate::report::", "crate::gui"];
@@ -37,7 +57,7 @@ fn code_lines(path: &str) -> Vec<String> {
 #[test]
 fn the_lowest_layer_names_nothing_above_it() {
     let mut wrong = Vec::new();
-    for path in LOWEST {
+    for path in LOWEST.iter().chain(&CORE) {
         for line in code_lines(path) {
             if let Some(name) = ABOVE.iter().find(|above| line.contains(*above)) {
                 wrong.push(format!("{path} uses {name}: {}", line.trim()));
@@ -129,4 +149,9 @@ fn a_process_is_read_through_the_checks_that_it_is_still_the_same_one() {
         "read a process through ProcInfo (read_file, fd_links...), or say why this is safe with `// {MARK} <why>`:\n{}",
         wrong.join("\n")
     );
+}
+
+#[test]
+fn the_module_name_pkgverify_reports_under_is_the_persistence_module() {
+    assert_eq!(scanner::pkgverify::PERSISTENCE, scanner::modules::persistence::MODULE);
 }

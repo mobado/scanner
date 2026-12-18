@@ -1,7 +1,7 @@
 //! A second check of a warning the scanner can verify itself: Lynis' package check, run again.
 
+use crate::display::clip;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::clip;
 
 /// Lynis runs `apt-get check` once, and it also fails while another package tool holds the
 /// lock. `check` returns the result of a second run: (succeeded, messages).

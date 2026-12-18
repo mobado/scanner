@@ -46,10 +46,17 @@ Dependencies point one way, from the detection modules down to the core, never b
    to the root, never asking a user's FUSE file system), `walk`, `procinfo` (processes), `mapped`
    (what a process has mapped), `pkgverify` (dpkg's records), `trust` (what only root may change),
    `perms` (what a file mode says), `display` and `verify` (text), `rules` (the registry of rule
-   ids and levels) and `exceptions` (the built-in allowances).
+   ids and levels) and `exceptions` (the built-in allowances). Also in the core, so that no
+   core file has to name a module: `scanctx` (what a check is given to run), `notes` (the `Notes`
+   trait that tools and package comparisons write notes, gaps and findings to; `Collector`
+   implements it), `cutshort` (searches that stopped at their limit), `apt_history` (what apt and
+   aptitude did and when), `dpkg_index` (dpkg's records, with the parser of its diversions),
+   `external_tools`, `mounttable`, `content`, `programs`, `offspring` and `second_look`.
 
 `tests/layers_checks.rs` keeps the lowest of these (`sys`, `walk`, `trust`, `perms`, `mapped`,
-`display`, `verify`, `saving`, `clock`, `error`, `exceptions`, `config_update`, `rules`) from naming
+`display`, `verify`, `saving`, `clock`, `error`, `exceptions`, `config_update`, `rules`) and the core
+files listed above them (`CORE` in the test: `procinfo`, `external_tools`, `pkgverify`, `dpkg_index`,
+`apt_history`...) from naming
 `crate::modules`, `crate::scan`, `crate::report` or `crate::gui`, and keeps permission masks out of the
 modules: a mode is asked about through `src/perms.rs` (`executable`, `others_write`,
 `group_or_others_write`, `sticky`, `octal`...), so every check means the same by it.
