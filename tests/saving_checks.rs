@@ -166,6 +166,60 @@ mod one_way_to_replace_a_file {
         assert!(!path.exists());
     }
 
+    #[test]
+    fn a_link_where_a_state_file_goes_is_replaced_and_what_it_pointed_to_is_not_written() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "root's own file").expect("write");
+        let path = dir.path().join("record");
+        std::os::unix::fs::symlink(&victim, &path).expect("link");
+        atomic_write(&path, b"new", FileMode::Exactly(0o600)).expect("written");
+        assert_eq!(fs::read_to_string(&victim).expect("read"), "root's own file");
+        assert!(fs::symlink_metadata(&path).expect("meta").is_file(), "the link is a file now");
+        assert_eq!(fs::read_to_string(&path).expect("read"), "new");
+        // a folder in its place is refused, with a plain error
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).expect("mkdir");
+        let why = atomic_write(&folder, b"x", FileMode::Exactly(0o600)).expect_err("refused").to_string();
+        assert!(why.contains("not a regular file"), "{why}");
+    }
+
+    #[test]
+    fn the_watch_references_and_the_nightly_summary_do_not_write_through_a_link() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "keep").expect("write");
+        // the watch's reference of the baseline
+        let w = scanner::watch::Watched {
+            whitelist: dir.path().join("whitelist.toml"),
+            whitelist_copy: dir.path().join("whitelist-copy"),
+            baseline: dir.path().join("baseline.json"),
+            baseline_record: dir.path().join("baseline-record"),
+            guard: |_| None,
+        };
+        fs::write(&w.baseline, "{}").expect("write");
+        std::os::unix::fs::symlink(&victim, &w.baseline_record).expect("link");
+        scanner::watch::acknowledge_baseline(&w).expect("acknowledged");
+        assert_eq!(fs::read_to_string(&victim).expect("read"), "keep");
+        assert!(fs::read_to_string(&w.baseline_record).expect("read").trim().len() == 64);
+        // the summary
+        let summary = dir.path().join("last-summary");
+        std::os::unix::fs::symlink(&victim, &summary).expect("link");
+        scanner::nightly::write_summary(&summary, &scanner::report::Report::default(), None).expect("written");
+        assert_eq!(fs::read_to_string(&victim).expect("read"), "keep");
+        assert!(fs::read_to_string(&summary).expect("read").contains("verdict"));
+    }
+
+    #[test]
+    fn a_report_to_a_device_or_the_persons_own_output_is_still_written_directly() {
+        scanner::saving::save(std::path::Path::new("/dev/null"), b"report").expect("a device");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let link = dir.path().join("out");
+        std::os::unix::fs::symlink("/dev/null", &link).expect("link");
+        scanner::saving::save(&link, b"report").expect("a link to a device");
+        assert!(fs::symlink_metadata(&link).expect("meta").file_type().is_symlink(), "the link to the device stays");
+    }
+
     /// The files that replace a file go through `saving`: no copy of the write-flush-rename dance.
     #[test]
     fn nothing_else_writes_a_new_file_and_renames_it_over_another() {

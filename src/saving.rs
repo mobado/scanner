@@ -122,16 +122,23 @@ pub fn sync_folder(folder: &Path) -> io::Result<()> {
 }
 
 /// Write a regular file whole: a new file next to it, flushed, then renamed over it, and the
-/// folder flushed. Readers see the old content or the new, never a part. Anything that is not a
-/// regular file (a device, a pipe) is written to directly. This is the one way the scanner replaces
+/// folder flushed. Readers see the old content or the new, never a part. A link on the path is
+/// replaced, never followed; a folder, a device or a pipe is refused (a report to the person's own
+/// output is the one write that goes to a device, see `save`). This is the one way the scanner replaces
 /// a file (reports, the whitelist's record and backup, the nightly summary, the watch's references,
 /// the helper's last scan).
 pub fn atomic_write(path: &Path, data: &[u8], mode: FileMode) -> io::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let old = std::fs::symlink_metadata(path).ok();
-    if old.as_ref().is_some_and(|m| !m.is_file()) {
-        return std::fs::write(path, data);
+    // a link there is replaced by the new file (the rename does that), never written through; a
+    // folder, a device or anything else that is not a file is refused
+    if old.as_ref().is_some_and(|m| !m.is_file() && !m.file_type().is_symlink()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is not a regular file, so it is not replaced", path.display()),
+        ));
     }
+    let old = old.filter(|m| m.is_file());
     let folder = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
@@ -154,7 +161,20 @@ pub fn atomic_write(path: &Path, data: &[u8], mode: FileMode) -> io::Result<()> 
     Ok(())
 }
 
+/// Is this (after following a link, as `/dev/stdout` is one) a device, a pipe or a socket? Only a
+/// report written to the person's own output goes there, and it is written directly.
+fn is_stream(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::metadata(path).is_ok_and(|m| {
+        let t = m.file_type();
+        t.is_char_device() || t.is_block_device() || t.is_fifo() || t.is_socket()
+    })
+}
+
 fn replace_whole(path: &Path, data: &[u8], new_mode: u32) -> io::Result<()> {
+    if is_stream(path) {
+        return std::fs::write(path, data);
+    }
     atomic_write(path, data, FileMode::KeepOrNew(new_mode))
 }
 

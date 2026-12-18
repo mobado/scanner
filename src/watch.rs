@@ -181,6 +181,15 @@ pub fn config_from_snapshot(
     (chosen? == w.whitelist.as_path()).then(|| crate::config::Config::from_text(&w.whitelist, text))
 }
 
+/// The whitelist the run was to use is the watched one, and it is there, but the watch could not
+/// read it. The run then does not read it a second time (that would judge by a text nobody hashed):
+/// it runs with the defaults and reports a broken whitelist.
+pub fn snapshot_unreadable(w: &Watched, snapshot: &Snapshot, chosen: Option<&Path>) -> bool {
+    chosen == Some(w.whitelist.as_path())
+        && snapshot.whitelist.is_none()
+        && std::fs::symlink_metadata(&w.whitelist).is_ok()
+}
+
 /// Where the helper notes what it changed in the whitelist, next to the nightly run's copy of it.
 fn helper_notes_path(w: &Watched) -> PathBuf {
     w.whitelist_copy.with_file_name("whitelist-helper-changes")
@@ -427,7 +436,11 @@ pub fn pending_changes(w: &Watched) -> Vec<String> {
         .filter(|f| f.rule == WHITELIST_CHANGED || f.rule == BASELINE_CHANGED)
         .map(|f| {
             let what = if f.rule == WHITELIST_CHANGED { "the whitelist" } else { "the automatic baseline" };
-            format!("{what}: {}\n  {}", f.title, f.evidence.lines().collect::<Vec<_>>().join("\n  "))
+            crate::display::text(&format!(
+                "{what}: {}\n  {}",
+                f.title,
+                f.evidence.lines().collect::<Vec<_>>().join("\n  ")
+            ))
         })
         .collect()
 }
@@ -470,7 +483,11 @@ pub fn acknowledge_asked(
             f.sha256.map(|sha| (rule, sha, text))
         })
         .collect();
-    let say = |out: &mut dyn io::Write, text: &str| writeln!(out, "{text}").map_err(|e| e.to_string());
+    // everything printed has its control and direction characters written out: the whitelist's own
+    // entries are in the evidence, and a person approves what they read here
+    let say = |out: &mut dyn io::Write, text: &str| {
+        writeln!(out, "{}", crate::display::text(text)).map_err(|e| e.to_string())
+    };
     if shown.is_empty() {
         say(out, "The nightly watch has found no change of the whitelist or the baseline: nothing to acknowledge.")?;
         return Ok(Acknowledged::NothingPending);

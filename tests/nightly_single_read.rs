@@ -95,3 +95,25 @@ fn a_baseline_that_is_another_file_than_the_watch_read_is_not_compared_with() {
     // a scan that is not the nightly run names no hash and compares as before
     assert!(scan_with(&root, &path, None).baseline_compared.is_some());
 }
+
+#[test]
+fn a_whitelist_the_watch_could_not_read_is_not_read_a_second_time() {
+    use scanner::watch::snapshot_unreadable;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let w = watched(dir.path());
+    // not there at all: loaded as before (no whitelist, the defaults)
+    let (_, none) = check(&w);
+    assert!(!snapshot_unreadable(&w, &none, Some(&w.whitelist)));
+    // there, but the watch cannot read it (a folder in its place)
+    fs::create_dir(&w.whitelist).expect("mkdir");
+    let (_, unread) = check(&w);
+    assert!(unread.whitelist.is_none());
+    assert!(snapshot_unreadable(&w, &unread, Some(&w.whitelist)));
+    // another whitelist than the watched one is not the watch's business
+    assert!(!snapshot_unreadable(&w, &unread, Some(&dir.path().join("other.toml"))));
+    // one that was read is used
+    fs::remove_dir(&w.whitelist).expect("rmdir");
+    fs::write(&w.whitelist, "ignore_rules = []\n").expect("write");
+    let (_, read) = check(&w);
+    assert!(!snapshot_unreadable(&w, &read, Some(&w.whitelist)));
+}

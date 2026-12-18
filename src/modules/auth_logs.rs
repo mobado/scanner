@@ -268,6 +268,7 @@ pub fn journal_logs(
     run: &dyn Fn(&[&str]) -> Result<crate::external_tools::CmdOutput, crate::error::ScanError>,
 ) -> Option<Logs> {
     let since = format!("--since=-{days}days");
+    let gaps_before = col.gaps.len();
     // `None`: the query did not give a complete, readable answer (a gap has been made)
     let mut ask = |what: &str, matches: &[String], most: usize| -> Option<Vec<journal::Entry>> {
         let most = most.to_string();
@@ -295,18 +296,32 @@ pub fn journal_logs(
         if o.timed_out {
             return failed(col, "reading the journal was stopped after 120 s, so lines are missing".into());
         }
-        if o.cut {
-            return failed(col, "journalctl wrote more than the scanner reads, so lines are missing".into());
-        }
-        if o.status != Some(0) {
+        // the newest lines come first, so a cut loses the oldest ones; the last line is cut in the
+        // middle and is left out. What was read is used, and the gap says how far back it reaches.
+        let cut = o.cut;
+        if o.status != Some(0) && !cut {
             return failed(col, format!("journalctl failed: {}", o.reason()));
         }
         let mut entries = Vec::new();
         let mut unreadable = 0usize;
-        for line in o.stdout.lines().filter(|l| !l.trim().is_empty()) {
+        let lines: Vec<&str> = o.stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+        for (at, line) in lines.iter().enumerate() {
             match journal::parse_entry(line) {
                 Some(entry) => entries.push(entry),
+                None if cut && at + 1 == lines.len() => {}
                 None => unreadable += 1,
+            }
+        }
+        if cut {
+            let back = entries.iter().map(|e| e.time).min().and_then(|t| jiff::Timestamp::from_microsecond(t).ok());
+            let reaches = back.map_or("not even one whole line".to_string(), |t| {
+                format!("back to {}", crate::clock::local(t, crate::clock::STAMP))
+            });
+            col.gap(format!(
+                "auth_logs: journal: only the newest lines of {what} were read – journalctl wrote more than the scanner reads, and what was read reaches {reaches}; older lines are NOT CHECKED"
+            ));
+            if entries.is_empty() {
+                return None;
             }
         }
         if unreadable > 0 {
@@ -349,7 +364,8 @@ pub fn journal_logs(
         .map(|e| (journal::to_line(e), e.exe.clone()))
         .filter(|(line, _)| parse_line(line).is_some())
         .collect();
-    if failed_groups == 0 {
+    // said only when nothing was left out: a gap says what was not read
+    if failed_groups == 0 && col.gaps.len() == gaps_before {
         col.note(format!(
             "auth_logs: read the journal for the last {days} days (only lines from the programs that write them)"
         ));

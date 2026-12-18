@@ -53,15 +53,23 @@ fn not_everything_seen(report: &Report) -> Option<String> {
     let names: Vec<String> = report
         .module_status
         .iter()
-        .filter(|s| {
-            ModuleId::CORE.iter().any(|m| m.id() == s.module) && matches!(s.outcome.as_str(), "limited" | "failed")
+        .filter(|s| ModuleId::CORE.iter().any(|m| m.id() == s.module))
+        .filter_map(|s| match s.outcome.as_str() {
+            "failed" => Some(format!("{} (failed)", s.module)),
+            // a gap that concerns nothing the baseline records does not keep it from being saved
+            "limited" => {
+                let mut relevant = s.gaps.iter().filter(|g| !s.not_in_baseline.contains(g));
+                relevant.next().map(|first| {
+                    format!("{} (limited: {})", s.module, crate::display::clip(&crate::display::line(first), 120))
+                })
+            }
+            _ => None,
         })
-        .map(|s| format!("{} ({})", s.module, s.outcome))
         .collect();
     (!names.is_empty()).then(|| {
         format!(
             "No baseline saved or completed automatically, because {} did not look at everything: what they did not see would count as known the next night. Look at what they say they could not check; a baseline can still be saved by hand with --baseline-save.",
-            names.join(", ")
+            names.join("; ")
         )
     })
 }

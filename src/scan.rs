@@ -582,10 +582,16 @@ fn run_module(
     gaps.extend(col.gaps[gaps_before.min(col.gaps.len())..].iter().map(|n| crate::modules::common::clip(n, 200)));
     let duration_ms = began.elapsed().as_millis();
     let module = m.id().to_string();
+    let not_in_baseline: Vec<String> = col
+        .outside_baseline
+        .iter()
+        .map(|n| crate::modules::common::clip(n, 200))
+        .filter(|n| gaps.contains(n))
+        .collect();
     match ran {
         Ok(()) => {
             let outcome = if gaps.is_empty() { "complete" } else { "limited" };
-            crate::report::ModuleStatus { module, outcome: outcome.into(), gaps, duration_ms }
+            crate::report::ModuleStatus { module, outcome: outcome.into(), gaps, not_in_baseline, duration_ms }
         }
         Err(panic) => {
             let why = panic
@@ -598,7 +604,7 @@ fn run_module(
                 "{module}: stopped with an internal error, so its checks are missing from this report: {why}"
             ));
             gaps.insert(0, format!("stopped with an internal error: {why}"));
-            crate::report::ModuleStatus { module, outcome: "failed".into(), gaps, duration_ms }
+            crate::report::ModuleStatus { module, outcome: "failed".into(), gaps, not_in_baseline, duration_ms }
         }
     }
 }

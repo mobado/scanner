@@ -137,6 +137,11 @@ pub struct ModuleStatus {
     /// What was not looked at, in a few words each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<String>,
+    /// Those of `gaps` that concern nothing the automatic baseline records (the comparison of
+    /// the scheduler with `/proc`, a sound server that could not be asked): they do not keep a
+    /// baseline from being saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_in_baseline: Vec<String>,
     pub duration_ms: u128,
 }
 

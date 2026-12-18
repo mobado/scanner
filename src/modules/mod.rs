@@ -129,6 +129,8 @@ pub struct Collector {
     pub notes: Vec<String>,
     /// What a check could not look at (also in the notes): the module's outcome is then `limited`.
     pub gaps: Vec<String>,
+    /// The gaps (as they were said) that concern nothing the automatic baseline records.
+    pub outside_baseline: Vec<String>,
     pub inventory: Inventory,
     /// Programs that several findings point to, with what belongs to each.
     pub linked: Vec<correlate::Linked>,
@@ -160,6 +162,12 @@ impl Collector {
 
     /// A note about something a check could not look at: it is told like any note, and the module
     /// that made it is `limited` (not `complete`). Use [`Self::note`] for anything else.
+    pub fn gap_outside_baseline(&mut self, s: impl Into<String>) {
+        let s = s.into();
+        self.outside_baseline.push(s.clone());
+        self.gap(s);
+    }
+
     pub fn gap(&mut self, s: impl Into<String>) {
         let s = s.into();
         self.gaps.push(s.clone());

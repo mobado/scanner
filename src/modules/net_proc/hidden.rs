@@ -361,7 +361,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                 hidden.retain(|p, _| !again.contains(p) && sched_again.contains(p));
             }
         }
-        None => col.gap("/proc/sched_debug and /sys/kernel/debug/sched/debug could not be read (needs root and debugfs) – the scheduler comparison was skipped"),
+        None => col.gap_outside_baseline("/proc/sched_debug and /sys/kernel/debug/sched/debug could not be read (needs root and debugfs) – the scheduler comparison was skipped"),
     }
 
     if ctx.deep_pid_scan {
@@ -406,8 +406,10 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
 /// A pid counts as hidden only if it answers at `/proc/<pid>/status` and is not a thread of another
 /// process, is still missing from the listing when `list` is asked again, and still answers, as the
 /// same process (the same start time), at the end: a process that began and ended during the check,
-/// or whose number another process took, is not reported. On a live system `kill(pid, 0)` first
-/// says which numbers are in use at all, which spares millions of paths followed one step at a time.
+/// or whose number another process took, is not reported. Every number is looked up
+/// as a path, on purpose: a prefilter by `kill(pid, 0)` would save about eight seconds but would let a
+/// rootkit that hides a process from both the listing and `kill` pass the check
+/// (docs/module-map.md, "Known ways around the checks").
 /// `between(pid)` is called between the first look and the new listing (a hook for tests).
 pub fn find_hidden_deep(
     ctx: &ScanCtx,
@@ -421,14 +423,9 @@ pub fn find_hidden_deep(
         // proc-unchecked: a pid that /proc may not list, to see whether the kernel has it: not a listed process
         ctx.sys.read_string(format!("/proc/{pid}/stat")).ok().and_then(|stat| crate::procinfo::start_ticks_of(&stat))
     };
-    let live = ctx.sys.is_live();
     let mut found = BTreeSet::new();
     for pid in 1..=max {
         if visible.contains(&pid) || skip.contains(&pid) {
-            continue;
-        }
-        // the number is not in use: nothing to look at (only on the running system, whose kernel is asked)
-        if live && !pid_in_use(pid) {
             continue;
         }
         // proc-unchecked: a pid from the scheduler's list, to see whether /proc shows it: not a listed process
@@ -448,13 +445,6 @@ pub fn find_hidden_deep(
         }
     }
     found
-}
-
-/// Does the kernel have a process or thread with this number? (`kill(pid, 0)` sends nothing:
-/// "no such process" is no, and "not permitted" is yes.)
-fn pid_in_use(pid: u32) -> bool {
-    let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return false };
-    !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
 }
 
 /// Processes that were in /proc both before and after `ps` ran but that `ps` did not show, and

@@ -135,6 +135,30 @@ impl LocalDevices {
     }
 }
 
+/// The gaps for directories on a device that no mount covers: one each for the first 20, and one
+/// that says how many more and where.
+pub fn unknown_gaps(unknown: &[String]) -> Vec<String> {
+    let mut gaps: Vec<String> = unknown
+        .iter()
+        .take(20)
+        .map(|path| format!("fs_perms: {path} was NOT CHECKED – it is on a device that the mount table does not show, so it is not known to be a local file system"))
+        .collect();
+    if unknown.len() > 20 {
+        let rest: Vec<&str> = unknown[20..].iter().take(50).map(String::as_str).collect();
+        gaps.push(format!(
+            "fs_perms: {} more folders were NOT CHECKED, on devices that the mount table does not show: {}{}",
+            unknown.len() - 20,
+            crate::display::clip(&rest.join(", "), 1500),
+            if unknown.len() - 20 > rest.len() {
+                format!(" and {} more", unknown.len() - 20 - rest.len())
+            } else {
+                String::new()
+            }
+        ));
+    }
+    gaps
+}
+
 fn local_devices(ctx: &ScanCtx) -> Option<LocalDevices> {
     let devices =
         LocalDevices::new(crate::mounttable::read(ctx.sys), |point| ctx.sys.metadata(point).ok().map(|m| m.dev()));
@@ -258,8 +282,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 if remote.len() > 10 { format!(" and {} more", remote.len() - 10) } else { String::new() }
             ));
         }
-        for path in devs.unknown().iter().take(20) {
-            col.gap(format!("fs_perms: {path} was NOT CHECKED – it is on a device that the mount table does not show, so it is not known to be a local file system"));
+        for gap in unknown_gaps(&devs.unknown()) {
+            col.gap(gap);
         }
     }
     if errors > 0 {

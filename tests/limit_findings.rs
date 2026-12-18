@@ -159,3 +159,49 @@ fn a_home_with_too_many_programs_is_a_gap_that_names_it_and_not_the_other_homes(
         "one crowded home does not use up the limit of the others"
     );
 }
+
+#[test]
+fn the_gaps_for_unknown_devices_say_what_the_first_twenty_leave_out() {
+    let few: Vec<String> = (0..3).map(|i| format!("/odd/{i:02}")).collect();
+    assert_eq!(scanner::modules::fs_perms::unknown_gaps(&few).len(), 3);
+    let many: Vec<String> = (0..25).map(|i| format!("/odd/{i:02}")).collect();
+    let gaps = scanner::modules::fs_perms::unknown_gaps(&many);
+    assert_eq!(gaps.len(), 21, "one each for twenty, and one for the rest");
+    let last = gaps.last().expect("rest");
+    assert!(last.contains("5 more folders") && last.contains("/odd/20") && last.contains("/odd/24"), "{last}");
+    assert!(!gaps[..20].iter().any(|g| g.contains("/odd/20")));
+}
+
+#[test]
+fn one_home_with_large_programs_cannot_use_the_hash_budget_of_the_others() {
+    use scanner::modules::homefiles::record_programs_with;
+    use scanner::modules::{Collector, ScanCtx};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let program = "#!/bin/sh\n# thirty bytes of a script\n";
+    for name in ["a", "b", "c"] {
+        write(root, &format!("/home/anna/.local/bin/{name}"), program, 0o755);
+    }
+    write(root, "/home/bo/.local/bin/mine", program, 0o755);
+    let sys = SysRoot::new(root);
+    let cfg = Config::default();
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: true,
+        processes: &[],
+        accounts: Vec::new(),
+    };
+    let mut col = Collector::default();
+    // room for one of the programs in each home folder
+    record_programs_with(&ctx, &mut col, &["/home/anna".to_string(), "/home/bo".to_string()], program.len() as u64 + 5);
+    let found = col.inventory.home_programs.expect("recorded");
+    assert!(found["/home/bo/.local/bin/mine"].contains("sha256"), "bo's program is hashed: {found:?}");
+    let unchecked =
+        found.iter().filter(|(p, v)| p.starts_with("/home/anna") && v.contains("content not checked")).count();
+    assert_eq!(unchecked, 2, "{found:?}");
+    assert!(col.gaps.iter().any(|g| g.contains("2 programs in /home/anna") && g.contains("content")), "{:?}", col.gaps);
+    assert!(!col.gaps.iter().any(|g| g.contains("/home/bo")), "{:?}", col.gaps);
+}

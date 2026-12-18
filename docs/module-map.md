@@ -163,6 +163,11 @@ which lists much that a baseline later explains.
 
 ## Known ways around the checks
 
+* **The deep check for hidden processes** (`--deep-pid-scan`, also the nightly run) looks up
+  `/proc/<pid>/status` for every number up to `pid_max`, and does not ask `kill(pid, 0)` first: that
+  would be quicker by about eight seconds in a run of 4,194,304 numbers (about 3.4 s against 11 s,
+  measured), but a rootkit that hides a process from the `/proc` listing and from `kill` would then
+  pass the check. The nightly run can afford the time, so the coverage was kept.
 * **A kernel rootkit** can lie to every program; scan the disk from trusted boot media with
   `--root`.
 * **Before the baseline:** whatever was already there when the baseline was made looks normal.

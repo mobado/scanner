@@ -872,7 +872,7 @@ pub(crate) fn environment_findings(
                 .filter(|p| !p.contains('%'))
                 .collect();
             if patterns.is_empty() {
-                col.gap(format!("{source}: EnvironmentFile={named} could not be read: it names an instance or a specifier (%) that no enabled unit fills in"));
+                col.gap_outside_baseline(format!("{source}: EnvironmentFile={named} could not be read: it names an instance or a specifier (%) that no enabled unit fills in"));
                 continue;
             }
         }

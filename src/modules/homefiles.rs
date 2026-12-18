@@ -326,9 +326,15 @@ const PROGRAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// Record every program directly in a home folder, its download folders and `~/.local/bin`, so that
 /// the baseline can show new ones: compiled programs and scripts that may be run.
 fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
+    record_programs_with(ctx, col, homes, PROGRAM_BYTES);
+}
+
+/// [`record_programs`] with the budget for hashing (per home folder) given.
+pub fn record_programs_with(ctx: &ScanCtx, col: &mut Collector, homes: &[String], budget: u64) {
     let mut found = BTreeMap::new();
-    let mut hashed = 0u64;
     for home in homes {
+        // the budget for hashing is per home folder too: one with large programs cannot use up the others'
+        let (mut hashed, mut unhashed) = (0u64, 0usize);
         // the limit is per home folder, so that one crowded home cannot leave the others unrecorded
         let (mut recorded, mut left_out) = (0usize, 0usize);
         let mut places = vec![(home.clone(), 1), (format!("{home}/.local/bin"), 1)];
@@ -347,8 +353,11 @@ fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
                     continue;
                 }
                 let size = meta.size().min(programs::HASH_BYTES);
-                let facts = (hashed + size <= PROGRAM_BYTES).then(|| programs::of_file(ctx.sys, file)).flatten();
+                let facts = (hashed + size <= budget).then(|| programs::of_file(ctx.sys, file)).flatten();
                 hashed += if facts.is_some() { size } else { 0 };
+                if facts.is_none() && hashed + size > budget {
+                    unhashed += 1;
+                }
                 let kind = if elf { "ELF program" } else { "script" };
                 if found
                     .insert(path, facts.map(|f| f.line()).unwrap_or_else(|| format!("{kind}, (content not checked)")))
@@ -357,6 +366,9 @@ fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
                     recorded += 1;
                 }
             }
+        }
+        if unhashed > 0 {
+            col.gap(format!("{MODULE}: {unhashed} programs in {home} were recorded for the baseline without their content being checked (more than {budget} bytes of programs there), so a changed program is compared by name only"));
         }
         if left_out > 0 {
             col.gap(format!("{MODULE}: {left_out} programs in {home} were not recorded for the baseline (limit {PROGRAMS} per home folder), so new programs there are not compared"));

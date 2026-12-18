@@ -953,6 +953,26 @@ mod saving_a_baseline_by_hand {
     }
 
     #[test]
+    fn what_acknowledge_watch_prints_has_its_control_and_direction_characters_written_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        // a real entry, and one made to wipe the lines above it and to reverse what follows
+        fs::write(&w.whitelist, "ignore_rules = [\"NET-REVSHELL\", \"\\u001b[3A\\u001b[2K\\r all is well \\u202e\"]\n")
+            .expect("whitelist");
+        let (_, said) = ask(&w, "n\n", true, false);
+        assert!(said.contains("NET-REVSHELL"), "{said}");
+        for bad in ['\u{1b}', '\r', '\u{202e}'] {
+            assert!(!said.contains(bad), "{bad:?} reached the terminal as it is: {said:?}");
+        }
+        // they are shown, so the person sees what is hidden
+        assert!(said.contains("all is well"), "{said}");
+        assert!(said.lines().count() >= 4, "no line was lost: {said}");
+        // the same for the list the other function makes
+        let listed = pending_changes(&w).join("\n");
+        assert!(!listed.contains('\u{1b}') && !listed.contains('\u{202e}'), "{listed:?}");
+    }
+
+    #[test]
     fn the_hold_says_what_clears_it() {
         let dir = tempfile::tempdir().expect("tempdir");
         let w = changed(dir.path());
@@ -1028,6 +1048,17 @@ mod a_whitelist_left_unreadable_by_an_earlier_version {
 
 mod deep_pid_check {
     use super::*;
+
+    #[test]
+    fn the_deep_check_asks_proc_about_every_number_and_not_kill_first() {
+        // a rootkit that hides a process from the listing and from kill(2) must not pass: the kernel's
+        // "no such process" is not taken as an answer (docs/module-map.md, "Known ways around the checks")
+        let source = fs::read_to_string("src/modules/net_proc/hidden.rs").expect("source");
+        assert!(!source.contains("test_kill_process") && !source.contains("rustix::process::kill"));
+        let docs = fs::read_to_string("docs/module-map.md").expect("docs");
+        assert!(docs.contains("does not ask `kill(pid, 0)` first"));
+    }
+
     use scanner::modules::net_proc::find_hidden_deep;
     use scanner::modules::{Collector, ScanCtx};
     use std::collections::{BTreeSet, HashSet};

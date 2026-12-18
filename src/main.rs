@@ -563,6 +563,13 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             "could not read the whitelist {}",
             chosen.as_deref().map(|p| p.display().to_string()).unwrap_or_default()
         ))),
+        None if nightly_on_this_system
+            && scanner::watch::snapshot_unreadable(&watched, &snapshot, chosen.as_deref()) =>
+        {
+            Err(anyhow::anyhow!(
+                "the nightly watch could not read the whitelist, and the run does not read it a second time"
+            ))
+        }
         None => load_config(&cli.config),
     };
     let (cfg, _, warning) = match loaded {

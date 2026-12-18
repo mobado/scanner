@@ -247,7 +247,9 @@ fn check_recording(ctx: &ScanCtx, col: &mut Collector) {
         let out = match crate::external_tools::run_checked(&program, &args, 15) {
             Ok(out) => out,
             Err(why) => {
-                col.gap(format!("Recording: NOT CHECKED – the sound server of user {uid} could not be asked ({why})"));
+                col.gap_outside_baseline(format!(
+                    "Recording: NOT CHECKED – the sound server of user {uid} could not be asked ({why})"
+                ));
                 continue;
             }
         };
