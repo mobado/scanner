@@ -218,7 +218,10 @@ fn a_deleted_system_program_is_high_unless_a_package_explains_it() {
     // its package was removed, as the dpkg log says
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "/var/log/dpkg.log", "2026-12-15 10:00:00 remove x:amd64 1.0 <none>\n");
+    // a day ago by this machine's clock: a fixed date goes stale (the process has run for 3.5 days)
+    let a_day_ago =
+        scanner::clock::local(scanner::clock::now() - std::time::Duration::from_secs(86_400), "%Y-%m-%d %H:%M:%S");
+    write(root, "/var/log/dpkg.log", &format!("{a_day_ago} remove x:amd64 1.0 <none>\n"));
     // the process has run for two days and a half: the removal came after it started
     write(root, "/proc/uptime", "300000.00 1000.00\n");
     process(root, 93, 1000, "/usr/bin/x (deleted)", "x", "");

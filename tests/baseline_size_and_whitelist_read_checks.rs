@@ -222,7 +222,12 @@ fn deleted_level(root: &Path) -> Severity {
 
 #[test]
 fn a_removal_explains_a_deleted_program_only_if_it_came_after_the_start_and_is_its_package() {
-    let removal = "2026-12-15 10:00:00 remove x:amd64 1.0 <none>\n";
+    // a day ago, by the clock of the machine the test runs on (a fixed date goes stale: the process
+    // that has run for 3.5 days must have started before it)
+    let a_day_ago =
+        scanner::clock::local(scanner::clock::now() - std::time::Duration::from_secs(86_400), "%Y-%m-%d %H:%M:%S");
+    let removal = format!("{a_day_ago} remove x:amd64 1.0 <none>\n");
+    let removal = removal.as_str();
     // after the start (it has run for 3.5 days), and the package has the program's own name
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
@@ -242,7 +247,7 @@ fn a_removal_explains_a_deleted_program_only_if_it_came_after_the_start_and_is_i
     // a package with a similar name is not the program's package
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "/var/log/dpkg.log", "2026-12-15 10:00:00 remove xorg:amd64 1.0 <none>\n");
+    write(root, "/var/log/dpkg.log", &format!("{a_day_ago} remove xorg:amd64 1.0 <none>\n"));
     write(root, "/proc/uptime", "300000.00 1000.00\n");
     process(root, 132, 1000, "/usr/bin/xterm (deleted)", "xterm");
     assert_eq!(deleted_level(root), Severity::High);

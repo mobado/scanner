@@ -412,7 +412,10 @@ fn files_of_a_user_are_hashed_within_a_total_budget() {
 fn why_a_program_was_deleted_is_worked_out_once_however_many_sockets_it_holds() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
-    write(root, "/var/log/dpkg.log", "2026-12-15 10:00:00 remove x:amd64 1.0 <none>\n");
+    // a day ago by this machine's clock: a fixed date goes stale (the process has run for 3.5 days)
+    let a_day_ago =
+        scanner::clock::local(scanner::clock::now() - std::time::Duration::from_secs(86_400), "%Y-%m-%d %H:%M:%S");
+    write(root, "/var/log/dpkg.log", &format!("{a_day_ago} remove x:amd64 1.0 <none>\n"));
     write(root, "/proc/uptime", "300000.00 1000.00\n");
     write(root, "/proc/300/stat", "300 (x) S 1 1 1 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100\n");
     write(root, "/proc/300/status", "Name:\tx\nPPid:\t1\nUid:\t1000 1000 1000 1000\n");
