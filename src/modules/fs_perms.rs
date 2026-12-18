@@ -39,36 +39,12 @@ pub struct SuidEntry {
     pub sha256: Option<String>,
 }
 
-/// Decode the escapes (`\040` and so on) in /proc/mounts.
-fn unescape_mount(s: &str) -> String {
-    let mut out: Vec<u8> = Vec::with_capacity(s.len());
-    let b = s.as_bytes();
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'\\' && i + 4 <= b.len() {
-            if let Some(v) = s.get(i + 1..i + 4).and_then(|o| u8::from_str_radix(o, 8).ok()) {
-                out.push(v);
-                i += 4;
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Device numbers of all local file systems, according to /proc/mounts.
 fn local_devices(ctx: &ScanCtx) -> Option<HashSet<u64>> {
-    let mounts = ctx.sys.read_string("/proc/mounts").ok()?;
+    let mounts = crate::mounttable::read(ctx.sys);
     let mut devs = HashSet::new();
-    for line in mounts.lines() {
-        let f: Vec<&str> = line.split_whitespace().collect();
-        if f.len() < 3 || !LOCAL_FS.contains(&f[2]) {
-            continue;
-        }
-        let mp = unescape_mount(f[1]);
-        if let Ok(m) = ctx.sys.metadata(&mp) {
+    for mount in mounts.iter().filter(|m| LOCAL_FS.contains(&m.kind.as_str())) {
+        if let Ok(m) = ctx.sys.metadata(&mount.point) {
             devs.insert(m.dev());
         }
     }

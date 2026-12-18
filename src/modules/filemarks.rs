@@ -372,16 +372,10 @@ pub struct TempFile {
 
 /// Mount points that must not be walked (AppImages, portals, network shares).
 fn foreign_mounts(ctx: &ScanCtx) -> HashSet<String> {
-    ctx.sys
-        .read_string("/proc/mounts")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split_whitespace().skip(1);
-            let (point, kind) = (f.next()?, f.next()?);
-            (kind.starts_with("fuse") || kind.starts_with("nfs") || kind == "cifs" || kind == "squashfs")
-                .then(|| point.to_string())
-        })
+    crate::mounttable::read(ctx.sys)
+        .into_iter()
+        .filter(|m| m.kind.starts_with("fuse") || m.kind.starts_with("nfs") || m.kind == "cifs" || m.kind == "squashfs")
+        .map(|m| m.point)
         .collect()
 }
 

@@ -210,16 +210,10 @@ pub fn analyze_user_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
 /// Is this a program inside a mounted AppImage (its own file system under /tmp)?
 pub fn is_appimage_mount(sys: &crate::sys::SysRoot, exe: &str) -> bool {
     exe.starts_with("/tmp/.mount_")
-        && sys.read_string("/proc/mounts").unwrap_or_default().lines().any(|line| {
-            let mut f = line.split_whitespace().skip(1);
-            match (f.next(), f.next()) {
-                (Some(point), Some(kind)) => {
-                    kind.starts_with("fuse")
-                        && point.starts_with("/tmp/.mount_")
-                        && exe.starts_with(&format!("{point}/"))
-                }
-                _ => false,
-            }
+        && crate::mounttable::read(sys).iter().any(|m| {
+            m.kind.starts_with("fuse")
+                && m.point.starts_with("/tmp/.mount_")
+                && exe.starts_with(&format!("{}/", m.point))
         })
 }
 

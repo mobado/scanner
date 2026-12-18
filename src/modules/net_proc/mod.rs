@@ -549,11 +549,10 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
         .iter()
         .find(|p| p.is_kernel_thread() && (p.comm.starts_with("NFSv4 callback") || p.comm == "lockd"))
         .map(|p| p.comm.clone());
-    let nfs_mount = ctx.sys.read_string("/proc/mounts").ok().and_then(|m| {
-        m.lines()
-            .find(|l| l.split_whitespace().nth(2).map(|t| t.starts_with("nfs")).unwrap_or(false))
-            .map(|l| l.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
-    });
+    let nfs_mount = crate::mounttable::read(ctx.sys)
+        .into_iter()
+        .find(|m| m.kind.starts_with("nfs"))
+        .map(|m| format!("{} {} {}", m.source, m.point, m.kind));
     let (sev, desc) = match (&nfs_thread, &nfs_mount, s.uid) {
         (Some(t), Some(_), 0) => (
             Severity::Low,

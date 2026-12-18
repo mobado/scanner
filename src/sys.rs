@@ -1416,7 +1416,7 @@ pub fn user_fuse_mounts(table: &str) -> Vec<(String, u32)> {
                 return None;
             }
             let user: u32 = options.split(',').find_map(|o| o.strip_prefix("user_id="))?.parse().ok()?;
-            (user != 0).then(|| (unescape_mount(point), user))
+            (user != 0).then(|| (crate::mounttable::unescape(point), user))
         })
         .collect()
 }
@@ -1446,11 +1446,6 @@ pub fn mount_of(file: &fs::File) -> Option<u64> {
     let flags = AtFlags::EMPTY_PATH | AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_DONT_SYNC;
     let found = statx(file, "", flags, StatxFlags::empty()).ok()?;
     (found.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(found.stx_mnt_id)
-}
-
-/// A mount point as the kernel writes it: space, tab, newline and backslash as `\040` and so on.
-fn unescape_mount(point: &str) -> String {
-    point.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
 }
 
 /// Do owner, group, mode and access list let `user` do `rights` (4 read, 1 pass) with a file of

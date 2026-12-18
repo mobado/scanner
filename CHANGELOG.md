@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+* **One reader of the mount table, which decodes it** (`mounttable`): `\040`, `\011`, `\012` and `\134` in a mount point are a space, tab, newline and backslash for `is_appimage_mount`, the walk of temporary folders (`foreign_mounts`), the choice of local file systems in `fs_perms`, the NFS check of `net_proc` and the FUSE mounts of `sys`; the two copies of `unescape_mount` are gone. An AppImage whose folder has a space in its name is no longer a program from /tmp on the network (`NET-TMP-SOCKET`), and a test fails for new code that reads `/proc/mounts` itself.
 * **No automatic baseline is saved or completed from a scan in which a core module was `limited` or `failed`** (`autobaseline::not_everything_seen`): what such a module did not see would count as known the next night. The note names the modules; a baseline can still be saved by hand with `--baseline-save`.
 
 ## 0.40.45

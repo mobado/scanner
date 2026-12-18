@@ -29,6 +29,7 @@ pub mod html;
 pub mod mapped;
 pub mod modules;
 pub mod mounts;
+pub mod mounttable;
 pub mod nightly;
 mod offspring;
 pub mod perms;
