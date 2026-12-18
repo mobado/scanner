@@ -878,3 +878,65 @@ mod saving_a_baseline_by_hand {
         assert!(why.contains("only the baseline"), "saving a baseline does not clear the whitelist: {why}");
     }
 }
+
+// ------------------------------------------------------------------ the system whitelist must be readable
+
+mod files_everyone_reads {
+    use super::*;
+    use scanner::config_update::{update_file, Update};
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).expect("meta").permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn a_whitelist_made_or_updated_by_the_package_can_be_read_by_everyone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("etc/scanner/whitelist.toml");
+        // created by the package: the window and every scan of an ordinary user read it
+        assert!(matches!(update_file(&path).expect("created"), Update::Created));
+        assert_eq!(mode(&path) & 0o044, 0o044, "the whitelist is {:o}, and a user cannot read it", mode(&path));
+        assert_eq!(mode(&path.with_extension("defaults.json")) & 0o044, 0o044, "the record of defaults too");
+        // updated: the new text and the copy of the old one
+        fs::write(&path, "allowed_listen_ports = [\"tcp/22\"]\n").expect("write");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("chmod");
+        let _ = fs::remove_file(path.with_extension("defaults.json"));
+        assert!(matches!(update_file(&path).expect("updated"), Update::Added { .. }));
+        assert_eq!(mode(&path) & 0o044, 0o044);
+        assert_eq!(mode(&path.with_extension("toml.bak")) & 0o044, 0o044, "the copy of the old file");
+    }
+
+    #[test]
+    fn a_report_is_still_the_owners_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("report.json");
+        scanner::saving::save(&path, b"{}").expect("saved");
+        assert_eq!(mode(&path), 0o600);
+        let public = dir.path().join("readable.toml");
+        scanner::saving::save_readable(&public, b"x = 1\n").expect("saved");
+        assert_eq!(mode(&public) & 0o044, 0o044);
+    }
+}
+
+mod a_whitelist_left_unreadable_by_an_earlier_version {
+    use super::*;
+    use scanner::config_update::update_file;
+
+    #[test]
+    fn is_made_readable_again_by_the_next_update() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("whitelist.toml");
+        let text = Config::default().to_toml().expect("toml");
+        fs::write(&path, text).expect("write");
+        let record = path.with_extension("defaults.json");
+        scanner::config_update::write_record(&path).expect("record");
+        for p in [&path, &record] {
+            fs::set_permissions(p, fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+        update_file(&path).expect("updated");
+        for p in [&path, &record] {
+            let mode = fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+            assert_eq!(mode & 0o044, 0o044, "{} is {mode:o}", p.display());
+        }
+    }
+}

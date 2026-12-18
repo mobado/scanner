@@ -59,8 +59,20 @@ pub fn writer(path: &Path) -> io::Result<Option<User>> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::PermissionDenied, format!("not written as root, because {why}; choose a folder only root can change, such as /var/log/scanner")))
 }
 
-/// Write a file (creating its folders) as whoever is allowed to write there.
+/// Write a file (creating its folders) as whoever is allowed to write there. A new file is the
+/// owner's alone (mode 0600): a report names every finding of a computer.
 pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
+    save_with_mode(path, data, 0o600)
+}
+
+/// [`save`] for a file that everyone is meant to read (mode 0644 when it is new): the system
+/// whitelist, which the window and every scan of an ordinary user read, its record of defaults and
+/// its copy of the old file.
+pub fn save_readable(path: &Path, data: &[u8]) -> io::Result<()> {
+    save_with_mode(path, data, 0o644)
+}
+
+fn save_with_mode(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     // "--output /dev/stdout" is a link to wherever our own output goes
     if matches!(path.to_str(), Some("/dev/stdout" | "/dev/fd/1" | "/proc/self/fd/1")) {
         let mut out = io::stdout();
@@ -68,12 +80,12 @@ pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
         return out.flush();
     }
     match writer(path)? {
-        Some(user) => save_as(user, path, data),
+        Some(user) => save_as_mode(user, path, data, mode),
         None => {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)?;
             }
-            replace_whole(path, data)
+            replace_whole(path, data, mode)
         }
     }
 }
@@ -81,7 +93,7 @@ pub fn save(path: &Path, data: &[u8]) -> io::Result<()> {
 /// Write a regular file whole: a new file next to it, flushed, then renamed over it, keeping the
 /// old file's permissions, and the folder flushed. Readers see the old content or the new, never a
 /// part. Anything that is not a regular file (a device, a pipe) is written to directly.
-fn replace_whole(path: &Path, data: &[u8]) -> io::Result<()> {
+fn replace_whole(path: &Path, data: &[u8], new_mode: u32) -> io::Result<()> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let old = std::fs::symlink_metadata(path).ok();
     if old.as_ref().is_some_and(|m| !m.is_file()) {
@@ -95,9 +107,8 @@ fn replace_whole(path: &Path, data: &[u8]) -> io::Result<()> {
     name.push(path.file_name().unwrap_or_default());
     name.push(format!(".new-{}", std::process::id()));
     let new = folder.join(name);
-    // a new file is the owner's alone (a report names every finding of a computer); an old one
-    // keeps the mode it had
-    let mode = old.as_ref().map_or(0o600, |m| crate::perms::bits(m.mode()));
+    // a new file has the mode it was asked for; an old one keeps the mode it had
+    let mode = old.as_ref().map_or(new_mode, |m| crate::perms::bits(m.mode()));
     let written = (|| {
         let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
         file.write_all(data)?;
@@ -119,19 +130,26 @@ fn replace_whole(path: &Path, data: &[u8]) -> io::Result<()> {
 /// Create the folders and write the file in child processes that run as `user`; privileges are
 /// dropped before `mkdir` and `tee` start.
 pub fn save_as(user: User, path: &Path, data: &[u8]) -> io::Result<()> {
-    let full = std::path::absolute(path)?;
-    if let Some(parent) = full.parent() {
-        run_as(user, "/usr/bin/mkdir", &["-p"], parent, None)?;
-    }
-    run_as(user, "/usr/bin/tee", &[], &full, Some(data))
+    save_as_mode(user, path, data, 0o600)
 }
 
-fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option<&[u8]>) -> io::Result<()> {
+/// [`save_as`] with the mode a new file gets (0600 or 0644).
+fn save_as_mode(user: User, path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    let full = std::path::absolute(path)?;
+    if let Some(parent) = full.parent() {
+        run_as(user, "/usr/bin/mkdir", &["-p"], parent, None, mode)?;
+    }
+    run_as(user, "/usr/bin/tee", &[], &full, Some(data), mode)
+}
+
+fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option<&[u8]>, mode: u32) -> io::Result<()> {
     // a file written by `tee` is the writer's alone: the child sets the umask before it creates it
     // (a file that exists keeps its mode)
     let mut command = if program == "/usr/bin/tee" {
         let mut sh = crate::external_tools::trusted_command("/bin/sh").map_err(io::Error::other)?;
-        sh.args(["-c", "umask 077 && exec /usr/bin/tee -- \"$1\"", "sh"]);
+        // the umask that gives a new file the mode asked for: 077 for 0600, 022 for 0644
+        let umask = if mode & 0o044 != 0 { "umask 022" } else { "umask 077" };
+        sh.args(["-c", &format!("{umask} && exec /usr/bin/tee -- \"$1\""), "sh"]);
         sh
     } else {
         let mut plain = crate::external_tools::trusted_command(program).map_err(io::Error::other)?;

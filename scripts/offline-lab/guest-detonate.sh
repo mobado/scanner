@@ -283,6 +283,9 @@ if [ -n "${HELPER_TEST:-}" ]; then
         sleep 2
         waited=$((waited + 2))
     done
+    # what the window said, for the person who reads why a check failed (its own messages, as text)
+    as_anna_bus journalctl --user -u lab-scanner-window --no-pager 2>&1 | tail -n 40 | sed 's/^/LAB: window said: /'
+    as_anna_bus systemctl --user status lab-scanner-window --no-pager 2>&1 | head -n 12 | sed 's/^/LAB: window state: /'
     # still waiting for the password at the end: the dialog never took it
     if pgrep -x pkexec >/dev/null; then note pkexec-left yes; else note pkexec-left no; fi
     as_root=no

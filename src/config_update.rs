@@ -150,7 +150,7 @@ pub fn record_text() -> Result<String, ScanError> {
 /// Record that every current default has been offered for this file.
 pub fn write_record(file: &Path) -> Result<(), ScanError> {
     let path = record_path(file);
-    crate::saving::save(&path, record_text()?.as_bytes()).map_err(|e| ScanError::io(path, e))
+    crate::saving::save_readable(&path, record_text()?.as_bytes()).map_err(|e| ScanError::io(path, e))
 }
 
 #[derive(Debug, PartialEq)]
@@ -223,14 +223,31 @@ pub fn edited_whitelist(existing: Option<&str>, cfg: &Config, header: &str) -> R
     Ok(doc.to_string())
 }
 
+/// A whitelist, its record of defaults and its copy of the old file are meant to be read by
+/// everyone. Versions 0.40.43 and 0.40.44 made them with mode 0600, so that the window and every scan
+/// of an ordinary user stopped on "could not read the whitelist". Whoever owns the file gives it the
+/// mode back (a link is left alone: it is not what is read).
+fn make_readable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let siblings = [path.to_path_buf(), record_path(path), path.with_extension("toml.bak")];
+    for file in siblings {
+        let Ok(meta) = std::fs::symlink_metadata(&file) else { continue };
+        let mode = crate::perms::bits(std::os::unix::fs::MetadataExt::mode(&meta));
+        if meta.is_file() && mode & 0o044 != 0o044 {
+            let _ = std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode | 0o644));
+        }
+    }
+}
+
 /// Create or update a whitelist file with the defaults of this version.
 pub fn update_file(path: &Path) -> Result<Update, ScanError> {
+    make_readable(path);
     if !path.exists() {
         let body = Config::default().to_toml()?;
         let text = format!(
             "# Whitelist for scanner (Debian 13 \"Trixie\").\n# New default entries are added automatically when scanner is upgraded; your own changes\n# are kept, and entries you remove stay removed. Set add_new_defaults = false to stop that.\n# '*' in allowed_suid and fs_exclude_paths matches one name (not '/').\n\n{body}"
         );
-        crate::saving::save(path, text.as_bytes()).map_err(|e| ScanError::io(path, e))?;
+        crate::saving::save_readable(path, text.as_bytes()).map_err(|e| ScanError::io(path, e))?;
         write_record(path)?;
         return Ok(Update::Created);
     }
@@ -268,8 +285,8 @@ pub fn update_file(path: &Path) -> Result<Update, ScanError> {
     let mut backup = path.as_os_str().to_owned();
     backup.push(".bak");
     let backup = PathBuf::from(backup);
-    crate::saving::save(&backup, text.as_bytes()).map_err(|e| ScanError::io(&backup, e))?;
-    crate::saving::save(path, new_text.as_bytes()).map_err(|e| ScanError::io(path, e))?;
+    crate::saving::save_readable(&backup, text.as_bytes()).map_err(|e| ScanError::io(&backup, e))?;
+    crate::saving::save_readable(path, new_text.as_bytes()).map_err(|e| ScanError::io(path, e))?;
     write_record(path)?;
     let entries = additions.iter().flat_map(|(f, v)| v.iter().map(move |v| format!("{f}: {}", show(v)))).collect();
     Ok(Update::Added { entries, backup })
