@@ -243,21 +243,33 @@ const LINES_PER_GROUP: usize = 300_000;
 const OTHER_LINES: usize = 20_000;
 
 /// The log lines to judge.
-struct Logs {
-    lines: Vec<String>,
+pub struct Logs {
+    pub lines: Vec<String>,
     /// Journal lines that look like login messages but come from another program.
-    unconfirmed: Vec<(String, String)>,
+    pub unconfirmed: Vec<(String, String)>,
     /// Read from `auth.log`, which does not record which program wrote a line.
-    from_files: bool,
+    pub from_files: bool,
 }
 
 /// The journal of the live system, only lines from the programs that legitimately write them.
 /// `None` when there is no journal to read.
 fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
     let journalctl = crate::external_tools::find_binary("journalctl")?;
-    let days = ctx.cfg.log_days.max(1);
+    journal_logs(ctx.cfg.log_days.max(1), col, &|args| crate::external_tools::run_capture(&journalctl, args, 120))
+}
+
+/// [`read_journal`] with the way `journalctl` is run given: `run(arguments)`. A query that fails
+/// (it ends with an error, it is cut short, stopped, or its output cannot be read) is a gap that
+/// names the group of senders it was for, and the journal is not said to have been read. When no
+/// query of the senders worked, `None`: the log files are used instead.
+pub fn journal_logs(
+    days: u32,
+    col: &mut Collector,
+    run: &dyn Fn(&[&str]) -> Result<crate::external_tools::CmdOutput, crate::error::ScanError>,
+) -> Option<Logs> {
     let since = format!("--since=-{days}days");
-    let mut ask = |matches: &[String], most: usize| {
+    // `None`: the query did not give a complete, readable answer (a gap has been made)
+    let mut ask = |what: &str, matches: &[String], most: usize| -> Option<Vec<journal::Entry>> {
         let most = most.to_string();
         let mut args = vec![
             "--no-pager",
@@ -272,31 +284,57 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
             since.as_str(),
         ];
         args.extend(matches.iter().map(|m| m.as_str()));
-        match crate::external_tools::run_capture(&journalctl, &args, 120) {
-            Ok(o) => {
-                if o.timed_out {
-                    col.gap("auth_logs: reading the journal was stopped after 120 s; some lines are missing");
-                }
-                o.stdout.lines().filter_map(journal::parse_entry).collect::<Vec<_>>()
-            }
-            Err(e) => {
-                col.note(format!("auth_logs: journalctl could not run: {e}"));
-                Vec::new()
+        let failed = |col: &mut Collector, why: String| {
+            col.gap(format!("auth_logs: journal: NOT CHECKED for {what} – {why}"));
+            None
+        };
+        let o = match run(&args) {
+            Ok(o) => o,
+            Err(e) => return failed(col, format!("journalctl could not run: {e}")),
+        };
+        if o.timed_out {
+            return failed(col, "reading the journal was stopped after 120 s, so lines are missing".into());
+        }
+        if o.cut {
+            return failed(col, "journalctl wrote more than the scanner reads, so lines are missing".into());
+        }
+        if o.status != Some(0) {
+            return failed(col, format!("journalctl failed: {}", o.reason()));
+        }
+        let mut entries = Vec::new();
+        let mut unreadable = 0usize;
+        for line in o.stdout.lines().filter(|l| !l.trim().is_empty()) {
+            match journal::parse_entry(line) {
+                Some(entry) => entries.push(entry),
+                None => unreadable += 1,
             }
         }
+        if unreadable > 0 {
+            return failed(col, format!("{unreadable} line(s) of the journal's answer could not be read"));
+        }
+        Some(entries)
     };
-    let others = ask(&journal::any_sender(), OTHER_LINES);
+    let others = ask("any sender", &journal::any_sender(), OTHER_LINES)?;
     if others.is_empty() {
         return None;
     }
     let mut entries = Vec::new();
     let mut full = Vec::new();
+    let (mut worked, mut failed_groups) = (0usize, 0usize);
     for (name, matches) in journal::queries() {
-        let found = ask(&matches, LINES_PER_GROUP);
+        let Some(found) = ask(name, &matches, LINES_PER_GROUP) else {
+            failed_groups += 1;
+            continue;
+        };
+        worked += 1;
         if found.len() >= LINES_PER_GROUP {
             full.push(name);
         }
         entries.extend(found.into_iter().filter(journal::from_real_source));
+    }
+    if worked == 0 {
+        // nothing of the senders was read: the files are looked at instead
+        return None;
     }
     for name in full {
         col.note(format!("auth_logs: only the newest {LINES_PER_GROUP} journal lines of {name} were read"));
@@ -311,9 +349,11 @@ fn read_journal(ctx: &ScanCtx, col: &mut Collector) -> Option<Logs> {
         .map(|e| (journal::to_line(e), e.exe.clone()))
         .filter(|(line, _)| parse_line(line).is_some())
         .collect();
-    col.note(format!(
-        "auth_logs: read the journal for the last {days} days (only lines from the programs that write them)"
-    ));
+    if failed_groups == 0 {
+        col.note(format!(
+            "auth_logs: read the journal for the last {days} days (only lines from the programs that write them)"
+        ));
+    }
     Some(Logs { lines: entries.iter().map(journal::to_line).collect(), unconfirmed, from_files: false })
 }
 

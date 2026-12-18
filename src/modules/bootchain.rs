@@ -243,7 +243,17 @@ fn check_disk_errors(ctx: &ScanCtx, col: &mut Collector) {
         if let Some(journalctl) = crate::external_tools::find_binary("journalctl") {
             let since = format!("--since=-{}days", ctx.cfg.log_days.max(1));
             let args = ["--no-pager", "-q", "-o", "short-iso", "-k", "-p", "err", "-n", "20000", since.as_str()];
-            if let Ok(o) = crate::external_tools::run_capture(&journalctl, &args, 60) {
+            let answer = crate::external_tools::run_capture(&journalctl, &args, 60);
+            if let Err(why) = answer.as_ref().map_err(|e| e.to_string()).and_then(|o| {
+                if o.status == Some(0) && !o.cut && !o.timed_out {
+                    Ok(())
+                } else {
+                    Err(o.reason())
+                }
+            }) {
+                col.gap(format!("bootchain: the kernel's disk errors in the journal were not read ({why})"));
+            }
+            if let Some(o) = answer.ok().filter(|o| o.status == Some(0) && !o.cut && !o.timed_out) {
                 let lines = disk_error_lines(o.stdout.lines());
                 let more = lines.len().saturating_sub(8);
                 evidence.extend(lines.iter().skip(more).map(|l| clip(l, 200)));

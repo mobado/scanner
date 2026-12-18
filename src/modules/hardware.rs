@@ -91,7 +91,20 @@ fn check_usb(ctx: &ScanCtx, col: &mut Collector, peripherals: &mut Vec<String>) 
     let Some(journalctl) = crate::external_tools::find_binary("journalctl") else { return };
     let since = format!("--since=-{}days", ctx.cfg.log_days.max(1));
     let args = ["--no-pager", "-q", "-o", "short-iso", "--dmesg", "--boot=all", "-n", "200000", since.as_str()];
-    let Ok(out) = crate::external_tools::run_capture(&journalctl, &args, 60) else { return };
+    let out = match crate::external_tools::run_capture(&journalctl, &args, 60) {
+        Ok(o) if o.status == Some(0) && !o.cut && !o.timed_out => o,
+        Ok(o) => {
+            col.gap(format!(
+                "hardware: the kernel log of earlier boots was not read for plugged-in keyboards ({})",
+                o.reason()
+            ));
+            return;
+        }
+        Err(e) => {
+            col.gap(format!("hardware: the kernel log of earlier boots was not read for plugged-in keyboards ({e})"));
+            return;
+        }
+    };
     // `--dmesg` with `--boot=all` covers earlier boots; each line keeps its time stamp
     let lines: Vec<&str> = out.stdout.lines().filter(|l| l.contains("usb") || l.contains("USB")).collect();
     let seen = log_keyboard_drives(&lines);

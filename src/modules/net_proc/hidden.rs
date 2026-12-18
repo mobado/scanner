@@ -475,10 +475,20 @@ pub(super) fn check_ps_view(ctx: &ScanCtx, col: &mut Collector) {
     }
     let Some(ps) = crate::external_tools::find_binary("ps") else { return };
     let before: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
-    let Ok(out) = crate::external_tools::run_capture(&ps, &["-e", "-o", "pid="], 30) else { return };
-    if out.status != Some(0) {
-        return;
-    }
+    let out = match crate::external_tools::run_capture(&ps, &["-e", "-o", "pid="], 30) {
+        Ok(out) if out.status == Some(0) && !out.cut && !out.timed_out => out,
+        Ok(out) => {
+            col.gap(format!(
+                "{MODULE}: ps failed ({}) – its list of processes was not compared with /proc",
+                out.reason()
+            ));
+            return;
+        }
+        Err(e) => {
+            col.gap(format!("{MODULE}: ps could not run ({e}) – its list of processes was not compared with /proc"));
+            return;
+        }
+    };
     let listed: HashSet<u32> = out.stdout.lines().filter_map(|l| l.trim().parse().ok()).collect();
     let after: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
     let (from_ps, mut from_proc) = ps_differences(&before, &listed, &after);

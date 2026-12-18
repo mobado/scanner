@@ -190,12 +190,12 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let out = match crate::external_tools::run_capture(&apt, &["-s", "-o", "Debug::NoLocking=true", "upgrade"], 90) {
         Ok(o) => o,
         Err(e) => {
-            col.note(format!("updates: apt-get could not run: {e}"));
+            col.gap(format!("updates: apt-get could not run: {e} – pending updates were not checked"));
             return;
         }
     };
     if out.status != Some(0) {
-        col.note(format!("updates: apt-get -s upgrade failed: {}", out.stderr.lines().next().unwrap_or("").trim()));
+        col.gap(format!("updates: apt-get -s upgrade failed ({}) – pending updates were not checked", out.reason()));
         return;
     }
     let pending = parse_apt_simulation(&out.stdout);
