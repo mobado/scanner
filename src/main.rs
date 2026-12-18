@@ -120,6 +120,11 @@ struct Cli {
     #[arg(long)]
     acknowledge_watch: bool,
 
+    /// With --acknowledge-watch: approve, without asking, the changes that are listed in the same
+    /// run (and only those)
+    #[arg(long, requires = "acknowledge_watch")]
+    yes: bool,
+
     /// For the nightly run: keep a mark in FILE until the report is written, and say in the
     /// report when the mark of an earlier run is still there (it did not finish)
     #[arg(long, value_name = "FILE")]
@@ -298,21 +303,16 @@ fn real_main(cli: Cli) -> Result<u8> {
         // one change at a time: the same lock the window's helper takes
         let _lock = scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR))
             .map_err(anyhow::Error::msg)?;
-        // what is approved is said first, then done
+        // what is approved is shown first, then asked; only what was shown is acknowledged
         let watched = scanner::watch::Watched::system();
-        let pending = scanner::watch::pending_changes(&watched);
-        if pending.is_empty() {
-            println!("The nightly watch has found no change of the whitelist or the baseline: nothing to acknowledge.");
-        } else {
-            println!("Acknowledging these changes, which the nightly watch reported:");
-            for line in &pending {
-                println!("{}", shown(line));
-            }
-        }
-        scanner::watch::acknowledge(&watched)
+        let stdin = std::io::stdin();
+        let terminal = stdin.is_terminal() && std::io::stdout().is_terminal();
+        let mut input = stdin.lock();
+        let result = scanner::watch::acknowledge_asked(&watched, &mut input, &mut std::io::stdout(), terminal, cli.yes)
+            .map_err(anyhow::Error::msg)
             .context("the nightly run's references could not be brought up to date")?;
-        println!("The whitelist and the automatic baseline, as they are now, are what the nightly scan compares with from tonight on.");
-        return Ok(0);
+        // nobody said yes: nothing was changed, which is not a success
+        return Ok(if result == scanner::watch::Acknowledged::Declined { 1 } else { 0 });
     }
     if let Some(path) = &cli.update_config {
         use scanner::config_update::{update_file, Update};

@@ -419,6 +419,77 @@ pub fn pending_changes(w: &Watched) -> Vec<String> {
         .collect()
 }
 
+/// How `scanner --acknowledge-watch` ended.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Acknowledged {
+    /// Nothing was reported as changed: nothing was done.
+    NothingPending,
+    /// The changes that were shown are acknowledged.
+    Done,
+    /// Nobody said yes (or there was nobody to ask): nothing was changed.
+    Declined,
+}
+
+/// `scanner --acknowledge-watch`: show what changed, ask, and only on a yes acknowledge exactly what
+/// was shown. The changes are read once (`check`); each is acknowledged with the hash it was shown
+/// with (`acknowledge_shown`), so a file that changed after it was shown is not approved, and the
+/// answer says to look again. `terminal` is whether `input` is a person at a terminal: without one,
+/// and without `yes` (`--yes`, which approves what this run printed and nothing else), nothing is
+/// changed. The caller holds the whitelist lock.
+pub fn acknowledge_asked(
+    w: &Watched,
+    input: &mut dyn io::BufRead,
+    out: &mut dyn io::Write,
+    terminal: bool,
+    yes: bool,
+) -> Result<Acknowledged, String> {
+    let shown: Vec<(&'static str, String, String)> = check(w)
+        .0
+        .into_iter()
+        .filter(|f| f.rule == WHITELIST_CHANGED || f.rule == BASELINE_CHANGED)
+        .filter_map(|f| {
+            let (rule, what) = if f.rule == WHITELIST_CHANGED {
+                (WHITELIST_CHANGED, "the whitelist")
+            } else {
+                (BASELINE_CHANGED, "the automatic baseline")
+            };
+            let text = format!("{what}: {}\n  {}", f.title, f.evidence.lines().collect::<Vec<_>>().join("\n  "));
+            f.sha256.map(|sha| (rule, sha, text))
+        })
+        .collect();
+    let say = |out: &mut dyn io::Write, text: &str| writeln!(out, "{text}").map_err(|e| e.to_string());
+    if shown.is_empty() {
+        say(out, "The nightly watch has found no change of the whitelist or the baseline: nothing to acknowledge.")?;
+        return Ok(Acknowledged::NothingPending);
+    }
+    say(out, "These changes were reported by the nightly watch:")?;
+    for (_, _, text) in &shown {
+        say(out, text)?;
+    }
+    let approved = if yes {
+        true
+    } else if terminal {
+        write!(out, "Acknowledge them, so that the nightly scan compares with the files as they are now? [y/N] ")
+            .and_then(|()| out.flush())
+            .map_err(|e| e.to_string())?;
+        let mut answer = String::new();
+        input.read_line(&mut answer).map_err(|e| e.to_string())?;
+        matches!(answer.trim().to_lowercase().as_str(), "y" | "yes" | "j" | "ja")
+    } else {
+        say(out, "There is no terminal to ask at, so nothing was changed. Run it in a terminal, or add --yes to approve what is listed above.")?;
+        false
+    };
+    if !approved {
+        say(out, "Nothing was changed.")?;
+        return Ok(Acknowledged::Declined);
+    }
+    for (rule, sha, _) in &shown {
+        acknowledge_shown(w, rule, sha)?;
+    }
+    say(out, "Acknowledged. The nightly scan compares with the whitelist and the baseline as they were shown, from tonight on.")?;
+    Ok(Acknowledged::Done)
+}
+
 /// Root saved a baseline of its own at the automatic baseline's place: only the baseline is looked
 /// at. The reference of the baseline moves forward; the whitelist is not touched, and a change of it
 /// is reported next night as before (`acknowledge` or the window's "Acknowledge…" says it is known).

@@ -869,6 +869,86 @@ mod saving_a_baseline_by_hand {
         assert!(pending_changes(&w).is_empty());
     }
 
+    fn ask(w: &Watched, input: &str, terminal: bool, yes: bool) -> (scanner::watch::Acknowledged, String) {
+        let mut out = Vec::new();
+        let result =
+            scanner::watch::acknowledge_asked(w, &mut input.as_bytes(), &mut out, terminal, yes).expect("asked");
+        (result, String::from_utf8(out).expect("text"))
+    }
+
+    #[test]
+    fn acknowledge_watch_shows_the_changes_asks_and_acknowledges_on_a_yes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        let (result, said) = ask(&w, "y\n", true, false);
+        assert_eq!(result, scanner::watch::Acknowledged::Done);
+        assert!(said.contains("NET-REVSHELL") && said.contains("[y/N]"), "{said}");
+        assert!(rules(&w).is_empty(), "both are acknowledged");
+    }
+
+    #[test]
+    fn acknowledge_watch_changes_nothing_on_a_no_or_an_empty_answer() {
+        for answer in ["n\n", "\n", ""] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let w = changed(dir.path());
+            let (result, said) = ask(&w, answer, true, false);
+            assert_eq!(result, scanner::watch::Acknowledged::Declined, "{answer:?}");
+            assert!(said.contains("Nothing was changed"), "{said}");
+            assert_eq!(rules(&w).len(), 2, "still alarms: {answer:?}");
+        }
+    }
+
+    #[test]
+    fn acknowledge_watch_changes_nothing_without_a_terminal_unless_yes_is_given() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        // even a "y" on a pipe is not an answer from a person
+        let (result, said) = ask(&w, "y\n", false, false);
+        assert_eq!(result, scanner::watch::Acknowledged::Declined);
+        assert!(said.contains("no terminal"), "{said}");
+        assert_eq!(rules(&w).len(), 2);
+        // --yes approves what the same run printed
+        let (result, said) = ask(&w, "", false, true);
+        assert_eq!(result, scanner::watch::Acknowledged::Done);
+        assert!(said.contains("NET-REVSHELL"), "what is approved is printed first: {said}");
+        assert!(rules(&w).is_empty());
+    }
+
+    #[test]
+    fn a_file_that_changes_after_it_was_shown_is_not_acknowledged() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        // the person answers after the files were swapped: the input is read when asked
+        struct Swap<'a>(&'a Watched, bool);
+        impl std::io::Read for Swap<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.1 {
+                    self.1 = true;
+                    fs::write(&self.0.whitelist, "ignore_rules = [\"ALL-OF-THEM\"]\n").expect("swap");
+                    buf[..2].copy_from_slice(b"y\n");
+                    return Ok(2);
+                }
+                Ok(0)
+            }
+        }
+        let mut input = std::io::BufReader::new(Swap(&w, false));
+        let mut out = Vec::new();
+        let result = scanner::watch::acknowledge_asked(&w, &mut input, &mut out, true, false);
+        assert!(result.is_err(), "{result:?}");
+        let left = rules(&w);
+        assert!(left.contains(&"CFG-WHITELIST-CHANGED".to_string()), "the swapped file still alarms: {left:?}");
+    }
+
+    #[test]
+    fn nothing_pending_changes_nothing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let w = changed(dir.path());
+        acknowledge(&w).expect("acknowledged");
+        let (result, said) = ask(&w, "y\n", true, false);
+        assert_eq!(result, scanner::watch::Acknowledged::NothingPending);
+        assert!(said.contains("nothing to acknowledge"), "{said}");
+    }
+
     #[test]
     fn the_hold_says_what_clears_it() {
         let dir = tempfile::tempdir().expect("tempdir");
