@@ -1169,6 +1169,14 @@ impl Config {
         std::fs::File::open(path)
             .and_then(|f| f.take(MOST_BYTES + 1).read_to_string(&mut text))
             .map_err(|e| ScanError::io(path, e))?;
+        Self::from_text(path, &text)
+    }
+
+    /// [`Self::load_checked`] for a whitelist whose text has been read already (`path` says what
+    /// it is, and whether it is JSON): the same checks and the same result, without reading the
+    /// file again. The nightly run uses the text it hashed for the watch, so that the whitelist it
+    /// judged is the whitelist it recorded.
+    pub fn from_text(path: &Path, text: &str) -> Result<(Self, Vec<String>), ScanError> {
         if text.len() as u64 > MOST_BYTES {
             return Err(ScanError::Config(format!(
                 "{} is larger than any whitelist ({} MB); it was not used",
@@ -1177,14 +1185,14 @@ impl Config {
             )));
         }
         let is_json = path.extension().map(|e| e.eq_ignore_ascii_case("json")).unwrap_or(false);
-        let warnings: Vec<String> = Self::unknown_keys(&text, is_json)
+        let warnings: Vec<String> = Self::unknown_keys(text, is_json)
             .into_iter()
             .map(|key| format!("unknown key '{key}' in {} is ignored", path.display()))
             .collect();
         let parsed: Result<Config, String> = if is_json {
-            serde_json::from_str(&text).map_err(|e| e.to_string())
+            serde_json::from_str(text).map_err(|e| e.to_string())
         } else {
-            toml::from_str(&text).map_err(|e| e.to_string())
+            toml::from_str(text).map_err(|e| e.to_string())
         };
         let mut cfg = parsed.map_err(|e| ScanError::Config(format!("{}: {e}", path.display())))?;
         if let Some(why) = cfg.too_new() {

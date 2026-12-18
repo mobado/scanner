@@ -168,6 +168,19 @@ pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
     (out, snapshot)
 }
 
+/// The whitelist for the nightly run, made from the text `check` read and hashed (`snapshot`), not
+/// from the file read a second time: what the run judges by is what it records for the next night,
+/// even when the file is swapped between the two. `chosen` is the whitelist the run was to use;
+/// `None` when it is not the watched one or there was no text (the caller loads it as before).
+pub fn config_from_snapshot(
+    w: &Watched,
+    snapshot: &Snapshot,
+    chosen: Option<&Path>,
+) -> Option<Result<(crate::config::Config, Vec<String>), crate::error::ScanError>> {
+    let text = snapshot.whitelist.as_deref()?;
+    (chosen? == w.whitelist.as_path()).then(|| crate::config::Config::from_text(&w.whitelist, text))
+}
+
 /// Where the helper notes what it changed in the whitelist, next to the nightly run's copy of it.
 fn helper_notes_path(w: &Watched) -> PathBuf {
     w.whitelist_copy.with_file_name("whitelist-helper-changes")

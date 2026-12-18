@@ -136,6 +136,7 @@ impl ScannerApp {
             watch_wallet_secs: None,
             baseline_compare: (!self.baseline_compare.trim().is_empty())
                 .then(|| PathBuf::from(self.baseline_compare.trim())),
+            baseline_sha256: None,
             min_severity: Severity::Info,
         };
         if opts.modules.is_empty() && opts.tools.is_empty() {

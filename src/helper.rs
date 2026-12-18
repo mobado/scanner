@@ -493,6 +493,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 deep_pid_scan: *deep_pid_scan,
                 watch_wallet_secs: None,
                 baseline_compare: compare,
+                baseline_sha256: None,
                 min_severity: Severity::Info,
             };
             // never saves the automatic baseline; only the nightly scan does

@@ -458,6 +458,14 @@ impl Baseline {
     /// [`MOST_BYTES`] and [`MOST_ENTRIES`], a known format version, and unchanged
     /// while it was read. Each refusal says what is wrong and what to do.
     pub fn load(path: &Path) -> Result<Baseline, ScanError> {
+        Self::load_hashed(path).map(|(baseline, _)| baseline)
+    }
+
+    /// [`Self::load`], and the SHA-256 of the bytes that were read and used (the same hash the
+    /// nightly watch makes of the file), so that a caller can tell whether it is the file that was
+    /// looked at before.
+    pub fn load_hashed(path: &Path) -> Result<(Baseline, String), ScanError> {
+        use sha2::{Digest, Sha256};
         use std::io::Read;
         use std::os::unix::fs::MetadataExt;
         let shown = path.display();
@@ -509,7 +517,7 @@ impl Baseline {
         if b.entries() > MOST_ENTRIES {
             return Err(refuse(format!("holds {} entries, more than any machine has ({MOST_ENTRIES})", b.entries())));
         }
-        Ok(b)
+        Ok((b, format!("{:x}", Sha256::digest(&bytes))))
     }
 
     /// How many entries it holds in all.

@@ -115,6 +115,10 @@ pub struct ScanOptions {
     /// scan, otherwise not at all.
     pub watch_wallet_secs: Option<u64>,
     pub baseline_compare: Option<PathBuf>,
+    /// The SHA-256 the baseline must have to be compared with ("none": there was no file). Set by
+    /// the nightly run to what its watch read; a baseline that is another file by the time it is
+    /// read is not used, and the run says so.
+    pub baseline_sha256: Option<String>,
     /// The lowest level a person wants to see. Not applied by the scan: the summary, the verdict,
     /// the exit code and the decision about the baseline are made from everything found. A caller
     /// that shows the report cuts it with [`crate::report::Report::at_least`].
@@ -129,6 +133,7 @@ impl Default for ScanOptions {
             deep_pid_scan: false,
             watch_wallet_secs: None,
             baseline_compare: None,
+            baseline_sha256: None,
             min_severity: Severity::Info,
         }
     }
@@ -207,6 +212,10 @@ pub fn run_scan_guarded(
     let refused = opts.baseline_compare.as_deref().and_then(baseline::distrust);
     if refused.is_some() {
         opts.baseline_compare = None;
+    }
+    // the automatic baseline is compared with only if it is the file the watch read
+    if opts.baseline_compare == Some(crate::autobaseline::default_path()) {
+        opts.baseline_sha256 = baseline_read.map(str::to_string);
     }
     let mut report = run_scan(sys, cfg, &opts, progress);
     report.notes.extend(refused);
@@ -679,7 +688,14 @@ fn compare_baseline(
     let mut baseline_unreadable = false;
     if let Some(path) = &opts.baseline_compare {
         progress("Comparing against the baseline …");
-        match Baseline::load(path) {
+        let loaded = Baseline::load_hashed(path).and_then(|(b, sha)| match &opts.baseline_sha256 {
+            Some(expected) if *expected != sha => Err(crate::error::ScanError::Baseline(format!(
+                "the baseline {} is not the file the nightly watch read (SHA-256 {sha}, read before: {expected}); it was not used (CFG-BASELINE-CHANGED)",
+                path.display()
+            ))),
+            _ => Ok(b),
+        });
+        match loaded {
             Ok(b) => {
                 // new ports of programs trusted in the whitelist (installed under /usr) are not reported
                 let trusted = |name: &str, exe: &str| cfg.is_listen_process_allowed(name, Some(exe));

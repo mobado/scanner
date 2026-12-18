@@ -490,6 +490,7 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
             deep_pid_scan: true,
             watch_wallet_secs: cli.watch_wallet,
             baseline_compare,
+            baseline_sha256: None,
             min_severity,
         });
     }
@@ -499,6 +500,7 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
         deep_pid_scan: cli.deep_pid_scan,
         watch_wallet_secs: cli.watch_wallet,
         baseline_compare,
+        baseline_sha256: None,
         min_severity,
     })
 }
@@ -513,31 +515,6 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         }),
         None => None,
     };
-    // the nightly run does not stop for a whitelist it cannot read (that would silence it): it runs
-    // with the defaults, says so, and saves no baseline
-    let mut broken: Option<scanner::finding::Finding> = None;
-    let (cfg, _, warning) = match load_config(&cli.config) {
-        Ok(loaded) => loaded,
-        Err(e) if cli.nightly_mark.is_some() => {
-            let shown_path = cli
-                .config
-                .clone()
-                .or_else(scanner::config::default_whitelist_path)
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "the whitelist".into());
-            let why = format!("{e:#}");
-            eprintln!("scanner: {}", shown(&why));
-            broken = Some(scanner::watch::broken_whitelist_finding(&shown_path, &why));
-            (Config::default(), None, Some(why))
-        }
-        Err(e) => return Err(e),
-    };
-    let opts = parse_opts(cli)?;
-    if !cli.root.is_dir() {
-        bail!("the root {} is not a directory", cli.root.display());
-    }
-    let sys = SysRoot::new(&cli.root);
-    let interactive = std::io::stderr().is_terminal();
     // the nightly run: did the whitelist or the automatic baseline change since the last run?
     // Checked before the scan, which may save the baseline itself.
     let nightly_on_this_system = cli.nightly_mark.is_some() && cli.root.as_os_str() == "/";
@@ -563,6 +540,53 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     } else {
         (Vec::new(), scanner::watch::Snapshot::default())
     };
+    // the nightly run does not stop for a whitelist it cannot read (that would silence it): it runs
+    // with the defaults, says so, and saves no baseline
+    let mut broken: Option<scanner::finding::Finding> = None;
+    // the nightly run judges by the whitelist text it hashed for the watch, not by a second reading
+    let chosen = cli.config.clone().or_else(scanner::config::default_whitelist_path);
+    let distrusted = chosen.as_deref().and_then(scanner::config::distrust).is_some();
+    let from_snapshot = if nightly_on_this_system && !distrusted {
+        scanner::watch::config_from_snapshot(&watched, &snapshot, chosen.as_deref())
+    } else {
+        None
+    };
+    let loaded = match from_snapshot {
+        Some(Ok((cfg, warnings))) => {
+            let warning = (!warnings.is_empty()).then(|| warnings.join("; "));
+            if let Some(w) = &warning {
+                eprintln!("scanner: {}", shown(w));
+            }
+            Ok((cfg, chosen.clone(), warning))
+        }
+        Some(Err(e)) => Err(anyhow::Error::new(e).context(format!(
+            "could not read the whitelist {}",
+            chosen.as_deref().map(|p| p.display().to_string()).unwrap_or_default()
+        ))),
+        None => load_config(&cli.config),
+    };
+    let (cfg, _, warning) = match loaded {
+        Ok(loaded) => loaded,
+        Err(e) if cli.nightly_mark.is_some() => {
+            let shown_path = cli
+                .config
+                .clone()
+                .or_else(scanner::config::default_whitelist_path)
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "the whitelist".into());
+            let why = format!("{e:#}");
+            eprintln!("scanner: {}", shown(&why));
+            broken = Some(scanner::watch::broken_whitelist_finding(&shown_path, &why));
+            (Config::default(), None, Some(why))
+        }
+        Err(e) => return Err(e),
+    };
+    let opts = parse_opts(cli)?;
+    if !cli.root.is_dir() {
+        bail!("the root {} is not a directory", cli.root.display());
+    }
+    let sys = SysRoot::new(&cli.root);
+    let interactive = std::io::stderr().is_terminal();
     // only the nightly scan writes the automatic baseline; showing changes updates nothing
     let upkeep = if cli.no_auto_baseline || cli.baseline_diff.is_some() {
         scanner::scan::Upkeep::Off
