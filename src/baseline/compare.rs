@@ -268,7 +268,7 @@ fn compare_capabilities(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
 
 /// Programs added to a home folder, its download folders or `~/.local/bin` since the baseline,
 /// and compiled programs that changed. Packed programs are High and listed first.
-fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
+fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
     let (Some(old), Some(new)) = (&base.home_programs, &inv.home_programs) else { return };
     let packed = |what: &str| what.contains("packed with UPX");
     let mut news: Vec<(&String, &String, bool)> = new
@@ -279,13 +279,8 @@ fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
         })
         .collect();
     news.sort_by_key(|(path, now, changed)| (!packed(now), *changed, *path));
-    if news.len() > HOME_PROGRAMS_SHOWN {
-        notes.push(format!(
-            "{} more new or changed programs in home folders were not listed",
-            news.len() - HOME_PROGRAMS_SHOWN
-        ));
-    }
-    for (path, now, changed) in news.into_iter().take(HOME_PROGRAMS_SHOWN) {
+    let rest = news.split_off(news.len().min(HOME_PROGRAMS_SHOWN));
+    for (path, now, changed) in news {
         let (rule, title) = if changed {
             ("BASE-HOME-PROGRAM-CHANGED", format!("A program in a home folder changed since the baseline: {path}"))
         } else {
@@ -300,6 +295,43 @@ fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
                 .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
                 .verify(Verify::cmd("file").arg(path))
                 .verify(Verify::cmd("sha256sum").arg(path)),
+        );
+    }
+    push_rest(
+        out,
+        &rest.iter().map(|(p, n, c)| (p.as_str(), n.as_str(), *c, packed(n))).collect::<Vec<_>>(),
+        "BASE-HOME-PROGRAM-CHANGED",
+        "BASE-HOME-PROGRAM-NEW",
+        "home folders",
+        src,
+    );
+}
+
+/// What the limit left out of the programs list: one finding for the changed ones and one for the
+/// new ones, with the rule id of the findings above, the highest level among those left out and
+/// every path as a subject, so that a whitelist entry or a later comparison still sees them all.
+fn push_rest(
+    out: &mut Vec<Finding>,
+    rest: &[(&str, &str, bool, bool)],
+    changed_rule: &str,
+    new_rule: &str,
+    place: &str,
+    src: &str,
+) {
+    for (changed, rule) in [(true, changed_rule), (false, new_rule)] {
+        let part: Vec<&(&str, &str, bool, bool)> = rest.iter().filter(|r| r.2 == changed).collect();
+        if part.is_empty() {
+            continue;
+        }
+        let severity = if part.iter().any(|r| r.3) { Severity::High } else { Severity::Medium };
+        let kind = if changed { "changed" } else { "new" };
+        let listed: Vec<String> = part.iter().take(30).map(|r| r.0.to_string()).collect();
+        let more = if part.len() > 30 { format!("\n… and {} more", part.len() - 30) } else { String::new() };
+        out.push(
+            Finding::new(severity, MODULE, rule, format!("{} more {kind} programs in {place} since the baseline: not listed one by one", part.len()))
+                .evidence(format!("{}{more}\n(compared with {src})", listed.join("\n")))
+                .about(part.iter().map(|r| format!("{} {}", r.0, r.1)))
+                .description(format!("The first {HOME_PROGRAMS_SHOWN} are listed one by one; these are the rest, of the same kind and as serious as the most serious of them. Check that you know them, and look the hash up on VirusTotal or MalwareBazaar if not.")),
         );
     }
 }
@@ -334,26 +366,16 @@ fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
 }
 
 /// New and changed files in /usr/local/bin and /usr/local/sbin.
-fn compare_local_programs(
-    base: &Baseline,
-    inv: &Inventory,
-    src: &str,
-    out: &mut Vec<Finding>,
-    notes: &mut Vec<String>,
-) {
+fn compare_local_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
     let (Some(old), Some(new)) = (&base.local_programs, &inv.local_programs) else { return };
     let news: Vec<(&String, &String, bool)> = new
         .iter()
         .filter(|(path, now)| old.get(*path) != Some(*now))
         .map(|(path, now)| (path, now, old.contains_key(path)))
         .collect();
-    if news.len() > HOME_PROGRAMS_SHOWN {
-        notes.push(format!(
-            "{} more new or changed files in /usr/local were not listed",
-            news.len() - HOME_PROGRAMS_SHOWN
-        ));
-    }
-    for (path, now, changed) in news.into_iter().take(HOME_PROGRAMS_SHOWN) {
+    let mut news = news;
+    let rest = news.split_off(news.len().min(HOME_PROGRAMS_SHOWN));
+    for (path, now, changed) in news {
         let (rule, title) = if changed {
             ("BASE-LOCAL-PROGRAM-CHANGED", format!("A program in /usr/local changed since the baseline: {path}"))
         } else {
@@ -369,6 +391,14 @@ fn compare_local_programs(
                 .verify(Verify::cmd("sha256sum").arg(path)),
         );
     }
+    push_rest(
+        out,
+        &rest.iter().map(|(p, n, c)| (p.as_str(), n.as_str(), *c, n.contains("packed with UPX"))).collect::<Vec<_>>(),
+        "BASE-LOCAL-PROGRAM-CHANGED",
+        "BASE-LOCAL-PROGRAM-NEW",
+        "/usr/local",
+        src,
+    );
 }
 
 /// Rule id for packages not installed as the baseline recorded them. The comparison reports one
@@ -516,7 +546,7 @@ pub fn compare_with(
 
     if both("fs_perms") {
         compare_capabilities(base, inv, &src, &mut out);
-        compare_home_programs(base, inv, &src, &mut out, &mut notes);
+        compare_home_programs(base, inv, &src, &mut out);
     }
 
     if both("net_proc") {
@@ -665,7 +695,7 @@ pub fn compare_with(
     }
     if both("persistence") {
         compare_enabled_units(base, inv, &src, &mut out);
-        compare_local_programs(base, inv, &src, &mut out, &mut notes);
+        compare_local_programs(base, inv, &src, &mut out);
     }
     if both("persistence") && !base.accounts.is_empty() && !inv.accounts.is_empty() {
         compare_accounts(&base.accounts, &inv.accounts, &src, &mut out);

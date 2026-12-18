@@ -724,7 +724,7 @@ fn expand_glob(ctx: &ScanCtx, col: &mut Collector, pattern: &str) -> Vec<String>
         }
         found = next;
         if found.len() > 1000 {
-            col.note(format!("EnvironmentFile={pattern} names more than 1000 files: only the first 1000 were read"));
+            col.gap(format!("EnvironmentFile={pattern} names more than 1000 files: only the first 1000 were read"));
             found.truncate(1000);
         }
     }

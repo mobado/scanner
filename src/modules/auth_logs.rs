@@ -641,7 +641,18 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
         );
     }
     if hidden > 0 {
-        col.note(format!("auth_logs: {hidden} more addresses with many failed SSH logins are not listed"));
+        // the same rule and level, with every address left out as a subject
+        let rest: Vec<&str> = many.iter().skip(20).map(|m| m.1).collect();
+        col.push(
+            Finding::new(Severity::Medium, MODULE, "AUTH-SSH-BRUTEFORCE", format!("Many failed SSH logins from {hidden} more addresses: not listed one by one"))
+                .evidence(format!(
+                    "{}{}",
+                    rest.iter().take(30).copied().collect::<Vec<_>>().join("\n"),
+                    if rest.len() > 30 { format!("\n… and {} more", rest.len() - 30) } else { String::new() }
+                ))
+                .about(rest.iter())
+                .description("The 20 addresses with most attempts are listed one by one; these are the rest. Somebody is guessing passwords against SSH. Protect yourself with key-only login (PasswordAuthentication no), fail2ban or a firewall."),
+        );
     }
     if !few.is_empty() {
         let lines: Vec<String> = few

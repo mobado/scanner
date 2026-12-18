@@ -327,8 +327,10 @@ const PROGRAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 /// the baseline can show new ones: compiled programs and scripts that may be run.
 fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
     let mut found = BTreeMap::new();
-    let (mut hashed, mut left_out) = (0u64, 0usize);
+    let mut hashed = 0u64;
     for home in homes {
+        // the limit is per home folder, so that one crowded home cannot leave the others unrecorded
+        let (mut recorded, mut left_out) = (0usize, 0usize);
         let mut places = vec![(home.clone(), 1), (format!("{home}/.local/bin"), 1)];
         places.extend(download_folders(ctx, home).into_iter().map(|folder| (folder, 3)));
         for (folder, depth) in places {
@@ -340,7 +342,7 @@ fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
                     continue;
                 }
                 let path = ctx.sys.display(entry.path());
-                if found.len() >= PROGRAMS {
+                if recorded >= PROGRAMS {
                     left_out += 1;
                     continue;
                 }
@@ -348,12 +350,17 @@ fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
                 let facts = (hashed + size <= PROGRAM_BYTES).then(|| programs::of_file(ctx.sys, file)).flatten();
                 hashed += if facts.is_some() { size } else { 0 };
                 let kind = if elf { "ELF program" } else { "script" };
-                found.insert(path, facts.map(|f| f.line()).unwrap_or_else(|| format!("{kind}, (content not checked)")));
+                if found
+                    .insert(path, facts.map(|f| f.line()).unwrap_or_else(|| format!("{kind}, (content not checked)")))
+                    .is_none()
+                {
+                    recorded += 1;
+                }
             }
         }
-    }
-    if left_out > 0 {
-        col.note(format!("{left_out} programs in home folders were not recorded for the baseline (limit {PROGRAMS})"));
+        if left_out > 0 {
+            col.gap(format!("{MODULE}: {left_out} programs in {home} were not recorded for the baseline (limit {PROGRAMS} per home folder), so new programs there are not compared"));
+        }
     }
     col.inventory.home_programs = Some(found);
 }

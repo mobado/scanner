@@ -66,7 +66,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     col.inventory.capabilities = Some(Default::default());
     let mut entries: Vec<SuidEntry> = Vec::new();
     let mut ww_count = 0usize;
-    let mut ww_extra = 0usize;
+    let mut ww_extra: Vec<String> = Vec::new();
     let mut errors = 0u64;
     let mut scanned = 0u64;
     let mut seen_roots = HashSet::new();
@@ -140,14 +140,23 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                                 .verify(Verify::cmd("dpkg -S").arg(&shown)),
                         );
                     } else {
-                        ww_extra += 1;
+                        ww_extra.push(shown.clone());
                     }
                 }
             }
         }
     }
-    if ww_extra > 0 {
-        col.note(format!("{ww_extra} more world-writable files in system locations were not reported (limit 50)"));
+    if !ww_extra.is_empty() {
+        // the same rule and level as the 50 above, with every path left out as a subject
+        let listed: Vec<&str> = ww_extra.iter().take(30).map(String::as_str).collect();
+        let more = if ww_extra.len() > 30 { format!("\n… and {} more", ww_extra.len() - 30) } else { String::new() };
+        col.push(
+            Finding::new(Severity::High, MODULE, "FS-WORLD-WRITABLE", format!("{} more world-writable files or directories in system locations: not listed one by one", ww_extra.len()))
+                .evidence(format!("{}{more}", listed.join("\n")))
+                .about(ww_extra.iter())
+                .description("The first 50 are listed one by one; these are the rest, of the same kind. Every user can change them. In system locations that can be used to replace programs or configuration and gain root.")
+                .verify(Verify::cmd("stat").arg(&ww_extra[0])),
+        );
     }
     if errors > 0 {
         col.gap(format!(
