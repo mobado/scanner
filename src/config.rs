@@ -1043,35 +1043,51 @@ impl Default for Config {
                 "2620:fe::9",
             ]),
             allowed_out_of_tree_modules: s(&[
+                // a name is the module of that name and no other; `*` makes a pattern (`nvidia_*`)
                 "nvidia",
-                "vbox",
+                "nvidia_*",
+                "vboxdrv",
+                "vboxnetflt",
+                "vboxnetadp",
+                "vboxpci",
+                "vboxguest",
+                "vboxsf",
+                "vboxvideo",
                 "vmmon",
                 "vmnet",
                 "zfs",
+                "zunicode",
+                "zzstd",
+                "zlua",
+                "zcommon",
+                "znvpair",
+                "zavl",
+                "icp",
                 "spl",
                 "wl",
                 "evdi",
                 "v4l2loopback",
-                "openrazer",
-                "razer",
+                "razer*",
                 "xpadneo",
                 "hid_xpadneo",
                 "ddcci",
+                "ddcci_backlight",
                 "acpi_call",
                 "tp_smapi",
                 "zenpower",
                 "it87",
                 "r8125",
                 "r8168",
-                "rtl88",
-                "rtl89",
+                "rtl88*",
+                "rtl89*",
                 "8812au",
                 "8821au",
                 "88x2bu",
                 "xone",
+                "xone_*",
                 "new_lg4ff",
-                "lttng",
-                "digimend",
+                "lttng_*",
+                "digimend*",
                 "snd_virtmic",
                 "kvmfr",
                 "amneziawg",
@@ -1184,6 +1200,26 @@ impl Config {
 
     pub fn to_toml(&self) -> Result<String, ScanError> {
         toml::to_string_pretty(self).map_err(|e| ScanError::Config(e.to_string()))
+    }
+
+    /// Is this loaded module allowed by `allowed_out_of_tree_modules`? An entry is the module's own
+    /// name (`wl` allows `wl` and not `wlhelper`) or, with a `*`, a pattern (`nvidia_*`). Case and
+    /// the difference between `-` and `_` do not matter.
+    pub fn is_out_of_tree_module_allowed(&self, name: &str) -> bool {
+        let norm = |t: &str| t.to_lowercase().replace('-', "_");
+        let name = norm(name);
+        self.allowed_out_of_tree_modules.iter().any(|entry| glob_match(&norm(entry), &name))
+    }
+
+    /// An entry of `allowed_out_of_tree_modules` without a `*` that is the start of this module's
+    /// name: from an older version such an entry allowed every module that starts with it.
+    pub fn out_of_tree_entry_that_used_to_match(&self, name: &str) -> Option<&str> {
+        let norm = |t: &str| t.to_lowercase().replace('-', "_");
+        let name = norm(name);
+        self.allowed_out_of_tree_modules
+            .iter()
+            .find(|e| !e.contains('*') && !e.is_empty() && name.starts_with(&norm(e)) && name != norm(e))
+            .map(String::as_str)
     }
 
     /// Is the path in `allowed_suid`? '*' matches one path segment (not '/').

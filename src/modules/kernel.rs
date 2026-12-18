@@ -94,10 +94,14 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
             );
         }
         // O = built outside the kernel tree, E = unsigned, F = force-loaded
-        if taint.chars().any(|c| matches!(c, 'O' | 'E' | 'F'))
-            && !ctx.cfg.allowed_out_of_tree_modules.iter().any(|p| lower.starts_with(&p.to_lowercase()))
-        {
-            untrusted.push(format!("{name} ({taint})"));
+        if taint.chars().any(|c| matches!(c, 'O' | 'E' | 'F')) && !ctx.cfg.is_out_of_tree_module_allowed(name) {
+            // an entry of an older whitelist that used to allow this name as a prefix: say so
+            let hint = ctx
+                .cfg
+                .out_of_tree_entry_that_used_to_match(name)
+                .map(|e| format!(" – the entry \"{e}\" allows only the module of that name; write \"{e}*\" to allow every module that starts with it"))
+                .unwrap_or_default();
+            untrusted.push(format!("{name} ({taint}){hint}"));
         }
     }
     if !untrusted.is_empty() {
@@ -105,7 +109,7 @@ fn check_modules(ctx: &ScanCtx, col: &mut Collector) {
             Finding::new(Severity::Medium, MODULE, "KERN-MODULE-UNTRUSTED", "Kernel modules from outside the Debian kernel")
                 .evidence(untrusted.join("\n"))
                 .about(&untrusted)
-                .description("These modules were built outside the kernel (O), are unsigned (E) or were forced in (F). Drivers installed with DKMS look like this; rootkits too. Add the ones you know to allowed_out_of_tree_modules.")
+                .description("These modules were built outside the kernel (O), are unsigned (E) or were forced in (F). Drivers installed with DKMS look like this; rootkits too. Add the ones you know to allowed_out_of_tree_modules: a name allows that module only, and `nvidia_*` allows every module that starts with `nvidia_`.")
                 .verify("lsmod")
                 .verify("dkms status 2>/dev/null")
                 .verify("modinfo <module>"),

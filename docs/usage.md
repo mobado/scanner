@@ -156,7 +156,8 @@ never an interpreter), `allowed_suid` (supports `*`),
 `allowed_systemd_units`, `allowed_cron_files`, `allowed_ssh_key_comments`,
 `allowed_ld_preload`, `allowed_argv0_mismatch`, `fs_exclude_paths`,
 `log_days` (how far back the log checks look, 28) and `login_fail_threshold` (login check), `common_remote_ports`,
-`trusted_resolvers`, `allowed_out_of_tree_modules`, `known_rootkit_modules`, `web_roots`,
+`trusted_resolvers`, `allowed_out_of_tree_modules` (a module's own name, or a pattern with `*` such as
+`nvidia_*`: a name does not allow longer names that start with it), `known_rootkit_modules`, `web_roots`,
 `ignore_rules` (rule ids), `approved_findings` and `ignore_findings` (single findings, see
 below) and `ignore_evidence_containing`.
 
