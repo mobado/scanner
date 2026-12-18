@@ -219,6 +219,29 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.40.46
+
+**The helper runs in the sandbox of the nightly service.** `scanner --scan-helper=read|change` starts
+itself once more through `systemd-run --pipe --wait` (`helper::enter_sandbox`), as a transient
+service with the properties of `packaging/scanner-diff.service` (`ProtectSystem=strict`,
+`ProtectHome=read-only`, `NoNewPrivileges`, the Protect\*/Restrict\* settings, the same capability
+bounding set, `MemoryDenyWriteExecute`, `MemoryMax=2G`, `UMask=0077`; a test fails if the helper
+lacks one the service has). The request and the reply go through the pipe; the polkit action, the
+wrappers and the one-line wrappers' "no argument of the caller" rule are unchanged. What is
+writable, and nothing else:
+
+| mode | writable |
+|---|---|
+| read | `/var/lib/scanner` (`StateDirectory`: the report it keeps as `last-scan.json`), `/run/scanner` (`RuntimeDirectory`: the folder Lynis gets for its log and report) |
+| change | the same, and `/etc/scanner` (`ReadWritePaths`: the whitelist, its `.bak`, its record of offered defaults); the lock is in `/run/scanner`, and the nightly run's copy of the whitelist and its notes are in `/var/lib/scanner` |
+
+Before the real run a probe (`systemd-run … /usr/bin/true` with the same properties) shows whether the
+sandbox can be made. If systemd is not running, `systemd-run` is missing or changeable by others, or
+the properties are refused, the helper runs as before, says so in the journal
+(`journalctl -t scanner-helper`) and adds a note to the report of a scan. Known limits: `/tmp` is
+read-only inside the sandbox (as for the nightly service), so a Lynis run that needs it says it was
+not checked; the sandbox is tried in the offline lab (`as-scanlab.sh helper`), not in CI.
+
 ## Changed in 0.40.4
 
 * A process whose start time could not be read is no longer taken for the same one: on the running

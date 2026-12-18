@@ -26,7 +26,8 @@
 //! the caller's user id from pkexec), writes one JSON reply to stdout and exits. It opens no
 //! window and reads nothing else from the caller's environment.
 //!
-//! What each mode writes, on purpose, and nothing else:
+//! Both modes run in the sandbox of the nightly service (see [`enter_sandbox`]), where the system is
+//! read-only except what each mode writes, on purpose, and nothing else:
 //!
 //! * both modes: one line per request to the journal (through `logger`);
 //! * read: Lynis, when the scan asks for it, gets a private folder in `/run` for its log and report,
@@ -958,6 +959,130 @@ fn caller() -> Option<u32> {
 /// Set when the helper has begun to write its reply.
 static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Set in the environment of the helper that runs inside its sandbox.
+pub const SANDBOXED_ENV: &str = "SCANNER_HELPER_SANDBOXED";
+
+/// The sandbox of the helper: the properties of the nightly service (`packaging/scanner-diff.service`)
+/// for what it may touch, and nothing writable beyond what the mode writes on purpose. Read: the
+/// scanner's state folder (`/var/lib/scanner`, for the report it keeps). Change: also `/etc/scanner`
+/// (the whitelist, its backup and its record of offered defaults), and the lock in `/run/scanner`.
+/// Each is started as a transient service by `systemd-run`, which is how the nightly one is run.
+pub fn sandbox_properties(mode: Mode) -> Vec<String> {
+    let mut properties: Vec<String> = [
+        "ProtectSystem=strict",
+        "ProtectHome=read-only",
+        "PrivateTmp=no",
+        "NoNewPrivileges=yes",
+        "ProtectKernelTunables=yes",
+        "ProtectKernelModules=yes",
+        "ProtectKernelLogs=yes",
+        "ProtectControlGroups=yes",
+        "ProtectClock=yes",
+        "ProtectHostname=yes",
+        "RestrictRealtime=yes",
+        "RestrictSUIDSGID=yes",
+        "LockPersonality=yes",
+        "MemoryDenyWriteExecute=yes",
+        "SystemCallArchitectures=native",
+        "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_PTRACE CAP_NET_ADMIN CAP_SETUID CAP_SETGID",
+        "AmbientCapabilities=",
+        "UMask=0077",
+        "MemoryMax=2G",
+        // systemd makes these (root only) and keeps them writable
+        "StateDirectory=scanner",
+        "StateDirectoryMode=0700",
+        "RuntimeDirectory=scanner",
+        "RuntimeDirectoryMode=0700",
+        "RuntimeDirectoryPreserve=yes",
+    ]
+    .iter()
+    .map(|p| p.to_string())
+    .collect();
+    if mode == Mode::Change {
+        properties.push("ReadWritePaths=/etc/scanner".into());
+    }
+    properties
+}
+
+/// The arguments of `systemd-run` that run `scanner --scan-helper=<mode>` inside the sandbox, the
+/// request and the reply going through it (`--pipe`). `probe` runs `/usr/bin/true` instead, to see
+/// whether the sandbox can be made at all.
+pub fn sandbox_arguments(mode: Mode, caller: Option<u32>, probe: bool) -> Vec<String> {
+    let mut args: Vec<String> = ["--pipe", "--wait", "--quiet", "--collect", "--description=scanner helper"]
+        .iter()
+        .map(|a| a.to_string())
+        .collect();
+    for property in sandbox_properties(mode) {
+        args.push(format!("--property={property}"));
+    }
+    args.push(format!("--setenv={SANDBOXED_ENV}=1"));
+    if let Some(uid) = caller {
+        args.push(format!("--setenv=PKEXEC_UID={uid}"));
+    }
+    args.push("--".into());
+    if probe {
+        args.push("/usr/bin/true".into());
+    } else {
+        args.extend(["/usr/bin/scanner".to_string(), format!("--scan-helper={}", mode.word())]);
+    }
+    args
+}
+
+/// What came of trying to run the helper in its sandbox.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Sandbox {
+    /// This process is the one inside it.
+    Inside,
+    /// The helper ran in the sandbox and ended with this code: nothing more to do here.
+    Ran(u8),
+    /// No sandbox could be made (the reason): the helper goes on as it is, and says so.
+    Unavailable(String),
+}
+
+/// Run the helper of `mode` in its sandbox, if there is one to be had: `systemd-run` and a running
+/// systemd, and a probe that shows that the properties are accepted. Called first, before the
+/// request is read, so that nothing of the request is handled outside it.
+pub fn enter_sandbox(mode: Mode, caller: Option<u32>) -> Sandbox {
+    if std::env::var_os(SANDBOXED_ENV).is_some() {
+        return Sandbox::Inside;
+    }
+    if !Path::new("/run/systemd/system").is_dir() {
+        return Sandbox::Unavailable("systemd is not running".into());
+    }
+    let Ok(mut probe) = crate::external_tools::trusted_command("/usr/bin/systemd-run") else {
+        return Sandbox::Unavailable(
+            "systemd-run is not installed, or can be changed by someone other than root".into(),
+        );
+    };
+    let probed = probe
+        .args(sandbox_arguments(mode, caller, true))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output();
+    match probed {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            let said = String::from_utf8_lossy(&out.stderr);
+            let first = said.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed");
+            return Sandbox::Unavailable(format!("systemd-run could not make it: {}", crate::display::line(first)));
+        }
+        Err(e) => return Sandbox::Unavailable(format!("systemd-run could not be started: {e}")),
+    }
+    let Ok(mut run) = crate::external_tools::trusted_command("/usr/bin/systemd-run") else {
+        return Sandbox::Unavailable("systemd-run is not installed".into());
+    };
+    // the request on this process's stdin goes to the sandboxed helper, and its reply comes back
+    match run.args(sandbox_arguments(mode, caller, false)).status() {
+        Ok(status) => Sandbox::Ran(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
+        Err(e) => Sandbox::Unavailable(format!("systemd-run could not be started: {e}")),
+    }
+}
+
+/// Why this helper does not run in its sandbox, when it does not; said in the journal and in the
+/// notes of a report it makes.
+static WITHOUT_SANDBOX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 /// `scanner --scan-helper=read|change`: only as root (through pkexec), with the request on a pipe,
 /// never typed in a terminal. Returns the exit code.
 pub fn serve_stdio(mode: Mode) -> u8 {
@@ -967,13 +1092,28 @@ pub fn serve_stdio(mode: Mode) -> u8 {
     } else if std::io::stdin().is_terminal() {
         Reply::refused("the helper reads its request from the window, not from a terminal")
     } else {
+        // inside the sandbox of the nightly service if there is one to be had; the request is read there
+        match enter_sandbox(mode, caller()) {
+            Sandbox::Ran(code) => return code,
+            Sandbox::Inside => {}
+            Sandbox::Unavailable(why) => {
+                journal(&format!("mode={} runs without its sandbox: {}", mode.word(), crate::display::line(&why)));
+                let _ = WITHOUT_SANDBOX.set(why);
+            }
+        }
         // the clock starts before the request is read: a window that never sends it, or never
         // closes the pipe, must not leave a root process waiting for ever
         watchdog(&ANSWERED);
         let mut bytes = Vec::new();
         match std::io::stdin().take(MOST_REQUEST as u64 + 1).read_to_end(&mut bytes) {
             Ok(_) => match parse_request(&bytes) {
-                Ok(request) => handle(&request, mode, caller(), &Places::system()),
+                Ok(request) => {
+                    let mut reply = handle(&request, mode, caller(), &Places::system());
+                    if let (Some(why), Some(report)) = (WITHOUT_SANDBOX.get(), reply.report.as_mut()) {
+                        report.notes.push(format!("The administrator helper ran without the sandbox of the nightly scan ({why}): its scan could write to the system."));
+                    }
+                    reply
+                }
                 Err(why) => {
                     journal(&format!(
                         "request=unreadable mode={} caller_uid={} refused: {}",

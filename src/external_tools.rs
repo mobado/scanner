@@ -419,7 +419,16 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
     // run's. As root that folder is made in /run, where only root can create or move anything.
     let private = match tool {
         Tool::Lynis => {
-            let base = if crate::sys::is_root() { std::path::PathBuf::from("/run") } else { std::env::temp_dir() };
+            // in the helper's sandbox only /run/scanner can be written
+            let base = if crate::sys::is_root() {
+                std::path::PathBuf::from(if std::env::var_os(crate::helper::SANDBOXED_ENV).is_some() {
+                    "/run/scanner"
+                } else {
+                    "/run"
+                })
+            } else {
+                std::env::temp_dir()
+            };
             match tempfile::Builder::new().prefix("scanner-lynis-").tempdir_in(&base) {
                 Ok(folder) => Some(folder),
                 Err(e) => {
