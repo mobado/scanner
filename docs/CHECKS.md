@@ -709,7 +709,7 @@ ever written by the nightly scan.
 
 | Part | What it represents | From module |
 |------|--------------------|-------------|
-| `suid` | every SUID/SGID file on the local file systems, with owner, mode and checksum | `fs_perms` |
+| `suid` | every SUID/SGID file on the local file systems (also in btrfs subvolumes, which have their own device numbers; network and FUSE mounts are left out and listed in a note, a directory on a device that no mount covers is a gap), with owner, mode and checksum | `fs_perms` |
 | `listeners` | every listening port with its program's full path | `net_proc` |
 | `persistence_files` | the files that start things or decide who may log in (cron, systemd, SSH, PAM, sudo, apt sources, shell and Python startup files...), by checksum | `persistence` |
 | `accounts`, `ssh_keys` | users with their privileged groups; every key that may log in | `persistence` |

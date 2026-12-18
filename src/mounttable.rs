@@ -56,3 +56,16 @@ pub fn parse(text: &str) -> Vec<Mount> {
 pub fn read(sys: &SysRoot) -> Vec<Mount> {
     parse(&sys.read_string("/proc/mounts").unwrap_or_default())
 }
+
+/// The mount that a path is on: the one with the longest mount point that is the path itself or a
+/// folder above it. A directory that is not a mount point is on the file system of the mount that
+/// covers it (a btrfs subvolume that is not mounted is on its parent's). The last of two mounts
+/// at the same point is the one on top.
+pub fn covering<'a>(mounts: &'a [Mount], path: &str) -> Option<&'a Mount> {
+    let on = |m: &&Mount| {
+        m.point == "/"
+            || path == m.point
+            || path.strip_prefix(m.point.as_str()).is_some_and(|rest| rest.starts_with('/'))
+    };
+    mounts.iter().filter(on).max_by_key(|m| m.point.len())
+}

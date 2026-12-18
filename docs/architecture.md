@@ -44,7 +44,7 @@ src/
 │   │                   reverse/bind shells (mod.rs); socket tables (sockets.rs); ss, ps and
 │   │                   scheduler comparisons (hidden.rs); disguised names (masquerade.rs)
 │   ├── proc_audit.rs   run paths in /tmp,/var/tmp,/dev/shm,/run, "(deleted)", memfd, LD_PRELOAD
-│   ├── fs_perms.rs     SUID/SGID (0o4000/0o2000) on local file systems (st_dev), dangerous permissions
+│   ├── fs_perms.rs     SUID/SGID (0o4000/0o2000) on local file systems (by the covering mount, so btrfs subvolumes are walked), dangerous permissions
 │   ├── filemarks.rs    capabilities, immutable files, programs in temp folders, system program checksums
 │   ├── homefiles.rs    download folder, ~/.local/bin, hidden programs in home folders
 │   ├── browsers.rs     Firefox and Chromium-family add-ons, settings, launchers, policies

@@ -1,7 +1,9 @@
 //! fs_perms: SUID/SGID files and dangerous file permissions on local file systems.
 //!
-//! Virtual file systems are skipped both by path (/proc, /sys, /dev, /run...) and by `st_dev`: only
-//! devices of local file systems listed in /proc/mounts are walked.
+//! Virtual file systems are skipped both by path (/proc, /sys, /dev, /run...) and by the file
+//! system a directory is on: only local ones are walked (see [`LocalDevices`]). A btrfs subvolume has
+//! a device number of its own, so a directory is judged by the mount that covers it, not by its
+//! device number alone; network and FUSE mounts that are left out are listed in a note.
 
 use super::common::mode_string;
 use super::{browsers, filemarks, homefiles};
@@ -39,16 +41,104 @@ pub struct SuidEntry {
     pub sha256: Option<String>,
 }
 
-/// Device numbers of all local file systems, according to /proc/mounts.
-fn local_devices(ctx: &ScanCtx) -> Option<HashSet<u64>> {
-    let mounts = crate::mounttable::read(ctx.sys);
-    let mut devs = HashSet::new();
-    for mount in mounts.iter().filter(|m| LOCAL_FS.contains(&m.kind.as_str())) {
-        if let Ok(m) = ctx.sys.metadata(&mount.point) {
-            devs.insert(m.dev());
+/// Which directories the walk goes into by the file system they are on. The device numbers of the
+/// local mounts are known from the start; a directory on another device (a btrfs subvolume has a
+/// device number of its own, and is not in the mount table unless it is mounted) is on the file
+/// system of the mount that covers it, the one with the longest mount point that is a part of its
+/// path. If that is a local file system, the walk goes in and the device is known from then on. A
+/// network or FUSE mount is not walked, and is said so; a directory that no mount covers is a gap.
+/// Only the mount table is asked: a file system is never asked about itself (`statfs` on a FUSE
+/// mount would be a request to its program).
+pub struct LocalDevices {
+    mounts: Vec<crate::mounttable::Mount>,
+    devs: std::cell::RefCell<HashSet<u64>>,
+    /// (path, file system type) of what was not walked because it is not a local file system
+    skipped: std::cell::RefCell<Vec<(String, String)>>,
+    /// Directories on a device that no mount of the table covers.
+    unknown: std::cell::RefCell<Vec<String>>,
+}
+
+/// Is this a file system on a local disk (the kinds the walk goes into)?
+pub fn is_local_fs(kind: &str) -> bool {
+    LOCAL_FS.contains(&kind)
+}
+
+/// Is this a network or FUSE file system, whose files are somebody else's to ask about?
+fn is_remote_fs(kind: &str) -> bool {
+    ["nfs", "cifs", "smb", "fuse", "ceph", "9p", "davfs", "afs", "glusterfs", "lustre"]
+        .iter()
+        .any(|p| kind.starts_with(p))
+}
+
+impl LocalDevices {
+    /// `device_of(mount point)` is the device number of that mount point, `None` if it cannot be read.
+    pub fn new(mounts: Vec<crate::mounttable::Mount>, device_of: impl Fn(&str) -> Option<u64>) -> LocalDevices {
+        let devs = mounts.iter().filter(|m| is_local_fs(&m.kind)).filter_map(|m| device_of(&m.point)).collect();
+        LocalDevices {
+            mounts,
+            devs: std::cell::RefCell::new(devs),
+            skipped: std::cell::RefCell::new(Vec::new()),
+            unknown: std::cell::RefCell::new(Vec::new()),
         }
     }
-    (!devs.is_empty()).then_some(devs)
+
+    /// Are there local file systems at all?
+    pub fn any(&self) -> bool {
+        !self.devs.borrow().is_empty()
+    }
+
+    /// Does the walk go into this directory (`path` as shown, on device `dev`)?
+    pub fn admits(&self, path: &str, dev: u64) -> bool {
+        if self.devs.borrow().contains(&dev) {
+            return true;
+        }
+        match crate::mounttable::covering(&self.mounts, path) {
+            Some(mount) if is_local_fs(&mount.kind) => {
+                // a subvolume, or a mount that was made after the table was read: the same file system
+                self.devs.borrow_mut().insert(dev);
+                true
+            }
+            Some(mount) => {
+                let mut skipped = self.skipped.borrow_mut();
+                if !skipped.iter().any(|(p, _)| p == path) {
+                    skipped.push((path.to_string(), mount.kind.clone()));
+                }
+                false
+            }
+            None => {
+                self.unknown.borrow_mut().push(path.to_string());
+                false
+            }
+        }
+    }
+
+    /// What was left out: the network and FUSE mounts, each with its type (the folders of memory
+    /// and system file systems are left out by their paths and are not listed).
+    pub fn left_out(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .skipped
+            .borrow()
+            .iter()
+            .filter(|(_, kind)| is_remote_fs(kind))
+            .map(|(path, kind)| format!("{path} ({kind})"))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Directories on a device that no mount covers: they were not walked, and nobody knows why.
+    pub fn unknown(&self) -> Vec<String> {
+        let mut out = self.unknown.borrow().clone();
+        out.sort();
+        out.dedup();
+        out
+    }
+}
+
+fn local_devices(ctx: &ScanCtx) -> Option<LocalDevices> {
+    let devices =
+        LocalDevices::new(crate::mounttable::read(ctx.sys), |point| ctx.sys.metadata(point).ok().map(|m| m.dev()));
+    devices.any().then_some(devices)
 }
 
 fn in_dirs(path: &str, dirs: &[&str]) -> bool {
@@ -83,7 +173,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             }
             if let (Some(devs), true) = (&devs, e.file_type().is_dir()) {
                 if let Ok(m) = e.metadata() {
-                    if !devs.contains(&m.dev()) {
+                    if !devs.admits(&shown, m.dev()) {
                         return false;
                     }
                 }
@@ -157,6 +247,20 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
                 .description("The first 50 are listed one by one; these are the rest, of the same kind. Every user can change them. In system locations that can be used to replace programs or configuration and gain root.")
                 .verify(Verify::cmd("stat").arg(&ww_extra[0])),
         );
+    }
+    if let Some(devs) = &devs {
+        let remote = devs.left_out();
+        if !remote.is_empty() {
+            let shown: Vec<&str> = remote.iter().take(10).map(String::as_str).collect();
+            col.note(format!(
+                "fs_perms: network and FUSE file systems are not walked: {}{}",
+                shown.join(", "),
+                if remote.len() > 10 { format!(" and {} more", remote.len() - 10) } else { String::new() }
+            ));
+        }
+        for path in devs.unknown().iter().take(20) {
+            col.gap(format!("fs_perms: {path} was NOT CHECKED – it is on a device that the mount table does not show, so it is not known to be a local file system"));
+        }
     }
     if errors > 0 {
         col.gap(format!(
