@@ -185,7 +185,8 @@ fn only_the_nightly_scan_keeps_the_automatic_baseline() {
         "the nightly run keeps it"
     );
     let mut sources: Vec<std::path::PathBuf> =
-        ["src/main.rs", "src/helper.rs", "src/nightly.rs"].iter().map(std::path::PathBuf::from).collect();
+        ["src/main.rs", "src/night.rs", "src/nightly.rs"].iter().map(std::path::PathBuf::from).collect();
+    sources.extend(fs::read_dir("src/helper").expect("src/helper").map(|e| e.expect("entry").path()));
     sources.extend(fs::read_dir("src/gui").expect("src/gui").map(|e| e.expect("entry").path()));
     let keeps: usize =
         sources.iter().map(|f| fs::read_to_string(f).expect("source").matches("Upkeep::Keep").count()).sum();

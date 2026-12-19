@@ -205,3 +205,27 @@ fn one_home_with_large_programs_cannot_use_the_hash_budget_of_the_others() {
     assert!(col.gaps.iter().any(|g| g.contains("2 programs in /home/anna") && g.contains("content")), "{:?}", col.gaps);
     assert!(!col.gaps.iter().any(|g| g.contains("/home/bo")), "{:?}", col.gaps);
 }
+
+#[test]
+fn a_login_log_with_bytes_that_are_not_text_is_still_read_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let mut log: Vec<u8> = Vec::new();
+    for i in 0..12 {
+        // one line in two has a byte that is not UTF-8 in the user name
+        let user: &[u8] = if i % 2 == 0 { b"ad\xffmin" } else { b"admin" };
+        log.extend_from_slice(format!("2026-11-25T09:00:{i:02}+0100 h sshd[1]: Failed password for ").as_bytes());
+        log.extend_from_slice(user);
+        log.extend_from_slice(b" from 203.0.113.9 port 1 ssh2\n");
+    }
+    let path = root.join("var/log/auth.log");
+    fs::create_dir_all(path.parent().expect("folder")).expect("mkdir");
+    fs::write(&path, &log).expect("write");
+    let report = run_scan(
+        &SysRoot::new(root),
+        &Config::default(),
+        &ScanOptions { modules: vec![ModuleId::AuthLogs], ..ScanOptions::default() },
+        &|_| {},
+    );
+    assert!(report.findings.iter().any(|f| f.rule == "AUTH-SSH-BRUTEFORCE"), "{:?}", report.findings);
+}

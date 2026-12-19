@@ -381,13 +381,17 @@ fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
         }
     }
     // the rotated file first, so that the events stay in chronological order
-    let mut lines = Vec::new();
+    // each file is one text that the lines borrow from: no copy of the bytes, none of the lines
+    let mut texts: Vec<String> = Vec::new();
     let mut used = Vec::new();
     for path in ["/var/log/auth.log.1", "/var/log/auth.log"] {
         // the newest lines are at the end
-        match ctx.sys.read_tail(path, LARGE_READ).map(|b| String::from_utf8_lossy(&b).into_owned()) {
+        match ctx.sys.read_tail(path, LARGE_READ).map(|bytes| {
+            // the bytes become the text as they are when they are valid UTF-8 (they nearly always are)
+            String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        }) {
             Ok(text) => {
-                lines.extend(text.lines().map(|l| l.to_string()));
+                texts.push(text);
                 used.push(path);
             }
             Err(e) if e.is_permission_denied() => col.gap(format!("auth_logs: {path} could not be read (needs root)")),
@@ -400,12 +404,11 @@ fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
     } else {
         col.note(format!("auth_logs: read {} (last {days} days)", used.join(" and ")));
     }
-    let recent = recent_lines(lines.iter().map(|l| l.as_str()).collect(), days, ctx.sys.is_live());
-    Logs {
-        lines: recent.into_iter().map(|l| l.to_string()).collect(),
-        unconfirmed: Vec::new(),
-        from_files: !used.is_empty(),
-    }
+    let recent: Vec<String> = recent_lines(texts.iter().flat_map(|t| t.lines()).collect(), days, ctx.sys.is_live())
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect();
+    Logs { lines: recent, unconfirmed: Vec::new(), from_files: !used.is_empty() }
 }
 
 /// Login-like lines written by some other program: shown, never counted.

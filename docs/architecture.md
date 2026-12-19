@@ -90,7 +90,9 @@ src/
 ├── external_tools.rs   debsums -c and lynis; tools only from system folders, with a timeout
 ├── trust.rs            only root may be able to change sudo, what runs as root and its whitelist
 ├── verify.rs           the check-it-yourself commands: built from parts, every value from the system quoted as one word
-├── helper.rs           the root helper the window starts with pkexec: one checked request, one reply
+├── helper/             the root helper the window starts with pkexec: one checked request, one reply
+│                       requests and changes in mod.rs, then sandbox.rs, serve.rs, window.rs and lock.rs
+├── night.rs            the nightly run's watch over the whitelist and the baseline, in its order
 ├── saving.rs           root writes only where root alone can; elsewhere as the person
 ├── baseline/           baseline in JSON: reading, checking and saving it (mod.rs), and the
 │                       comparison with a scan (compare.rs; new SUID/SGID files = Critical)
@@ -103,7 +105,9 @@ src/
 ├── html.rs             self-contained HTML report
 ├── scan.rs             orchestration (run_scan, run_scan_auto)
 └── sandbox.rs          safe self-test in a temporary directory
-tests/integration_test.rs   tests with made-up /proc and systemd files (tempfile)
+tests/                  88 test files, each named for what it checks; they use made-up /proc and systemd files in
+                        temporary folders (tempfile). The whole list: `ls tests`. integration_test.rs is the first
+                        and general one
 packaging/              systemd service + timer, example whitelist, deb/ (control files, man page,
                         icon), builder/ (the image the .deb is built in)
 scripts/                static build, .deb build, publish to GitHub, tests (reproducible build,

@@ -32,6 +32,7 @@ pub mod mapped;
 pub mod modules;
 pub mod mounts;
 pub mod mounttable;
+pub mod night;
 pub mod nightly;
 pub mod notes;
 mod offspring;

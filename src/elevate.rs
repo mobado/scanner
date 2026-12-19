@@ -1,7 +1,7 @@
 //! Restarting a terminal scan with sudo.
 //!
 //! Only for the command line (`scanner --cli`) in a terminal: the window never runs as root, it
-//! asks the administrator helper (`helper.rs`) for each thing that needs it. Without a terminal
+//! asks the administrator helper (`helper/`) for each thing that needs it. Without a terminal
 //! there is nobody to ask, and the scan goes on without root and says so.
 //!
 //! Steps:

@@ -115,7 +115,7 @@ fn without_a_sandbox_the_change_helper_refuses_and_the_scan_helper_goes_on_and_s
     );
     assert!(without_sandbox_reply(Mode::Read, "systemd is not running").is_none());
     // the scan helper's report says it (see `serve_stdio`): the wording is fixed here
-    let source = fs::read_to_string("src/helper.rs").expect("source");
+    let source = fs::read_to_string("src/helper/serve.rs").expect("source");
     assert!(source.contains("ran WITHOUT the sandbox of the nightly scan"));
 }
 

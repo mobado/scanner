@@ -45,7 +45,7 @@ started it; it scans as root through a small helper started with
 so the desktop's own dialog asks for an administrator's password
 (polkit actions org.scanner.helper.scan and org.scanner.helper.change, each asking every time;
 /usr/libexec/scanner/scan\-helper\-read and scan\-helper\-change). Any report option
-gives terminal mode, which asks for the sudo password in the terminal when not run as root.
+gives terminal mode, which asks for the sudo password in the terminal when not run as root. The window never runs as root: without the helper it scans without root and says what to install.
 .PP
 The sudo password is only asked for when
 .I /usr/bin/sudo

@@ -38,7 +38,7 @@ Dependencies point one way, from the detection modules down to the core, never b
 
 1. **The window and the command line** (`src/gui/`, `src/main.rs`) start scans and show reports.
 2. **The scan** (`src/scan.rs`, `src/report.rs`, `src/baseline/`, `src/autobaseline.rs`, `src/nightly.rs`,
-   `src/helper.rs`) runs the modules and turns what they found into a report.
+   `src/helper/`, `src/night.rs`) runs the modules and turns what they found into a report.
 3. **The detection modules** (`src/modules/`) each look at one part of the system and write findings
    and inventory into a `Collector`. They may use the layers below, and a few of each other as the
    table above shows.

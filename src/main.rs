@@ -514,25 +514,13 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     let watched = scanner::watch::Watched::system();
     // the whitelist and baseline as they are now: compared with last night, and stored for the
     // next night as they are now, not as they are after this run (so a change during the run is
-    // still reported)
-    // the whitelist lock is held briefly: around the reading, and from the check after the scan to the
-    // recording, never while the scan runs. A run that cannot get it goes on, and says so.
-    let mut lock_notes: Vec<String> = Vec::new();
-    let lock_for_a_moment = |notes: &mut Vec<String>| match scanner::helper::lock_whitelist_in(std::path::Path::new(
-        scanner::helper::WHITELIST_LOCK_DIR,
-    )) {
-        Ok(lock) => Some(lock),
-        Err(why) => {
-            notes.push(format!("the whitelist lock was not taken, so a change made through the window at this moment may be reported as a change by someone else: {why}"));
-            None
-        }
-    };
-    let (mut changed, snapshot) = if nightly_on_this_system {
-        let _lock = lock_for_a_moment(&mut lock_notes);
-        scanner::watch::check(&watched)
-    } else {
-        (Vec::new(), scanner::watch::Snapshot::default())
-    };
+    // still reported); the order of it all is in scanner::night
+    let mut night = scanner::night::NightWatch::start(
+        nightly_on_this_system,
+        &watched,
+        std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR),
+        std::time::Duration::from_secs(10),
+    );
     // the nightly run does not stop for a whitelist it cannot read (that would silence it): it runs
     // with the defaults, says so, and saves no baseline
     let mut broken: Option<scanner::finding::Finding> = None;
@@ -540,7 +528,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     let chosen = cli.config.clone().or_else(scanner::config::default_whitelist_path);
     let distrusted = chosen.as_deref().and_then(scanner::config::distrust).is_some();
     let from_snapshot = if nightly_on_this_system && !distrusted {
-        scanner::watch::config_from_snapshot(&watched, &snapshot, chosen.as_deref())
+        scanner::watch::config_from_snapshot(&watched, &night.snapshot, chosen.as_deref())
     } else {
         None
     };
@@ -557,7 +545,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             chosen.as_deref().map(|p| p.display().to_string()).unwrap_or_default()
         ))),
         None if nightly_on_this_system
-            && scanner::watch::snapshot_unreadable(&watched, &snapshot, chosen.as_deref()) =>
+            && scanner::watch::snapshot_unreadable(&watched, &night.snapshot, chosen.as_deref()) =>
         {
             Err(anyhow::anyhow!(
                 "the nightly watch could not read the whitelist, and the run does not read it a second time"
@@ -595,38 +583,18 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     } else {
         scanner::scan::Upkeep::Compare
     };
-    changed.extend(broken);
-    let hold = scanner::watch::hold_baseline(&changed);
-    let mut report = scanner::scan::run_scan_guarded(
-        &sys,
-        &cfg,
-        &opts,
-        upkeep,
-        hold.as_deref(),
-        nightly_on_this_system.then_some(snapshot.baseline.as_str()),
-        &|msg| {
+    night.changed.extend(broken);
+    let hold = night.hold();
+    let mut report =
+        scanner::scan::run_scan_guarded(&sys, &cfg, &opts, upkeep, hold.as_deref(), night.baseline_read(), &|msg| {
             if interactive {
                 eprintln!("» {}", shown(msg));
             }
-        },
-    );
+        });
     report.notes.extend(warning);
     report.notes.extend(mark_error);
-    report.notes.extend(std::mem::take(&mut lock_notes));
     // from looking again to recording: one change at a time, until the recording is made
-    let watch_lock = if nightly_on_this_system { lock_for_a_moment(&mut lock_notes) } else { None };
-    report.notes.extend(std::mem::take(&mut lock_notes));
-    if nightly_on_this_system {
-        // changed during this run: reported now, and again next night
-        changed.extend(scanner::watch::while_running(&watched, &snapshot, report.baseline_written.as_deref()));
-    }
-    // a change of the whitelist or the baseline keeps the watch shut until root has seen it
-    let watch_shut = scanner::watch::stays_shut(&changed);
-    if !changed.is_empty() {
-        // added after the whitelist was applied, so nothing in it can hide them
-        report.findings.extend(changed);
-        report.finalize();
-    }
+    night.after_scan(&mut report);
     if cli.baseline_diff.is_some() {
         if report.baseline_compared.is_none() {
             bail!("the baseline could not be compared");
@@ -715,24 +683,10 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
             eprintln!("scanner: old reports could not be removed: {}", shown(&e.to_string()));
         }
     }
-    if nightly_on_this_system {
-        // the changes made through the window that this run has told are told
-        if let Err(e) = scanner::watch::consume_helper_notes(&watched, &snapshot.helper_notes) {
-            eprintln!("scanner: {}", shown(&e.to_string()));
-        }
+    // what the next night compares with is recorded, and the lock is let go
+    for said in night.finish(&report) {
+        eprintln!("scanner: {}", shown(&said));
     }
-    if nightly_on_this_system && watch_shut {
-        eprintln!("scanner: what the nightly scan compares with was left as it was, since a change was found: look at it, then say that it is known (sudo scanner --acknowledge-watch, which lists what it approves); saving a baseline (sudo scanner --cli --baseline-save /var/lib/scanner/baseline.json) clears only the baseline");
-    } else if nightly_on_this_system {
-        if let Err(e) = scanner::watch::record(&watched, &snapshot, report.baseline_written.as_deref()) {
-            eprintln!(
-                "scanner: what the next nightly scan compares the whitelist and baseline with could not be kept: {}",
-                shown(&e.to_string())
-            );
-        }
-    }
-    // recorded: the next change through the window is the next night's
-    drop(watch_lock);
     if let Some(mark) = &cli.nightly_mark {
         scanner::nightly::finish(mark).with_context(|| format!("could not remove the mark {}", mark.display()))?;
     }

@@ -5,7 +5,7 @@ The command line, the window, the whitelist, the baseline and the full scan. Bac
 ## Usage
 
 ```sh
-scanner                                       # window (asks for the sudo password first)
+scanner                                       # window (as you; "Scan as administrator" asks the desktop for the password)
 scanner --cli                                 # readable report in the terminal
 scanner --json --output report.json           # JSON to a file
 scanner --modules net_proc,persistence        # only some modules
@@ -41,10 +41,11 @@ itself, also after updates. To keep another one to compare with, save it as root
 for example `sudo scanner --cli --baseline-save /var/lib/scanner/saved/after-updates.json`, and
 give that path under *Baseline* in the window.
 
-**sudo in a terminal:** in terminal mode, or where `pkexec` is not installed, a scanner
-started as a normal user asks for your sudo password (in the terminal; only without `pkexec`
-also in a small window of its own) and restarts itself with sudo. `--no-sudo` (or
-`SCANNER_NO_SUDO=1`) turns the question off.
+**sudo in a terminal:** in terminal mode (`--cli`), a scanner started as a normal user asks for
+your sudo password in the terminal and restarts itself with sudo; without a terminal it scans
+without root and says so. `--no-sudo` (or `SCANNER_NO_SUDO=1`) turns the question off. The window
+never runs as root and has no password window of its own: where the helper is not installed it
+scans without root and says what to install (`sudo apt install pkexec polkitd`).
 
 Before asking for a sudo password the program checks two things, and runs without root
 (telling you why) if either fails:

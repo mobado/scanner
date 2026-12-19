@@ -579,7 +579,7 @@ fn the_helper_files_are_installed_for_root_only() {
     // the package's files belong to root: dpkg-deb builds with --root-owner-group
     assert!(build.contains("dpkg-deb --root-owner-group"), "the package must not carry the builder's user id");
     // and the window uses them only when root alone can change them
-    let helper = fs::read_to_string("src/helper.rs").expect("source");
+    let helper = fs::read_to_string("src/helper/window.rs").expect("source");
     assert!(helper.contains("crate::trust::changeable_by_others(Path::new(p)).is_none()"));
 }
 
