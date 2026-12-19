@@ -141,6 +141,18 @@ pub struct Finding {
     /// shown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// The program the finding is about, by its file name (`node`), set where the finding is made.
+    /// What trusts a program, and what groups findings by program, reads this, never the title,
+    /// which is only text to show (a program called `evil (sshd` made a title that read as `sshd`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The path of that program's file (`/usr/bin/node`), as the process runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_path: Option<String>,
+    /// A key that stays the same when the title is reworded, for hiding the finding by key
+    /// (`Config::finding_keys`). Without one, the key is made of the rule and the title, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// Marks a subject that cannot identify what it refers to: a process that has already exited,
@@ -203,6 +215,9 @@ impl Finding {
             pid: None,
             files: Vec::new(),
             sha256: None,
+            program: None,
+            program_path: None,
+            key: None,
         }
     }
 
@@ -219,6 +234,19 @@ impl Finding {
         S: AsRef<str>,
     {
         self.files = files.into_iter().map(|f| f.as_ref().to_string()).collect();
+        self
+    }
+
+    /// Set the program the finding is about: its file name and the path of its file.
+    pub fn program(mut self, name: impl Into<String>, path: Option<&str>) -> Self {
+        self.program = Some(name.into());
+        self.program_path = path.map(str::to_string);
+        self
+    }
+
+    /// Set the key that hides the finding, one that does not change with the wording of the title.
+    pub fn key(mut self, key: impl Into<String>) -> Self {
+        self.key = Some(key.into());
         self
     }
 

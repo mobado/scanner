@@ -204,7 +204,7 @@ impl ScannerApp {
                     .all(|c| cfg.is_listen_process_allowed(name, c.exe.as_deref()))
             };
             r.findings.retain_mut(|f| {
-                let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && process_in_title(&f.title).as_deref() == Some(n.as_str()) && installed_only(n));
+                let trusted_process = matches!(&action, HideAction::Process(n) if f.rule == "NET-LISTEN-UNKNOWN" && f.program.as_deref() == Some(n.as_str()) && installed_only(n));
                 // hidden, or marked right away with what the approvals now leave of it
                 cfg.judge(f) && !trusted_process
             });

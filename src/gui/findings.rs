@@ -2,13 +2,6 @@
 
 use super::*;
 
-/// "Unknown listening port tcp/1716 (kdeconnectd)" -> "kdeconnectd"
-pub(super) fn process_in_title(title: &str) -> Option<String> {
-    let start = title.rfind('(')?;
-    let end = title.rfind(')')?;
-    (end > start + 1).then(|| title[start + 1..end].to_string())
-}
-
 /// One compact, clickable row in the finding list.
 pub(super) fn list_row(ui: &mut egui::Ui, f: &Finding, selected: bool) -> egui::Response {
     let w = ui.available_width();
@@ -156,7 +149,7 @@ pub(super) fn finding_detail(ui: &mut egui::Ui, ctx: &egui::Context, f: &Finding
             action = Some(HideAction::One(Box::new(f.clone())));
         }
         if f.rule == "NET-LISTEN-UNKNOWN" {
-            if let Some(name) = process_in_title(&f.title) {
+            if let Some(name) = f.program.clone() {
                 if ui
                     .button(format!("Trust all ports of {name}"))
                     .on_hover_text("Only while the program is installed under /usr; a copy elsewhere with the same name is still reported.")

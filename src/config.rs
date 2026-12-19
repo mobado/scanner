@@ -1304,9 +1304,25 @@ impl Config {
             && self.allowed_listen_processes.iter().any(|p| p == name)
     }
 
-    /// The key that hides one finding ("RULE|title").
+    /// The key that a new entry hiding one finding gets: the finding's own stable key where it has one
+    /// (it does not change when the title is reworded), otherwise "RULE|title".
     pub fn finding_key(f: &crate::finding::Finding) -> String {
+        f.key.clone().unwrap_or_else(|| Config::title_key(f))
+    }
+
+    /// The key that every entry made before findings had a stable key has: "RULE|title".
+    fn title_key(f: &crate::finding::Finding) -> String {
         format!("{}|{}", f.rule, f.title)
+    }
+
+    /// Every key under which a whitelist may hide this finding: the stable one, and the older forms
+    /// that existing whitelists hold ("RULE|title", and the title without a desktop label). All that is
+    /// kept for old whitelists is here.
+    pub fn finding_keys(f: &crate::finding::Finding) -> Vec<String> {
+        let mut keys: Vec<String> = f.key.iter().cloned().collect();
+        keys.push(Config::title_key(f));
+        keys.extend(Config::unlabelled_key(f));
+        keys
     }
 
     /// The key a desktop finding had before titles got a [label], so hidden findings stay hidden.
@@ -1479,9 +1495,8 @@ impl Config {
 
     /// Is it hidden by key alone (`ignore_findings`)?
     pub fn ignores_by_name(&self, f: &crate::finding::Finding) -> bool {
-        self.ignore_findings
-            .iter()
-            .any(|k| *k == Config::finding_key(f) || Config::unlabelled_key(f).as_ref() == Some(k))
+        let keys = Config::finding_keys(f);
+        self.ignore_findings.iter().any(|k| keys.contains(k))
     }
 
     /// For a finding that is fully or partly approved: what is left of it. `None` when no approval
@@ -1589,8 +1604,8 @@ impl Config {
             return;
         }
         // an entry by key would keep hiding whatever the finding contains later
-        let (key, unlabelled) = (Config::finding_key(f), Config::unlabelled_key(f));
-        self.ignore_findings.retain(|k| *k != key && Some(k) != unlabelled.as_ref());
+        let keys = Config::finding_keys(f);
+        self.ignore_findings.retain(|k| !keys.contains(k));
         let marks: Vec<String> = f.subjects.iter().map(|s| approval_mark(s)).collect();
         // approvals this one replaces: the same subjects, approved at no higher severity
         self.approved_findings.retain_mut(|a| {

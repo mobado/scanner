@@ -4,7 +4,8 @@
 #![allow(clippy::disallowed_methods)] // tests start programs of their own
 
 use scanner::helper::{
-    cgroup_is_sandbox, follow_helper, sandbox_arguments, sandbox_properties, sandbox_unit, Mode, WINDOW_GONE,
+    cgroup_is_sandbox, follow_helper, sandbox_arguments, sandbox_properties, sandbox_unit, without_sandbox_reply, Mode,
+    WINDOW_GONE,
 };
 use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -53,22 +54,29 @@ fn the_helper_has_every_protection_of_the_nightly_service() {
 }
 
 #[test]
-fn the_read_helper_can_write_only_its_state_and_the_change_helper_also_the_whitelist_folder() {
+fn the_helpers_can_write_only_what_their_mode_writes_on_purpose() {
     let writable = |mode: Mode| -> Vec<String> {
         sandbox_properties(mode)
             .into_iter()
             .filter(|p| {
-                p.starts_with("ReadWritePaths=")
-                    || p.starts_with("StateDirectory=")
-                    || p.starts_with("RuntimeDirectory=")
+                ["ReadWritePaths=", "StateDirectory=", "RuntimeDirectory=", "ConfigurationDirectory="]
+                    .iter()
+                    .any(|k| p.starts_with(k))
             })
-            .filter(|p| !p.contains("Mode"))
             .collect()
     };
-    assert_eq!(writable(Mode::Read), ["StateDirectory=scanner", "RuntimeDirectory=scanner"]);
+    assert_eq!(
+        writable(Mode::Read),
+        ["StateDirectory=scanner", "RuntimeDirectory=scanner", "ReadWritePaths=-/tmp -/var/tmp"]
+    );
     assert_eq!(
         writable(Mode::Change),
-        ["StateDirectory=scanner", "RuntimeDirectory=scanner", "ReadWritePaths=/etc/scanner"]
+        [
+            "StateDirectory=scanner",
+            "RuntimeDirectory=scanner",
+            "ConfigurationDirectory=scanner",
+            "ReadWritePaths=-/etc/scanner"
+        ]
     );
     // nothing is allowed to write the system, the home folders or other people's files
     for mode in [Mode::Read, Mode::Change] {
@@ -78,6 +86,37 @@ fn the_read_helper_can_write_only_its_state_and_the_change_helper_also_the_white
         );
         assert!(!all.iter().any(|p| p.starts_with("ProtectSystem=") && p != "ProtectSystem=strict"));
     }
+}
+
+#[test]
+fn a_folder_that_is_not_there_does_not_make_the_sandbox_fail() {
+    // systemd refuses to start a service whose ReadWritePaths= names a missing folder, unless the
+    // path starts with "-"; the probe would fail, and the helper would run without its sandbox
+    for mode in [Mode::Read, Mode::Change] {
+        for property in sandbox_properties(mode).iter().filter(|p| p.starts_with("ReadWritePaths=")) {
+            let paths = property.trim_start_matches("ReadWritePaths=");
+            assert!(paths.split(' ').all(|p| p.starts_with('-')), "{property}");
+        }
+    }
+    // and the folder of the whitelist is made by systemd when it is missing
+    assert!(sandbox_properties(Mode::Change).contains(&"ConfigurationDirectory=scanner".to_string()));
+}
+
+#[test]
+fn without_a_sandbox_the_change_helper_refuses_and_the_scan_helper_goes_on_and_says_so() {
+    let refused = without_sandbox_reply(Mode::Change, "systemd is not running").expect("refused");
+    assert!(!refused.ok);
+    let why = refused.error.expect("why");
+    assert!(
+        why.contains("systemd is not running")
+            && why.contains("was not changed")
+            && why.contains("as root in a terminal"),
+        "{why}"
+    );
+    assert!(without_sandbox_reply(Mode::Read, "systemd is not running").is_none());
+    // the scan helper's report says it (see `serve_stdio`): the wording is fixed here
+    let source = fs::read_to_string("src/helper.rs").expect("source");
+    assert!(source.contains("ran WITHOUT the sandbox of the nightly scan"));
 }
 
 #[test]

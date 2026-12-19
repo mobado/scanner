@@ -40,13 +40,6 @@ fn orphan_port(title: &str) -> String {
     title.rsplit(": ").next().unwrap_or("?").to_string()
 }
 
-/// "Unknown listening ports: tcp/111, udp/111 (rpcbind)" -> "rpcbind"
-pub fn process_in_title(title: &str) -> Option<String> {
-    let start = title.rfind('(')?;
-    let end = title.rfind(')')?;
-    (end > start + 1).then(|| title[start + 1..end].to_string())
-}
-
 /// Group the findings added since index `from`.
 pub fn group_listener_findings(col: &mut Collector, from: usize) {
     let tail: Vec<Finding> = col.findings.split_off(from);
@@ -55,7 +48,7 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
     let mut orphans: Vec<Finding> = Vec::new();
     for f in tail {
         if f.rule == "NET-LISTEN-UNKNOWN" {
-            let program = program_of_evidence(&f.evidence);
+            let program = f.program.clone().unwrap_or_else(|| program_of_evidence(&f.evidence));
             match by_program.iter_mut().find(|(p, _)| *p == program) {
                 Some((_, v)) => v.push(f),
                 None => by_program.push((program, vec![f])),
@@ -69,7 +62,7 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
     for (_, mut group) in by_program {
         let mut first = group.remove(0);
         let mut pids = vec![pid_of_evidence(&first.evidence).unwrap_or("?").to_string()];
-        let name = process_in_title(&first.title).unwrap_or_default();
+        let name = first.program.clone().unwrap_or_default();
         let mut ports = vec![port_in_title(&first.title)];
         for g in &group {
             ports.push(port_in_title(&g.title));

@@ -654,8 +654,16 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         // root has saved the automatic baseline itself: that is looking at the baseline, not at the
         // whitelist (a changed whitelist is acknowledged on its own)
         if scanner::sys::is_root() && path.as_path() == std::path::Path::new(scanner::autobaseline::DEFAULT_PATH) {
-            let _lock =
-                scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR)).ok();
+            let _lock = match scanner::helper::lock_whitelist_in(std::path::Path::new(
+                scanner::helper::WHITELIST_LOCK_DIR,
+            )) {
+                Ok(lock) => Some(lock),
+                Err(why) => {
+                    // the same as the nightly run says when it goes on without the lock
+                    eprintln!("scanner: the whitelist lock was not taken, so a change made through the window at this moment may be reported as a change by someone else: {}", shown(&why));
+                    None
+                }
+            };
             if let Err(e) = scanner::watch::acknowledge_baseline(&scanner::watch::Watched::system()) {
                 eprintln!(
                     "scanner: the nightly run's references could not be brought up to date: {}",

@@ -162,3 +162,46 @@ fn a_report_always_names_the_serious_rules_that_are_off_and_the_programs_trusted
     let old: scanner::report::Report = serde_json::from_value(old).expect("an old report reads");
     assert!(old.hidden.named().is_empty());
 }
+
+mod a_reworded_title {
+    use scanner::config::Config;
+    use scanner::finding::Finding;
+    use scanner::Severity;
+
+    fn listener(title: &str) -> Finding {
+        Finding::new(Severity::Medium, "net_proc", "NET-LISTEN-UNKNOWN", title)
+            .program("node", Some("/usr/bin/node"))
+            .key("NET-LISTEN-UNKNOWN#tcp/8080#node")
+    }
+
+    #[test]
+    fn does_not_change_what_is_hidden() {
+        // hidden by the stable key, as a new entry is written
+        let mut cfg = Config::default();
+        cfg.ignore_findings.push(Config::finding_key(&listener("Unknown listening port tcp/8080 (node)")));
+        assert!(cfg.ignores_by_name(&listener("Unknown listening port tcp/8080 (node)")));
+        assert!(
+            cfg.ignores_by_name(&listener("A port that nobody expected: tcp/8080, opened by node")),
+            "the title was reworded, the finding is the same"
+        );
+        // another port, or another program, is another finding
+        let other =
+            Finding::new(Severity::Medium, "net_proc", "NET-LISTEN-UNKNOWN", "Unknown listening port tcp/9090 (node)")
+                .key("NET-LISTEN-UNKNOWN#tcp/9090#node");
+        assert!(!cfg.ignores_by_name(&other));
+    }
+
+    #[test]
+    fn leaves_an_entry_that_an_older_version_wrote_working() {
+        // an older whitelist holds "RULE|title"
+        let cfg = Config {
+            ignore_findings: vec!["NET-LISTEN-UNKNOWN|Unknown listening port tcp/8080 (node)".into()],
+            ..Config::default()
+        };
+        assert!(cfg.ignores_by_name(&listener("Unknown listening port tcp/8080 (node)")));
+        // and approving the finding takes out every form of its entry
+        let mut cfg = cfg;
+        cfg.approve(&listener("Unknown listening port tcp/8080 (node)"));
+        assert!(cfg.ignore_findings.is_empty(), "{:?}", cfg.ignore_findings);
+    }
+}

@@ -8,8 +8,7 @@
 use crate::sys::SysRoot;
 use std::collections::{HashMap, HashSet};
 
-/// Larger than any real status file, so a big machine is read in full.
-const LARGE_READ: u64 = 256 * 1024 * 1024;
+use crate::sys::LARGE_READ;
 
 #[derive(Debug, Default)]
 pub struct DpkgIndex {

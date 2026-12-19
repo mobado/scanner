@@ -714,24 +714,29 @@ pub fn check_approval(
     ))
 }
 
-/// The program an unknown-listener finding is about: the last part of its title in parentheses
-/// (`Unknown listening port tcp/8080 (node)`), as the window reads it.
-pub fn program_in_title(title: &str) -> Option<&str> {
-    let start = title.rfind('(')?;
-    let end = title.rfind(')')?;
-    (end > start + 1).then(|| &title[start + 1..end])
-}
-
 /// May this program be trusted for its listening ports? Only if the last scan through the helper, or
 /// the last nightly report, holds an unknown listener of exactly that program: trusting a name that
 /// nothing listens under is trusting it in advance, and trusting `python3` hides every listener of
 /// every Python program.
+/// Does this finding say that `name` is the file name of a program under `/usr` that listens? Read
+/// from the finding's own fields (`program`, `program_path`), never from its title: a program in a
+/// home folder called `python3` must not be an excuse to trust every Python program under `/usr`, and
+/// a name with parentheses must not read as another. A report made before findings had these fields
+/// vouches for nothing: the person is told to scan again.
+pub fn is_installed_program(f: &crate::finding::Finding, name: &str) -> bool {
+    let (Some(program), Some(path)) = (&f.program, &f.program_path) else { return false };
+    program == name
+        && path.starts_with("/usr/")
+        && !path.split('/').any(|part| part == ".." || part == ".")
+        && path.rsplit('/').next() == Some(name)
+}
+
 pub fn check_trust(places: &Places, name: &str) -> Result<(), String> {
     let (reports, unusable) = vouching_reports(places);
     let held = reports
         .iter()
         .flat_map(|(_, report)| report.findings.iter())
-        .any(|f| f.rule == "NET-LISTEN-UNKNOWN" && program_in_title(&f.title) == Some(name));
+        .any(|f| f.rule == "NET-LISTEN-UNKNOWN" && is_installed_program(f, name));
     if held {
         Ok(())
     } else {
@@ -975,6 +980,19 @@ pub fn hides_something_serious(change: &Request, before: &Config) -> bool {
     }
 }
 
+/// What the helper does when its sandbox cannot be made. The change helper refuses: it writes the
+/// whitelist, which decides what the scanner and the nightly scan report, and it does not do that
+/// unprotected; the person is told what to fix, and can edit the whitelist as root in a terminal.
+/// The scan helper goes on without (a scan is worth having, and changes nothing), and says so in the
+/// notes of its report, in the journal and in the window.
+pub fn without_sandbox_reply(mode: Mode, why: &str) -> Option<Reply> {
+    (mode == Mode::Change).then(|| {
+        Reply::refused(format!(
+            "the helper's sandbox could not be made ({why}), so the whitelist was not changed. The sandbox needs systemd running and /usr/bin/systemd-run; or edit /etc/scanner/whitelist.toml as root in a terminal"
+        ))
+    })
+}
+
 /// Does this control-group listing (`/proc/self/cgroup`) say that the process is in the transient
 /// service that [`enter_sandbox`] starts (`scanner-helper-<pid>.service`)? Only systemd puts a
 /// process in a service, and no process can move itself into another's: an environment variable, which
@@ -1031,8 +1049,16 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
     .iter()
     .map(|p| p.to_string())
     .collect();
-    if mode == Mode::Change {
-        properties.push("ReadWritePaths=/etc/scanner".into());
+    match mode {
+        // `journalctl --verify` and Lynis make their temporary files here
+        Mode::Read => properties.push("ReadWritePaths=-/tmp -/var/tmp".into()),
+        // `-`: a folder that is not there does not make the sandbox fail (the helper would then have
+        // run without it); systemd makes /etc/scanner before the service starts
+        Mode::Change => properties.extend([
+            "ConfigurationDirectory=scanner".to_string(),
+            "ConfigurationDirectoryMode=0755".to_string(),
+            "ReadWritePaths=-/etc/scanner".to_string(),
+        ]),
     }
     properties
 }
@@ -1193,6 +1219,12 @@ pub fn serve_stdio(mode: Mode) -> u8 {
             Sandbox::Inside => {}
             Sandbox::Unavailable(why) => {
                 journal(&format!("mode={} runs without its sandbox: {}", mode.word(), crate::display::line(&why)));
+                if let Some(refused) = without_sandbox_reply(mode, &why) {
+                    let text = serde_json::to_string(&refused).unwrap_or_default();
+                    let _ = writeln!(out, "{text}");
+                    let _ = out.flush();
+                    return 1;
+                }
                 let _ = WITHOUT_SANDBOX.set(why);
             }
         }
@@ -1205,7 +1237,7 @@ pub fn serve_stdio(mode: Mode) -> u8 {
                 Ok(request) => {
                     let mut reply = handle(&request, mode, caller(), &Places::system());
                     if let (Some(why), Some(report)) = (WITHOUT_SANDBOX.get(), reply.report.as_mut()) {
-                        report.notes.push(format!("The administrator helper ran without the sandbox of the nightly scan ({why}): its scan could write to the system."));
+                        report.notes.push(format!("The administrator helper ran WITHOUT the sandbox of the nightly scan ({why}): this scan could write to the system. Install or start what is missing (systemd, systemd-run) to have it back."));
                     }
                     reply
                 }
@@ -1222,8 +1254,13 @@ pub fn serve_stdio(mode: Mode) -> u8 {
             Err(e) => Reply::refused(format!("the request could not be read: {e}")),
         }
     };
-    // from here the watchdog must not say anything more
-    ANSWERED.store(true, std::sync::atomic::Ordering::SeqCst);
+    // one of the two says the reply, never both: if the watchdog was first, it writes its own and
+    // ends the process, and this thread waits for that
+    if !claim_the_reply(&ANSWERED) {
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    }
     let ok = reply.ok;
     let text = serde_json::to_string(&reply)
         .unwrap_or_else(|_| r#"{"ok":false,"error":"the reply could not be written"}"#.into());
@@ -1357,6 +1394,12 @@ fn wait_until(
 /// The helper's own clock: when [`HELPER_LIMIT`] has passed, it stops its tools, says so and
 /// ends; the same when the process that started it has gone (the window was closed or crashed),
 /// since nobody is left to answer.
+/// Claim the right to write the reply (`true` for the first caller only): the watchdog and the main
+/// thread both may, at the time limit, and a reply written by both, or cut by `exit`, is no reply.
+pub fn claim_the_reply(flag: &std::sync::atomic::AtomicBool) -> bool {
+    !flag.swap(true, std::sync::atomic::Ordering::SeqCst)
+}
+
 fn watchdog(answered: &'static std::sync::atomic::AtomicBool) {
     use std::sync::atomic::Ordering;
     let parent = rustix::process::getppid();
@@ -1369,6 +1412,10 @@ fn watchdog(answered: &'static std::sync::atomic::AtomicBool) {
         let orphaned = rustix::process::getppid() != parent;
         if !orphaned && started.elapsed() < HELPER_LIMIT {
             continue;
+        }
+        // the reply is the watchdog's only if the main thread has not begun on its own
+        if !claim_the_reply(answered) {
+            return;
         }
         crate::offspring::stop_all();
         journal(&format!(

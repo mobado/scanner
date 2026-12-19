@@ -228,7 +228,8 @@ fn each_change_is_one_entry_made_to_the_whitelist_as_it_is_logged_with_a_backup(
                 "Unknown listening port tcp/9000 (my-dev-server)",
                 scanner::Severity::Medium,
                 &["tcp/9000 my-dev-server"],
-            ),
+            )
+            .program("my-dev-server", Some("/usr/bin/my-dev-server")),
         ],
     );
     assert!(handle(&finding, Mode::Change, Some(1001), &places).ok);
@@ -736,7 +737,8 @@ fn a_program_is_trusted_only_for_an_unknown_listener_that_roots_own_report_holds
     keep_report(
         &places,
         vec![
-            found("NET-LISTEN-UNKNOWN", "Unknown listening port tcp/8080 (node)", High, &["tcp/8080 node"]),
+            found("NET-LISTEN-UNKNOWN", "Unknown listening port tcp/8080 (node)", High, &["tcp/8080 node"])
+                .program("node", Some("/usr/bin/node")),
             found("BASE-LISTEN-NEW", "New listening port(s) since the baseline: tcp/8123 (python3)", Medium, &[]),
             found("NET-OUTBOUND-UNUSUAL", "Unusual connection (python3)", Medium, &[]),
         ],
@@ -864,4 +866,47 @@ mod the_request_is_sent_while_the_reply_is_read {
         let none = exchange(shell("exit 127"), vec![], Duration::from_secs(20)).expect_err("no agent");
         assert!(none.starts_with("no administrator password could be asked for"), "{none}");
     }
+}
+
+#[test]
+fn trust_is_read_from_the_findings_fields_and_only_for_a_program_under_usr() {
+    use scanner::Severity::Medium;
+    let dir = folder();
+    let places = places(dir.path());
+    let listener = |title: &str, name: &str, path: Option<&str>| {
+        let f = found("NET-LISTEN-UNKNOWN", title, Medium, &["tcp/8765"]);
+        match path {
+            Some(path) => f.program(name, Some(path)),
+            None => f,
+        }
+    };
+    let refused = |name: &str, places: &Places| {
+        let reply = handle(&Request::TrustListenProcess { name: name.into() }, Mode::Change, Some(1000), places);
+        assert!(!reply.ok, "{name} was trusted");
+        reply.error.unwrap_or_default()
+    };
+    // a program of the person's own, in a home folder, called python3: no excuse to trust python3
+    keep_report(
+        &places,
+        vec![listener("Unknown listening port tcp/8765 (python3)", "python3", Some("/home/u/bin/python3"))],
+    );
+    assert!(refused("python3", &places).contains("not in the last scan as administrator"));
+    // a name with parentheses is the whole name, not what is between the last two
+    keep_report(
+        &places,
+        vec![listener("Unknown listening port tcp/8765 (evil (sshd)", "evil (sshd", Some("/usr/bin/evil (sshd"))],
+    );
+    assert!(refused("sshd", &places).contains("not in the last scan as administrator"));
+    // the path must be the program's own file under /usr, without ways out of it
+    keep_report(&places, vec![listener("Unknown listening port tcp/8765 (node)", "node", Some("/usr/../home/u/node"))]);
+    assert!(refused("node", &places).contains("not in the last scan as administrator"));
+    keep_report(&places, vec![listener("Unknown listening port tcp/8765 (node)", "node", Some("/usr/bin/nodejs"))]);
+    assert!(refused("node", &places).contains("not in the last scan as administrator"));
+    // a report without the fields (made before they existed) vouches for nothing: scan again
+    keep_report(&places, vec![listener("Unknown listening port tcp/8765 (node)", "node", None)]);
+    assert!(refused("node", &places).contains("not in the last scan as administrator"));
+    assert!(!places.whitelist.exists(), "nothing was written");
+    // the same name from /usr: trusted
+    keep_report(&places, vec![listener("Unknown listening port tcp/8765 (node)", "node", Some("/usr/bin/node"))]);
+    assert!(handle(&Request::TrustListenProcess { name: "node".into() }, Mode::Change, Some(1000), &places).ok);
 }

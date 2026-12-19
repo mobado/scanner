@@ -348,6 +348,8 @@ fn check_socket_owner(
             col.push(
                 Finding::new(severity, MODULE, "NET-LISTEN-UNKNOWN", format!("Unknown listening port {}/{} ({})", s.proto.family(), s.local.port(), p.display_name()))
                     .pid(p.pid)
+                    .program(p.display_name(), p.exe_path())
+                    .key(format!("NET-LISTEN-UNKNOWN#{}/{}#{}", s.proto.family(), s.local.port(), p.display_name()))
                     .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
                     .about([about.as_str()])
                     .description(if steam {

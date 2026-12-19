@@ -21,7 +21,6 @@ mod views;
 
 pub use askpass::run_askpass;
 use changes::*;
-use findings::*;
 use scan::*;
 use theme::*;
 
