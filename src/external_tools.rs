@@ -143,7 +143,8 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
 /// a name, looked for in the system folders ([`find_binary`]), or an absolute path the scanner
 /// knows, which must be a regular file. Either way nobody but root may be able to change it: if
 /// someone can, nothing is started and the scan reports the program (`SCAN-TOOL-CHANGEABLE`). The
-/// command has the scanner's environment: PATH is the system folders only, and the language is C.
+/// command has an environment of its own and nothing of the caller's: PATH is the system folders only,
+/// and the language is C.
 #[allow(clippy::disallowed_methods)] // the one place a program is started
 pub fn trusted_command(program: &str) -> Result<Command, String> {
     let path = if program.starts_with('/') {
@@ -154,18 +155,28 @@ pub fn trusted_command(program: &str) -> Result<Command, String> {
             .ok_or_else(|| format!("{program} is not installed, or can be changed by someone other than root"))?
     };
     let mut command = Command::new(path);
-    command.env("PATH", system_path()).env("LC_ALL", "C").env("LANG", "C");
+    // nothing from the caller's environment: `LD_PRELOAD`, `BASH_ENV`, `PERL5LIB`, `GZIP` and the like
+    // would change what a program does; what is set here is all it has
+    command.env_clear().env("PATH", system_path()).env("LC_ALL", "C").env("LANG", "C");
     Ok(command)
 }
 
 /// The command for the program an administrator set up to be told of alarms. It is not one of the
 /// system's own: its owner decides where it is, and `nightly::alert_program` has already required,
 /// when this runs as root, that nobody but root can change it. Same environment as
-/// [`trusted_command`].
+/// [`trusted_command`], with `HOME` and `SERVICE_RESULT` added.
 #[allow(clippy::disallowed_methods)] // vetted by the caller, see above
 fn vetted_command(program: &Path) -> Command {
     let mut command = Command::new(program);
-    command.env("PATH", system_path()).env("LC_ALL", "C").env("LANG", "C");
+    // an empty environment and these: what the scanner sets, the service's `SERVICE_RESULT` for the
+    // alarm program (it tells how the nightly service ended), and `HOME`; whatever `run_with_env` adds
+    // comes after this
+    command.env_clear().env("PATH", system_path()).env("LC_ALL", "C").env("LANG", "C");
+    for key in ["HOME", "SERVICE_RESULT"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
     command
 }
 
@@ -293,7 +304,8 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
 }
 
 /// [`run_capture`] for the program the administrator set up to be told of alarms: it gets the
-/// scanner's own environment (the service's `SERVICE_RESULT` among it) and extra variables.
+/// scanner's `HOME`, the service's `SERVICE_RESULT` and extra variables, and nothing else of the
+/// scanner's environment.
 pub fn run_with_env(
     program: &Path,
     args: &[&str],
