@@ -480,6 +480,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         scan_root: sys.root().display().to_string(),
         duration_ms: start.elapsed().as_millis(),
         modules: modules_run,
+        deep_pid_scan: opts.deep_pid_scan,
         module_status,
         processes_read_at,
         processes_age_secs,

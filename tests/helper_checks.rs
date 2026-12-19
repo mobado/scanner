@@ -1091,3 +1091,62 @@ mod the_earlier_scans_are_kept_in_the_order_they_happened {
         assert!(oldest_kept >= 2, "the two oldest scans were the ones that went: {counts:?}");
     }
 }
+
+mod a_quicker_scan_does_not_make_a_deep_finding_gone {
+    use super::*;
+    use scanner::report::Report;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn save(path: &Path, deep: bool, modules: &[&str], findings: Vec<scanner::finding::Finding>, seconds: u64) {
+        let report = Report {
+            generated_at: scanner::clock::local(scanner::clock::now(), scanner::clock::STAMP),
+            modules: modules.iter().map(|m| m.to_string()).collect(),
+            deep_pid_scan: deep,
+            findings,
+            ..Report::default()
+        };
+        fs::create_dir_all(path.parent().expect("folder")).expect("mkdir");
+        fs::write(path, serde_json::to_vec(&report).expect("json")).expect("write");
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .expect("open")
+            .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+            .expect("time");
+    }
+
+    fn hidden_pid() -> scanner::finding::Finding {
+        let mut f = found("NET-HIDDEN-PID", "Hidden process 4242", scanner::Severity::High, &["pid 4242"]);
+        f.module = "net_proc".into();
+        f
+    }
+
+    fn approve_it() -> Request {
+        approve("NET-HIDDEN-PID", "Hidden process 4242", scanner::Severity::High, &["pid 4242"])
+    }
+
+    #[test]
+    fn only_a_scan_that_looked_as_much_can_say_that_it_is_gone() {
+        let dir = folder();
+        let places = places(dir.path());
+        // the night's deep scan found it (earlier); an ordinary scan of the same module after it did not look that deep
+        let earlier = places.last_scan.with_file_name("earlier-scans/00000000000000000001-0000.json");
+        save(&earlier, true, &["net_proc"], vec![hidden_pid()], 1_000_000);
+        save(&places.last_scan, false, &["net_proc"], vec![], 2_000_000);
+        let reply = handle(&approve_it(), Mode::Change, Some(1000), &places);
+        assert!(reply.ok, "{:?}", reply.error);
+        // a newer deep scan of the module that does not hold it: gone
+        let dir = folder();
+        let places = places_in(dir.path());
+        let earlier = places.last_scan.with_file_name("earlier-scans/00000000000000000001-0000.json");
+        save(&earlier, true, &["net_proc"], vec![hidden_pid()], 1_000_000);
+        save(&places.last_scan, true, &["net_proc"], vec![], 2_000_000);
+        let reply = handle(&approve_it(), Mode::Change, Some(1000), &places);
+        assert!(!reply.ok);
+        assert!(reply.error.unwrap_or_default().contains("no longer holds it"));
+    }
+
+    fn places_in(dir: &Path) -> Places {
+        super::places(dir)
+    }
+}

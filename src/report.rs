@@ -173,6 +173,10 @@ pub struct Report {
     pub scan_root: String,
     pub duration_ms: u128,
     pub modules: Vec<String>,
+    /// Was the deep check of every process number asked for (`--deep-pid-scan`)? A finding of it
+    /// (`NET-HIDDEN-PID`) is not gone because a scan without it did not find it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deep_pid_scan: bool,
     /// How each module that was asked for went, in the order they ran.
     #[serde(default)]
     pub module_status: Vec<ModuleStatus>,

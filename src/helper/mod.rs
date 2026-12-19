@@ -768,7 +768,13 @@ fn vouched(
 ) -> Result<(), Option<String>> {
     for (at, (name, report)) in reports.iter().enumerate() {
         let Some(found) = report.findings.iter().find(|f| holds(f)) else { continue };
-        if let Some((newer, _)) = reports[..at].iter().find(|(_, r)| r.modules.contains(&found.module)) {
+        // a newer scan that did less (no deep check, not the tool that found it) did not look for it
+        let looked = |newer: &crate::report::Report| {
+            newer.modules.contains(&found.module)
+                && (newer.deep_pid_scan || !report.deep_pid_scan)
+                && report.tools_run.iter().all(|tool| newer.tools_run.contains(tool))
+        };
+        if let Some((newer, _)) = reports[..at].iter().find(|(_, r)| looked(r)) {
             return Err(Some(format!(
                 "{newer} covered {} and no longer holds it (it was in {name}), so it is gone",
                 found.module
