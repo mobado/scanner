@@ -644,7 +644,11 @@ pub fn compare_with(
     // desktop files are recorded by desktop_session (by persistence in older versions)
     let now = |m: &str| modules_now.iter().any(|x| x == m);
     let desktop = now("desktop_session") && base.modules.iter().any(|m| m == "desktop_session" || m == "persistence");
-    let covered = |path: &str| if is_desktop_path(path) { desktop } else { both("persistence") };
+    // a baseline from before 0.40.50 holds ufw's files as persistence files; the firewall's own comparison
+    // (BASE-FIREWALL-*) judges them now, and a rule that closes or switches on is no alarm
+    let covered = |path: &str| {
+        !path.starts_with("/etc/ufw/") && if is_desktop_path(path) { desktop } else { both("persistence") }
+    };
     if both("persistence") || desktop {
         for (path, hash) in inv.persistence_files.iter().filter(|(p, _)| covered(p)) {
             match base.persistence_files.get(path) {

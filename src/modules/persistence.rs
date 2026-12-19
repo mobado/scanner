@@ -147,9 +147,10 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
             record(ctx, col, &format!("{dir}/{name}"));
         }
     }
-    for name in ["ufw.conf", "user.rules", "user6.rules", "before.rules", "after.rules"] {
-        record(ctx, col, &format!("/etc/ufw/{name}"));
-    }
+    // ufw's own files are not recorded here: a firewall rule starts no program, and turning ufw on or
+    // adding a rule that closes something is not what this list is for. The firewall's rules are
+    // compared by `firewall` (BASE-FIREWALL-*), where a rule that opens something is reported and one
+    // that closes or switches on is not.
 }
 
 /// Record the file's SHA-256 in the inventory (for the baseline).

@@ -139,7 +139,7 @@ fn leaving_a_module_out_does_not_make_watched_files_look_new() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
-    for path in ["/var/lib/dpkg/diversions", "/etc/modprobe.d/own.conf", "/etc/ufw/ufw.conf", "/etc/modules"] {
+    for path in ["/var/lib/dpkg/diversions", "/etc/modprobe.d/own.conf", "/etc/anacrontab", "/etc/modules"] {
         write(root, path, "# x\n");
     }
     let sys = SysRoot::new(root);
@@ -153,7 +153,7 @@ fn leaving_a_module_out_does_not_make_watched_files_look_new() {
     };
     // the window's default scan leaves out the file permissions
     let usual = run(&[ModuleId::NetProc, ModuleId::Persistence, ModuleId::DesktopSession, ModuleId::Kernel]);
-    for path in ["/var/lib/dpkg/diversions", "/etc/modprobe.d/own.conf", "/etc/ufw/ufw.conf", "/etc/modules"] {
+    for path in ["/var/lib/dpkg/diversions", "/etc/modprobe.d/own.conf", "/etc/anacrontab", "/etc/modules"] {
         assert!(usual.inventory.persistence_files.contains_key(path), "{path}");
     }
     // the other modules record no files that persistence does not
