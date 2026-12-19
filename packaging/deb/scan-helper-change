@@ -1,5 +1,6 @@
 #!/bin/sh
 # The scanner's root helper for changes (polkit action org.scanner.helper.change): one change
-# to the whitelist at a time. Whatever arguments it was given, it runs the scanner in this one
-# mode only; the helper refuses every other request.
-exec /usr/bin/scanner --scan-helper=change
+# to the whitelist at a time. The one argument that the window passes is what the password dialog
+# shows of the change ($(command_line) in the policy); it is handed on as it is, and the helper
+# refuses a request that does not have exactly that description. No other argument is passed on.
+exec /usr/bin/scanner --scan-helper=change "--described=$1"

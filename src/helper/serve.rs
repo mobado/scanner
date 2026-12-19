@@ -5,7 +5,10 @@ use super::*;
 
 /// `scanner --scan-helper=read|change`: only as root (through pkexec), with the request on a pipe,
 /// never typed in a terminal. Returns the exit code.
-pub fn serve_stdio(mode: Mode) -> u8 {
+///
+/// `described` is the text that the password dialog showed (`describe`); for a change it must be exactly
+/// the description of the request on standard input, or nothing is done.
+pub fn serve_stdio(mode: Mode, described: Option<&str>) -> u8 {
     let mut out = std::io::stdout();
     let reply = if !rustix::process::getuid().is_root() {
         Reply::refused("the helper runs only as root, through pkexec")
@@ -13,7 +16,7 @@ pub fn serve_stdio(mode: Mode) -> u8 {
         Reply::refused("the helper reads its request from the window, not from a terminal")
     } else {
         // inside the sandbox of the nightly service if there is one to be had; the request is read there
-        match enter_sandbox(mode, caller()) {
+        match enter_sandbox_described(mode, caller(), described) {
             Sandbox::Ran(code) => return code,
             Sandbox::Inside => {}
             Sandbox::Unavailable(why) => {
@@ -33,6 +36,14 @@ pub fn serve_stdio(mode: Mode) -> u8 {
         let mut bytes = Vec::new();
         match std::io::stdin().take(MOST_REQUEST as u64 + 1).read_to_end(&mut bytes) {
             Ok(_) => match parse_request(&bytes) {
+                Ok(request) if !is_what_was_shown(mode, described, &request) => {
+                    journal(&format!(
+                        "request={} mode=change caller_uid={} refused: it is not what the password dialog showed",
+                        request.name(),
+                        caller().map(|u| u.to_string()).unwrap_or_else(|| "unknown".into())
+                    ));
+                    Reply::refused("the request is not the one that the password dialog showed, so nothing was changed: ask again from the window")
+                }
                 Ok(request) => {
                     let mut reply = handle(&request, mode, caller(), &Places::system());
                     if let (Some(why), Some(report)) = (WITHOUT_SANDBOX.get(), reply.report.as_mut()) {

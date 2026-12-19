@@ -57,7 +57,8 @@
 //! * `nightly-report`: the newest nightly report;
 //! * `approve-finding` (rule, title, severity and subjects) and `unapprove-finding` (rule and
 //!   title); `hide-rule` and `show-rule` (a rule id listed in `docs/CHECKS.md`; hiding a rule
-//!   that can be High or Critical needs `confirm_rule_id` equal to it); `trust-listen-process`
+//!   that can be High or Critical needs `confirm_rule_id` equal to it, which only guards against a
+//!   mis-click: the password is bound to the change by the dialog's text, see [`describe`]); `trust-listen-process`
 //!   and `untrust-listen-process` (a program name); `show-finding` (a finding hidden by key) and
 //!   `show-everything` (show everything hidden again). Each makes that one change to
 //!   `/etc/scanner/whitelist.toml`, writes the whole file, and keeps the old file as `.bak`.
@@ -230,6 +231,54 @@ impl Request {
             Request::AcknowledgeWatch { .. } => "acknowledge-watch",
         }
     }
+}
+
+/// What a request does, in words that go into the password dialog (polkit's `$(command_line)`) and
+/// that the helper checks the request against: the window passes this text to `pkexec` as the
+/// argument of the wrapper, the dialog shows it, and the helper refuses a request on its standard
+/// input whose own description is not exactly this text (`serve_stdio`). A window that changes
+/// the request after the person has seen the dialog cannot change what the dialog said. The words are
+/// the request's own (rule, title, program name), cleaned of control and direction characters
+/// (`display::line`), and a hash of the whole request ends it, so that nothing that the words leave out
+/// (the subjects of an approval, the rest of a long title) can be changed either.
+pub fn describe(request: &Request) -> String {
+    use sha2::{Digest, Sha256};
+    let words = |text: &str| crate::display::clip(&crate::display::line(text), 90);
+    let human = match request {
+        Request::ApproveFinding { rule, title, severity, subjects } => {
+            format!("Hide the finding \"{}\" ({rule}, {severity:?}, {} subject(s))", words(title), subjects.len())
+        }
+        Request::UnapproveFinding { rule, title } => format!("Stop hiding the finding \"{}\" ({rule})", words(title)),
+        Request::HideRule { rule, .. } => format!(
+            "Hide EVERY finding of the rule {}{}",
+            words(rule),
+            if crate::rules::can_be_serious(rule) { " (it can find something High or Critical)" } else { "" }
+        ),
+        Request::ShowRule { rule } => format!("Show the findings of the rule {} again", words(rule)),
+        Request::TrustListenProcess { name } => format!("Trust ALL listening ports of the program {}", words(name)),
+        Request::UntrustListenProcess { name } => format!("Stop trusting the listening ports of {}", words(name)),
+        Request::ShowFinding { key } => format!("Show the finding {} again", words(key)),
+        Request::ShowEverything {} => "Show everything that was hidden again".to_string(),
+        Request::AcknowledgeWatch { rule, sha256 } => {
+            format!(
+                "Say that the change {} is known (file {})",
+                words(rule),
+                words(&sha256.chars().take(12).collect::<String>())
+            )
+        }
+        Request::Scan { .. } => "Scan this computer".to_string(),
+        Request::NightlyReport {} => "Read the last nightly report".to_string(),
+    };
+    let whole = serde_json::to_vec(request).unwrap_or_default();
+    let digest: String = Sha256::digest(&whole).iter().take(6).map(|b| format!("{b:02x}")).collect();
+    format!("{human} [{digest}]")
+}
+
+/// Is this request the one that the password dialog showed? A change must have exactly the description
+/// that was passed to the wrapper; a look (a scan, the nightly report) shows a fixed text and is not
+/// checked.
+pub fn is_what_was_shown(mode: Mode, described: Option<&str>, request: &Request) -> bool {
+    mode != Mode::Change || described == Some(describe(request).as_str())
 }
 
 /// The helper's reply.

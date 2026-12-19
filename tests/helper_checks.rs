@@ -351,7 +351,11 @@ fn the_package_has_two_actions_each_asking_every_time() {
     assert_eq!(policy.matches("<allow_active>auth_admin</allow_active>").count(), 2);
     assert_eq!(policy.matches("<allow_any>no</allow_any>").count(), 2);
     assert_eq!(policy.matches("<allow_inactive>no</allow_inactive>").count(), 2);
-    assert!(policy.contains("<message>Change what the scanner hides, also in the nightly check</message>"));
+    assert!(
+        policy.contains("<message>Change what the scanner hides, also in the nightly check."),
+        "the change is named in the dialog"
+    );
+    assert!(policy.contains("$(command_line)"), "the dialog shows what is asked for");
     // the helper no longer saves baselines, and the dialog does not suggest it might
     assert!(!policy.contains("baseline") && !policy.contains("compares with"));
     let change = fs::read_to_string("packaging/deb/scan-helper-change").expect("wrapper");
@@ -366,11 +370,12 @@ fn the_package_has_two_actions_each_asking_every_time() {
         let name = mode.wrapper().rsplit('/').next().expect("name");
         let wrapper = fs::read_to_string(format!("packaging/deb/{name}")).expect("wrapper");
         let run: Vec<&str> = wrapper.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).collect();
-        assert_eq!(
-            run,
-            [format!("exec /usr/bin/scanner --scan-helper={}", mode.word())],
-            "the wrapper passes no argument of the caller on"
-        );
+        // a look takes no argument; a change takes one, what the dialog showed, which the helper checks
+        let expected = match mode {
+            Mode::Read => "exec /usr/bin/scanner --scan-helper=read".to_string(),
+            Mode::Change => "exec /usr/bin/scanner --scan-helper=change \"--described=$1\"".to_string(),
+        };
+        assert_eq!(run, [expected], "the wrapper passes nothing of the caller on but the text of the dialog");
         assert!(build.contains(&format!("\"$PKG{}\"", mode.wrapper())));
     }
 }
@@ -1148,5 +1153,69 @@ mod a_quicker_scan_does_not_make_a_deep_finding_gone {
 
     fn places_in(dir: &Path) -> Places {
         super::places(dir)
+    }
+}
+
+mod what_the_password_dialog_shows {
+    use super::*;
+    use scanner::helper::{describe, is_what_was_shown};
+
+    fn hide(rule: &str) -> Request {
+        Request::HideRule { rule: rule.into(), confirm_rule_id: None }
+    }
+
+    #[test]
+    fn is_the_request_in_words_and_a_hash_of_all_of_it() {
+        let said = describe(&hide("NET-REVSHELL"));
+        assert!(
+            said.starts_with("Hide EVERY finding of the rule NET-REVSHELL (it can find something High or Critical) ["),
+            "{said}"
+        );
+        assert_eq!(said, describe(&hide("NET-REVSHELL")), "the same request, the same words");
+        assert_ne!(said, describe(&hide("INT-CLOCK")));
+        assert!(describe(&hide("INT-CLOCK")).starts_with("Hide EVERY finding of the rule INT-CLOCK ["));
+        // what the words leave out is in the hash: another approval of the same finding for other subjects
+        let approve_with = |subjects: &[&str]| Request::ApproveFinding {
+            rule: "PERS-CRON-CMD".into(),
+            title: "Suspicious cron job".into(),
+            severity: scanner::Severity::High,
+            subjects: subjects.iter().map(|s| s.to_string()).collect(),
+        };
+        assert_ne!(describe(&approve_with(&["/etc/cron.d/a"])), describe(&approve_with(&["/etc/cron.d/b"])));
+        // a long title is cut in the words, and the hash still tells titles apart
+        let long =
+            |tail: &str| Request::UnapproveFinding { rule: "X-Y".into(), title: format!("{}{tail}", "a".repeat(200)) };
+        assert_ne!(describe(&long("1")), describe(&long("2")));
+    }
+
+    #[test]
+    fn has_no_control_or_direction_characters() {
+        let said = describe(&Request::TrustListenProcess { name: "node\u{1b}[2J\u{202e}x".into() });
+        assert!(!said.chars().any(|c| c.is_control() || c == '\u{202e}'), "{said:?}");
+        assert!(said.contains("node"), "{said}");
+    }
+
+    #[test]
+    fn is_what_a_change_is_checked_against_and_a_look_is_not() {
+        let shown = describe(&hide("INT-CLOCK"));
+        assert!(is_what_was_shown(Mode::Change, Some(&shown), &hide("INT-CLOCK")));
+        // a window that changed the request after the dialog came up
+        assert!(!is_what_was_shown(Mode::Change, Some(&shown), &hide("NET-REVSHELL")));
+        assert!(!is_what_was_shown(Mode::Change, Some(&shown), &Request::ShowEverything {}));
+        // nothing shown, or something else: nothing is done
+        assert!(!is_what_was_shown(Mode::Change, None, &hide("INT-CLOCK")));
+        assert!(!is_what_was_shown(Mode::Change, Some(""), &hide("INT-CLOCK")));
+        assert!(!is_what_was_shown(Mode::Change, Some("Hide a finding"), &hide("INT-CLOCK")));
+        // a look shows a fixed text, whatever was passed
+        let scan =
+            Request::Scan { modules: vec!["kernel".into()], tools: vec![], deep_pid_scan: false, baseline: None };
+        assert!(is_what_was_shown(Mode::Read, None, &scan));
+    }
+
+    #[test]
+    fn the_window_passes_the_description_to_pkexec_for_a_change_only() {
+        let source = fs::read_to_string("src/helper/window.rs").expect("source");
+        assert!(source.contains("command.arg(describe(request))"));
+        assert!(source.contains("request.mode() == Mode::Change"));
     }
 }

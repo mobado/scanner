@@ -128,6 +128,11 @@ pub enum Sandbox {
 /// systemd, and a probe that shows that the properties are accepted. Called first, before the
 /// request is read, so that nothing of the request is handled outside it.
 pub fn enter_sandbox(mode: Mode, caller: Option<u32>) -> Sandbox {
+    enter_sandbox_described(mode, caller, None)
+}
+
+/// [`enter_sandbox`], handing on what the password dialog showed (`describe`) to the helper inside.
+pub fn enter_sandbox_described(mode: Mode, caller: Option<u32>, described: Option<&str>) -> Sandbox {
     if in_sandbox() {
         return Sandbox::Inside;
     }
@@ -162,6 +167,9 @@ pub fn enter_sandbox(mode: Mode, caller: Option<u32>) -> Sandbox {
     let unit = sandbox_unit(std::process::id());
     let mut args = sandbox_arguments(mode, caller, false);
     args.insert(0, format!("--unit={unit}"));
+    if let Some(described) = described {
+        args.push(format!("--described={described}"));
+    }
     let child = match run.args(args).spawn() {
         Ok(child) => child,
         Err(e) => return Sandbox::Unavailable(format!("systemd-run could not be started: {e}")),

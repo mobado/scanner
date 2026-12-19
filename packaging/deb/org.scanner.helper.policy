@@ -26,7 +26,7 @@
   <!-- change what the scanner hides: one change to the whitelist at a time -->
   <action id="org.scanner.helper.change">
     <description>Change what the scanner hides</description>
-    <message>Change what the scanner hides, also in the nightly check</message>
+    <message>Change what the scanner hides, also in the nightly check. The change asked for is the text after the program name: $(command_line)</message>
     <icon_name>scanner</icon_name>
     <defaults>
       <allow_any>no</allow_any>

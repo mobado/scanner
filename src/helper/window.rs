@@ -29,6 +29,11 @@ pub fn call(request: &Request) -> Result<Reply, String> {
     #[allow(clippy::disallowed_methods)]
     let mut command = Command::new(PKEXEC);
     command.arg(request.mode().wrapper());
+    // what the dialog shows of a change: the wrapper hands this text on, and the helper checks the request
+    // against it
+    if request.mode() == Mode::Change {
+        command.arg(describe(request));
+    }
     let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
     exchange(command, body, TIME_LIMIT)
 }

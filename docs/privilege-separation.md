@@ -42,8 +42,9 @@ refuses every request that does not belong to its mode.
 | read | `org.scanner.helper.scan` | `/usr/libexec/scanner/scan-helper-read` | `scan`, `nightly-report` |
 | change | `org.scanner.helper.change` | `/usr/libexec/scanner/scan-helper-change` | `approve-finding`, `unapprove-finding`, `hide-rule`, `show-rule`, `trust-listen-process`, `untrust-listen-process`, `show-finding`, `show-everything`, `acknowledge-watch` |
 
-A wrapper is one line, `exec /usr/bin/scanner --scan-helper=<mode>`: no argument of the caller is
-passed on. The window uses the helper only when `pkexec`, both wrappers and the scanner are files
+The wrapper of a look is one line, `exec /usr/bin/scanner --scan-helper=read`: no argument of the
+caller is passed on. The wrapper of a change takes one argument, the text that the password dialog
+shows, and hands it on: `exec /usr/bin/scanner --scan-helper=change "--described=$1"` (below). The window uses the helper only when `pkexec`, both wrappers and the scanner are files
 that only root can change (`helper::available`).
 
 ## What a request can do
@@ -58,7 +59,7 @@ over the old, the old one kept as `.bak`, `saving::atomic_write`).
 | `scan` | runs the scan, returns the report; keeps it as `/var/lib/scanner/last-scan.json` (root only, replaced by each scan) | modules and tools from the fixed lists, each at most once; a baseline to compare with only by name from `/var/lib/scanner/` |
 | `nightly-report` | returns the newest nightly report | no arguments |
 | `approve-finding` / `unapprove-finding` | one approval (rule, title, level, subjects) | the rule is one `docs/CHECKS.md` lists and may be hidden; the finding must be held by a report that root wrote, with the same rule, title, level and subjects (`check_approval`) |
-| `hide-rule` / `show-rule` | one entry of `ignore_rules` | the rule is listed in `docs/CHECKS.md`; a rule that can be High or Critical needs its id typed (`confirm_rule_id`) |
+| `hide-rule` / `show-rule` | one entry of `ignore_rules` | the rule is listed in `docs/CHECKS.md`; a rule that can be High or Critical needs its id typed (`confirm_rule_id`: a safeguard against a mis-click in the window, nothing more; what binds the password to the change is the dialog's text, below) |
 | `trust-listen-process` / `untrust-listen-process` | one program in `allowed_listen_processes` | the report must hold an unknown listener whose program file is under `/usr` with exactly that file name, read from the finding's fields `program` and `program_path`, never from its title (`check_trust`) |
 | `show-finding` | takes one entry of `ignore_findings` away | `RULE\|title` or the finding's stable key |
 | `show-everything` | shows everything hidden again; the defaults stay | no fields |
@@ -74,6 +75,23 @@ whitelist is changed by editing the file as root in a terminal; the helper does 
 
 Every request is logged to the journal (`journalctl -t scanner-helper`) with its mode, the caller's
 user id as pkexec gives it, the outcome, and for a change what is hidden now and shown again.
+
+## The password is for the change that was shown
+
+The window may be compromised, and it writes the request. So the dialog's text, which the window cannot
+steer once `pkexec` has started, says what is asked for, and the helper does only that. For a change the
+window starts `pkexec /usr/libexec/scanner/scan-helper-change "<description>"`, where the description is
+made from the request (`helper::describe`): the request in words (the rule, the finding's title, the
+program name, for an approval also how many subjects), cleaned of control and direction characters, and
+ending with a hash of the whole request. The polkit message (`$(command_line)` in
+`org.scanner.helper.policy`) shows it. The wrapper passes it to the helper as `--described=`, and the
+helper compares it with the description of the request that it reads on standard input: not exactly the
+same, nothing is done (and the journal says so). A window that changes the request after the dialog came
+up (a harmless "Hide this finding" turned into `hide-rule` of a serious rule, or `show-everything`)
+gets a refusal. What this does not do: a program of the person's that starts `pkexec` itself with its own
+request shows the dialog for that request, and the person is asked about what is true. The hash makes
+every part of the request count, but only the words are read by a person. The way the dialog shows the
+text is the desktop's polkit agent's: the offline lab has not looked at it on the screen.
 
 ## The sandbox
 
@@ -163,10 +181,10 @@ text from a file that only root can read has to do the same; `tests/history_secr
 
 ## Known limits
 
-* A program running as the person can ask the helper for a change while the person types a password
-  for another; the password dialog says only that it is for a change to what the scanner hides. What
-  answers that is the narrowness of the requests, the check against root's own report, the password
-  every time, and the nightly findings above, which tell High what is serious. `kernel.yama.ptrace_scope
+* A program running as the person can start the helper with a request of its own, and the dialog then
+  shows that request (see "The password is for the change that was shown"); it cannot change a request
+  after the dialog is up. What also limits it: the narrowness of the requests, the check against root's
+  own report, the password every time, and the nightly findings above, which tell High what is serious. `kernel.yama.ptrace_scope
   = 1` narrows it further (the scanner suggests it as `KERN-PTRACE-SCOPE`).
 * Malware that already has root is outside all of this.
 * The sandbox is made by systemd and is tried in the offline lab's helper test, not in CI.

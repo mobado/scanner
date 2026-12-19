@@ -185,14 +185,20 @@ fn main() -> ExitCode {
     // before anything is read
     let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if words.iter().any(|w| w.to_string_lossy().starts_with("--scan-helper")) {
-        let mode = match words.as_slice() {
-            [only] => {
-                only.to_str().and_then(|w| w.strip_prefix("--scan-helper=")).and_then(scanner::helper::Mode::parse)
-            }
-            _ => None,
+        // `--scan-helper=MODE`, and for a change also `--described=TEXT`: what the password dialog showed
+        let (mode, described) = match words.as_slice() {
+            [only] => (
+                only.to_str().and_then(|w| w.strip_prefix("--scan-helper=")).and_then(scanner::helper::Mode::parse),
+                None,
+            ),
+            [first, second] => (
+                first.to_str().and_then(|w| w.strip_prefix("--scan-helper=")).and_then(scanner::helper::Mode::parse),
+                second.to_str().and_then(|w| w.strip_prefix("--described=")),
+            ),
+            _ => (None, None),
         };
-        return match mode {
-            Some(mode) => ExitCode::from(scanner::helper::serve_stdio(mode)),
+        return match mode.filter(|m| described.is_none() || *m == scanner::helper::Mode::Change) {
+            Some(mode) => ExitCode::from(scanner::helper::serve_stdio(mode, described)),
             None => {
                 eprintln!(
                     "scanner: the helper is started as --scan-helper=read or --scan-helper=change, with no other flag"
