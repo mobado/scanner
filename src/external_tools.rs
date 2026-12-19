@@ -421,11 +421,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
         Tool::Lynis => {
             // in the helper's sandbox only /run/scanner can be written
             let base = if crate::sys::is_root() {
-                std::path::PathBuf::from(if std::env::var_os(crate::helper::SANDBOXED_ENV).is_some() {
-                    "/run/scanner"
-                } else {
-                    "/run"
-                })
+                std::path::PathBuf::from(if crate::helper::in_sandbox() { "/run/scanner" } else { "/run" })
             } else {
                 std::env::temp_dir()
             };

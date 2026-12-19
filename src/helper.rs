@@ -959,8 +959,25 @@ fn caller() -> Option<u32> {
 /// Set when the helper has begun to write its reply.
 static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Set in the environment of the helper that runs inside its sandbox.
-pub const SANDBOXED_ENV: &str = "SCANNER_HELPER_SANDBOXED";
+/// Does this control-group listing (`/proc/self/cgroup`) say that the process is in the transient
+/// service that [`enter_sandbox`] starts (`scanner-helper-<pid>.service`)? Only systemd puts a
+/// process in a service, and no process can move itself into another's: an environment variable, which
+/// anyone who starts the helper by other means can set, says nothing.
+pub fn cgroup_is_sandbox(listing: &str) -> bool {
+    listing.lines().any(|line| {
+        let path = line.rsplit(':').next().unwrap_or("");
+        path.split('/').any(|part| {
+            part.strip_prefix("scanner-helper-")
+                .and_then(|rest| rest.strip_suffix(".service"))
+                .is_some_and(|pid| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
+/// Is this process inside the helper's sandbox (the service that [`enter_sandbox`] made)?
+pub fn in_sandbox() -> bool {
+    std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|text| cgroup_is_sandbox(&text))
+}
 
 /// The sandbox of the helper: the properties of the nightly service (`packaging/scanner-diff.service`)
 /// for what it may touch, and nothing writable beyond what the mode writes on purpose. Read: the
@@ -1015,7 +1032,6 @@ pub fn sandbox_arguments(mode: Mode, caller: Option<u32>, probe: bool) -> Vec<St
     for property in sandbox_properties(mode) {
         args.push(format!("--property={property}"));
     }
-    args.push(format!("--setenv={SANDBOXED_ENV}=1"));
     if let Some(uid) = caller {
         args.push(format!("--setenv=PKEXEC_UID={uid}"));
     }
@@ -1043,7 +1059,7 @@ pub enum Sandbox {
 /// systemd, and a probe that shows that the properties are accepted. Called first, before the
 /// request is read, so that nothing of the request is handled outside it.
 pub fn enter_sandbox(mode: Mode, caller: Option<u32>) -> Sandbox {
-    if std::env::var_os(SANDBOXED_ENV).is_some() {
+    if in_sandbox() {
         return Sandbox::Inside;
     }
     if !Path::new("/run/systemd/system").is_dir() {
@@ -1072,10 +1088,73 @@ pub fn enter_sandbox(mode: Mode, caller: Option<u32>) -> Sandbox {
     let Ok(mut run) = crate::external_tools::trusted_command("/usr/bin/systemd-run") else {
         return Sandbox::Unavailable("systemd-run is not installed".into());
     };
-    // the request on this process's stdin goes to the sandboxed helper, and its reply comes back
-    match run.args(sandbox_arguments(mode, caller, false)).status() {
-        Ok(status) => Sandbox::Ran(status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1)),
-        Err(e) => Sandbox::Unavailable(format!("systemd-run could not be started: {e}")),
+    // the request on this process's stdin goes to the sandboxed helper, and its reply comes back;
+    // the service has a name of its own, so that it can be stopped when the window is gone
+    let unit = sandbox_unit(std::process::id());
+    let mut args = sandbox_arguments(mode, caller, false);
+    args.insert(0, format!("--unit={unit}"));
+    let child = match run.args(args).spawn() {
+        Ok(child) => child,
+        Err(e) => return Sandbox::Unavailable(format!("systemd-run could not be started: {e}")),
+    };
+    let parent = rustix::process::getppid();
+    let code = follow_helper(
+        child,
+        &|| rustix::process::getppid() != parent,
+        &|| {
+            // the whole service goes: the scan and everything it started (debsums, Lynis ...)
+            if let Ok(mut stop) = crate::external_tools::trusted_command("/usr/bin/systemctl") {
+                let _ = stop
+                    .args(["stop", &format!("{unit}.service")])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        },
+        HELPER_LIMIT + Duration::from_secs(60),
+    );
+    if code == WINDOW_GONE {
+        journal("stopped: the window that asked has gone");
+    }
+    Sandbox::Ran(code)
+}
+
+/// The name of the transient service the sandboxed helper of this process runs as.
+pub fn sandbox_unit(pid: u32) -> String {
+    format!("scanner-helper-{pid}")
+}
+
+/// What [`follow_helper`] returns when it stopped the helper because the window was gone.
+pub const WINDOW_GONE: u8 = 2;
+
+/// Wait for the sandboxed helper (`systemd-run`, the child) to end, and its exit code. Every half
+/// second it looks whether the window that started this process is gone (`window_gone`): then
+/// `stop` is called (it stops the transient service and everything in it), the child is stopped
+/// and [`WINDOW_GONE`] is the answer. Inside the sandbox the parent is systemd, which never
+/// changes, so only this outer process can see it. `limit` is a last resort: the helper stops
+/// itself after [`HELPER_LIMIT`] (its own clock), and this is a little later.
+pub fn follow_helper(
+    mut child: std::process::Child,
+    window_gone: &dyn Fn() -> bool,
+    stop: &dyn Fn(),
+    limit: Duration,
+) -> u8 {
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.code().and_then(|c| u8::try_from(c).ok()).unwrap_or(1),
+            Ok(None) => {}
+            Err(_) => return 1,
+        }
+        let gone = window_gone();
+        if gone || started.elapsed() > limit {
+            stop();
+            let _ = child.kill();
+            let _ = child.wait();
+            return if gone { WINDOW_GONE } else { 1 };
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 

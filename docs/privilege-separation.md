@@ -219,6 +219,21 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.40.47
+
+**The sandbox and the window that goes away.** Inside the sandbox of 0.40.46 the helper's parent is
+systemd, so its own check of whether the process that started it has changed (`watchdog`) could
+never find the window gone, and the requirement of "Changed in 0.40.24" (the helper ends when the
+window is gone) was not met. The outer process, the one pkexec started, now runs `systemd-run` as a
+child with the unit name `scanner-helper-<pid>` (`helper::follow_helper`) and every half second
+looks at its own parent; when that is gone it runs `systemctl stop scanner-helper-<pid>.service`,
+which ends the scan and everything it started, and writes "stopped: the window that asked has
+gone" to the journal. Without a sandbox the old check applies as before. The time limit (40
+minutes, the helper's own clock inside, plus a minute for the outer one) is unchanged.
+
+The helper tells that it is inside the sandbox by `/proc/self/cgroup` naming
+`scanner-helper-<pid>.service` (`helper::in_sandbox`), no longer by an environment variable.
+
 ## Changed in 0.40.46
 
 **The helper runs in the sandbox of the nightly service.** `scanner --scan-helper=read|change` starts
