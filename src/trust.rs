@@ -30,12 +30,16 @@ pub struct Accounts {
     pub passwd: Option<String>,
     /// The groups of this process when it is not root's: they have a member besides root.
     pub own_groups: Vec<u32>,
+    /// Asked for a group that /etc/group shows no one else in: does the name service switch (sssd,
+    /// LDAP, NIS...) give it members? `None` where it is not asked (the account lists of a test, a scan
+    /// of another root).
+    pub nss: Option<fn(u32) -> bool>,
 }
 
 impl Accounts {
     /// The system's own account lists, and this process's groups.
     pub fn of_system() -> Accounts {
-        Accounts::read(Path::new("/etc/group"), Path::new("/etc/passwd"))
+        Accounts { nss: Some(nss_has_members), ..Accounts::read(Path::new("/etc/group"), Path::new("/etc/passwd")) }
     }
 
     /// The account lists at these paths, and this process's groups.
@@ -44,13 +48,16 @@ impl Accounts {
             group: fs::read_to_string(group).ok(),
             passwd: fs::read_to_string(passwd).ok(),
             own_groups: own_groups(),
+            nss: None,
         }
     }
 
     /// Does group `gid` have members besides root? See [`group_has_others`].
     pub fn has_others(&self, gid: u32) -> bool {
         match (&self.group, &self.passwd) {
-            (Some(group), Some(passwd)) => group_has_others(gid, group, passwd, &self.own_groups),
+            (Some(group), Some(passwd)) => {
+                group_has_others(gid, group, passwd, &self.own_groups) || self.nss.is_some_and(|ask| ask(gid))
+            }
             _ => true,
         }
     }
@@ -87,6 +94,49 @@ pub fn group_has_others(gid: u32, group: &str, passwd: &str, own_groups: &[u32])
         }
     }
     listed || main || own_groups.contains(&gid)
+}
+
+/// Members of a group that /etc/group does not list, because they come from the name service switch
+/// (sssd, LDAP, NIS): a group that is local and empty can still have members there. `getent group GID`
+/// is asked, once for each group. If it cannot be asked (it did not answer in time, it failed) the
+/// group counts as having others, as a damaged line does; a computer without `getent`, or a group
+/// that no service knows, has none. Limit: users whose *primary* group is this one only through the
+/// service cannot be listed (a service that does not allow listing its accounts, which is the usual
+/// setting), so they are not found.
+pub fn nss_has_members(gid: u32) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static ASKED: OnceLock<Mutex<HashMap<u32, bool>>> = OnceLock::new();
+    let asked = ASKED.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(known) = asked.lock().ok().and_then(|m| m.get(&gid).copied()) {
+        return known;
+    }
+    let answer = {
+        let getent = Path::new("/usr/bin/getent");
+        if !getent.is_file() {
+            false
+        } else {
+            match crate::external_tools::run_capture(getent, &["group", &gid.to_string()], 5) {
+                Ok(out) if out.status == Some(0) && !out.timed_out => nss_entry_has_members(&out.stdout),
+                // not found in any service
+                Ok(out) if out.status == Some(2) && !out.timed_out => false,
+                // did not answer, or failed: not known, so not "only root's"
+                _ => true,
+            }
+        }
+    };
+    if let Ok(mut m) = asked.lock() {
+        m.insert(gid, answer);
+    }
+    answer
+}
+
+/// Does the line that `getent group` prints (`name:x:gid:member,member`) list a member other than root?
+pub fn nss_entry_has_members(entry: &str) -> bool {
+    entry
+        .lines()
+        .filter_map(|l| l.split(':').nth(3))
+        .any(|members| members.split(',').map(str::trim).any(|m| !m.is_empty() && m != "root"))
 }
 
 /// The group ids of this process, or none when it runs as root (whose groups are root's own).

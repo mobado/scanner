@@ -63,8 +63,12 @@ fn users_in_the_root_group_count_as_others() {
     assert!(group_has_others(0, "root:x:0:\n", PASSWD, &[1000, 0]));
 
     // so a group-writable folder of the root group is changeable once someone else is in it
-    let accounts =
-        |group: &str| Accounts { group: Some(group.into()), passwd: Some(PASSWD.into()), own_groups: vec![] };
+    let accounts = |group: &str| Accounts {
+        group: Some(group.into()),
+        passwd: Some(PASSWD.into()),
+        own_groups: vec![],
+        nss: None,
+    };
     let quiet = accounts("root:x:0:\n");
     let with_anna = accounts("root:x:0:anna\n");
     assert_eq!(judge("/opt/x", 0, 0, 0o40775, &Acl::Plain, &|g| quiet.has_others(g)), None);
@@ -197,4 +201,27 @@ fn tools_come_from_the_system_folders_whatever_path_says() {
     // and what the tools start by name comes from there too
     let out = run_capture(&env, &[], 10).expect("run");
     assert!(out.stdout.lines().any(|l| l == format!("PATH={}", system_path())), "{}", out.stdout);
+}
+
+#[test]
+fn members_that_come_from_the_name_service_count_too() {
+    use scanner::trust::nss_entry_has_members;
+    // what `getent group 50` prints
+    assert!(nss_entry_has_members("staff:*:50:alice,bob\n"));
+    assert!(nss_entry_has_members("staff:x:50:root,carol\n"));
+    assert!(!nss_entry_has_members("staff:x:50:\n"));
+    assert!(!nss_entry_has_members("staff:x:50:root\n"));
+    assert!(!nss_entry_has_members(""));
+    // a group that is local and empty is root's only for /etc/group; the service may say otherwise
+    let group = "staff:x:50:\n";
+    let local = Accounts { group: Some(group.into()), passwd: Some(PASSWD.into()), own_groups: vec![], nss: None };
+    assert!(!local.has_others(50), "no one asked: as before");
+    let with_service = Accounts { nss: Some(|gid| gid == 50), ..local.clone() };
+    assert!(with_service.has_others(50), "sssd or LDAP gives it a member");
+    assert!(
+        !with_service.has_others(51) || group_has_others(51, group, PASSWD, &[]),
+        "another group is asked about on its own"
+    );
+    // and a file that this group may write is not "only root's" then (the system's own lists are asked)
+    assert!(Accounts::of_system().nss.is_some());
 }
