@@ -140,6 +140,17 @@ and upgrade). Your own entries, settings and comments are kept, the previous fil
 `whitelist.toml.bak`, and entries you remove stay removed (remembered in
 `whitelist.defaults.json`). Set `add_new_defaults = false` to use exactly your own lists.
 
+**The whitelist is readable by everyone, on purpose.** `/etc/scanner/whitelist.toml`, its `.bak` and
+its record of offered defaults (`whitelist.defaults.json`) have mode 0644. The window runs as you
+and reads the file itself (to show what is hidden and to judge findings), so a file only root can read
+would stop the window from working (as in 0.40.43 and 0.40.44, fixed in 0.40.45: the window then said "could not read the
+whitelist: Permission denied"). It is not a secret: the default entries are public in the source,
+and a finding is hidden by a fingerprint of what it is about, not by the text of what root saw.
+What protects the whitelist is that only root can *change* it: a change through the window needs an
+administrator's password every time and is checked against root's own reports
+(`approve-finding`, `trust-listen-process`), and the nightly scan reports every change (`CFG-WHITELIST-CHANGED`,
+`CFG-WHITELIST-WINDOW`, `CFG-WHITELIST-WINDOW-SERIOUS`). Do not "tighten" the mode to 0600.
+
 **Changes the nightly scan reports.** The nightly scan keeps a copy of the whitelist and the
 baseline's checksum. A change made through the window (the helper) or by a package upgrade is
 followed by the copy, and told once as an Info finding (`CFG-WHITELIST-WINDOW`, also in

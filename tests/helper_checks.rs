@@ -910,3 +910,38 @@ fn trust_is_read_from_the_findings_fields_and_only_for_a_program_under_usr() {
     keep_report(&places, vec![listener("Unknown listening port tcp/8765 (node)", "node", Some("/usr/bin/node"))]);
     assert!(handle(&Request::TrustListenProcess { name: "node".into() }, Mode::Change, Some(1000), &places).ok);
 }
+
+#[test]
+fn the_whitelist_stays_readable_by_everyone_and_the_documents_say_why() {
+    let dir = folder();
+    let places = places(dir.path());
+    assert!(
+        handle(
+            &Request::HideRule { rule: "INT-CLOCK".into(), confirm_rule_id: None },
+            Mode::Change,
+            Some(1000),
+            &places
+        )
+        .ok
+    );
+    let mode = |p: &Path| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(p).expect("meta").permissions().mode() & 0o777
+    };
+    assert_eq!(mode(&places.whitelist), 0o644);
+    assert_eq!(mode(&scanner::config_update::record_path(&places.whitelist)), 0o644);
+    assert!(
+        handle(
+            &Request::HideRule { rule: "INT-WTMP".into(), confirm_rule_id: None },
+            Mode::Change,
+            Some(1000),
+            &places
+        )
+        .ok
+    );
+    assert_eq!(mode(&places.whitelist.with_extension("toml.bak")), 0o644);
+    for doc in ["docs/usage.md", "docs/privilege-separation.md", "src/helper/mod.rs"] {
+        let text = fs::read_to_string(doc).expect("doc");
+        assert!(text.contains("readable by everyone") || text.contains("on purpose"), "{doc} does not say why");
+    }
+}

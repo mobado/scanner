@@ -849,6 +849,13 @@ fn sync_folder(folder: &Path) -> std::io::Result<()> {
 ///
 /// A failure before step 4 leaves the whitelist as it was, and says so; only step 4 changes it.
 /// Refused when others could change the folder.
+///
+/// The whitelist, its `.bak` and its record are written with mode 0644, on purpose: the window runs
+/// as the person and reads the file itself, so a file only root can read stops it from working
+/// (this happened, and was fixed in 0.40.45). It is no secret (the default entries are public in the
+/// source, approvals hold fingerprints), and what protects it is that only root can change it: a
+/// password every time, the check against root's own reports, and the nightly watch. Do not make it
+/// 0600.
 pub fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
     let unchanged = |why: String| format!("the whitelist was not changed: {why}");
     let path = &places.whitelist;

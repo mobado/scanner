@@ -134,6 +134,16 @@ which shows what changed first, and sends `acknowledge-watch`) or by `sudo scann
 is named in every report (`Hidden`: serious rules turned off, programs trusted, approvals of High or
 Critical findings).
 
+## The whitelist is readable by everyone
+
+`/etc/scanner/whitelist.toml`, `whitelist.toml.bak` and `whitelist.defaults.json` have mode 0644 on
+purpose (`saving::save_readable`, `config_update`). The window runs as the person and reads the
+whitelist directly (`src/gui/changes.rs`, `src/gui/views.rs`), and so does every scan of an ordinary
+user; a 0600 file made the window stop with "could not read the whitelist" (fixed in 0.40.45). It is
+not secret: the default entries are in the public source, and approvals hold fingerprints of what
+only root can read. The protection is that only root can change it: a password every time, a check
+against root's own reports, and the nightly watch (see above). Do not change the mode.
+
 ## Known limits
 
 * A program running as the person can ask the helper for a change while the person types a password
