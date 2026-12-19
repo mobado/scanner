@@ -104,6 +104,9 @@ for doc in docs/*.md; do
     [ "$doc" = docs/CHECKS.md ] || install -D -m 0644 "$doc" "$PKG/usr/share/doc/scanner/$doc"
 done
 install -D -m 0644 CHANGELOG.md                               "$PKG/usr/share/doc/scanner/CHANGELOG.md"
+for older in docs/changelog/*.md; do
+    install -D -m 0644 "$older" "$PKG/usr/share/doc/scanner/changelog/$(basename "$older")"
+done
 install -D -m 0644 packaging/deb/copyright                   "$PKG/usr/share/doc/scanner/copyright"
 install -D -m 0755 scripts/sandbox-vm-test.sh                 "$PKG/usr/share/doc/scanner/examples/sandbox-vm-test.sh"
 install -D -m 0644 packaging/alert.example                    "$PKG/usr/share/doc/scanner/examples/alert"
