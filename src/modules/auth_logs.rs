@@ -411,6 +411,12 @@ fn read_logs(ctx: &ScanCtx, col: &mut Collector) -> Logs {
     Logs { lines: recent, unconfirmed: Vec::new(), from_files: !used.is_empty() }
 }
 
+/// Is this log line about the scanner's own administrator helper: the polkit action
+/// `org.scanner.helper.*` or one of its wrappers `/usr/libexec/scanner/scan-helper-*`?
+pub fn is_the_scanners_own(line: &str) -> bool {
+    line.contains("org.scanner.helper.") || line.contains("/usr/libexec/scanner/scan-helper-")
+}
+
 /// Login-like lines written by some other program: shown, never counted.
 pub fn unconfirmed_lines(lines: &[(String, String)], col: &mut Collector) {
     if lines.is_empty() {
@@ -808,10 +814,29 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
             "AUTH-PKEXEC-DENIED" => (level(count, threshold), format!("pkexec refused: {who}"),"A program asked to run something as root through pkexec (polkit) and was refused. Make sure you know what asked.", "sudo journalctl -t pkexec --since=-28days"),
             _ => (level(count, threshold), format!("Failed logins on this computer: {who}"), "Wrong passwords at the console, desktop login, screen lock or a password dialog. Usually typing mistakes; many in a row, or at times you were away, deserve a look.", "sudo journalctl --since=-28days SYSLOG_FACILITY=10 | grep 'authentication failure'"),
         };
+        // the scanner's own administrator dialogs (a cancelled one, a wrong password in one) are shown, and say
+        // that they are the scanner's: someone new to this is not frightened by their own
+        let own = list.iter().filter(|e| is_the_scanners_own(&e.line)).count();
+        let (title, text) = if own > 0 && matches!(rule, "AUTH-POLKIT-FAILED" | "AUTH-PKEXEC-DENIED") {
+            let all = own == list.len();
+            (
+                format!("{title} ({} the scanner's own)", if all { "all of them" } else { "some of them" }),
+                format!(
+                    "{} {text}",
+                    if all {
+                        "These were the scanner's own administrator dialogs (the action org.scanner.helper.scan or org.scanner.helper.change, started through /usr/libexec/scanner/scan-helper-*): a dialog that was cancelled or a password typed wrong there, by someone using the scanner's window."
+                    } else {
+                        "Some of these were the scanner's own administrator dialogs (org.scanner.helper.* or /usr/libexec/scanner/scan-helper-*): a cancelled dialog or a wrong password there, by someone using the scanner's window; the others are not."
+                    }
+                ),
+            )
+        } else {
+            (title, text.to_string())
+        };
         let mut evidence = describe_events(&list, count);
         if let Some(Kind::LocalFailed { service }) = list.first().map(|e| &e.kind) {
             evidence = format!("where: {}\n{evidence}", service_name(service));
         }
-        col.push(Finding::new(severity, MODULE, rule, title).evidence(evidence).description(text).verify(check));
+        col.push(Finding::new(severity, MODULE, rule, title).evidence(evidence).description(&text).verify(check));
     }
 }
