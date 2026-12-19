@@ -127,7 +127,7 @@ fn the_gaps_that_come_on_an_ordinary_night_are_marked_as_outside_the_baseline() 
     for (file, near) in [
         ("src/modules/net_proc/hidden.rs", "/proc/sched_debug and /sys/kernel/debug/sched/debug could not be read"),
         ("src/modules/desktop_session/media.rs", "Recording: NOT CHECKED"),
-        ("src/modules/persistence.rs", "it names an instance or a specifier"),
+        ("src/modules/persistence/systemd.rs", "it names an instance or a specifier"),
     ] {
         let source = std::fs::read_to_string(file).expect("source");
         let at = source.find(near).unwrap_or_else(|| panic!("{near} in {file}"));

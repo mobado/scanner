@@ -34,10 +34,15 @@ fn how_long_the_copy_before_a_step_takes() {
     use scanner::finding::Finding;
     let findings: Vec<Finding> = (0..8500)
         .map(|i| {
-            Finding::new(scanner::Severity::Low, "external:debsums", "EXT-DEBSUMS-MISSING", format!("Missing package file: /usr/lib/x/{i}"))
-                .evidence(format!("debsums: missing file /usr/lib/x/{i} (from a-package)"))
-                .about([format!("/usr/lib/x/{i}")])
-                .verify("dpkg -S /usr/lib/x")
+            Finding::new(
+                scanner::Severity::Low,
+                "external:debsums",
+                "EXT-DEBSUMS-MISSING",
+                format!("Missing package file: /usr/lib/x/{i}"),
+            )
+            .evidence(format!("debsums: missing file /usr/lib/x/{i} (from a-package)"))
+            .about([format!("/usr/lib/x/{i}")])
+            .verify("dpkg -S /usr/lib/x")
         })
         .collect();
     let started = std::time::Instant::now();

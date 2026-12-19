@@ -75,6 +75,9 @@ src/
 │   ├── homeindex.rs    which home folders there are (shared by the modules)
 │   ├── desktop_file.rs reading .desktop files
 │   ├── persistence.rs  systemd units and timers, cron, at, rc.local, ld.so.preload
+│   │   ├── systemd.rs  systemd units read as systemd reads them, and what they start
+│   │   ├── cron.rs     cron, anacron, at, rc.local
+│   │   ├── ldso.rs     ld.so.conf, the library cache, ld.so.preload
 │   │   ├── keys.rs     GnuPG programs, PKCS#11 libraries
 │   │   ├── python.rs   .pth, sitecustomize, usercustomize
 │   │   ├── startup.rs  login and rotation scripts, proxies, files of no package

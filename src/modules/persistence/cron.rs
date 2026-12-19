@@ -1,0 +1,459 @@
+//! Cron, anacron, at and rc.local.
+
+use super::*;
+
+/// Split a cron line into (schedule, user, command). `None` for comments and variables.
+pub fn parse_cron_line(line: &str, has_user: bool) -> Option<(String, Option<String>, String)> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') {
+        return None;
+    }
+    let first = t.split_whitespace().next()?;
+    if first.contains('=') && !first.starts_with('@') {
+        return None; // MAILTO=root, SHELL=/bin/sh
+    }
+    let n_sched = if first.starts_with('@') { 1 } else { 5 };
+    let n = n_sched + usize::from(has_user);
+    let mut rest = t;
+    let mut fields = Vec::new();
+    for _ in 0..n {
+        rest = rest.trim_start();
+        let end = rest.find(char::is_whitespace)?;
+        fields.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    let cmd = rest.trim().to_string();
+    if cmd.is_empty() {
+        return None;
+    }
+    let sched = fields[..n_sched].join(" ");
+    let user = has_user.then(|| fields[n_sched].to_string());
+    Some((sched, user, cmd))
+}
+
+/// `/etc/anacrontab`: `period delay job-id command` lines run as root by anacron, with the same
+/// variables as a crontab.
+pub(crate) fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
+    let path = "/etc/anacrontab";
+    let Ok(text) = ctx.sys.read_string(path) else { return };
+    record(ctx, col, path);
+    check_perms(ctx, col, path, "PERS-CRON-PERMS", "Anacron file");
+    for line in text.lines() {
+        cron_variable_finding(ctx.cfg, col, path, line, false);
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') || cron_variable(t).is_some() {
+            continue;
+        }
+        let words: Vec<&str> = t.splitn(4, char::is_whitespace).collect();
+        let Some(command) = words.get(3).map(|c| c.trim()).filter(|c| !c.is_empty()) else { continue };
+        let issues = analyze_command(command, ctx.cfg);
+        if let Some(f) = issue_finding(
+            "PERS-CRON-CMD",
+            format!("Suspicious job in {path}"),
+            &issues,
+            format!("{path}: {t}"),
+            "anacron runs the job as root, at boot or when a period has passed.",
+        ) {
+            col.push(f.about([format!("{path}: {t}")]).verify(Verify::cmd("cat").arg(path)));
+        } else if !is_debians_anacron_job(command) {
+            // Debian's file has four jobs, each running its own folder; any other runs as root
+            col.push(
+                Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown job in {path}"))
+                    .path(path)
+.evidence(format!("{path}: {t}"))
+                    .about([format!("{path}: {t}")])
+                    .description("anacron runs the job as root. Debian's file only runs run-parts over /etc/cron.daily, /etc/cron.weekly, /etc/cron.monthly and /etc/cron.yearly.")
+                    .verify(Verify::cmd("cat").arg(path)),
+            );
+        }
+    }
+}
+
+/// `run-parts --report /etc/cron.daily` (or weekly, monthly, yearly): what Debian's own anacrontab runs.
+pub(crate) fn is_debians_anacron_job(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    matches!(words.as_slice(), ["run-parts", "--report", dir] if ["/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly", "/etc/cron.yearly"].contains(dir))
+}
+
+/// An `at` job's file split into the lines `at` writes to set up the environment, and the commands.
+/// The whole file is run by `/bin/sh`, so every line that is not exactly one of at's own is a command:
+/// the job's own text between the line `${SHELL:-/bin/sh} << 'marcinDELIMITER…'` and the delimiter,
+/// that line itself, and anything before or after. The delimiter is the exact one named on that line
+/// (`at` adds a random ending), and only a line equal to it ends the text, as the shell reads it: a
+/// line that merely begins the same way, which anyone can write in their own job, ends nothing.
+pub(crate) fn at_parts(text: &str) -> (Vec<&str>, Vec<&str>) {
+    let mut environment = Vec::new();
+    let mut commands = Vec::new();
+    let mut lines = text.split('\n');
+    let mut delimiter = None;
+    for line in lines.by_ref() {
+        if line.starts_with("${SHELL:-/bin/sh} <<") {
+            delimiter = line.split("<<").nth(1).map(|d| d.trim().trim_matches(|c| c == '\'' || c == '"'));
+            commands.push(line);
+            break;
+        }
+        if is_ats_own_line(line) {
+            environment.push(line);
+        } else {
+            commands.push(line);
+        }
+    }
+    // the job's text, then whatever follows the delimiter: both are run
+    commands.extend(lines.filter(|line| Some(*line) != delimiter));
+    (environment, commands)
+}
+
+/// Is the line one `at` itself writes before the job: a comment, `umask`, `NAME=value; export NAME`,
+/// or the lines that change to the job's folder? A value or a folder holds no unescaped shell
+/// character (`at` escapes them), so a command cannot hide in one.
+pub(crate) fn is_ats_own_line(line: &str) -> bool {
+    let t = line.trim();
+    let plain = |text: &str| {
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                chars.next();
+            } else if c.is_whitespace() || ";|&<>`$()'\"".contains(c) {
+                return false;
+            }
+        }
+        true
+    };
+    t.is_empty()
+        || t.starts_with('#')
+        || t == "}"
+        || t == "exit 1"
+        || t == "echo 'Execution directory inaccessible' >&2"
+        || t.strip_prefix("umask ").is_some_and(|m| !m.is_empty() && m.chars().all(|c| c.is_ascii_digit()))
+        || t.strip_prefix("cd ").and_then(|rest| rest.strip_suffix(" || {")).is_some_and(plain)
+        || t.rsplit_once("; export ").is_some_and(|(assignment, name)| {
+            assignment.split_once('=').is_some_and(|(set, value)| {
+                set == name
+                    && !set.is_empty()
+                    && set.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && plain(value)
+            })
+        })
+}
+
+/// `NAME=value` in a crontab (cron allows spaces around the `=`), when the line is one.
+pub fn cron_variable(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    if t.starts_with('#') || t.starts_with('@') {
+        return None;
+    }
+    let (name, value) = t.split_once('=')?;
+    let name = name.trim();
+    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .then(|| (name.to_string(), value.trim().trim_matches(|c| c == '"' || c == '\'').to_string()))
+}
+
+/// What a crontab variable does to every job after it, when it is one that can run something: the
+/// shell the jobs go through, the folders their commands are looked for in, and the files a shell or
+/// the loader runs first. Debian's own values (`SHELL=/bin/sh`, `PATH=/usr/local/sbin:...`) are fine.
+pub fn judge_cron_variable(name: &str, value: &str) -> Option<(Severity, String)> {
+    let standard_shells = ["/bin/sh", "/bin/bash", "/bin/dash", "/usr/bin/sh", "/usr/bin/bash", "/usr/bin/dash"];
+    match name {
+        "SHELL" if !standard_shells.contains(&value) => {
+            Some((Severity::High, format!("every job of the file runs through {value}, not an ordinary shell")))
+        }
+        "PATH" => {
+            let bad: Vec<&str> = value
+                .split(':')
+                .filter(|dir| {
+                    !dir.starts_with('/')
+                        || ["/tmp", "/var/tmp", "/dev/shm", "/home", "/run/user", "/var/lib", "/opt"]
+                            .iter()
+                            .any(|d| *dir == *d || dir.starts_with(&format!("{d}/")))
+                })
+                .collect();
+            (!bad.is_empty()).then(|| {
+                (
+                    Severity::High,
+                    format!(
+                        "jobs look for their commands in {}, where a program can be put in place of a system one",
+                        bad.iter()
+                            .map(|d| if d.is_empty() { "(an empty entry)" } else { *d })
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                )
+            })
+        }
+        "BASH_ENV" | "ENV" if !value.is_empty() => {
+            Some((Severity::High, format!("a shell started by a job runs {value} first")))
+        }
+        n if n.starts_with("LD_") && !value.is_empty() => {
+            Some((Severity::Critical, format!("{n}={value} loads code into every job")))
+        }
+        _ => None,
+    }
+}
+
+/// A finding for a crontab variable that can run something.
+pub(crate) fn cron_variable_finding(cfg: &Config, col: &mut Collector, path: &str, line: &str, own: bool) {
+    let Some((name, value)) = cron_variable(line) else { return };
+    // cron's own rules (the shell, PATH ...), then what any environment is judged by
+    let Some((severity, what)) =
+        judge_cron_variable(&name, &value).or_else(|| super::super::secrets::judge_variable(cfg, &name, &value))
+    else {
+        return;
+    };
+    // a person's own crontab or job runs as that person: another shell or folder in PATH is
+    // ordinary there, and only code loaded into every job is worth more than a look
+    let severity = match (own, name.as_str()) {
+        (true, "SHELL" | "PATH") => Severity::Low,
+        (true, _) => severity.min(Severity::Medium),
+        _ => severity,
+    };
+    col.push(
+        Finding::new(severity, MODULE, "PERS-CRON-ENV", format!("{name} is set in {path}"))
+            .path(path)
+.evidence(format!("{path}: {}", line.trim()))
+            .about([format!("{path}: {}", line.trim())])
+            .description(format!("Cron sets {name} for the jobs of the file: {what}. Jobs run as the user of the file, root for the system files."))
+            .verify(Verify::cmd("cat").arg(path)),
+    );
+}
+
+pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
+    // (path, has a user field, system file)
+    let mut files: Vec<(String, bool, bool)> = vec![("/etc/crontab".into(), true, true)];
+    for n in listed(ctx, col, "/etc/cron.d") {
+        files.push((format!("/etc/cron.d/{n}"), true, true));
+    }
+    let spool = ctx.sys.dir_names("/var/spool/cron/crontabs");
+    if spool.is_empty() && ctx.sys.exists("/var/spool/cron/crontabs") && !ctx.privileged {
+        col.gap("/var/spool/cron/crontabs could not be read (needs root)");
+    }
+    for n in spool {
+        files.push((format!("/var/spool/cron/crontabs/{n}"), false, false));
+    }
+
+    for (path, has_user, system) in files {
+        let text = match ctx.sys.read_string(&path) {
+            Ok(t) => t,
+            Err(e) => {
+                if !e.is_not_found() {
+                    col.note(e.to_string());
+                }
+                continue;
+            }
+        };
+        record(ctx, col, &path);
+        check_perms(ctx, col, &path, "PERS-CRON-PERMS", "Cron file");
+        let fname = path.rsplit('/').next().unwrap_or("").to_string();
+        let allowed = ctx
+            .cfg
+            .allowed_cron_files
+            .iter()
+            .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")));
+        let mut entries = Vec::new();
+        for line in text.lines() {
+            cron_variable_finding(ctx.cfg, col, &path, line, !system);
+            let Some((sched, user, cmd)) = parse_cron_line(line, has_user) else { continue };
+            entries.push(line.trim().to_string());
+            let issues = if system { analyze_command(&cmd, ctx.cfg) } else { analyze_user_command(&cmd, ctx.cfg) };
+            let who = user.clone().unwrap_or_else(|| fname.clone());
+            if let Some(f) = issue_finding(
+                "PERS-CRON-CMD",
+                format!("Suspicious cron job in {path}"),
+                &issues,
+                format!("{path}: {}\n(runs as {who}, schedule {sched})", line.trim()),
+                "The cron job looks like it starts a backdoor or a downloaded script.",
+            ) {
+                col.push(
+                    f.about([format!("{path}: {}", line.trim())])
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("crontab -l -u").arg(&who)),
+                );
+            } else if sched == "@reboot" && !allowed {
+                col.push(
+                    Finding::new(
+                        Severity::Medium,
+                        MODULE,
+                        "PERS-CRON-REBOOT",
+                        format!("Cron job that runs at every boot ({path})"),
+                    )
+                    .path(&path)
+                    .evidence(format!("{path}: {}", line.trim()))
+                    .about([format!("{path}: {}", line.trim())])
+                    .description(
+                        "@reboot jobs start automatically at every reboot and are an easy way to keep a foothold.",
+                    )
+                    .verify(Verify::cmd("cat").arg(&path)),
+                );
+            }
+        }
+        let about: Vec<String> = entries.iter().map(|e| format!("{path}: {e}")).collect();
+        if !system && !entries.is_empty() && !allowed {
+            col.push(
+                // root's jobs change what runs as root; a user's own jobs are worth a look. What a
+                // job runs is judged separately (and a program of no package raises this)
+                Finding::new(if fname == "root" { Severity::Medium } else { Severity::Low }, MODULE, "PERS-CRON-USER", format!("User crontab for {fname}"))
+                    .path(&path)
+.evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
+                    .about(&about)
+                    .description("The user has their own scheduled jobs. Check that they are known and otherwise add \"crontabs/<user>\" to allowed_cron_files.")
+                    .verify(Verify::cmd("crontab -l -u").arg(&fname)),
+            );
+        } else if system && path != "/etc/crontab" && !allowed {
+            col.push(
+                Finding::new(
+                    Severity::Low,
+                    MODULE,
+                    "PERS-CRON-UNKNOWN",
+                    format!("Unknown file in /etc/cron.d: {fname}"),
+                )
+                .path(&path)
+                .evidence(format!("{path}\n{}", clip(&entries.join("\n"), 800)))
+                .about([&path])
+                .about(&about)
+                .description("The file is not among the known Debian default files. Check which package it belongs to.")
+                .verify(Verify::cmd("dpkg -S").arg(&path))
+                .verify(Verify::cmd("cat").arg(&path)),
+            );
+        }
+    }
+
+    // a script is known by its name only when a package owns the file as it is: a script that no
+    // package installed, or one a package installed and someone changed, only has its name
+    let mut periodic: Vec<String> = Vec::new();
+    for period in ["hourly", "daily", "weekly", "monthly", "yearly"] {
+        let dir = format!("/etc/cron.{period}");
+        periodic.extend(listed(ctx, col, &dir).into_iter().map(|name| format!("{dir}/{name}")));
+    }
+    let owned = ctx.sys.exists("/var/lib/dpkg/status").then(|| crate::pkgverify::owned_paths(ctx.sys, &periodic));
+    check_anacrontab(ctx, col);
+
+    for period in ["hourly", "daily", "weekly", "monthly", "yearly"] {
+        let dir = format!("/etc/cron.{period}");
+        for name in listed(ctx, col, &dir) {
+            let path = format!("{dir}/{name}");
+            record(ctx, col, &path);
+            check_perms(ctx, col, &path, "PERS-CRON-PERMS", "Cron script");
+            let text = ctx.sys.read_string(&path).unwrap_or_default();
+            let mut issues: Vec<CmdIssue> = Vec::new();
+            let mut lines = Vec::new();
+            let judged = without_key_installation(&text);
+            for line in judged.lines().filter(|l| !l.trim_start().starts_with('#')) {
+                let found = analyze_command(line, ctx.cfg);
+                if !found.is_empty() {
+                    lines.push(line.trim().to_string());
+                }
+                merge_issues(&mut issues, found);
+            }
+            // Debian's own scripts sometimes download with curl or wget: require at least High for known files
+            let known =
+                ctx.cfg.allowed_cron_files.contains(&name) && owned.as_ref().is_none_or(|owned| owned.contains(&path));
+            if known {
+                issues.retain(|i| i.severity >= Severity::High);
+            }
+            if let Some(f) = issue_finding(
+                "PERS-CRON-CMD",
+                format!("Suspicious content in cron script: {path}"),
+                &issues,
+                format!("{path}\n{}", clip(&lines.join("\n"), 800)),
+                "The script runs automatically from cron/anacron.",
+            ) {
+                col.push(
+                    f.about(lines.iter().map(|l| format!("{path}: {l}")))
+                        .verify(Verify::cmd("cat").arg(&path))
+                        .verify(Verify::cmd("dpkg -S").arg(&path)),
+                );
+            } else if !known {
+                col.push(
+                    Finding::new(Severity::Low, MODULE, "PERS-CRON-UNKNOWN", format!("Unknown cron script: {path}"))
+                        .evidence(path.clone())
+                        .about([format!("{path} content {}", crate::finding::fingerprint(&text))])
+                        .description("The script runs regularly but is not among the known Debian default scripts.")
+                        .verify(Verify::cmd("dpkg -S").arg(&path))
+                        .verify(Verify::cmd("cat").arg(&path)),
+                );
+            }
+        }
+    }
+
+    let jobs: Vec<String> =
+        listed(ctx, col, "/var/spool/cron/atjobs").into_iter().filter(|n| !n.starts_with('.')).collect();
+    // what each job runs: after the environment `at` saves, the commands the person typed
+    for job in &jobs {
+        let path = format!("/var/spool/cron/atjobs/{job}");
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        record(ctx, col, &path);
+        let mut issues: Vec<CmdIssue> = Vec::new();
+        let mut lines = Vec::new();
+        // `at` writes the environment it saved, then the job's commands: at's own lines are judged
+        // only as the variables they set, every other line of the file as a command
+        let (environment, commands) = at_parts(&text);
+        for line in environment {
+            cron_variable_finding(ctx.cfg, col, &path, line.split(';').next().unwrap_or(""), true);
+        }
+        for line in commands.iter().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let found = analyze_command(line, ctx.cfg);
+            if !found.is_empty() {
+                lines.push(line.to_string());
+            }
+            merge_issues(&mut issues, found);
+        }
+        if let Some(f) = issue_finding(
+            "PERS-CRON-CMD",
+            format!("Suspicious at job: {job}"),
+            &issues,
+            format!("{path}\n{}", clip(&lines.join("\n"), 800)),
+            "An at job runs once, as the user who made it, at the time it names.",
+        ) {
+            col.push(
+                f.about(lines.iter().map(|l| format!("{path}: {l}")))
+                    .verify(Verify::cmd("at -c").arg(job))
+                    .verify(Verify::cmd("cat").arg(&path)),
+            );
+        }
+    }
+    let at_jobs = jobs.len();
+    if at_jobs > 0 {
+        col.push(
+            Finding::new(Severity::Medium, MODULE, "PERS-AT-JOBS", format!("{at_jobs} pending at job(s)"))
+                .evidence("/var/spool/cron/atjobs")
+                .about(jobs.iter().map(|job| format!("/var/spool/cron/atjobs/{job}")))
+                .description("at jobs run once at a given time and can be used to restart a backdoor.")
+                .verify("atq")
+                .verify("at -c <jobbnummer>"),
+        );
+    }
+}
+
+// ---------------------------------------------------------------- rc.local / ld.so.preload
+
+pub(crate) fn check_rc_local(ctx: &ScanCtx, col: &mut Collector) {
+    let path = "/etc/rc.local";
+    let Ok(text) = ctx.sys.read_string(path) else { return };
+    record(ctx, col, path);
+    let active: Vec<&str> =
+        text.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#') && *l != "exit 0").collect();
+    if active.is_empty() {
+        return;
+    }
+    let mut issues: Vec<CmdIssue> = Vec::new();
+    for l in &active {
+        merge_issues(&mut issues, analyze_command(l, ctx.cfg));
+    }
+    let executable = ctx.sys.metadata(path).map(|m| crate::perms::executable(m.mode())).unwrap_or(false);
+    let sev = max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium);
+    col.push(
+        Finding::new(sev, MODULE, "PERS-RC-LOCAL", "/etc/rc.local contains commands")
+            .evidence(format!(
+                "{path} ({})\n{}",
+                if executable { "executable – started by systemd at boot" } else { "not executable" },
+                clip(&active.join("\n"), 800)
+            ))
+            .about(&active)
+            .description(if issues.is_empty() {
+                "rc.local is rarely used in Debian 13. Commands here run as root at every boot if the file is executable.".to_string()
+            } else {
+                format!("rc.local runs as root at boot. Suspicious: {}.", reasons(&issues))
+            })
+            .verify(Verify::cmd("cat").arg(path))
+            .verify("systemctl status rc-local.service"),
+    );
+}
