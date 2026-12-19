@@ -39,6 +39,10 @@ pub struct Hidden {
     /// whatever it is started to do.
     #[serde(default)]
     pub trusted_programs: Vec<String>,
+    /// Approvals of findings that were High or Critical, as "RULE · title": a finding approved at
+    /// that level stays out of every report, so each report names it.
+    #[serde(default)]
+    pub serious_approvals: Vec<String>,
 }
 
 impl Hidden {
@@ -51,6 +55,12 @@ impl Hidden {
             left_out,
             serious_rules: cfg.ignore_rules.iter().filter(|rule| crate::rules::can_be_serious(rule)).cloned().collect(),
             trusted_programs: cfg.trusted_by_you(),
+            serious_approvals: cfg
+                .approved_findings
+                .iter()
+                .filter(|a| a.severity.is_some_and(|s| s >= Severity::High))
+                .map(|a| format!("{} · {}", a.rule, a.title))
+                .collect(),
         }
     }
 
@@ -85,6 +95,9 @@ impl Hidden {
                 "Trusted for every listening port, whatever they are started to do: {}",
                 self.trusted_programs.join(", ")
             ));
+        }
+        if !self.serious_approvals.is_empty() {
+            lines.push(format!("Approved though they were High or Critical: {}", self.serious_approvals.join("; ")));
         }
         lines
     }

@@ -587,6 +587,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
                         text_before.as_deref(),
                         &text_after,
                         &format!("{}: {logged}", change.name()),
+                        hides_something_serious(change, &before),
                     );
                     let logged = match followed {
                         Ok(_) => logged,
@@ -958,6 +959,21 @@ fn caller() -> Option<u32> {
 
 /// Set when the helper has begun to write its reply.
 static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Does this change hide something that can be High or Critical: the approval of a finding of that
+/// level, a rule that can find such things turned off (that was not turned off before), or a program
+/// trusted for all its listening ports? Such a change is told as High by the next nightly scan, and
+/// not only as Info (`CFG-WHITELIST-WINDOW-SERIOUS`).
+pub fn hides_something_serious(change: &Request, before: &Config) -> bool {
+    match change {
+        Request::ApproveFinding { severity, .. } => *severity >= crate::finding::Severity::High,
+        Request::HideRule { rule, .. } => {
+            crate::rules::can_be_serious(rule) && !before.ignore_rules.iter().any(|r| r == rule)
+        }
+        Request::TrustListenProcess { name } => !before.trusted_by_you().iter().any(|t| t == name),
+        _ => false,
+    }
+}
 
 /// Does this control-group listing (`/proc/self/cgroup`) say that the process is in the transient
 /// service that [`enter_sandbox`] starts (`scanner-helper-<pid>.service`)? Only systemd puts a

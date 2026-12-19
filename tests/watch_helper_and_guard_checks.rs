@@ -500,6 +500,89 @@ mod watch_during_a_run {
         assert!(after.is_empty(), "{:?}", rules(&after));
     }
 
+    fn keep_report(places: &Places, findings: Vec<scanner::finding::Finding>) {
+        let report = scanner::report::Report {
+            generated_at: scanner::clock::local(scanner::clock::now(), scanner::clock::STAMP),
+            findings,
+            ..scanner::report::Report::default()
+        };
+        fs::create_dir_all(places.last_scan.parent().expect("folder")).expect("mkdir");
+        fs::write(&places.last_scan, serde_json::to_vec(&report).expect("json")).expect("write");
+    }
+
+    #[test]
+    fn hiding_a_rule_that_can_find_something_serious_is_told_as_high_the_next_night() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = after_a_first_night(dir.path());
+        let request = Request::HideRule { rule: "NET-REVSHELL".into(), confirm_rule_id: Some("NET-REVSHELL".into()) };
+        assert!(handle(&request, Mode::Change, Some(1001), &places).ok);
+        let (next, snapshot) = check(&w);
+        let told: Vec<_> = next.iter().filter(|f| f.rule == "CFG-WHITELIST-WINDOW-SERIOUS").collect();
+        assert_eq!(told.len(), 1, "{:?}", rules(&next));
+        assert_eq!(told[0].severity, Severity::High);
+        assert!(told[0].evidence.contains("NET-REVSHELL"), "{}", told[0].evidence);
+        // nothing else is raised, and the watch is not held shut by it
+        assert!(!rules(&next).contains(&"CFG-WHITELIST-CHANGED"));
+        assert!(!stays_shut(&next));
+        // it cannot be hidden by the whitelist it tells about, and it is told once
+        assert!(!scanner::rules::can_be_hidden("CFG-WHITELIST-WINDOW-SERIOUS"));
+        consume_helper_notes(&w, &snapshot.helper_notes).expect("consumed");
+        assert!(check(&w).0.is_empty());
+        // the rule stays named in every report afterwards
+        let cfg = Config::load(&places.whitelist).expect("load");
+        assert!(scanner::report::Hidden::of(&cfg, 0).serious_rules.contains(&"NET-REVSHELL".to_string()));
+    }
+
+    #[test]
+    fn approving_a_high_finding_is_told_as_high_and_named_in_every_report() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = after_a_first_night(dir.path());
+        let finding =
+            scanner::finding::Finding::new(Severity::Critical, "test", "PERS-CRON-CMD", "Suspicious cron job")
+                .about(["/etc/cron.d/evil".to_string()]);
+        keep_report(&places, vec![finding]);
+        let request = Request::ApproveFinding {
+            rule: "PERS-CRON-CMD".into(),
+            title: "Suspicious cron job".into(),
+            severity: Severity::Critical,
+            subjects: vec!["/etc/cron.d/evil".into()],
+        };
+        let reply = handle(&request, Mode::Change, Some(1001), &places);
+        assert!(reply.ok, "{:?}", reply.error);
+        let (next, _) = check(&w);
+        assert!(rules(&next).contains(&"CFG-WHITELIST-WINDOW-SERIOUS"), "{:?}", rules(&next));
+        assert!(!rules(&next).contains(&"CFG-WHITELIST-WINDOW"), "not also as Info");
+        // a report names it, every night, also after it was told
+        let cfg = Config::load(&places.whitelist).expect("load");
+        let hidden = scanner::report::Hidden::of(&cfg, 0);
+        assert_eq!(hidden.serious_approvals, ["PERS-CRON-CMD · Suspicious cron job"]);
+        assert!(
+            hidden.named().iter().any(|l| l.contains("Approved though they were High or Critical")),
+            "{:?}",
+            hidden.named()
+        );
+    }
+
+    #[test]
+    fn a_change_that_only_hides_low_things_stays_info() {
+        let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");
+        let (places, w) = after_a_first_night(dir.path());
+        let finding = scanner::finding::Finding::new(Severity::Low, "test", "PERS-HISTORY", "History is off")
+            .about(["/home/a/.bashrc".to_string()]);
+        keep_report(&places, vec![finding]);
+        let request = Request::ApproveFinding {
+            rule: "PERS-HISTORY".into(),
+            title: "History is off".into(),
+            severity: Severity::Low,
+            subjects: vec!["/home/a/.bashrc".into()],
+        };
+        assert!(handle(&request, Mode::Change, Some(1001), &places).ok);
+        hide(&places);
+        let (next, _) = check(&w);
+        assert_eq!(rules(&next), ["CFG-WHITELIST-WINDOW"]);
+        assert_eq!(next[0].severity, Severity::Info);
+    }
+
     #[test]
     fn a_package_upgrade_during_the_run_is_no_alarm_and_needs_no_telling() {
         let dir = tempfile::Builder::new().tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("tempdir");

@@ -219,6 +219,19 @@ then is the nightly `CFG-WHITELIST-CHANGED` report, which nothing in the whiteli
 narrow it further, set `kernel.yama.ptrace_scope = 1` (the scanner suggests it as
 `KERN-PTRACE-SCOPE`): a program can then only attach to its own children.
 
+## Changed in 0.40.48
+
+**A change through the helper that hides something serious is told as High.** The threat model
+says that a program running as the user can get a change through with a password that was typed for
+another, and that the nightly report catches it. Since 0.34.0 the helper brings the nightly copy of
+the whitelist along, so such a change was told only as an Info finding (`CFG-WHITELIST-WINDOW`):
+no desktop notification, no alarm program. Now a change that hides something that can be High or
+Critical (`helper::hides_something_serious`: an approval of a High or Critical finding, a rule that
+can find such things turned off, a program trusted for all its ports) is told the next night as a
+High finding, `CFG-WHITELIST-WINDOW-SERIOUS`, which the whitelist cannot hide, and is named in every
+report (`Hidden::serious_rules`, `trusted_programs` and `serious_approvals`). Changes that only
+show more, or hide only lower levels, stay Info.
+
 ## Changed in 0.40.47
 
 **The sandbox and the window that goes away.** Inside the sandbox of 0.40.46 the helper's parent is

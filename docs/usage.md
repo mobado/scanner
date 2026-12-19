@@ -142,7 +142,9 @@ and upgrade). Your own entries, settings and comments are kept, the previous fil
 **Changes the nightly scan reports.** The nightly scan keeps a copy of the whitelist and the
 baseline's checksum. A change made through the window (the helper) or by a package upgrade is
 followed by the copy, and told once as an Info finding (`CFG-WHITELIST-WINDOW`, also in
-`journalctl -t scanner-helper`). Any other change gives `CFG-WHITELIST-CHANGED` or
+`journalctl -t scanner-helper`); one that hides something that can be High or Critical (an approved
+High or Critical finding, a serious rule turned off, a program trusted for all its ports) is told
+once as High (`CFG-WHITELIST-WINDOW-SERIOUS`), and what stays hidden is named in every report. Any other change gives `CFG-WHITELIST-CHANGED` or
 `CFG-BASELINE-CHANGED` (High) every night, and no automatic baseline is saved, until you have
 looked at it and acknowledged it: the "Acknowledge…" button in the window (it shows what
 changed first) or, as root, `sudo scanner --acknowledge-watch`, which lists what it approves and asks

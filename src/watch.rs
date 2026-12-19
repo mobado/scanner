@@ -32,6 +32,11 @@ pub const UNSAFE: &str = "CFG-WATCH-UNSAFE";
 pub const WHITELIST_BROKEN: &str = "CFG-WHITELIST-BROKEN";
 /// The whitelist was changed through the scanner's own window (the helper): told for one night.
 pub const WHITELIST_VIA_WINDOW: &str = "CFG-WHITELIST-WINDOW";
+/// A change through the window that hides something that can be High or Critical (an approval of such
+/// a finding, a rule that can find one turned off, a program trusted for all its ports): told as High.
+pub const WHITELIST_VIA_WINDOW_SERIOUS: &str = "CFG-WHITELIST-WINDOW-SERIOUS";
+/// Starts the note of such a change in the helper's notes.
+pub const SERIOUS_NOTE: &str = "[hides something that can be High or Critical] ";
 /// The baseline record when there was no baseline.
 const NONE: &str = "none";
 
@@ -163,7 +168,7 @@ pub fn check(w: &Watched) -> (Vec<Finding>, Snapshot) {
         }
     }
     if !notes.is_empty() {
-        out.push(window_finding(&notes));
+        out.extend(window_finding(&notes));
     }
     (out, snapshot)
 }
@@ -230,7 +235,26 @@ pub fn consume_helper_notes(w: &Watched, reported: &[String]) -> io::Result<()> 
     }
 }
 
-fn window_finding(notes: &[String]) -> Finding {
+fn window_finding(notes: &[String]) -> Vec<Finding> {
+    let (serious, ordinary): (Vec<&String>, Vec<&String>) = notes.iter().partition(|n| n.contains(SERIOUS_NOTE));
+    let mut out = Vec::new();
+    if !serious.is_empty() {
+        out.push(
+            Finding::new(Severity::High, MODULE, WHITELIST_VIA_WINDOW_SERIOUS, "A change through the scanner window hides something that can be High or Critical")
+                .evidence(serious.iter().map(|n| n.replace(SERIOUS_NOTE, "")).collect::<Vec<_>>().join("\n"))
+                .about(serious.iter().map(|n| n.replace(SERIOUS_NOTE, "")))
+                .description("These changes were made in the scanner's own window with an administrator's password, and each hides what a break-in could show: the approval of a High or Critical finding, a rule that can find such things turned off, or a program trusted for all its listening ports. A program running as you can ask the window's helper for a change while you are typing the password for another, so look at each line: if you did not make it, undo it in the window (\"Hidden\" tab) and treat the computer as possibly compromised. The change is told once, here; what stays hidden is named in every report. This finding cannot be hidden.")
+                .verify("journalctl -t scanner-helper --since=-2days")
+                .verify(Verify::cmd("diff -u").arg("/var/lib/scanner/whitelist-last-night.toml").arg("/etc/scanner/whitelist.toml")),
+        );
+    }
+    if !ordinary.is_empty() {
+        out.push(window_info_finding(&ordinary.into_iter().cloned().collect::<Vec<_>>()));
+    }
+    out
+}
+
+fn window_info_finding(notes: &[String]) -> Finding {
     Finding::new(Severity::Info, MODULE, WHITELIST_VIA_WINDOW, "The whitelist was changed through the scanner window")
         .evidence(notes.join("\n"))
         .about(notes.iter().map(String::as_str))
@@ -243,7 +267,7 @@ fn window_finding(notes: &[String]) -> Finding {
 /// else's, and the change is noted for one night. Only when the copy is exactly the old file: a
 /// change made by hand before this one is still different from it, and is reported. Returns whether
 /// the copy followed.
-pub fn follow_helper_change(w: &Watched, old: Option<&str>, new: &str, note: &str) -> io::Result<bool> {
+pub fn follow_helper_change(w: &Watched, old: Option<&str>, new: &str, note: &str, serious: bool) -> io::Result<bool> {
     if w.unsafe_references().is_some() {
         return Ok(false);
     }
@@ -257,7 +281,7 @@ pub fn follow_helper_change(w: &Watched, old: Option<&str>, new: &str, note: &st
     lines.push(format!(
         "{}: {}",
         crate::clock::local(crate::clock::now(), crate::clock::STAMP),
-        crate::display::line(note)
+        if serious { format!("{SERIOUS_NOTE}{}", crate::display::line(note)) } else { crate::display::line(note) }
     ));
     let keep = lines.len().saturating_sub(50);
     write(&helper_notes_path(w), &format!("{}\n", lines[keep..].join("\n")))?;
