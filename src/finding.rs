@@ -381,7 +381,7 @@ impl Finding {
 }
 
 /// Commands that only work, or only show everything, as root.
-const ROOT_COMMANDS: [&str; 24] = [
+pub(crate) const ROOT_COMMANDS: [&str; 24] = [
     "ss -w",
     "lynis",
     "sshd ",
@@ -407,45 +407,6 @@ const ROOT_COMMANDS: [&str; 24] = [
     "cat /var/log/lynis",
     "ls -l /var/spool/cron",
 ];
-
-fn sudo_segment(seg: &str) -> String {
-    let t = seg.trim_start();
-    let lead = &seg[..seg.len() - t.len()];
-    if ROOT_COMMANDS.iter().any(|p| t.starts_with(p)) {
-        format!("{lead}sudo {t}")
-    } else {
-        seg.to_string()
-    }
-}
-
-/// Prefix commands that need root with `sudo`, so a copied command works as is:
-/// `lynis show details X` becomes `sudo lynis show details X`. Commands chained with `;` or `&&`
-/// are handled one by one; a command that already uses sudo is left as it is.
-pub fn sudoize(cmd: &str) -> String {
-    if cmd.contains("sudo") {
-        return cmd.to_string();
-    }
-    let mut out = String::new();
-    let mut rest = cmd;
-    loop {
-        let next = [("; ", rest.find("; ")), (" && ", rest.find(" && "))]
-            .into_iter()
-            .filter_map(|(sep, i)| i.map(|i| (i, sep)))
-            .min();
-        match next {
-            Some((i, sep)) => {
-                out.push_str(&sudo_segment(&rest[..i]));
-                out.push_str(sep);
-                rest = &rest[i + sep.len()..];
-            }
-            None => {
-                out.push_str(&sudo_segment(rest));
-                break;
-            }
-        }
-    }
-    out
-}
 
 /// Sort: most severe first, then by module and title for a stable order.
 pub fn sort_findings(findings: &mut [Finding]) {

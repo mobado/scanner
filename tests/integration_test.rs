@@ -479,14 +479,42 @@ fn verdict_follows_the_worst_finding() {
 
 #[test]
 fn commands_that_need_root_get_sudo() {
-    use scanner::finding::sudoize;
-    assert_eq!(sudoize("lynis show details PKGS-7392"), "sudo lynis show details PKGS-7392");
-    assert_eq!(sudoize("ls -l /proc/12/exe /proc/12/cwd"), "sudo ls -l /proc/12/exe /proc/12/cwd");
-    assert_eq!(sudoize("ss -tulpn | grep ':111 '"), "sudo ss -tulpn | grep ':111 '");
-    assert_eq!(sudoize("cat /sys/module/x; rpcinfo -p"), "cat /sys/module/x; rpcinfo -p");
-    assert_eq!(sudoize("cat /sys/module/x; debsums -c"), "cat /sys/module/x; sudo debsums -c");
-    assert_eq!(sudoize("echo x | sudo tee /etc/f"), "echo x | sudo tee /etc/f", "already sudo");
-    assert_eq!(sudoize("dpkg -S /usr/bin/ls"), "dpkg -S /usr/bin/ls");
+    use scanner::verify::Verify;
+    let root = |v: Verify| v.as_root().text();
+    assert_eq!(root(Verify::cmd("lynis show details PKGS-7392")), "sudo lynis show details PKGS-7392");
+    assert_eq!(root(Verify::cmd("ls -l").arg("/proc/12/exe")), "sudo ls -l /proc/12/exe");
+    assert_eq!(root(Verify::cmd("ls -l /proc/12/exe /proc/12/cwd")), "sudo ls -l /proc/12/exe /proc/12/cwd");
+    assert_eq!(root(Verify::cmd("ss -tulpn | grep ':111 '")), "sudo ss -tulpn | grep ':111 '");
+    assert_eq!(root(Verify::cmd("cat /sys/module/x; rpcinfo -p")), "cat /sys/module/x; rpcinfo -p");
+    assert_eq!(root(Verify::cmd("cat /sys/module/x; debsums -c")), "cat /sys/module/x; sudo debsums -c");
+    assert_eq!(root(Verify::cmd("echo x | sudo tee /etc/f")), "echo x | sudo tee /etc/f", "already sudo");
+    assert_eq!(root(Verify::cmd("dpkg -S /usr/bin/ls")), "dpkg -S /usr/bin/ls");
+}
+
+#[test]
+fn sudo_is_added_by_the_commands_own_parts_not_by_looking_in_the_text() {
+    use scanner::verify::{words, Line, Verify};
+    // "visudo" holds the word sudo, and so does a path under /etc/sudoers.d: visudo still needs it
+    let visudo: Line = Verify::cmd("visudo -c -f").arg("/etc/sudoers.d/team").into();
+    assert_eq!(visudo.sudoized().as_str(), "sudo visudo -c -f /etc/sudoers.d/team");
+    // a value from the system that holds "; " or " && " or "sudo" stays one word and is never cut or searched
+    let odd = "x; debsums -c && sudo y";
+    let line: Line = Verify::cmd("stat").arg(odd).into();
+    assert_eq!(line.sudoized().as_str(), line.as_str(), "stat of a file needs no root");
+    let line: Line = Verify::cmd("ls -l /proc/1/").arg(odd).into();
+    let rooted = line.sudoized();
+    assert!(rooted.as_str().starts_with("sudo ls -l /proc/1/ '"), "{}", rooted.as_str());
+    assert_eq!(rooted.as_str().matches("sudo").count(), 2, "one sudo added, the one in the value is its own");
+    // the words are what the parts say, after sudo is added
+    let intended = rooted.intended_words().expect("words").to_vec();
+    assert_eq!(words(rooted.as_str()).expect("split"), intended);
+    assert_eq!(intended.last().map(String::as_str), Some(odd));
+    // a command after a join gets its own
+    let two: Line = Verify::cmd("cat /sys/x").then(Verify::cmd("debsums -c").arg(odd)).into();
+    assert!(two.sudoized().as_str().contains("; sudo debsums -c "), "{}", two.sudoized().as_str());
+    // a line read back from a saved report is not guessed at
+    let saved: Line = serde_json::from_str("\"lynis audit system\"").expect("read");
+    assert_eq!(saved.sudoized().as_str(), "lynis audit system");
 }
 
 #[test]

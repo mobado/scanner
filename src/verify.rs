@@ -197,6 +197,112 @@ impl Verify {
     }
 }
 
+/// Is this command (as it reads, its first word and what follows) one that needs root? `visudo` does,
+/// and the word `sudo` inside `visudo` or in a path under `/etc/sudoers.d` does not matter.
+fn needs_root(command: &str) -> bool {
+    let command = command.trim_start();
+    crate::finding::ROOT_COMMANDS.iter().any(|p| command.starts_with(p))
+        && command.split_whitespace().next() != Some("sudo")
+}
+
+impl Verify {
+    /// The same command with `sudo` before each command that needs root, found by the command's own
+    /// parts: a command of its own is what follows the start, a `|`, `&&` or `;` that is a part, or a
+    /// `; ` or ` && ` in fixed text outside quotes. A value from the system is one word and is never
+    /// cut or searched.
+    pub fn as_root(&self) -> Verify {
+        // the commands, as runs of parts: (the parts, whether sudo is already there)
+        let mut out: Vec<Part> = Vec::new();
+        let mut at = 0;
+        let parts = self.effective();
+        while at < parts.len() {
+            // one command: up to the next join
+            let end = parts[at..].iter().position(|p| matches!(p, Part::Join(_))).map_or(parts.len(), |i| at + i);
+            let command = &parts[at..end];
+            out.extend(rooted_command(command));
+            if end < parts.len() {
+                out.push(parts[end].clone());
+            }
+            at = end + 1;
+        }
+        Verify { parts: out }
+    }
+}
+
+/// One command's parts, with `sudo` before it, or before each of the commands that fixed text in it
+/// joins with `; ` or ` && `, when it needs root.
+fn rooted_command(command: &[Part]) -> Vec<Part> {
+    let mut out = Vec::new();
+    // the text of the command as it reads, to judge what it starts with
+    let render = |parts: &[Part]| Verify { parts: parts.to_vec() }.text();
+    let mut first = true;
+    for (i, part) in command.iter().enumerate() {
+        match part {
+            Part::Fixed(text) if first || text.contains("; ") || text.contains(" && ") => {
+                // fixed text may join commands: cut it there, outside quotes
+                let mut rest: &'static str = text;
+                let mut starts = first;
+                let mut tail_parts: Vec<Part> = Vec::new();
+                loop {
+                    let cut = split_at_join(rest);
+                    let (segment, joiner, after) = match cut {
+                        Some((a, j, b)) => (a, Some(j), b),
+                        None => (rest, None, ""),
+                    };
+                    if starts && !segment.trim().is_empty() {
+                        // what the command reads like from here: this text, and (when this is the last
+                        // piece of fixed text) the parts after it
+                        let reads = if joiner.is_none() {
+                            let mut parts = vec![Part::Fixed(segment)];
+                            parts.extend(command[i + 1..].iter().cloned());
+                            render(&parts)
+                        } else {
+                            segment.to_string()
+                        };
+                        if needs_root(&reads) {
+                            tail_parts.push(Part::Fixed("sudo"));
+                        }
+                        tail_parts.push(Part::Fixed(segment.trim()));
+                    } else {
+                        tail_parts.push(Part::Fixed(segment.trim()));
+                    }
+                    match joiner {
+                        Some(j) => {
+                            tail_parts.push(Part::Join(if j == "; " { ";" } else { "&&" }));
+                            rest = after;
+                            starts = true;
+                        }
+                        None => break,
+                    }
+                }
+                out.extend(tail_parts.into_iter().filter(|p| !matches!(p, Part::Fixed(""))));
+                first = false;
+            }
+            other => {
+                out.push(other.clone());
+                first = false;
+            }
+        }
+    }
+    out
+}
+
+/// Cut fixed text at the first `; ` or ` && ` that is not inside quotes: (before, the joiner, after).
+fn split_at_join(text: &'static str) -> Option<(&'static str, &'static str, &'static str)> {
+    let mut quote: Option<char> = None;
+    for (i, c) in text.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if text[i..].starts_with("; ") => return Some((&text[..i], "; ", &text[i + 2..])),
+            None if text[i..].starts_with(" && ") => return Some((&text[..i], " && ", &text[i + 4..])),
+            None => {}
+        }
+    }
+    None
+}
+
 /// Programs that do not take `--` to end their options.
 const NO_END_OF_OPTIONS: [&str; 3] = ["getcap", "echo", "sudo"];
 
@@ -235,6 +341,11 @@ pub struct Line {
     text: String,
     #[serde(skip)]
     intended: Option<Vec<String>>,
+    /// What it was built from, so that `sudo` can be added to the commands that need it by their own
+    /// parts, never by looking in the text (a value from the system may hold "sudo"). `None` for a
+    /// command read back from a saved report.
+    #[serde(skip)]
+    built: Option<Verify>,
 }
 
 impl Line {
@@ -250,16 +361,11 @@ impl Line {
     /// The same command with `sudo` before the parts that need root (see
     /// [`crate::finding::sudoize`]). The intended words are updated accordingly.
     pub fn sudoized(&self) -> Line {
-        let text = crate::finding::sudoize(&self.text);
-        // sudoize only inserts the word "sudo" before commands: if the old line split as intended,
-        // the new one does too, with those words added
-        let intended = self.intended.as_ref().and_then(|meant| {
-            let before = words(&self.text)?;
-            let after = words(&text)?;
-            let without_sudo = |w: &Vec<String>| w.iter().filter(|w| *w != "sudo").cloned().collect::<Vec<_>>();
-            (before == *meant && without_sudo(&after) == without_sudo(&before)).then_some(after)
-        });
-        Line { text, intended }
+        match &self.built {
+            Some(built) => built.as_root().into(),
+            // read back from a report: made as root already, or nothing is known of its parts
+            None => self.clone(),
+        }
     }
 
     /// Escape hidden characters (see [`crate::display::line`]). A command built here has none:
@@ -269,13 +375,14 @@ impl Line {
         if shown != self.text {
             self.text = shown;
             self.intended = None;
+            self.built = None;
         }
     }
 }
 
 impl From<Verify> for Line {
     fn from(command: Verify) -> Self {
-        Line { text: command.text(), intended: command.intended_words() }
+        Line { text: command.text(), intended: command.intended_words(), built: Some(command) }
     }
 }
 
