@@ -515,6 +515,9 @@ fn perform(request: &Request, places: &Places) -> Reply {
                         std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
                             .map_err(|e| e.to_string())?;
                     }
+                    // the scan before this one is kept, so that a scan of a few modules does not take
+                    // away what a request is checked against for the others
+                    keep_earlier_scan(&places.last_scan);
                     replace_file(&places.last_scan, &json, 0o600).map_err(|e| e.to_string())
                 })
                 .err()
@@ -648,21 +651,28 @@ fn recent(report: &crate::report::Report) -> Result<(), String> {
 /// The reports root wrote that can vouch for a request (the last scan through the helper, the last
 /// nightly report; each recent), with why the others cannot.
 fn vouching_reports(places: &Places) -> (Vec<(&'static str, crate::report::Report)>, Vec<String>) {
-    let mut reports = Vec::new();
+    let mut reports: Vec<(&'static str, crate::report::Report)> = Vec::new();
     let mut unusable = Vec::new();
-    for (name, read) in [
-        ("the last scan as administrator", root_report(&places.last_scan)),
-        (
-            "the last nightly report",
-            crate::nightly::latest_report(&places.reports)
-                .and_then(|(path, r)| recent(&r).map(|_| r).map_err(|why| format!("{} {why}", path.display()))),
-        ),
-    ] {
+    let mut sources: Vec<(&'static str, Result<crate::report::Report, String>)> =
+        vec![("the last scan as administrator", root_report(&places.last_scan))];
+    for path in earlier_scans(&places.last_scan) {
+        sources.push(("an earlier scan as administrator", root_report(&path)));
+    }
+    sources.push((
+        "the last nightly report",
+        crate::nightly::latest_report(&places.reports)
+            .and_then(|(path, r)| recent(&r).map(|_| r).map_err(|why| format!("{} {why}", path.display()))),
+    ));
+    for (name, read) in sources {
         match read {
             Ok(report) => reports.push((name, report)),
+            // a missing earlier scan is nothing to say; the last one and the nightly report are
+            Err(_) if name.starts_with("an earlier") => {}
             Err(why) => unusable.push(format!("{name}: {why}")),
         }
     }
+    // the newest first: what a newer scan that covered the same module no longer holds is gone
+    reports.sort_by_key(|(_, r)| std::cmp::Reverse(crate::clock::parse_stamp(&r.generated_at)));
     (reports, unusable)
 }
 
@@ -688,6 +698,78 @@ fn not_vouched(
 /// report, holds a finding with this rule, title and level and exactly these subjects. The
 /// whitelist is the user's to change, but not to change in advance of a finding: a request for a
 /// finding that no report of root's holds is refused, however plausible it reads.
+/// The folder that holds the scans before the last one.
+fn earlier_folder(last_scan: &Path) -> PathBuf {
+    last_scan.with_file_name("earlier-scans")
+}
+
+/// How many earlier scans are kept.
+const EARLIER_SCANS: usize = 6;
+
+/// The scans before the last one, newest first.
+fn earlier_scans(last_scan: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(earlier_folder(last_scan))
+        .map(|entries| {
+            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect()
+        })
+        .unwrap_or_default();
+    // named by the time they were moved, which sorts as it happened
+    found.sort();
+    found.reverse();
+    found
+}
+
+/// Before a new scan replaces the last one: move the last one among the earlier ones, and keep the
+/// newest few. Failing to do so only means that there is less to check against.
+fn keep_earlier_scan(last_scan: &Path) {
+    if !last_scan.is_file() {
+        return;
+    }
+    let folder = earlier_folder(last_scan);
+    let made = {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&folder).is_ok()
+            && std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).is_ok()
+    };
+    if !made {
+        return;
+    }
+    let stamp = crate::clock::local(crate::clock::now(), "%Y%m%d-%H%M%S");
+    let mut target = folder.join(format!("{stamp}.json"));
+    let mut n = 1;
+    while target.exists() {
+        target = folder.join(format!("{stamp}-{n}.json"));
+        n += 1;
+    }
+    if std::fs::rename(last_scan, &target).is_err() {
+        return;
+    }
+    for old in earlier_scans(last_scan).into_iter().skip(EARLIER_SCANS) {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// Is what a request names held by a report of root's, the newest first? A report that a newer one
+/// of the same module has replaced does not vouch: if a newer scan covered the module of the finding
+/// and no longer holds it, the finding is gone, and approving it would be approving in advance.
+/// `Err(Some(why))` says that; `Err(None)` that no report holds it.
+fn vouched(
+    reports: &[(&'static str, crate::report::Report)],
+    holds: &dyn Fn(&crate::finding::Finding) -> bool,
+) -> Result<(), Option<String>> {
+    for (at, (name, report)) in reports.iter().enumerate() {
+        let Some(found) = report.findings.iter().find(|f| holds(f)) else { continue };
+        if let Some((newer, _)) = reports[..at].iter().find(|(_, r)| r.modules.contains(&found.module)) {
+            return Err(Some(format!(
+                "{newer} covered {} and no longer holds it (it was in {name}), so it is gone",
+                found.module
+            )));
+        }
+        return Ok(());
+    }
+    Err(None)
+}
+
 pub fn check_approval(
     places: &Places,
     rule: &str,
@@ -698,13 +780,19 @@ pub fn check_approval(
     use std::collections::BTreeSet;
     let (reports, unusable) = vouching_reports(places);
     let wanted: BTreeSet<&String> = subjects.iter().collect();
-    for (_, report) in &reports {
-        for f in &report.findings {
-            let level = f.severity == severity || f.lowered_from == Some(severity) || f.approved_as == Some(severity);
-            if f.rule == rule && f.title == title && level && f.subjects.iter().collect::<BTreeSet<_>>() == wanted {
-                return Ok(());
-            }
+    let holds = |f: &crate::finding::Finding| {
+        let level = f.severity == severity || f.lowered_from == Some(severity) || f.approved_as == Some(severity);
+        f.rule == rule && f.title == title && level && f.subjects.iter().collect::<BTreeSet<_>>() == wanted
+    };
+    match vouched(&reports, &holds) {
+        Ok(()) => return Ok(()),
+        Err(Some(gone)) => {
+            return Err(format!(
+                "{rule} \"{}\": {gone}. Scan as administrator again, then hide it",
+                crate::modules::common::clip(title, 120)
+            ))
         }
+        Err(None) => {}
     }
     Err(not_vouched(
         &reports,
@@ -733,14 +821,13 @@ pub fn is_installed_program(f: &crate::finding::Finding, name: &str) -> bool {
 
 pub fn check_trust(places: &Places, name: &str) -> Result<(), String> {
     let (reports, unusable) = vouching_reports(places);
-    let held = reports
-        .iter()
-        .flat_map(|(_, report)| report.findings.iter())
-        .any(|f| f.rule == "NET-LISTEN-UNKNOWN" && is_installed_program(f, name));
-    if held {
-        Ok(())
-    } else {
-        Err(not_vouched(&reports, &unusable, &format!("an unknown listener of {name}"), "trust it"))
+    let holds = |f: &crate::finding::Finding| f.rule == "NET-LISTEN-UNKNOWN" && is_installed_program(f, name);
+    match vouched(&reports, &holds) {
+        Ok(()) => Ok(()),
+        Err(Some(gone)) => {
+            Err(format!("an unknown listener of {name}: {gone}. Scan as administrator again, then trust it"))
+        }
+        Err(None) => Err(not_vouched(&reports, &unusable, &format!("an unknown listener of {name}"), "trust it")),
     }
 }
 

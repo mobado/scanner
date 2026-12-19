@@ -64,9 +64,12 @@ over the old, the old one kept as `.bak`, `saving::atomic_write`).
 | `show-everything` | shows everything hidden again; the defaults stay | no fields |
 | `acknowledge-watch` | says that a change the nightly watch reported is known | `rule` is `CFG-WHITELIST-CHANGED` or `CFG-BASELINE-CHANGED`, and `sha256` the hash that finding carried; the file is read once under the lock and only if it is the file that was shown |
 
-"A report that root wrote" is the last scan through the helper or the last nightly report, at most
-30 days old, opened only if nobody but root could have written it. A request for something no such
-report holds is refused: nothing can be approved or trusted in advance. Every other setting of the
+"A report that root wrote" is the last scan through the helper, the six scans before it (kept in
+`/var/lib/scanner/earlier-scans/`, so that a scan of a few modules does not take away what the
+others found), or the last nightly report, at most 30 days old, opened only if nobody but root could have written it. A request for something no such
+report holds is refused: nothing can be approved or trusted in advance. A report that a newer one
+of the same module has replaced does not vouch: if a newer scan covered the finding's module and no
+longer holds it, the finding is gone and the request is refused. Every other setting of the
 whitelist is changed by editing the file as root in a terminal; the helper does not.
 
 Every request is logged to the journal (`journalctl -t scanner-helper`) with its mode, the caller's
