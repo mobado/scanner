@@ -7,9 +7,10 @@
 //! Steps:
 //! 1. `sudo -v` asks for the password in the terminal.
 //! 2. The root process is started as a child of this process:
-//!    `sudo -n -- env <program> <same flags> --no-sudo`. Without exec: sudo ties the cached
+//!    `sudo -n -- <program> <same flags> --no-sudo` (`-n` when sudo has the credentials cached, otherwise
+//!    `-p "Password for %p: "`, and sudo asks once more). Without exec: sudo ties the cached
 //!    credentials to the parent process, so this process must not `exec` it (sudo would ask
-//!    again). If sudo still rejects the cached credentials, it asks once more.
+//!    again).
 //! 3. This process waits and exits with the root process's exit code.
 
 use std::ffi::OsString;
