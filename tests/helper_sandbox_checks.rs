@@ -150,6 +150,14 @@ fn the_sandbox_is_known_by_the_service_the_process_is_in_and_not_by_a_variable()
     assert!(!cgroup_is_sandbox("0::/system.slice/scanner-helper-abc.service\n"));
     assert!(!cgroup_is_sandbox("0::/system.slice/evil-scanner-helper-1.service\n"));
     assert!(!cgroup_is_sandbox(""));
+    // a service that a user started in their own manager, named like ours, is not the sandbox
+    assert!(!cgroup_is_sandbox(
+        "0::/user.slice/user-1000.slice/user@1000.service/app.slice/scanner-helper-1.service\n"
+    ));
+    assert!(!cgroup_is_sandbox("0::/user.slice/user-1000.slice/user@1000.service/scanner-helper-1.service\n"));
+    // nor one below another service of the system, or in another slice
+    assert!(!cgroup_is_sandbox("0::/system.slice/evil.service/scanner-helper-1.service\n"));
+    assert!(!cgroup_is_sandbox("0::/machine.slice/scanner-helper-1.service\n"));
     // the variable of 0.40.46 alone makes no difference: this test process is in no such service
     std::env::set_var("SCANNER_HELPER_SANDBOXED", "1");
     assert!(!scanner::helper::in_sandbox());
