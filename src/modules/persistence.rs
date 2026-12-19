@@ -814,6 +814,31 @@ pub fn fill_specifiers(text: &str, name: &str, hostname: &str, system: bool) -> 
 /// names (wildcards expanded, `%i` and `%I` filled in with each instance enabled or running): a service that
 /// loads `LD_PRELOAD` or code from where anyone can write. The same for a unit file and a drop-in,
 /// where none of it shows in a command. What cannot be expanded is noted.
+/// `systemctl cat NAME` for the unit whose file is `path`: a unit in a user folder (`/etc/systemd/user`,
+/// `~/.config/systemd/user`, `/run/user/...`) belongs to the user manager, and `systemctl cat` without
+/// `--user` shows another unit, or none.
+pub fn unit_cat(path: &str, name: &str) -> Verify {
+    if is_user_unit_path(path) {
+        Verify::cmd("systemctl --user cat").arg(name)
+    } else {
+        Verify::cmd("systemctl cat").arg(name)
+    }
+}
+
+/// `systemctl status NAME`, in the same scope as [`unit_cat`].
+pub fn unit_status(path: &str, name: &str) -> Verify {
+    if is_user_unit_path(path) {
+        Verify::cmd("systemctl --user status").arg(name)
+    } else {
+        Verify::cmd("systemctl status").arg(name)
+    }
+}
+
+/// Is a unit file at this path one of the user manager's?
+pub fn is_user_unit_path(path: &str) -> bool {
+    path.contains("/systemd/user/") || path.contains("/systemd/user.control/") || path.starts_with("/run/user/")
+}
+
 pub(crate) fn environment_findings(
     ctx: &ScanCtx,
     col: &mut Collector,
@@ -839,7 +864,7 @@ pub(crate) fn environment_findings(
                 .evidence(format!("{source}: Environment={value}"))
                 .about([format!("{source}: Environment={value}")])
                 .description(format!("The unit sets {what}."))
-                .verify(Verify::cmd("systemctl cat").arg(unit)),
+                .verify(unit_cat(source, unit)),
             );
         }
     }
@@ -903,7 +928,7 @@ pub(crate) fn environment_findings(
                         .about([format!("{file}: {}", line.trim())])
                         .description(format!("The unit reads this file for its environment: {what}. Debian's own files in /etc/default hold settings, not code to load."))
                         .verify(Verify::cmd("cat").arg(&file))
-                        .verify(Verify::cmd("systemctl cat").arg(unit)),
+                        .verify(unit_cat(source, unit)),
                 );
             }
         }
@@ -1035,7 +1060,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                                     .about([format!("{abs} -> {t}")])
                                     .description("The unit is enabled through a symlink pointing outside systemd's normal directories. That way a unit file can be hidden in e.g. /tmp or /opt.")
                                     .verify(Verify::cmd("ls -l").arg(&abs))
-                                    .verify(Verify::cmd("systemctl cat").arg(&name)),
+                                    .verify(unit_cat(&abs, &name)),
                             );
                             // what it leads to is read in any case
                             units.push(UnitRef { abs: followed(ctx, &target), name: name.clone(), scope, local: true });
@@ -1082,7 +1107,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                             .about([format!("{} -> {t}", u.abs)])
                             .description("The unit file is a symlink to a file outside systemd's normal directories, so the unit can live anywhere, in /tmp or /opt, say.")
                             .verify(Verify::cmd("ls -l").arg(&u.abs))
-                            .verify(Verify::cmd("systemctl cat").arg(&u.name)),
+                            .verify(unit_cat(&u.abs, &u.name)),
                     );
                     linked_out = Some(target.clone());
                 }
@@ -1181,8 +1206,8 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
             }
             col.push(
                 f.about(&about)
-                    .verify(Verify::cmd("systemctl cat").arg(&u.name))
-                    .verify(Verify::cmd("systemctl status").arg(&u.name))
+                    .verify(unit_cat(&u.abs, &u.name))
+                    .verify(unit_status(&u.abs, &u.name))
                     .verify(Verify::cmd("dpkg -S").arg(&read_from)),
             );
         } else if real_local && u.scope == "system" && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
@@ -1201,7 +1226,7 @@ fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Stri
                     .evidence(evidence.clone())
                     .about(&about)
                     .description("The unit file is in /etc/systemd/system (or /usr/local) and does not come from a package. Check that it is intended and otherwise add it to allowed_systemd_units.")
-                    .verify(Verify::cmd("systemctl cat").arg(&u.name))
+                    .verify(unit_cat(&u.abs, &u.name))
                     .verify(Verify::cmd("dpkg -S").arg(&u.abs))
                     .verify("systemctl list-timers --all"),
             );

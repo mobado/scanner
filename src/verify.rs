@@ -102,10 +102,40 @@ impl Verify {
         self
     }
 
+    /// The parts, with `--` put before a value that starts with `-` so that the program cannot read
+    /// it as an option: a file or unit that a user named `--help` or `-rf` stays a name in the command
+    /// that is copied. Not after an option that takes a value (`journalctl -t -x`: the value may
+    /// start with `-`), not where `--` already is, and not for the few programs that do not know `--`.
+    fn effective(&self) -> Vec<Part> {
+        let mut out: Vec<Part> = Vec::new();
+        // the words of the command so far (it starts again after `|`, `&&` and `;`)
+        let mut words_so_far: Vec<String> = Vec::new();
+        for part in &self.parts {
+            match part {
+                Part::Fixed(text) => words_so_far.extend(words(text).unwrap_or_default()),
+                Part::Join(_) => words_so_far.clear(),
+                Part::Arg(value) if value.starts_with('-') => {
+                    let program = words_so_far.first().map(String::as_str).unwrap_or("");
+                    let last = words_so_far.last().map(String::as_str).unwrap_or("");
+                    let after_double_dash = words_so_far.iter().any(|w| w == "--");
+                    if !after_double_dash && !takes_value(program, last) && !NO_END_OF_OPTIONS.contains(&program) {
+                        out.push(Part::Fixed("--"));
+                        words_so_far.push("--".to_string());
+                    }
+                    words_so_far.push(value.clone());
+                }
+                Part::Arg(value) => words_so_far.push(value.clone()),
+                _ => {}
+            }
+            out.push(part.clone());
+        }
+        out
+    }
+
     /// The command as shown and copied.
     pub fn text(&self) -> String {
         let mut out = String::new();
-        for part in &self.parts {
+        for part in &self.effective() {
             let piece = match part {
                 Part::Fixed(text) => text.to_string(),
                 Part::Arg(value) => shq(value),
@@ -137,7 +167,7 @@ impl Verify {
     /// cannot be parsed (a mistake in this source).
     pub fn intended_words(&self) -> Option<Vec<String>> {
         let mut out = Vec::new();
-        for part in &self.parts {
+        for part in &self.effective() {
             match part {
                 Part::Fixed(text) => out.extend(words(text)?),
                 Part::Arg(value) => out.push(value.clone()),
@@ -165,6 +195,27 @@ impl Verify {
         }
         out
     }
+}
+
+/// Programs that do not take `--` to end their options.
+const NO_END_OF_OPTIONS: [&str; 3] = ["getcap", "echo", "sudo"];
+
+/// Is `word` an option of `program` that the next word is the value of? Whatever follows it is that
+/// value, also when it starts with `-`. Only options that are known to take one: the same letter
+/// means something else for another program (`ls -f`, `grep -f`).
+fn takes_value(program: &str, word: &str) -> bool {
+    let options: &[&str] = match program {
+        "journalctl" => &["-t", "-u", "-n", "-p", "--since", "--until", "--unit", "-g", "-o"],
+        "stat" => &["-c", "--format"],
+        "grep" => &["-e", "-f", "-m"],
+        "find" => &["-name", "-path", "-user", "-group", "-newer", "-perm", "-type"],
+        "head" | "tail" => &["-n", "-c"],
+        "ps" => &["-p", "-u", "-o"],
+        "ss" | "lsof" => &["-p", "-u"],
+        "getent" | "id" => &[],
+        _ => &[],
+    };
+    options.contains(&word)
 }
 
 impl From<&'static str> for Verify {
@@ -481,7 +532,13 @@ mod tests {
         ] {
             let line: Line = Verify::cmd("stat -c '%a'").arg(name).pipe(Verify::cmd("grep -F --").arg(name)).into();
             let read = words(line.as_str()).unwrap_or_else(|| panic!("unreadable: {line}"));
-            assert_eq!(read, ["stat", "-c", "%a", name, "|", "grep", "-F", "--", name], "{line}");
+            // a value that starts with a dash is kept from being an option: `--` before it
+            let mut expected: Vec<&str> = vec!["stat", "-c", "%a"];
+            if name.starts_with('-') {
+                expected.push("--");
+            }
+            expected.extend([name, "|", "grep", "-F", "--", name]);
+            assert_eq!(read, expected, "{line}");
             assert_eq!(line.intended_words().unwrap(), read.as_slice());
             assert!(!line.contains('\n'), "{line}");
         }

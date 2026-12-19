@@ -469,7 +469,7 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
                 .about([format!("{path}{link} {content}")])
                 .about(runs.iter().map(|line| format!("{path}: {line}")))
                 .description("Packages put their units in this folder, and no package installed this one. Units you write belong in /etc/systemd. Malware that gains root puts its service here to look like part of the system. Check what it starts.")
-                .verify(Verify::cmd("systemctl cat").arg(&name))
+                .verify(super::unit_cat(&path, &name))
                 .verify(Verify::cmd("dpkg -S").arg(&path))
                 .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&path));
             col.push(finding);

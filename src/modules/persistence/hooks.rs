@@ -202,7 +202,7 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             &body,
             evidence,
             format!("A drop-in changes a service without touching its file, so the service looks untouched. This one adds a command or loads a library, and no package accounts for it.{why}"),
-        ).verify(Verify::cmd("systemctl cat").arg(&unit)));
+        ).verify(super::unit_cat(&path, &unit)));
     }
 }
 

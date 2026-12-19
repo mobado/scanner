@@ -106,3 +106,93 @@ fn every_command_reads_as_built_and_every_name_stays_one_word() {
     assert!(lines > 20, "the scan should have found the planted things ({lines} commands)");
     assert!(with_a_name >= NAMES.len(), "the commands should name the planted files ({with_a_name})");
 }
+
+mod a_value_that_starts_with_a_dash {
+    use scanner::verify::Verify;
+    use std::fs;
+    use std::path::Path;
+
+    fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                rust_files(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// Every fixed command that a finding's verify line starts with, as the source writes it.
+    fn commands() -> Vec<String> {
+        let mut files = Vec::new();
+        rust_files(Path::new("src"), &mut files);
+        let mut found = std::collections::BTreeSet::new();
+        for file in files {
+            let text = fs::read_to_string(&file).expect("read");
+            for chunk in text.split("Verify::cmd(\"").skip(1) {
+                if let Some(end) = chunk.find("\")") {
+                    let command = chunk[..end].replace("\\\"", "\"");
+                    if !command.contains('\\') {
+                        found.insert(command);
+                    }
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
+
+    #[test]
+    fn is_never_left_to_be_read_as_an_option() {
+        let commands = commands();
+        assert!(commands.len() > 40, "{} commands found", commands.len());
+        for fixed in commands {
+            let line = Verify::cmd(Box::leak(fixed.clone().into_boxed_str())).arg("-x");
+            let words = line.intended_words().expect("words");
+            let at = words.iter().rposition(|w| w == "-x").expect("the value is a word of its own");
+            let before = words[at - 1].as_str();
+            let program = words[0].as_str();
+            // after `--`, or as the value of an option that takes one, or for a program that has no `--`
+            let ok = before == "--"
+                || (program == "journalctl" && ["-t", "-u", "-n", "-p", "-g", "-o"].contains(&before))
+                || (program == "stat" && before == "-c")
+                || (matches!(program, "ps" | "ss" | "lsof") && ["-p", "-u", "-o"].contains(&before))
+                || ["getcap", "echo", "sudo"].contains(&program);
+            assert!(ok, "{fixed:?} gives {:?}", line.text());
+            // and the text a shell reads says the same
+            assert_eq!(scanner::verify::words(&line.text()).expect("split"), words, "{fixed:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_value_that_starts_with_a_dash_gets_the_marker() {
+        assert_eq!(Verify::cmd("stat").arg("/etc/passwd").text(), "stat /etc/passwd");
+        assert_eq!(Verify::cmd("stat").arg("--help").text(), "stat -- --help");
+        assert_eq!(Verify::cmd("ls -l --time-style=full-iso").arg("-rf").text(), "ls -l --time-style=full-iso -- -rf");
+        // the value of an option is its value, whatever it starts with
+        assert_eq!(Verify::cmd("journalctl -t").arg("-x").text(), "journalctl -t -x");
+        // once is enough
+        assert_eq!(Verify::cmd("stat").arg("-a").arg("-b").text(), "stat -- -a -b");
+        // a new command after a pipe starts again
+        assert_eq!(Verify::cmd("ls").arg("-a").pipe(Verify::cmd("grep").arg("-v")).text(), "ls -- -a | grep -- -v");
+    }
+
+    #[test]
+    fn a_unit_in_a_users_manager_is_shown_with_user() {
+        use scanner::modules::persistence::{is_user_unit_path, unit_cat};
+        for path in [
+            "/home/anna/.config/systemd/user/x.service",
+            "/etc/systemd/user/x.service",
+            "/run/user/1000/systemd/user/x.service",
+            "/usr/lib/systemd/user/x.service",
+        ] {
+            assert!(is_user_unit_path(path), "{path}");
+        }
+        assert!(!is_user_unit_path("/etc/systemd/system/x.service"));
+        assert_eq!(
+            unit_cat("/home/anna/.config/systemd/user/x.service", "x.service").text(),
+            "systemctl --user cat x.service"
+        );
+        assert_eq!(unit_cat("/etc/systemd/system/x.service", "x.service").text(), "systemctl cat x.service");
+    }
+}

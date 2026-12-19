@@ -359,7 +359,7 @@ fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
                 .about([format!("{link} -> {target}")])
                 .description("A switched-on unit starts by itself, at boot or at login. No apt install or upgrade since the baseline explains this one: check that you switched it on.")
                 .verify(Verify::cmd("ls -l").arg(link))
-                .verify(Verify::cmd("systemctl cat").arg(name))
+                .verify(crate::modules::persistence::unit_cat(link, name))
                 .verify(Verify::cmd("dpkg -S").arg(target)),
         );
     }
