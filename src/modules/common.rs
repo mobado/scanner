@@ -186,6 +186,185 @@ pub fn is_appimage_mount(sys: &crate::sys::SysRoot, exe: &str) -> bool {
 }
 
 /// Assess a command or script line. An empty list means nothing suspicious.
+/// The commands of a line, as lists of words: split at `;`, `&&`, `||`, `&` and `|` (a pipe) outside
+/// quotes, also where no space is written (`curl x|sh`). `piped` says that the command reads what the
+/// one before it writes.
+struct Segment {
+    words: Vec<String>,
+    piped: bool,
+}
+
+fn segments(line: &str) -> Vec<Segment> {
+    let mut out = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut piped_next = false;
+    let mut chars = line.chars().peekable();
+    let end_word = |words: &mut Vec<String>, cur: &mut String| {
+        if !cur.is_empty() {
+            words.push(std::mem::take(cur));
+        }
+    };
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c.is_whitespace() => end_word(&mut words, &mut cur),
+            None if c == '|' || c == ';' || c == '&' => {
+                end_word(&mut words, &mut cur);
+                // `||`, `&&` and `|&` are one operator
+                let pipe = c == '|' && chars.peek() != Some(&'|');
+                if matches!(chars.peek(), Some('|' | '&')) && c != ';' {
+                    chars.next();
+                }
+                if !words.is_empty() {
+                    out.push(Segment { words: std::mem::take(&mut words), piped: piped_next });
+                }
+                piped_next = pipe;
+            }
+            None => cur.push(c),
+        }
+    }
+    end_word(&mut words, &mut cur);
+    if !words.is_empty() {
+        out.push(Segment { words, piped: piped_next });
+    }
+    out
+}
+
+/// The commands of a line and, inside them, the commands of every quoted word that holds more than
+/// one (`sh -c 'curl x | sh'`, a unit's `Exec=` line), to a few levels deep.
+fn all_segments(line: &str) -> Vec<Segment> {
+    fn collect(line: &str, depth: usize, out: &mut Vec<Segment>) {
+        for segment in segments(line) {
+            if depth < 3 {
+                for word in segment.words.iter().filter(|w| w.contains(char::is_whitespace) || w.contains('|')) {
+                    collect(word, depth + 1, out);
+                }
+            }
+            out.push(segment_clone(&segment));
+        }
+    }
+    let mut out = Vec::new();
+    collect(line, 0, &mut out);
+    out
+}
+
+fn segment_clone(s: &Segment) -> Segment {
+    Segment { words: s.words.clone(), piped: s.piped }
+}
+
+/// The program of a command and its arguments, past what only starts it: `sudo`, `env NAME=v`, `nice`,
+/// `exec`, `command`, `nohup`, `setsid`, `doas` and their options.
+fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
+    const WRAPPERS: [&str; 9] = ["sudo", "doas", "env", "nice", "ionice", "exec", "command", "nohup", "setsid"];
+    // options of a wrapper that take a value as the next word
+    const WITH_VALUE: [&str; 11] = ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-n"];
+    let mut i = 0;
+    while i < words.len() {
+        let word = words[i].as_str();
+        let name = crate::procinfo::basename(word);
+        if WRAPPERS.contains(&name) {
+            i += 1;
+            // its options, and NAME=value settings
+            while i < words.len() {
+                let w = words[i].as_str();
+                if WITH_VALUE.contains(&w) {
+                    i += 2;
+                } else if w.starts_with('-') || (w.contains('=') && !w.starts_with('/')) {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        return Some((name, &words[i + 1..]));
+    }
+    None
+}
+
+/// Does this program read the code it runs from its standard input? A shell or an interpreter with no
+/// script, module or code on its command line: `sh`, `bash -s`, `python3 -`, `perl`. With a script
+/// file (`python3 tool.py`), a module (`python3 -m json.tool`) or code (`perl -pe '...'`) what comes
+/// in the pipe is data for it, not code.
+fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
+    let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let shells = ["sh", "bash", "dash", "zsh", "ash", "ksh", "mksh", "fish", "csh", "tcsh", "busybox"];
+    let interpreters = ["python", "perl", "ruby", "php", "node", "nodejs", "lua", "tclsh", "pwsh"];
+    let shell = shells.contains(&base);
+    if !(shell || interpreters.contains(&base)) {
+        return false;
+    }
+    for arg in args.iter().map(String::as_str) {
+        if arg == "-" || arg == "-s" {
+            // read from stdin, said so
+            return true;
+        }
+        if arg == "--" {
+            // what follows are the program's own arguments, the code still comes from stdin
+            return true;
+        }
+        if let Some(options) = arg.strip_prefix('-').filter(|o| !o.starts_with('-')) {
+            // an option that gives the code or the module: -c, -e, -E, -m, -r, as in -pe
+            if options.chars().any(|c| "ecmrE".contains(c)) && !(shell && options == "s") {
+                return false;
+            }
+            continue;
+        }
+        if arg.starts_with("--") {
+            continue;
+        }
+        // the first word that is no option is the script file
+        return false;
+    }
+    true
+}
+
+/// Does the line pipe something into a shell or an interpreter that runs it?
+fn pipes_into_code(line: &str) -> bool {
+    all_segments(line)
+        .iter()
+        .filter(|s| s.piped)
+        .any(|s| program_and_arguments(&s.words).is_some_and(|(program, args)| reads_code_from_stdin(program, args)))
+}
+
+/// Does a word of the line decode base64 or hex at run time: `base64 -d`, `-D` or `--decode`,
+/// `openssl base64 -d`, `openssl enc -d -a`, `xxd -r`, `basenc --decode`? Gives (base64 or openssl decoding, hex decoding).
+fn decodes(line: &str) -> (bool, bool) {
+    let (mut base64, mut hex) = (false, false);
+    for segment in all_segments(line) {
+        let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
+        let has = |flags: &[&str]| args.iter().any(|a| flags.contains(&a.as_str()));
+        // combined short options such as -di or -Dw0
+        let short =
+            |letter: char| args.iter().any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains(letter));
+        match program {
+            "base64" | "base32" | "basenc" if has(&["--decode", "-d", "-D"]) || short('d') || short('D') => {
+                base64 = true
+            }
+            "openssl" => {
+                let encoding = args.iter().any(|a| ["base64", "enc", "-base64", "-a", "-A"].contains(&a.as_str()));
+                if encoding && (has(&["-d", "-decode"]) || short('d')) {
+                    base64 = true;
+                }
+            }
+            "xxd" if has(&["-r", "-revert"]) || short('r') => hex = true,
+            _ => {}
+        }
+    }
+    (base64, hex)
+}
+
+/// Is `needle` (such as `eval(`) used as a call, not the end of a longer name (`medieval(`)?
+fn calls(lower: &str, needle: &str) -> bool {
+    lower
+        .match_indices(needle)
+        .any(|(at, _)| !lower[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
 pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     let mut out = Vec::new();
     let lower = cmd.to_lowercase();
@@ -212,18 +391,34 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
             }
         }
     }
-    if cmd.contains("/home/") {
+    // a home folder in what runs: a program started from it, or a path that is given as what to
+    // run (a setting, a unit). Not when it is only the folder that an ordinary tool is asked to
+    // look at or copy (`ls /home/anna`, `tar czf x.tgz /home/anna`).
+    const READS_FILES: [&str; 24] = [
+        "ls", "cat", "tar", "cp", "mv", "rsync", "du", "find", "grep", "chown", "chmod", "mkdir", "rm", "test", "[",
+        "stat", "touch", "ln", "df", "echo", "printf", "cd", "head", "tail",
+    ];
+    let home_runs = all_segments(cmd).iter().any(|s| {
+        s.words.iter().any(|w| w.contains("/home/"))
+            && !program_and_arguments(&s.words).is_some_and(|(program, _)| READS_FILES.contains(&program))
+    });
+    if home_runs {
         add(Severity::High, HOME_REASON);
     }
 
     // decoding and obfuscation
+    let (decodes_base64, decodes_hex) = decodes(cmd);
     if lower.contains("base64 -d")
         || lower.contains("base64 --decode")
         || lower.contains("b64decode")
         || lower.contains("frombase64")
         || lower.contains("base64 -di")
+        || decodes_base64
     {
         add(Severity::Critical, "decodes base64 at run time");
+    }
+    if decodes_hex {
+        add(Severity::High, "decodes hex at run time (xxd -r)");
     }
     let long_blob = cmd.split(|c: char| !is_b64_char(c)).any(|tok| {
         tok.len() >= 60 && tok.chars().any(|c| c.is_ascii_digit()) && tok.chars().any(|c| c.is_ascii_uppercase())
@@ -234,7 +429,11 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     if cmd.matches("\\x").count() >= 8 {
         add(Severity::High, "contains hex-encoded characters (\\x..)");
     }
-    if lower.contains("eval ") || lower.contains("eval(") || lower.contains("exec(") {
+    // `eval` as a word, or a call of `eval(` or `exec(`: not the end of `medieval` or `codec(`
+    if lower.split(|c: char| c.is_whitespace() || "'\";&|`$({}".contains(c)).any(|w| w == "eval")
+        || calls(&lower, "eval(")
+        || calls(&lower, "exec(")
+    {
         add(Severity::Medium, "uses eval/exec");
     }
 
@@ -271,10 +470,9 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         add(Severity::High, "creates a named pipe (common in reverse shells)");
     }
     let downloads = has_tool(&["curl", "wget", "fetch", "tftp", "lwp-download"]);
-    let pipes_to_shell =
-        ["| sh", "|sh", "| bash", "|bash", "| python", "|python", "| perl", "|perl", "| /bin/sh", "| /bin/bash"]
-            .iter()
-            .any(|p| lower.contains(p));
+    // a pipe into a shell or an interpreter that runs what comes in; a filter (`| python3 -m json.tool`,
+    // `| perl -pe '...'`, `| sh script.sh`) takes it as data
+    let pipes_to_shell = pipes_into_code(cmd);
     if downloads && pipes_to_shell {
         add(Severity::Critical, "downloads and runs code directly (curl/wget | sh)");
     } else if pipes_to_shell {
