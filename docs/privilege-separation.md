@@ -149,6 +149,18 @@ not secret: the default entries are in the public source, and approvals hold fin
 only root can read. The protection is that only root can change it: a password every time, a check
 against root's own reports, and the nightly watch (see above). Do not change the mode.
 
+## What a report from the helper may hold
+
+The report of a scan as administrator goes to the window, which runs as the person, may be
+compromised, and can save it. So it holds what root can see and the person cannot: names of files
+and folders that only root can list, which programs run, which account did what. It never holds a
+secret value. The fields that carry text from the system are `title`, `evidence`, `description` and
+`subjects` of a finding, the notes and the gaps; a finding that quotes a command line, a
+variable or a line of a file (a shell history, a unit, an environment file, a proxy setting) shows
+it with its secrets hidden (`secrets::hide_secrets`, and `hide_command_secrets` for what somebody
+typed: `--password x`, `-u user:pass`, `Authorization: Bearer x`, a password in a URL). A new check that quotes
+text from a file that only root can read has to do the same; `tests/history_secrets_checks.rs` shows how.
+
 ## Known limits
 
 * A program running as the person can ask the helper for a change while the person types a password

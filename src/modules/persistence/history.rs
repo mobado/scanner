@@ -119,7 +119,10 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
             for line in text.lines() {
                 let Some(command) = command_of(line) else { continue };
                 let Some((severity, why)) = judge_command(ctx, command) else { continue };
-                let shown = format!("{}  ← {why}", clip_id(command, 200));
+                // what somebody typed may hold a token or a password: it is not copied into a report that the window,
+                // which runs as the user, receives and may save
+                let shown =
+                    format!("{}  ← {why}", clip_id(&crate::modules::secrets::hide_command_secrets(command), 200));
                 if !hits.iter().any(|(_, l)| *l == shown) {
                     hits.push((severity, shown));
                 }

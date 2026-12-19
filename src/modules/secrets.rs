@@ -412,6 +412,44 @@ pub fn hide_secrets(value: &str) -> String {
     words.collect::<Vec<_>>().join(" ")
 }
 
+/// A command line as it may be shown: what [`hide_secrets`] hides, and the word after an option that
+/// names a secret (`--password x`, `--token x`, `-u user:pass`), and the credentials after `Bearer`,
+/// `Basic` or `Token` in a header (`-H "Authorization: Bearer x"`). For shell histories, where the
+/// commands are what somebody typed, tokens and passwords included.
+pub fn hide_command_secrets(command: &str) -> String {
+    let hidden = |word: &str| {
+        let quote = if word.ends_with('"') {
+            "\""
+        } else if word.ends_with('\'') {
+            "'"
+        } else {
+            ""
+        };
+        format!("<hidden>{quote}")
+    };
+    let words: Vec<String> = hide_secrets(command).split(' ').map(str::to_string).collect();
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let mut hide_next = false;
+    for (at, word) in words.iter().enumerate() {
+        if std::mem::take(&mut hide_next) {
+            out.push(hidden(word));
+            continue;
+        }
+        let name = word.to_ascii_lowercase();
+        let name = name.trim_matches(|c| c == '"' || c == '\'');
+        // "Authorization: Bearer abc": the word after the scheme
+        // an option that names a secret takes it as the next word; `-u user:password` (curl) when the
+        // next word has a colon
+        hide_next = ["bearer", "basic", "token"].contains(&name)
+            || (name.starts_with('-')
+                && !name.contains('=')
+                && ["pass", "token", "secret", "apikey", "api-key", "api_key"].iter().any(|k| name.contains(k)))
+            || (["-u", "--user"].contains(&name) && words.get(at + 1).is_some_and(|next| next.contains(':')));
+        out.push(word.clone());
+    }
+    out.join(" ")
+}
+
 /// "http_proxy", "HTTPS_PROXY", "all_proxy"...
 pub fn is_proxy_variable(name: &str) -> bool {
     ["http_proxy", "https_proxy", "all_proxy", "ftp_proxy", "auto_proxy"].contains(&name.to_ascii_lowercase().as_str())
