@@ -150,3 +150,66 @@ fn cron_looks_in_its_own_list_when_the_file_sets_no_path() {
         report.findings.iter().map(|f| (&f.rule, &f.title)).collect::<Vec<_>>()
     );
 }
+
+mod shell_words_in_start_files {
+    use super::*;
+
+    /// A file in the style of /etc/X11/Xsession: keywords, built-in commands, functions that the file
+    /// defines itself, and one real program name that is nowhere to be found.
+    const XSESSION: &str = "\
+#!/bin/sh
+message () {
+  echo \"$@\"
+}
+has_option() {
+  if [ -f /etc/X11/Xsession.options ]; then
+    grep -Eqs \"^$1(\\s|$)\" /etc/X11/Xsession.options
+  fi
+}
+function errormsg {
+  message \"$@\"
+}
+if has_option allow-user-resources; then
+  errormsg Please fix the file
+elif command -v xrdb; then
+  xrdb -merge /etc/X11/Xresources
+else
+  exec ghostly-session-helper
+fi
+";
+
+    #[test]
+    fn are_not_taken_for_programs_that_were_not_found() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/etc/rc.local", XSESSION);
+        let report = run_scan(
+            &SysRoot::new(root),
+            &Config::default(),
+            &ScanOptions { modules: MODULES.to_vec(), ..ScanOptions::default() },
+            &|_| {},
+        );
+        let note =
+            report.notes.iter().find(|n| n.contains("program name(s) in files that start things")).unwrap_or_else(
+                || {
+                    panic!(
+                        "a note in {:?}; files {:?}",
+                        report.notes,
+                        report.inventory.persistence_files.keys().collect::<Vec<_>>()
+                    )
+                },
+            );
+        for word in ["elif", "command", "has_option", "errormsg", "message", "Please"] {
+            assert!(!note.contains(&format!("{word} (in")), "{word} is no program: {note}");
+        }
+        // a name that is no keyword, no built-in and defined nowhere in the file is still said
+        assert!(note.contains("ghostly-session-helper (in /etc/rc.local)"), "{note}");
+    }
+
+    #[test]
+    fn the_functions_of_a_script_are_found_as_the_shell_reads_them() {
+        let defined = scanner::modules::correlate::defined_functions;
+        let found = defined("a() {\n b () {\nfunction c {\nfunction d() {\n  e=$(f)\n  if (x); then\n");
+        assert_eq!(found.into_iter().collect::<Vec<_>>(), ["a", "b", "c", "d"]);
+    }
+}

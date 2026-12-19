@@ -186,9 +186,13 @@ pub(super) fn search_path(file: &str, text: &str, line: &str) -> String {
 
 /// Is this a command word to look for in the folders of a path: a plain name, not a shell word?
 pub(super) fn bare_name(word: &str) -> Option<&str> {
-    const SHELL_WORDS: [&str; 22] = [
-        "cd", "echo", "test", "[", "[[", "exit", "export", "set", "unset", "true", "false", "if", "then", "fi", "do",
-        "done", "for", "while", "case", "esac", "exec", "eval",
+    // the shell's keywords and the commands that are part of it: none of them is a file to look for
+    const SHELL_WORDS: &[&str] = &[
+        "cd", "echo", "test", "[", "[[", "exit", "export", "set", "unset", "true", "false", "if", "then", "elif",
+        "else", "fi", "do", "done", "for", "while", "until", "case", "esac", "in", "select", "function", "time",
+        "exec", "eval", "command", "type", "read", "return", "shift", "source", "alias", "unalias", "local",
+        "readonly", "declare", "typeset", "trap", "wait", "umask", "ulimit", "getopts", "break", "continue", "let",
+        "hash", "builtin", "pushd", "popd", "pwd", "printf", "kill", "fg", "bg", "jobs",
     ];
     (!word.is_empty()
         && !word.contains('/')
@@ -196,6 +200,28 @@ pub(super) fn bare_name(word: &str) -> Option<&str> {
         && !word.starts_with(['-', '.'])
         && !SHELL_WORDS.contains(&word))
     .then_some(word)
+}
+
+/// The functions that a shell script defines for itself (`has_option() {`, `function errormsg {`):
+/// what the script calls by these names is no program to look for.
+pub fn defined_functions(text: &str) -> BTreeSet<String> {
+    let mut defined = BTreeSet::new();
+    for line in text.lines().map(str::trim) {
+        let after_keyword = line.strip_prefix("function ").map(str::trim_start);
+        let name = match after_keyword {
+            Some(rest) => rest.split(|c: char| c.is_whitespace() || c == '(' || c == '{').next(),
+            // `name() {`, `name () {`
+            None => {
+                line.split_once('(').filter(|(_, rest)| rest.trim_start().starts_with(')')).map(|(name, _)| name.trim())
+            }
+        };
+        if let Some(name) =
+            name.filter(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-:".contains(c)))
+        {
+            defined.insert(name.to_string());
+        }
+    }
+    defined
 }
 
 /// The first executable file with this name in the folders of `path`, looked for as the system
@@ -239,6 +265,7 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
     let mut missing: BTreeSet<(String, String)> = BTreeSet::new();
     for file in col.inventory.persistence_files.keys() {
         let Ok(text) = ctx.sys.read_string_max(file, STARTER_BYTES) else { continue };
+        let defined = defined_functions(&text);
         let system_table = file == "/etc/crontab" || file.starts_with("/etc/cron.d/");
         for (line, command) in commands(file, &text) {
             let user = system_table.then(|| parse_cron_line(&line, true).and_then(|c| c.1)).flatten();
@@ -248,7 +275,7 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
                     Some(program) => program,
                     // a name without a path: found where the way it is started looks for it, or not
                     // linked at all (a guess would link the wrong file)
-                    None => match bare_name(&word) {
+                    None => match bare_name(&word).filter(|name| !defined.contains(*name)) {
                         Some(name) => match found_in(ctx, name, &search_path(file, &text, &line)) {
                             Some(found) => found,
                             None => {
@@ -339,11 +366,14 @@ fn reboot_programs(ctx: &ScanCtx, file: &str, line: &str) -> Vec<String> {
     let Some((_, user, command)) = parse_cron_line(line, system) else { return Vec::new() };
     let home = home_for(ctx, file, user.as_deref());
     let text = ctx.sys.read_string_max(file, STARTER_BYTES).unwrap_or_default();
+    let defined = defined_functions(&text);
     program_words(&command)
         .iter()
         .filter_map(|word| {
-            written_out(word, home.as_deref(), file)
-                .or_else(|| found_in(ctx, bare_name(word)?, &search_path(file, &text, line)))
+            written_out(word, home.as_deref(), file).or_else(|| {
+                let name = bare_name(word).filter(|name| !defined.contains(*name))?;
+                found_in(ctx, name, &search_path(file, &text, line))
+            })
         })
         .collect()
 }
