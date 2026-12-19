@@ -17,12 +17,14 @@ src/
 ├── finding.rs          Finding { severity, module, rule, title, evidence, description, verify }
 ├── display.rs          control and direction characters written out before anything is shown
 ├── error.rs            ScanError (thiserror); anyhow is only used in main
-├── config.rs           whitelist in TOML/JSON with Debian 13 defaults
+├── config/             whitelist in TOML/JSON: mod.rs (the settings and what changed), defaults.rs (Debian 13's
+│                       defaults), approvals.rs (what the whitelist hides), load.rs (where it is, whether it can be trusted)
 ├── config_check.rs     mistakes in the whitelist (entries that match nothing)
 ├── config_update.rs    new defaults added to an existing whitelist, its record and backup
 ├── exceptions.rs       the built-in allowances, in one place
 ├── clock.rs            dates and times in the machine's time zone
-├── sys.rs              all file access goes through a selectable root (/ or a test directory)
+├── sys/                all file access goes through a selectable root (/ or a test directory); access.rs
+│                       decides who may use a file (access lists, owner, mode)
 ├── procinfo.rs         reads /proc/<pid>/{stat,status,cmdline,exe,fd,environ}
 ├── scanctx.rs          what a check is given to run (the system, the settings, the processes)
 ├── notes.rs            the trait the lower layers write notes, gaps and findings to

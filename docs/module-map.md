@@ -29,7 +29,7 @@ becomes the baseline).
 `net_proc` and `proc_audit` and again after all modules
 (`correlate::fold`), linking findings about one program. `src/baseline/compare.rs` compares the
 `Inventory` with a baseline after the modules have run. Everything reads files through
-`SysRoot` (`src/sys.rs`), which confines paths to the root, never asks a user's FUSE file system
+`SysRoot` (`src/sys/`), which confines paths to the root, never asks a user's FUSE file system
 anything, and refuses to read a file for a user who could not read it.
 
 ## Layers

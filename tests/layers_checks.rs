@@ -5,7 +5,7 @@
 use std::fs;
 
 /// The lowest layer: files, paths, modes, text and trust. None of it knows what a module is.
-const LOWEST: [&str; 13] = [
+const LOWEST: [&str; 14] = [
     "src/clock.rs",
     "src/display.rs",
     "src/error.rs",
@@ -13,7 +13,8 @@ const LOWEST: [&str; 13] = [
     "src/mapped.rs",
     "src/perms.rs",
     "src/saving.rs",
-    "src/sys.rs",
+    "src/sys/mod.rs",
+    "src/sys/access.rs",
     "src/trust.rs",
     "src/verify.rs",
     "src/walk.rs",

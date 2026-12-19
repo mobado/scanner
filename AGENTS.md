@@ -11,7 +11,7 @@ into the repository is still English.**
   A new rule id in the source needs its row there, or `tests/helper_checks.rs` fails.
 * **Exceptions:** a list that makes a rule weigh less for a program's file, name or place goes
   in `src/exceptions.rs`, with the rules it relaxes. Do not add such lists inside modules. What a
-  person allows on their own computer belongs in the whitelist (`src/config.rs`), not there.
+  person allows on their own computer belongs in the whitelist (`src/config/defaults.rs`), not there.
 * **The window** is `src/gui/`: `mod.rs` holds the state and the frame; each other file is one
   part of it (see the list at the top of `mod.rs`).
 * **Formatting:** run `cargo fmt` before committing; CI runs `cargo fmt --check`

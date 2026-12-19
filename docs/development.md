@@ -62,7 +62,7 @@ administrator, gets a plain no and a scan without root, and that the window says
 Issues and pull requests are welcome at <https://github.com/mobado/scanner>. Please keep the
 scanner **read-only** (it must never change the system), run `cargo test` and add a test with
 made-up `/proc`/`/etc` files for every new rule. New false alarms are best fixed in the
-default whitelist (`src/config.rs`) with a short comment on why the thing is normal.
+default whitelist (`src/config/defaults.rs`) with a short comment on why the thing is normal.
 
 Licensed under the **GNU General Public License v3.0** – see [LICENSE](../LICENSE).
 
