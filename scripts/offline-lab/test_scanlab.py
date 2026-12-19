@@ -916,7 +916,7 @@ class Helper(Scripts):
     summary says only passed or failed per desktop and check."""
 
     ALL = ["kde", "gnome", "xfce"]
-    CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "non-admin-refused", "window-says-why"]
+    CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "kernel-module", "non-admin-refused", "window-says-why"]
 
     def helper_fixture(self, failed=(), desktop=None, extra=b""):
         folder = self.root / "helper-fixture" / (desktop or "")
@@ -967,7 +967,7 @@ class Helper(Scripts):
         self.assertIn("desktop gnome window-says-why: failed", text)
         self.assertIn("desktop xfce root-scan: passed", text)
         self.assertIn("desktop xfce non-admin-refused: failed", text)
-        self.assertTrue(text.endswith("helper test: FAILED: gnome/window-says-why xfce/password-dialog xfce/window-report xfce/window-not-root xfce/non-admin-refused xfce/window-says-why\n"), text)
+        self.assertTrue(text.endswith("helper test: FAILED: gnome/window-says-why xfce/password-dialog xfce/window-report xfce/window-not-root xfce/kernel-module xfce/non-admin-refused xfce/window-says-why\n"), text)
 
     def test_a_check_said_twice_passes_only_if_it_passed_both_times(self):
         folder = self.root / "made-up"

@@ -298,6 +298,25 @@ if [ -n "${HELPER_TEST:-}" ]; then
     # judged on its own: a root process of the window, whether a report came or not
     if [ $root_window = no ]; then check window-not-root yes; else check window-not-root no; fi
 
+    # a changed kernel module is Critical, seen through the helper's sandbox (which no longer hides
+    # /usr/lib/modules), and no module file is called missing for being out of sight. The helper is
+    # asked as root, as pkexec does it, with debsums as the tool; the module is changed by one byte
+    # and put back as it was.
+    kernel_module=no
+    ko=$(find "/usr/lib/modules/$(uname -r)" -name '*.ko*' -type f 2>/dev/null | head -n 1)
+    if [ -n "$ko" ] && command -v debsums >/dev/null 2>&1; then
+        cp -p "$ko" /root/lab-ko-original
+        printf 'x' >>"$ko"
+        printf '%s' '{"request":"scan","modules":[],"tools":["debsums"],"deep_pid_scan":false}' \
+            | PKEXEC_UID=0 timeout 1500 /usr/bin/scanner --scan-helper=read >/root/lab-ko-reply.json 2>/dev/null
+        cat /root/lab-ko-original >"$ko"
+        if jq -e --arg ko "$ko" '[.report.findings[] | select(.rule == "EXT-DEBSUMS-CHANGED" and .severity == "Critical" and (.title | contains($ko)))] | length > 0' /root/lab-ko-reply.json >/dev/null 2>&1 \
+            && ! jq -e '[.report.findings[] | select(.rule == "EXT-DEBSUMS-MISSING" and (.title | contains("/usr/lib/modules/")))] | length > 0' /root/lab-ko-reply.json >/dev/null 2>&1; then
+            kernel_module=yes
+        fi
+    fi
+    check kernel-module $kernel_module
+
     # bo: not an administrator, no session of his own
     Xvfb :98 -screen 0 1360x900x24 -nolisten tcp >/dev/null 2>&1 &
     sleep 3

@@ -79,8 +79,10 @@ user id as pkexec gives it, the outcome, and for a change what is hidden now and
 
 Both modes start themselves once more through `systemd-run --pipe --wait` as a transient service,
 `scanner-helper-<pid>` (`helper::enter_sandbox`), with the protections of `scanner-diff.service`:
-a read-only system and read-only homes, no new privileges, the same capability set, no writable and
-executable memory, 2 GB of memory, `UMask=0077` (a test fails if the service has a protection the
+a read-only system and read-only homes, no new privileges, the same capability set, no loading of
+kernel modules (`SystemCallFilter=~@module`; `ProtectKernelModules=yes` would hide
+`/usr/lib/modules`, and debsums then calls every module file missing), no writable and executable
+memory, 2 GB of memory, `UMask=0077` (a test fails if the service has a protection the
 helper lacks). What each mode can write, and nothing else:
 
 | mode | writable |

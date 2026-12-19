@@ -20,7 +20,7 @@ fn service_lines() -> Vec<String> {
         "PrivateTmp=",
         "NoNewPrivileges=",
         "ProtectKernelTunables=",
-        "ProtectKernelModules=",
+        "SystemCallFilter=",
         "ProtectKernelLogs=",
         "ProtectControlGroups=",
         "ProtectClock=",
@@ -237,4 +237,24 @@ fn the_window_never_restarts_as_root_and_no_password_window_exists() {
     assert!(main[at..at + 60].contains("!use_gui"), "{}", &main[at..at + 120]);
     // the window says what to install when the helper is missing
     assert!(main.contains("sudo apt install pkexec polkitd"));
+}
+
+/// The kernel's modules are read (by debsums) and cannot be loaded: no `ProtectKernelModules=` in the
+/// helper or in the nightly service, which makes `/usr/lib/modules` inaccessible, and the same
+/// syscall filter and capability set in both.
+#[test]
+fn the_sandbox_lets_debsums_read_the_modules_and_still_cannot_load_one() {
+    let service = fs::read_to_string("packaging/scanner-diff.service").expect("service");
+    let live: Vec<&str> = service.lines().filter(|l| !l.trim_start().starts_with('#')).collect();
+    assert!(!live.iter().any(|l| l.starts_with("ProtectKernelModules=")), "the service hides /usr/lib/modules");
+    assert!(live.contains(&"SystemCallFilter=~@module"));
+    let caps = live.iter().find(|l| l.starts_with("CapabilityBoundingSet=")).expect("capabilities");
+    assert!(!caps.contains("CAP_SYS_MODULE"));
+    for mode in [Mode::Read, Mode::Change] {
+        let helper = sandbox_properties(mode);
+        assert!(!helper.iter().any(|p| p.starts_with("ProtectKernelModules=")), "{}", mode.word());
+        assert!(helper.contains(&"SystemCallFilter=~@module".to_string()), "{}", mode.word());
+        let caps = helper.iter().find(|p| p.starts_with("CapabilityBoundingSet=")).expect("capabilities");
+        assert!(!caps.contains("CAP_SYS_MODULE"));
+    }
 }

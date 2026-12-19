@@ -55,7 +55,11 @@ ProtectHome=read-only
 PrivateTmp=no
 NoNewPrivileges=yes
 ProtectKernelTunables=yes
-ProtectKernelModules=yes
+# Not ProtectKernelModules=yes: that makes /usr/lib/modules inaccessible, and debsums then reports every
+# kernel module file as missing (8,466 findings on a real computer), and a changed module would be
+# missed. Loading a module is stopped by the syscall filter below and by CAP_SYS_MODULE missing from
+# CapabilityBoundingSet.
+SystemCallFilter=~@module
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes

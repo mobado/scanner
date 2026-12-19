@@ -50,7 +50,9 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
         "PrivateTmp=no",
         "NoNewPrivileges=yes",
         "ProtectKernelTunables=yes",
-        "ProtectKernelModules=yes",
+        // not ProtectKernelModules=yes: that hides /usr/lib/modules, and debsums then calls every kernel
+        // module file missing; loading a module is stopped here, and by the missing CAP_SYS_MODULE
+        "SystemCallFilter=~@module",
         "ProtectKernelLogs=yes",
         "ProtectControlGroups=yes",
         "ProtectClock=yes",

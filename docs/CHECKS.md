@@ -756,7 +756,7 @@ packages stay protected as updates arrive. A root scan is needed to update the b
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `EXT-DEBSUMS-CHANGED` / `-MISSING` | Critical–Low | A package file differs from its `.deb` / is missing |
+| `EXT-DEBSUMS-CHANGED` / `-MISSING` | Critical–Low | A package file differs from its `.deb` / is missing. A file that debsums could not see is not "missing": files of the kernel that is running, and of a package of which nearly all files are said to be missing (90 %, at least 10), are one note that they could not be seen (a gap), and a changed one is still `-CHANGED` (a kernel module: Critical) |
 | `EXT-LYNIS-WARN` / `-SUGGEST` | Medium/Low | Lynis warnings and hardening suggestions. A failed `apt-get check` (PKGS-7390) is tried again and is Low when it passes |
 
 `chkrootkit` and `rkhunter` are no longer run (since 0.14.0): they mostly raised false alarms

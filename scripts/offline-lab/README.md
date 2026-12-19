@@ -257,7 +257,11 @@ it for root alone. For each desktop, without a network:
    as root (only the helper, `--scan-helper=read`, does).
 4. The window writes what it got (`SCANNER_LAB_REPORT`) and closes. `root-scan` passes when the
    report was made as root and the journal shows the helper's scan for `anna`.
-5. `bo` starts the window on a screen of his own. `non-admin-refused` passes when his scan came
+5. `kernel-module` passes when a kernel module of the running kernel, changed by one byte, is a
+   Critical `EXT-DEBSUMS-CHANGED` in a scan that the helper makes (debsums as the tool, in the
+   helper's sandbox), and no module file under `/usr/lib/modules` is called missing. The module is
+   put back as it was.
+6. `bo` starts the window on a screen of his own. `non-admin-refused` passes when his scan came
    back without root and the helper did nothing for him; `window-says-why` when the window said
    why.
 

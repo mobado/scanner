@@ -495,15 +495,34 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
             if tool == Tool::Debsums { "; only what it printed before is reported" } else { "" }
         ));
         if tool == Tool::Debsums {
-            col.add_findings(parse_debsums(&out.stdout, &out.stderr));
+            // what it printed before it stopped, with the same care for what it could not see
+            let live = crate::sys::SysRoot::live();
+            let release =
+                live.read_string("/proc/sys/kernel/osrelease").map(|r| r.trim().to_string()).unwrap_or_default();
+            let counts = listed_file_counts(&live);
+            let (found, unseen) = settle_missing(parse_debsums(&out.stdout, &out.stderr), &release, &|package| {
+                counts.get(package.split(':').next().unwrap_or(package)).copied()
+            });
+            for line in unseen {
+                col.gap(line);
+            }
+            col.add_findings(found);
         }
         return false;
     }
     let findings = match tool {
         Tool::Debsums => {
-            let mut found = parse_debsums(&out.stdout, &out.stderr);
-            // record a changed file with its current content, so that a further change is reported again
             let live = crate::sys::SysRoot::live();
+            let release =
+                live.read_string("/proc/sys/kernel/osrelease").map(|r| r.trim().to_string()).unwrap_or_default();
+            let counts = listed_file_counts(&live);
+            let (mut found, unseen) = settle_missing(parse_debsums(&out.stdout, &out.stderr), &release, &|package| {
+                counts.get(package.split(':').next().unwrap_or(package)).copied()
+            });
+            for line in unseen {
+                col.gap(line);
+            }
+            // record a changed file with its current content, so that a further change is reported again
             for f in &mut found {
                 if let Some(path) = f.title.strip_prefix("Changed package file: ").map(str::to_string) {
                     let hash = live
@@ -557,6 +576,81 @@ fn debsums_severity(path: &str) -> Severity {
     } else {
         Severity::High
     }
+}
+
+/// Findings of "missing file" that are not findings: debsums says a file is missing when it could not
+/// see it (a folder that the sandbox hides, a file system that was not mounted), and then reports
+/// every file of what it could not see. Such findings are taken out and said once, as what could
+/// not be seen, so that a thousand Low findings neither bury the report nor stand in for a changed
+/// file: files of the kernel that is running (`release`, as `uname -r` says it), and files of a
+/// package of which nearly all (90 %, and at least 10) are said to be missing (`files_of(package)` is how
+/// many files the package lists; `None` when that is not known). Returns the findings that are left
+/// and one line for each thing that was not seen.
+pub fn settle_missing(
+    findings: Vec<Finding>,
+    release: &str,
+    files_of: &dyn Fn(&str) -> Option<usize>,
+) -> (Vec<Finding>, Vec<String>) {
+    let package_of = |f: &Finding| -> Option<String> {
+        let rest = f.evidence.split("(from ").nth(1)?;
+        rest.split_whitespace().next().map(str::to_string)
+    };
+    let path_of = |f: &Finding| f.title.trim_start_matches("Missing package file: ").to_string();
+    let is_missing = |f: &Finding| f.rule == "EXT-DEBSUMS-MISSING";
+    let mut per_package: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    for f in findings.iter().filter(|f| is_missing(f)) {
+        if let Some(package) = package_of(f) {
+            *per_package.entry(package).or_default() += 1;
+        }
+    }
+    let kernel_folders = [format!("/usr/lib/modules/{release}/"), format!("/lib/modules/{release}/")];
+    let nearly_all = |package: &str| {
+        let missing = per_package.get(package).copied().unwrap_or(0);
+        missing >= 10 && files_of(package).is_some_and(|all| all > 0 && missing * 10 >= all * 9)
+    };
+    let (mut kept, mut gone): (Vec<Finding>, Vec<Finding>) = (Vec::new(), Vec::new());
+    for f in findings {
+        let unseen = is_missing(&f)
+            && (!release.is_empty() && kernel_folders.iter().any(|d| path_of(&f).starts_with(d))
+                || package_of(&f).is_some_and(|p| nearly_all(&p)));
+        if unseen {
+            gone.push(f);
+        } else {
+            kept.push(f);
+        }
+    }
+    let mut said = Vec::new();
+    let mut by_why: std::collections::BTreeMap<String, Vec<String>> = std::collections::BTreeMap::new();
+    for f in &gone {
+        let path = path_of(f);
+        let why = if !release.is_empty() && kernel_folders.iter().any(|d| path.starts_with(d)) {
+            format!("the kernel that is running ({release})")
+        } else {
+            format!("the package {}", package_of(f).unwrap_or_default())
+        };
+        by_why.entry(why).or_default().push(path);
+    }
+    for (why, paths) in by_why {
+        said.push(format!(
+            "debsums: NOT CHECKED \u{2013} {} file(s) of {why} were reported as missing, which means that they could not be seen, not that they were removed (for example {}); a changed one would still be reported as changed",
+            paths.len(),
+            paths.first().map(String::as_str).unwrap_or("")
+        ));
+    }
+    (kept, said)
+}
+
+/// How many files each package lists, by the package's name without its architecture: from the dpkg
+/// records of the running system.
+pub fn listed_file_counts(sys: &crate::sys::SysRoot) -> std::collections::HashMap<String, usize> {
+    let index = sys.dpkg_index();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for packages in index.listed.values() {
+        for package in packages {
+            *counts.entry(package.split(':').next().unwrap_or(package).to_string()).or_default() += 1;
+        }
+    }
+    counts
 }
 
 /// `debsums -c` prints changed files on stdout (one per line), and
