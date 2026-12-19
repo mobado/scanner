@@ -112,16 +112,27 @@ pub fn locate_in(dirs: &[&str], name: &str) -> Located {
 
 /// Programs found but not run because someone other than root can change them: name -> (path, why).
 /// The scan makes a finding of each at its end ([`take_changeable`]).
-static CHANGEABLE: Mutex<std::collections::BTreeMap<String, (PathBuf, String)>> =
-    Mutex::new(std::collections::BTreeMap::new());
+///
+/// Belongs to the scan that is running on this thread, as the notes of searches that stopped early do
+/// (`cutshort`): not to the process, where another scan or test on another thread would find, and
+/// take, what this one noted. `run_scan` starts with it empty ([`forget_changeable`]).
+type Changeable = std::collections::BTreeMap<String, (PathBuf, String)>;
+thread_local! {
+    static CHANGEABLE: std::cell::RefCell<Changeable> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
 
 pub fn note_changeable(name: &str, path: PathBuf, why: String) {
-    CHANGEABLE.lock().unwrap_or_else(|broken| broken.into_inner()).insert(name.to_string(), (path, why));
+    CHANGEABLE.with(|c| c.borrow_mut().insert(name.to_string(), (path, why)));
 }
 
 /// The programs found changeable by others since the last call: (path, why).
 pub fn take_changeable() -> Vec<(PathBuf, String)> {
-    std::mem::take(&mut *CHANGEABLE.lock().unwrap_or_else(|broken| broken.into_inner())).into_values().collect()
+    CHANGEABLE.with(|c| std::mem::take(&mut *c.borrow_mut())).into_values().collect()
+}
+
+/// Forget what was noted before: a scan reports only the programs it found changeable itself.
+pub fn forget_changeable() {
+    CHANGEABLE.with(|c| c.borrow_mut().clear());
 }
 
 /// Find a program in the system folders. The caller's PATH is ignored: it may start with a folder

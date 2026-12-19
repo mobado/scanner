@@ -327,6 +327,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     crate::modules::common::take_cut_short();
     crate::modules::common::take_cut_user_places();
     crate::modules::homeindex::forget();
+    external_tools::forget_changeable();
     let mut modules_run = Vec::new();
     let mut module_status = Vec::new();
     let mut reads = crate::reading::Reported::default();
