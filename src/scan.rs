@@ -331,32 +331,65 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     let mut modules_run = Vec::new();
     let mut module_status = Vec::new();
     let mut reads = crate::reading::Reported::default();
-    for m in ModuleId::ALL {
-        if !opts.modules.contains(&m) {
-            continue;
+    // The external tools (debsums, Lynis) wait for programs that take minutes and use no more of
+    // this scan than the files they read, so they run beside the modules, in a thread of their own
+    // with a collector of their own, and what they found is put after the modules' findings, as
+    // before. The notes that a thread keeps for itself (`cutshort`, the changeable programs) are
+    // taken in that thread and handed over. Measured on a scan as administrator with debsums: the
+    // tool took about as long as all the modules together.
+    let (tools_run, tool_col, tool_changeable, tool_cut) = std::thread::scope(|scope| {
+        let tools = scope.spawn(|| {
+            crate::modules::common::take_cut_short();
+            external_tools::forget_changeable();
+            let mut tool_col = Collector::default();
+            let run = run_tools(sys, cfg, opts, &mut tool_col, &|_| {});
+            (run, tool_col, external_tools::take_changeable(), crate::modules::common::take_cut_short())
+        });
+        if !opts.tools.is_empty() && sys.is_live() {
+            progress("Running the external tools beside the modules …");
         }
-        // announce steps that are known to be slow, so the window does not look stuck
-        let slow = if m == ModuleId::Integrity
-            && opts.deep_pid_scan
-            && privileged
-            && sys.is_live()
-            && cfg.journal_verify_secs > 0
-        {
-            format!(" (verifying the system journal, at most {} s)", cfg.journal_verify_secs)
-        } else if m == ModuleId::ProcAudit && wallet_watch_secs > 0 && sys.is_live() {
-            format!(" (listening {wallet_watch_secs} s for programs asking the password wallet)")
-        } else {
-            String::new()
-        };
-        progress(&format!("Running {} – {}{slow} …", m.id(), m.label()));
-        let status = run_module(m, &ctx, &mut col, &mut reads);
-        if status.outcome != "failed" {
-            modules_run.push(status.module.clone());
+        for m in ModuleId::ALL {
+            if !opts.modules.contains(&m) {
+                continue;
+            }
+            // announce steps that are known to be slow, so the window does not look stuck
+            let slow = if m == ModuleId::Integrity
+                && opts.deep_pid_scan
+                && privileged
+                && sys.is_live()
+                && cfg.journal_verify_secs > 0
+            {
+                format!(" (verifying the system journal, at most {} s)", cfg.journal_verify_secs)
+            } else if m == ModuleId::ProcAudit && wallet_watch_secs > 0 && sys.is_live() {
+                format!(" (listening {wallet_watch_secs} s for programs asking the password wallet)")
+            } else {
+                String::new()
+            };
+            progress(&format!("Running {} – {}{slow} …", m.id(), m.label()));
+            let status = run_module(m, &ctx, &mut col, &mut reads);
+            if status.outcome != "failed" {
+                modules_run.push(status.module.clone());
+            }
+            module_status.push(status);
         }
-        module_status.push(status);
-    }
 
-    let tools_run = run_tools(sys, cfg, opts, &mut col, progress);
+        tools.join().unwrap_or_else(|_| {
+            let mut broken = Collector::default();
+            broken.gap(
+                "the external tools stopped with an internal error, so what they check is missing from this report",
+            );
+            (Vec::new(), broken, Vec::new(), Vec::new())
+        })
+    });
+    col.findings.extend(tool_col.findings);
+    col.notes.extend(tool_col.notes);
+    col.gaps.extend(tool_col.gaps);
+    for (path, why) in tool_changeable {
+        external_tools::note_changeable(&path.display().to_string(), path, why);
+    }
+    for note in tool_cut {
+        crate::cutshort::note_later(note);
+    }
     // programs that were not run because someone other than root can change them
     for (path, why) in external_tools::take_changeable() {
         col.push(changeable_finding(&path, &why));
@@ -647,6 +680,14 @@ fn run_tools(
 
 /// Run one step after the modules so that a panic inside it loses only that step: the findings as
 /// they were before it are put back, the step is named in `failed`, and a gap says so.
+///
+/// The findings are copied before the step, because a step changes them in place (the comparison
+/// raises the level of some, the linking merges some), so that undoing it needs what they were. Measured:
+/// copying 8,500 findings takes about 5 ms, against a scan of minutes, so it is not worth a more
+/// complicated way. A *module* that fails keeps the findings it had made before it failed (see
+/// `run_module`): the module's own findings are real, and the report says that the module did not finish
+/// (`failed`); a *step* works on what the modules made and can leave it half changed, which is why its
+/// partial work is not kept.
 pub fn guarded_step(name: &str, col: &mut Collector, failed: &mut Vec<String>, step: impl FnOnce(&mut Collector)) {
     let before = col.findings.clone();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(col)));

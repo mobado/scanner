@@ -26,3 +26,33 @@ fn what_another_thread_noted_is_not_taken_by_this_one() {
     note_changeable("ip", PathBuf::from("/usr/sbin/ip"), "writable".into());
     assert_eq!(take_changeable().len(), 1);
 }
+
+/// By hand: `cargo test --release --test scan_state_checks -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn how_long_the_copy_before_a_step_takes() {
+    use scanner::finding::Finding;
+    let findings: Vec<Finding> = (0..8500)
+        .map(|i| {
+            Finding::new(scanner::Severity::Low, "external:debsums", "EXT-DEBSUMS-MISSING", format!("Missing package file: /usr/lib/x/{i}"))
+                .evidence(format!("debsums: missing file /usr/lib/x/{i} (from a-package)"))
+                .about([format!("/usr/lib/x/{i}")])
+                .verify("dpkg -S /usr/lib/x")
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let copy = findings.clone();
+    println!("{} findings copied in {:?}", copy.len(), started.elapsed());
+}
+
+#[test]
+fn the_tools_run_beside_the_modules_and_what_they_say_is_in_the_report_once() {
+    use scanner::external_tools::Tool;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let opts = ScanOptions { modules: vec![ModuleId::Kernel], tools: vec![Tool::Debsums], ..ScanOptions::default() };
+    // not the live system: the tools do not run, and say so, once
+    let report = run_scan(&SysRoot::new(dir.path()), &Config::default(), &opts, &|_| {});
+    let said = report.notes.iter().filter(|n| n.contains("External tools only run against the live system")).count();
+    assert_eq!(said, 1, "{:?}", report.notes);
+    assert!(report.module_status.iter().any(|m| m.module == "kernel"), "the modules ran too");
+}
