@@ -678,23 +678,30 @@ fn run_tools(
     tools_run
 }
 
-/// Run one step after the modules so that a panic inside it loses only that step: the findings as
-/// they were before it are put back, the step is named in `failed`, and a gap says so.
+/// Run one step after the modules so that a panic inside it loses only that step: what the step had
+/// added is cut off again, the step is named in `failed`, and a gap says so.
 ///
-/// The findings are copied before the step, because a step changes them in place (the comparison
-/// raises the level of some, the linking merges some), so that undoing it needs what they were. Measured:
-/// copying 8,500 findings takes about 5 ms, against a scan of minutes, so it is not worth a more
-/// complicated way. A *module* that fails keeps the findings it had made before it failed (see
-/// `run_module`): the module's own findings are real, and the report says that the module did not finish
-/// (`failed`); a *step* works on what the modules made and can leave it half changed, which is why its
-/// partial work is not kept.
+/// The way back is the length: the findings are not copied before each step (copying 8,500 findings
+/// took about 5 ms, but it grows with the findings and is paid for by every scan). A step adds
+/// findings at the end (the comparison with the baseline, the linking of programs), and changes some
+/// of those that are there in place (a level raised, a link to a parent, a line of context), each
+/// finding whole in itself. So a step that fails leaves, at worst, some findings with part of what
+/// the step would have given them, and no finding half made: those it added are cut off. A step that
+/// had taken findings *away* before it failed cannot be undone by cutting; the gap then says that
+/// findings may be missing, and the report is incomplete (`failed_steps`), as for any failed step.
+/// A *module* that fails is another case (`run_module`): the findings it had made before it failed are
+/// kept, since they are real findings, and its status says that it failed.
 pub fn guarded_step(name: &str, col: &mut Collector, failed: &mut Vec<String>, step: impl FnOnce(&mut Collector)) {
-    let before = col.findings.clone();
+    let before = col.findings.len();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step(col)));
     if ran.is_err() {
-        col.findings = before;
+        let lost = col.findings.len() < before;
+        col.findings.truncate(before);
         failed.push(name.to_string());
-        col.gap(format!("scan: NOT CHECKED \u{2013} {name} failed inside; the findings of the modules are kept, and what the step would have added is missing"));
+        col.gap(format!(
+            "scan: NOT CHECKED \u{2013} {name} failed inside; the findings of the modules are kept, and what the step would have added is missing{}",
+            if lost { ", and some findings that the step had taken away may be missing too" } else { "" }
+        ));
     }
 }
 

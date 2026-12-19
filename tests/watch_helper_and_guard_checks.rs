@@ -1209,3 +1209,39 @@ mod deep_pid_check {
         assert_eq!(found(root, &|_| {}), BTreeSet::from([777]));
     }
 }
+
+mod a_step_that_goes_wrong_without_a_copy {
+    use super::*;
+    use scanner::finding::Finding;
+    use scanner::modules::Collector;
+    use scanner::scan::guarded_step;
+
+    fn found(title: &str) -> Finding {
+        Finding::new(Severity::Low, "fs_perms", "FS-DOWNLOAD-PROGRAM", title)
+    }
+
+    #[test]
+    fn cuts_off_what_it_added_and_says_so_when_it_also_took_findings_away() {
+        let mut col = Collector::default();
+        for i in 0..5 {
+            col.push(found(&format!("before {i}")));
+        }
+        let mut failed = Vec::new();
+        // added two and panicked: cut off, nothing else said
+        guarded_step("linking", &mut col, &mut failed, |col| {
+            col.push(found("added 1"));
+            col.push(found("added 2"));
+            panic!("a made-up bug");
+        });
+        assert_eq!(col.findings.len(), 5);
+        assert!(col.gaps.last().is_some_and(|g| !g.contains("taken away")), "{:?}", col.gaps);
+        // took one away and panicked: it cannot be put back, and says so
+        guarded_step("context", &mut col, &mut failed, |col| {
+            col.findings.pop();
+            panic!("a made-up bug");
+        });
+        assert_eq!(col.findings.len(), 4);
+        assert!(col.gaps.last().is_some_and(|g| g.contains("taken away")), "{:?}", col.gaps);
+        assert_eq!(failed, ["linking", "context"]);
+    }
+}
