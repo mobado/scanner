@@ -1,7 +1,7 @@
 //! A program that someone other than root can change is not run, and the scan says so.
 
 use scanner::config::Config;
-use scanner::external_tools::{locate_in, note_changeable, take_changeable, Located};
+use scanner::external_tools::{locate_in, Located};
 use scanner::{run_scan, ModuleId, ScanOptions, Severity, SysRoot};
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -31,14 +31,15 @@ fn a_link_to_a_file_others_can_write_is_no_program_to_run() {
 
 #[test]
 fn the_scan_reports_a_program_it_did_not_run() {
+    let f =
+        scanner::scan::changeable_finding(&PathBuf::from("/usr/bin/ss"), "/usr/bin/ss can be changed by group staff");
+    assert_eq!(f.rule, "SCAN-TOOL-CHANGEABLE");
+    assert_eq!(f.severity, Severity::High);
+    assert!(f.title.contains("changeable by non-root") && f.title.contains("/usr/bin/ss"));
+    assert!(f.evidence.contains("group staff"));
+    // a scan reports only what it found itself (what was noted before it is forgotten: scan_state_checks)
     let dir = tempfile::tempdir().expect("tempdir");
-    take_changeable();
-    note_changeable("ss", PathBuf::from("/usr/bin/ss"), "/usr/bin/ss can be changed by group staff".into());
     let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
     let report = run_scan(&SysRoot::new(dir.path()), &Config::default(), &opts, &|_| {});
-    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "SCAN-TOOL-CHANGEABLE").collect();
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].severity, Severity::High);
-    assert!(found[0].title.contains("changeable by non-root") && found[0].title.contains("/usr/bin/ss"));
-    assert!(found[0].evidence.contains("group staff"));
+    assert!(!report.findings.iter().any(|f| f.rule == "SCAN-TOOL-CHANGEABLE"));
 }
