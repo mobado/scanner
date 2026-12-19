@@ -87,7 +87,7 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
     // a running OpenVPN explains its tunnel: the installed program, or (when its file cannot be
     // read) a root process, which only root can start
     let openvpn = ctx.processes.iter().any(|p| {
-        p.is_program(&["openvpn"]) && p.exe_path().is_some_and(|e| e.starts_with("/usr/"))
+        p.is_program(&["openvpn"]) && p.exe_path().is_some_and(crate::exceptions::is_under_usr)
             || p.uid == 0 && p.comm == "openvpn"
     });
     for name in ctx.sys.dir_names("/sys/class/net") {
@@ -156,7 +156,10 @@ fn describe(p: &ProcInfo) -> String {
 fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
         let exe = p.exe_path().unwrap_or("");
-        let system = ["/usr/", "/opt/", "/snap/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let system = crate::exceptions::comes_from(
+            exe,
+            &[crate::exceptions::Origin::Opt, crate::exceptions::Origin::Package, crate::exceptions::Origin::Snap],
+        );
         if let Some(name) = p.candidate_names().into_iter().find(|n| ctx.cfg.tunnel_programs.contains(n)) {
             col.push(
                 Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "NET-TUNNEL-PROGRAM", format!("Tunnelling program is running: {name}"))

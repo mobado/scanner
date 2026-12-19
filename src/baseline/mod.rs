@@ -394,7 +394,7 @@ pub fn listener_known(base: &[ListenerKey], now: &ListenerKey) -> bool {
             if !old.exe.is_empty() && !now.exe.is_empty() {
                 old.exe == now.exe
             } else if old.exe.is_empty() {
-                old.process == now.process && (now.exe.is_empty() || now.exe.starts_with("/usr/"))
+                old.process == now.process && (now.exe.is_empty() || crate::exceptions::is_under_usr(&now.exe))
             } else {
                 // the path cannot be read now: the name has to be the same
                 old.process == now.process

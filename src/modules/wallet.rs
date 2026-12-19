@@ -66,7 +66,9 @@ pub fn judge_caller(cfg: &Config, names: &[String], exe: &str) -> (Severity, &'s
     if exe.starts_with("/memfd:") || cfg.is_temp_path(exe) && !exe.starts_with("/tmp/.mount_") {
         return (Severity::Critical, "it runs from memory or a temporary folder");
     }
-    if risky_home_place(exe, cfg).is_some() || exe.ends_with(" (deleted)") && !exe.starts_with("/usr/") {
+    if risky_home_place(exe, cfg).is_some()
+        || crate::exceptions::program_origin(exe).deleted && !crate::exceptions::is_under_usr(exe)
+    {
         return (Severity::High, "it runs from a download, cache or hidden folder, or its file is gone");
     }
     // "python3.13" is python
@@ -78,8 +80,15 @@ pub fn judge_caller(cfg: &Config, names: &[String], exe: &str) -> (Severity, &'s
     {
         return (Severity::Medium, "it is a script or command line tool, which any script can use");
     }
-    let installed =
-        ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let installed = crate::exceptions::comes_from(
+        exe,
+        &[
+            crate::exceptions::Origin::Package,
+            crate::exceptions::Origin::Opt,
+            crate::exceptions::Origin::Snap,
+            crate::exceptions::Origin::Flatpak,
+        ],
+    );
     if installed {
         (Severity::Low, "an installed program")
     } else {
@@ -314,8 +323,15 @@ pub fn listen_with(
 /// by their program file only.
 pub fn judge_owner(cfg: &Config, name: &str, exe: &str) -> Option<Severity> {
     let usual = exceptions::SESSION_BUS_OWNERS.iter().find(|o| o.0 == name)?.1;
-    let installed =
-        ["/usr/", "/opt/", "/app/", "/snap/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let installed = crate::exceptions::comes_from(
+        exe,
+        &[
+            crate::exceptions::Origin::Package,
+            crate::exceptions::Origin::Opt,
+            crate::exceptions::Origin::Snap,
+            crate::exceptions::Origin::Flatpak,
+        ],
+    );
     if installed && crate::procinfo::is_program_path(exe, usual) {
         None
     } else if !installed || cfg.is_temp_path(exe) || risky_home_place(exe, cfg).is_some() {

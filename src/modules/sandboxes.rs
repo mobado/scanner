@@ -197,8 +197,15 @@ pub(crate) fn is_steam_client(p: &ProcInfo, processes: &[ProcInfo]) -> bool {
 /// and names its helper).
 fn is_chromium_sandbox(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     let exe = p.exe_path().unwrap_or("");
-    let installed =
-        ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let installed = crate::exceptions::comes_from(
+        exe,
+        &[
+            crate::exceptions::Origin::Package,
+            crate::exceptions::Origin::Opt,
+            crate::exceptions::Origin::Snap,
+            crate::exceptions::Origin::Flatpak,
+        ],
+    );
     let by_hand = p.candidate_names().iter().any(|n| n == "unshare" || n == "nsenter");
     let folder = exe.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
     let chromium = p.is_program(&["QtWebEngineProcess"])
@@ -212,10 +219,9 @@ fn is_chromium_sandbox(ctx: &ScanCtx, p: &ProcInfo) -> bool {
 /// isolation settings. Anyone can make it start one, so this only makes the finding quieter.
 fn is_started_by_user_systemd(p: &ProcInfo, parent: Option<&ProcInfo>) -> bool {
     let exe = p.exe_path().unwrap_or("");
-    let installed = exe.starts_with("/usr/") && !exe.starts_with("/usr/local/");
-    let from_systemd = parent.is_some_and(|q| {
-        q.is_program(&["systemd"]) && q.exe_path().is_some_and(|e| e.starts_with("/usr/") || e.starts_with("/lib/"))
-    });
+    let installed = crate::exceptions::is_package_program(exe);
+    let from_systemd = parent
+        .is_some_and(|q| q.is_program(&["systemd"]) && q.exe_path().is_some_and(crate::exceptions::is_package_program));
     let by_hand = p.candidate_names().iter().any(|n| n == "unshare" || n == "nsenter");
     // an interpreter in a service explains nothing
     installed && p.program_name().is_some() && from_systemd && !by_hand
@@ -231,8 +237,10 @@ fn is_odd_place(ctx: &ScanCtx, exe: &str) -> bool {
 pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
         let exe = p.exe_path().unwrap_or("");
-        let installed = ["/usr/", "/lib/", "/bin/", "/sbin/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d))
-            && !exe.starts_with("/usr/local/");
+        let installed = crate::exceptions::comes_from(
+            exe,
+            &[crate::exceptions::Origin::Package, crate::exceptions::Origin::Snap, crate::exceptions::Origin::Flatpak],
+        );
         if installed || exe.is_empty() {
             continue;
         }
@@ -242,7 +250,7 @@ pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
         }
         let severity = if ctx.cfg.is_temp_path(exe) || exe.starts_with("/memfd:") {
             Severity::High
-        } else if exe.starts_with("/opt/") {
+        } else if crate::exceptions::comes_from(exe, &[crate::exceptions::Origin::Opt]) {
             Severity::Low
         } else {
             Severity::Medium

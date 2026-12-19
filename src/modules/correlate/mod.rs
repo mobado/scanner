@@ -189,7 +189,10 @@ fn on_network(c: &Connection) -> Option<String> {
 /// no package, and nothing else explains a missing file.
 pub(crate) fn package_explains_deletion(ctx: &ScanCtx, p: &ProcInfo) -> bool {
     let Some(path) = p.exe_path().filter(|_| p.exe_deleted()) else { return false };
-    if path.starts_with("/usr/local/") || path.starts_with("/memfd:") || ctx.cfg.is_temp_path(path) {
+    if crate::exceptions::comes_from(path, &[crate::exceptions::Origin::UsrLocal])
+        || path.starts_with("/memfd:")
+        || ctx.cfg.is_temp_path(path)
+    {
         return false;
     }
     // (a) replaced: a file is there again, and a package owns it

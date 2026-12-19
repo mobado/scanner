@@ -164,7 +164,7 @@ fn packaged_program(ctx: &ScanCtx, command: &str) -> bool {
     };
     let Some(path) = path else { return false };
     if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
-        return ["/usr/", "/bin/"].iter().any(|d| path.starts_with(d)) && !path.starts_with("/usr/local/");
+        return crate::exceptions::comes_from(&path, &[crate::exceptions::Origin::Package]);
     }
     // a link from update-alternatives leads to the packaged program
     let mut at = path;

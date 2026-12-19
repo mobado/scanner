@@ -26,8 +26,15 @@ pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         let exe = p.exe_path().unwrap_or("");
-        let system =
-            ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let system = crate::exceptions::comes_from(
+            exe,
+            &[
+                crate::exceptions::Origin::Flatpak,
+                crate::exceptions::Origin::Opt,
+                crate::exceptions::Origin::Package,
+                crate::exceptions::Origin::Snap,
+            ],
+        );
         col.push(
             Finding::new(if system { Severity::Medium } else { Severity::High }, MODULE, "DESK-REMOTE-SCREEN", format!("A remote desktop program is running: {name}"))
                 .pid(p.pid)

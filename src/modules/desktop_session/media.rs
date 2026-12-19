@@ -305,7 +305,7 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
         let name = p.display_name();
         // the sound server and the desktop itself, when it is their installed program file
-        let desktop = p.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"))
+        let desktop = p.exe_path().is_some_and(crate::exceptions::is_package_program)
             && p.is_program(&[
                 "pipewire",
                 "wireplumber",
@@ -331,8 +331,15 @@ fn check_devices(ctx: &ScanCtx, col: &mut Collector) {
         }
         let exe = p.exe_path().unwrap_or("");
         let odd = ctx.cfg.is_temp_path(exe) || risky_home_place(exe, ctx.cfg).is_some();
-        let system =
-            ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let system = crate::exceptions::comes_from(
+            exe,
+            &[
+                crate::exceptions::Origin::Flatpak,
+                crate::exceptions::Origin::Opt,
+                crate::exceptions::Origin::Package,
+                crate::exceptions::Origin::Snap,
+            ],
+        );
         let about: Vec<String> = devices.iter().map(|device| format!("{} holds {device}", p.subject(ctx))).collect();
         let list = devices.into_iter().collect::<Vec<_>>().join(", ");
         if system && !odd {

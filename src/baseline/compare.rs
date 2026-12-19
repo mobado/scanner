@@ -570,7 +570,7 @@ pub fn compare_with(
             if crate::baseline::listener_known(&base.listeners, &l) {
                 continue;
             }
-            let installed = l.exe.is_empty() || l.exe.starts_with("/usr/");
+            let installed = l.exe.is_empty() || crate::exceptions::is_under_usr(&l.exe);
             if l.port >= 32768
                 && (known.contains(&(l.proto.as_str(), l.exe.as_str()))
                     || (installed && named.contains(&(l.proto.as_str(), l.process.as_str()))))

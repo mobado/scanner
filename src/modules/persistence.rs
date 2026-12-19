@@ -1803,7 +1803,9 @@ pub(super) fn unsafe_library_folder(ctx: &ScanCtx, dir: &str) -> Option<String> 
                 // in a sticky folder (like /tmp) others cannot move what is not theirs
                 let held = below_is_roots && crate::perms::sticky(m.mode());
                 // Debian's `staff` may write below /usr/local
-                let staff = m.gid() == 50 && (name == "/usr/local" || name.starts_with("/usr/local/"));
+                let staff = m.gid() == 50
+                    && (name == "/usr/local"
+                        || crate::exceptions::comes_from(&name, &[crate::exceptions::Origin::UsrLocal]));
                 let others = crate::perms::others_write(m.mode()) && !held;
                 let group = crate::perms::group_write(m.mode()) && m.gid() != 0 && !staff && !held;
                 if others || ctx.sys.is_live() && (group || m.uid() != 0) {

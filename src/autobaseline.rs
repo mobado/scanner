@@ -313,7 +313,9 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         for old in base.listeners.iter().filter(|l| l.exe.is_empty()) {
             paths.extend(
                 now.iter()
-                    .filter(|n| n.proto == old.proto && n.process == old.process && n.exe.starts_with("/usr/"))
+                    .filter(|n| {
+                        n.proto == old.proto && n.process == old.process && crate::exceptions::is_under_usr(&n.exe)
+                    })
                     .map(|n| crate::baseline::ListenerKey { exe: n.exe.clone(), ..old.clone() }),
             );
         }

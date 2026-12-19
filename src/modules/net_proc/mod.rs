@@ -315,7 +315,7 @@ fn check_socket_owner(
             && !cfg.is_listen_allowed_for(s.proto.family(), s.local.port(), packaged_program(p, of_no_package))
             // a trusted name means nothing for a program of no package placed among the system's programs
             && !(cfg.is_listen_process_allowed(&p.display_name(), p.exe_path()) && !poses(p, of_no_package))
-            && !(p.is_program(&["dnsmasq"]) && p.exe_path().map(|e| e.starts_with("/usr/")).unwrap_or(false) && p.cmdline_str().contains("--conf-file=/var/lib/libvirt/dnsmasq/"))
+            && !(p.is_program(&["dnsmasq"]) && p.exe_path().is_some_and(crate::exceptions::is_under_usr) && p.cmdline_str().contains("--conf-file=/var/lib/libvirt/dnsmasq/"))
             // only this machine (loopback) or only the directly attached link (fe80::)
             && (cfg.report_loopback_listeners || !(ip_is_loopback(&s.local.ip()) || ip_is_link_local(&s.local.ip())))
         {
@@ -466,7 +466,8 @@ fn unknown_listener_floor(
 /// a home folder, in /opt that no package lists, or in /tmp never do.
 fn packaged_program(p: &ProcInfo, of_no_package: &BTreeSet<String>) -> bool {
     p.exe_path().is_some_and(|e| {
-        (correlate::among_packaged_programs(e) || e.starts_with("/app/") || e.starts_with("/snap/"))
+        (correlate::among_packaged_programs(e)
+            || crate::exceptions::comes_from(e, &[crate::exceptions::Origin::Flatpak, crate::exceptions::Origin::Snap]))
             && !of_no_package.contains(e)
     })
 }

@@ -616,7 +616,7 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
     let mut odd: Vec<(Severity, String)> = Vec::new();
     for (path, m) in &files {
         let (modified, changed) = (m.mtime(), m.ctime());
-        let program = path.starts_with("/usr/");
+        let program = crate::exceptions::is_under_usr(path);
         match times.get(path) {
             Some(installed) => {
                 if program && changed > installed + DAY && !already.contains(path) {

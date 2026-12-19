@@ -409,16 +409,14 @@ fn judge_udev_program(ctx: &ScanCtx, program: &str, rule_from_package: bool) -> 
         if crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&real)).contains(&real) {
             return None;
         }
-    } else if ["/usr/", "/lib/", "/bin/", "/sbin/"].iter().any(|d| real.starts_with(d))
-        && !real.starts_with("/usr/local/")
-    {
+    } else if crate::exceptions::is_package_program(&real) {
         return None;
     }
     let place = if real.starts_with("/etc/") {
         "a file in /etc"
-    } else if real.starts_with("/usr/local/") {
+    } else if crate::exceptions::comes_from(&real, &[crate::exceptions::Origin::UsrLocal]) {
         "a file in /usr/local"
-    } else if ["/usr/", "/lib/", "/bin/", "/sbin/"].iter().any(|d| real.starts_with(d)) {
+    } else if crate::exceptions::is_package_program(&real) {
         "a file among the system's own programs"
     } else {
         "a file outside the system's own folders"

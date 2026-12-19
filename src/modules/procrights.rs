@@ -66,8 +66,8 @@ pub(crate) fn check(ctx: &ScanCtx, col: &mut Collector) {
             || risky_home_place(exe, ctx.cfg).is_some()
             || exe.starts_with("/home/")
             || exe.starts_with("/memfd:");
-        let system = ["/usr/", "/lib/", "/bin/", "/sbin/", "/snap/"].iter().any(|d| exe.starts_with(d))
-            && !exe.starts_with("/usr/local/");
+        let system =
+            crate::exceptions::comes_from(exe, &[crate::exceptions::Origin::Package, crate::exceptions::Origin::Snap]);
         // capabilities that a shell passes on to everything it starts
         let shell = names.iter().any(|n| ctx.cfg.is_shell(n) || ctx.cfg.is_interpreter(n));
         if system && !shell && p.is_program(&exceptions::CAPABILITY_HOLDERS) {

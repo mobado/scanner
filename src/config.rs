@@ -1300,7 +1300,7 @@ impl Config {
     /// Is this a trusted program for listening ports? Only when its program file is under /usr.
     pub fn is_listen_process_allowed(&self, name: &str, exe: Option<&str>) -> bool {
         // the name must be the installed program file's own name
-        exe.is_some_and(|e| e.starts_with("/usr/") && crate::procinfo::is_program_path(e, &[name]))
+        exe.is_some_and(|e| crate::exceptions::is_under_usr(e) && crate::procinfo::is_program_path(e, &[name]))
             && self.allowed_listen_processes.iter().any(|p| p == name)
     }
 

@@ -169,8 +169,15 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
 /// are recognised by their program file only, since any process can call itself "firefox". The
 /// caller also checks that they run no foreign code ([`ProcInfo::is_clean_program`]).
 pub fn judge_reader(cfg: &Config, store: &str, exe: &str) -> Option<Severity> {
-    let system =
-        ["/usr/", "/opt/", "/snap/", "/app/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+    let system = crate::exceptions::comes_from(
+        exe,
+        &[
+            crate::exceptions::Origin::Package,
+            crate::exceptions::Origin::Opt,
+            crate::exceptions::Origin::Snap,
+            crate::exceptions::Origin::Flatpak,
+        ],
+    );
     if system && is_program_path(exe, rightful(store)) {
         return None;
     }

@@ -83,7 +83,7 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         // names that systemd's own programs give the processes they start for a task
         if ["(udev-worker)", "(sd-pam)"].contains(&argv0)
             && p.is_program(&["udevadm", "systemd-udevd", "systemd"])
-            && p.exe_path().is_some_and(|e| e.starts_with("/usr/"))
+            && p.exe_path().is_some_and(crate::exceptions::is_under_usr)
         {
             continue;
         }

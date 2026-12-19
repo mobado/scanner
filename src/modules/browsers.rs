@@ -56,7 +56,7 @@ pub fn chromium_addons(ctx: &ScanCtx, preferences: &Value) -> Vec<AddOn> {
                 .unwrap_or(false);
         let path = text(entry, "path");
         // add-ons that Debian packages install are under /usr
-        if disabled || path.starts_with("/usr/") {
+        if disabled || crate::exceptions::is_under_usr(path) {
             continue;
         }
         let store = entry.get("from_webstore").and_then(Value::as_bool);
@@ -109,7 +109,7 @@ pub fn enabled_addons(data: &Value) -> Vec<String> {
         // 5 and 10 are parts of the browser itself
         let built_in = matches!(entry.get("location").and_then(Value::as_i64), Some(5 | 10));
         let Some(name) = entry.pointer("/manifest/name").and_then(Value::as_str) else { continue };
-        if !off && !built_in && !text(entry, "path").starts_with("/usr/") {
+        if !off && !built_in && !crate::exceptions::is_under_usr(text(entry, "path")) {
             out.push(format!("{id} {name}"));
         }
     }
@@ -120,7 +120,7 @@ pub fn enabled_addons(data: &Value) -> Vec<String> {
         if a.get("active").and_then(Value::as_bool) == Some(true)
             && !built_in
             && text(a, "type") == "extension"
-            && !text(a, "path").starts_with("/usr/")
+            && !crate::exceptions::is_under_usr(text(a, "path"))
         {
             out.push(format!(
                 "{} {}",
@@ -152,7 +152,7 @@ pub fn firefox_addons(data: &Value) -> Vec<AddOn> {
             ["app-builtin", "app-builtin-addons", "app-system-defaults", "app-system-addons"].contains(&location);
         if a.get("active").and_then(Value::as_bool) != Some(true)
             || built_in
-            || text(a, "path").starts_with("/usr/")
+            || crate::exceptions::is_under_usr(text(a, "path"))
             || text(a, "type") != "extension"
         {
             continue;

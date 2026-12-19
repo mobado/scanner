@@ -411,7 +411,8 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         // always, elsewhere whenever dpkg's records exist to ask. An entry of the person's own is
         // trusted as it is.
         if ctx.cfg.is_suid_allowed_by_builtin_only(&e.path)
-            && (e.path.starts_with("/opt/") || !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty())
+            && (crate::exceptions::comes_from(&e.path, &[crate::exceptions::Origin::Opt])
+                || !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty())
             && !crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&e.path)).contains(&e.path)
         {
             col.push(

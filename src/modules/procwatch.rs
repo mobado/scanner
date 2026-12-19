@@ -48,18 +48,18 @@ pub fn judge_trace(tracee: &str, tracee_exe: &str, tracer_exe: &str) -> Option<S
     let sensitive = SENSITIVE.contains(&tracee);
     let wine = !sensitive
         && is_program_path(tracer_exe, &["wineserver"])
-        && (tracer_exe.starts_with("/usr/")
-            || tracer_exe.starts_with("/opt/")
+        && (crate::exceptions::is_under_usr(tracer_exe)
+            || crate::exceptions::comes_from(tracer_exe, &[crate::exceptions::Origin::Opt])
             || basename(tracee_exe).starts_with("wine"));
     let own_family = (!tracee_exe.is_empty()
-        && tracee_exe.starts_with("/usr/")
+        && crate::exceptions::is_under_usr(tracee_exe)
         && folder(tracee_exe) == folder(tracer_exe)
         && !["/usr/bin", "/usr/sbin"].contains(&folder(tracee_exe).as_str()))
         || wine;
     if own_family {
         return None;
     }
-    let debugger = tracer_exe.starts_with("/usr/") && is_program_path(tracer_exe, &DEBUGGERS);
+    let debugger = crate::exceptions::is_under_usr(tracer_exe) && is_program_path(tracer_exe, &DEBUGGERS);
     Some(match (sensitive, debugger) {
         (true, false) => Severity::Critical,
         (true, true) => Severity::High,

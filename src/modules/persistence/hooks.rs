@@ -548,9 +548,10 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     for (name, interpreter, flags) in formats {
         let odd_place = ctx.cfg.is_temp_path(&interpreter)
             || ["/home/", "/root/", "/var/www/"].iter().any(|p| interpreter.starts_with(p));
-        let system =
-            ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/", "/opt/"].iter().any(|p| interpreter.starts_with(p))
-                && !interpreter.starts_with("/usr/local/");
+        let system = crate::exceptions::comes_from(
+            &interpreter,
+            &[crate::exceptions::Origin::Package, crate::exceptions::Origin::Opt],
+        );
         // the 'C' flag runs the interpreter with the rights of the started file (including SUID)
         let severity = if odd_place {
             Severity::Critical

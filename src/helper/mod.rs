@@ -814,7 +814,7 @@ pub fn check_approval(
 pub fn is_installed_program(f: &crate::finding::Finding, name: &str) -> bool {
     let (Some(program), Some(path)) = (&f.program, &f.program_path) else { return false };
     program == name
-        && path.starts_with("/usr/")
+        && crate::exceptions::is_under_usr(path)
         && !path.split('/').any(|part| part == ".." || part == ".")
         && path.rsplit('/').next() == Some(name)
 }

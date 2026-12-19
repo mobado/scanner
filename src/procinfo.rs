@@ -555,8 +555,7 @@ impl ProcInfo {
         let (mut code, maps) = self.code_from_writable_places(ctx.sys)?;
         // anyone who creates a memory file chooses its name, so only a few installed programs that
         // compile QML may run memory files with Qt's name
-        let installed = self.claimed().is_none()
-            && self.exe_path().is_some_and(|e| e.starts_with("/usr/") && !e.starts_with("/usr/local/"));
+        let installed = self.claimed().is_none() && self.exe_path().is_some_and(crate::exceptions::is_package_program);
         let compiles_qml = installed && self.is_program(&exceptions::QML_PROGRAMS) && crate::mapped::loads_qml(&maps);
         let draws_gl = installed && crate::mapped::loads_gl_driver(&maps);
         let module = browser_module_of(self, &ctx.accounts);

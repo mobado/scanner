@@ -10,6 +10,79 @@
 //! (`/etc/scanner/whitelist.toml`, see `config.rs`), not here.
 
 // ------------------------------------------------------------
+// Where a program comes from. One place says what "installed" means: the other files ask here.
+
+/// Where a program's file lies, by its path: what decides whether a name can be trusted for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Where packages put programs: `/usr` (not `/usr/local`), and `/bin`, `/sbin`, `/lib*` on a system that
+    /// has not merged them into `/usr`.
+    Package,
+    /// `/opt`: vendors' own folders, not apt's.
+    Opt,
+    /// `/app`: a Flatpak's own, read-only folder.
+    Flatpak,
+    /// `/snap`: a Snap's.
+    Snap,
+    /// `/usr/local`: put there by an administrator, outside apt.
+    UsrLocal,
+    /// Anywhere else: a home folder, a temporary folder, a mount.
+    Other,
+}
+
+/// A program's origin and whether its file has been deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProgramOrigin {
+    pub origin: Origin,
+    /// `/proc/<pid>/exe` says `... (deleted)` for a file that is gone (an upgrade replaced it, or it was
+    /// removed). The suffix is not part of the path: the program keeps the origin its path had, and
+    /// this says that the file is gone. Whether that matters is for the rule that looks at deleted
+    /// programs (`PROC-DELETED`); a caller that only asks where a program comes from is not asking that.
+    pub deleted: bool,
+}
+
+/// Where the program at `exe` comes from (`exe` as `/proc/<pid>/exe` or a path shows it).
+pub fn program_origin(exe: &str) -> ProgramOrigin {
+    let (path, deleted) = match exe.strip_suffix(" (deleted)") {
+        Some(path) => (path, true),
+        None => (exe, false),
+    };
+    let under = |folder: &str| path.starts_with(folder) && path.len() > folder.len();
+    let origin = if under("/usr/local/") {
+        Origin::UsrLocal
+    } else if under("/usr/") || ["/bin/", "/sbin/", "/lib/", "/lib32/", "/lib64/", "/libexec/"].iter().any(|f| under(f))
+    {
+        Origin::Package
+    } else if under("/opt/") {
+        Origin::Opt
+    } else if under("/app/") {
+        Origin::Flatpak
+    } else if under("/snap/") {
+        Origin::Snap
+    } else {
+        Origin::Other
+    };
+    ProgramOrigin { origin, deleted }
+}
+
+/// Is this a program from where packages put theirs? (A deleted file keeps its origin.)
+pub fn is_package_program(exe: &str) -> bool {
+    program_origin(exe).origin == Origin::Package
+}
+
+/// Does this program come from one of these origins? (A deleted file keeps its origin.)
+pub fn comes_from(exe: &str, accepted: &[Origin]) -> bool {
+    accepted.contains(&program_origin(exe).origin)
+}
+
+/// Is this a program under `/usr`, `/usr/local` included? What a trusted name has always meant
+/// (`Config::is_listen_process_allowed`): the folder is root's, so only an administrator can have
+/// put it there.
+pub fn is_under_usr(exe: &str) -> bool {
+    exe.starts_with("/usr/") && matches!(program_origin(exe).origin, Origin::Package | Origin::UsrLocal)
+}
+
+// ------------------------------------------------------------
 // How findings are shown (context.rs), not whether they are reported.
 
 /// Rules whose Low findings are everyday life on a desktop: listed, but out of the way.

@@ -46,7 +46,7 @@ Dependencies point one way, from the detection modules down to the core, never b
    to the root, never asking a user's FUSE file system), `walk`, `procinfo` (processes), `mapped`
    (what a process has mapped), `pkgverify` (dpkg's records), `trust` (what only root may change),
    `perms` (what a file mode says), `display` and `verify` (text), `rules` (the registry of rule
-   ids and levels) and `exceptions` (the built-in allowances). Also in the core, so that no
+   ids and levels) and `exceptions` (the built-in allowances, and where a program comes from: `program_origin`). Also in the core, so that no
    core file has to name a module: `scanctx` (what a check is given to run), `notes` (the `Notes`
    trait that tools and package comparisons write notes, gaps and findings to; `Collector`
    implements it), `cutshort` (searches that stopped at their limit), `apt_history` (what apt and

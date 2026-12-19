@@ -75,8 +75,7 @@ pub fn anonymous_rwx(maps: &str) -> Vec<String> {
 pub fn loads_gl_driver(maps: &str) -> bool {
     use crate::exceptions::GL_LIBRARIES as GL;
     executable_files(maps).any(|path| {
-        path.starts_with("/usr/")
-            && !path.starts_with("/usr/local/")
+        crate::exceptions::is_package_program(path)
             && path.rsplit('/').next().is_some_and(|name| GL.iter().any(|gl| name.starts_with(gl)))
     })
 }
@@ -84,7 +83,7 @@ pub fn loads_gl_driver(maps: &str) -> bool {
 /// Is the installed Qt QML library among the code a process runs?
 pub fn loads_qml(maps: &str) -> bool {
     executable_files(maps).any(|path| {
-        path.starts_with("/usr/")
+        crate::exceptions::is_under_usr(path)
             && path.rsplit('/').next().is_some_and(|name| name.starts_with("libQt") && name.contains("Qml.so"))
     })
 }

@@ -249,7 +249,8 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
         let name = p.display_name();
         let exe = p.exe_path().unwrap_or("");
-        let system = ["/usr/", "/opt/"].iter().any(|d| exe.starts_with(d)) && !exe.starts_with("/usr/local/");
+        let system =
+            crate::exceptions::comes_from(exe, &[crate::exceptions::Origin::Opt, crate::exceptions::Origin::Package]);
         let odd = ctx.cfg.is_temp_path(exe) || risky_home_place(exe, ctx.cfg).is_some();
         let typing = INJECTORS.contains(&name.as_str());
         let uinput = p.fd_links(ctx.sys).iter().any(|(_, link)| link == "/dev/uinput");

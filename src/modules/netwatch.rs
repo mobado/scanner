@@ -364,7 +364,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
         }
         for p in owners {
             let exe = p.exe_path().unwrap_or("");
-            let installed = exe.starts_with("/usr/") && !exe.starts_with("/usr/local/");
+            let installed = crate::exceptions::is_package_program(exe);
             let name = p.display_name();
             if (installed && p.is_program(&NETWORK_SERVICES)) || !seen.insert(p.pid) {
                 continue;
