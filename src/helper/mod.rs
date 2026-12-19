@@ -707,15 +707,22 @@ fn earlier_folder(last_scan: &Path) -> PathBuf {
 const EARLIER_SCANS: usize = 6;
 
 /// The scans before the last one, newest first.
-fn earlier_scans(last_scan: &Path) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(earlier_folder(last_scan))
+pub fn earlier_scans(last_scan: &Path) -> Vec<PathBuf> {
+    let found: Vec<PathBuf> = std::fs::read_dir(earlier_folder(last_scan))
         .map(|entries| {
             entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect()
         })
         .unwrap_or_default();
-    // named by the time they were moved, which sorts as it happened
-    found.sort();
-    found.reverse();
+    newest_first(found)
+}
+
+/// Order saved scans, newest first: by when the file was written (a file that is moved keeps it), and
+/// among equal times by name, which `keep_earlier_scan` makes a fixed-width count that sorts as the
+/// numbers do. Not by a name made of the local time, which repeats an hour when the summer time ends and
+/// sorts `-1` before no suffix.
+pub fn newest_first(mut found: Vec<PathBuf>) -> Vec<PathBuf> {
+    let written = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+    found.sort_by(|a, b| written(b).cmp(&written(a)).then_with(|| b.file_name().cmp(&a.file_name())));
     found
 }
 
@@ -734,12 +741,14 @@ fn keep_earlier_scan(last_scan: &Path) {
     if !made {
         return;
     }
-    let stamp = crate::clock::local(crate::clock::now(), "%Y%m%d-%H%M%S");
-    let mut target = folder.join(format!("{stamp}.json"));
-    let mut n = 1;
+    // the time in nanoseconds since 1970 (no time zone, no summer time), as a fixed-width number, and a
+    // fixed-width count for a name that is taken: the names sort as the scans happened
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let mut n = 0u32;
+    let mut target = folder.join(format!("{nanos:020}-{n:04}.json"));
     while target.exists() {
-        target = folder.join(format!("{stamp}-{n}.json"));
         n += 1;
+        target = folder.join(format!("{nanos:020}-{n:04}.json"));
     }
     if std::fs::rename(last_scan, &target).is_err() {
         return;
