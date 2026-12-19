@@ -194,3 +194,39 @@ fn a_helper_that_ends_by_itself_gives_its_own_exit_code_and_is_not_stopped() {
 fn the_sandboxed_service_has_a_name_that_can_be_stopped() {
     assert_eq!(sandbox_unit(4242), "scanner-helper-4242");
 }
+
+/// The window runs as the person who is logged in, always: it asks the helper for what needs root.
+/// Without the helper it scans without root and says what to install; only a terminal scan restarts
+/// with sudo, and sudo asks in the terminal. No password window of the scanner's own exists.
+#[test]
+fn the_window_never_restarts_as_root_and_no_password_window_exists() {
+    for file in [
+        "src/main.rs",
+        "src/elevate.rs",
+        "src/gui/mod.rs",
+        "src/gui/scan.rs",
+        "src/gui/views.rs",
+        "src/gui/changes.rs",
+        "src/gui/findings.rs",
+    ] {
+        let text = fs::read_to_string(file).expect("source");
+        for gone in [
+            "SUDO_ASKPASS",
+            "ASKPASS_ENV",
+            "restart_with_sudo",
+            "spawn_with_sudo",
+            "run_askpass",
+            "with_askpass",
+            "display_env",
+        ] {
+            assert!(!text.contains(gone), "{file} still has {gone}");
+        }
+    }
+    assert!(!std::path::Path::new("src/gui/askpass.rs").exists());
+    // in main.rs, sudo is for the terminal scan only: the call is guarded by "not the window"
+    let main = fs::read_to_string("src/main.rs").expect("source");
+    let at = main.find("let wants_root").expect("wants_root");
+    assert!(main[at..at + 60].contains("!use_gui"), "{}", &main[at..at + 120]);
+    // the window says what to install when the helper is missing
+    assert!(main.contains("sudo apt install pkexec polkitd"));
+}

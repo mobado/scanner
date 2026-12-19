@@ -84,7 +84,7 @@ impl ScannerApp {
             MUTED
         };
         let headline = summary.headline(now);
-        let enabled = !self.busy() && self.sudo_result.is_none();
+        let enabled = !self.busy();
         let mut clicked = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new(headline).strong().color(colour));
@@ -93,30 +93,15 @@ impl ScannerApp {
             } else if self.helper {
                 ("🔑  Show report", "The full report can only be read as root: the desktop asks for your password and the report opens here.")
             } else {
-                ("🔑  Show report", "The full report can only be read as root: asks for your password and opens it in a new window.")
+                ("🔑  Show report", "The full report can only be read as root, and the administrator helper is not installed (sudo apt install pkexec polkitd).")
             };
             clicked = ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(hover).clicked();
         });
         if clicked && (self.is_root || self.helper) {
             self.load_nightly();
         } else if clicked {
-            let ctx = ui.ctx().clone();
-            self.restart_with_sudo(&ctx, Some("--show-nightly"));
+            self.sudo_note = Some("The nightly report can only be read as root, and the administrator helper is not installed (sudo apt install pkexec polkitd). As root in a terminal you can read the newest file in /var/log/scanner/ (report-*.json).".into());
         }
-    }
-
-    /// Ask for the password and open a root window, with an extra flag if given.
-    pub(super) fn restart_with_sudo(&mut self, ctx: &egui::Context, flag: Option<&'static str>) {
-        let (tx, rx) = channel();
-        let ctx = ctx.clone();
-        std::thread::spawn(move || {
-            let mut args: Vec<std::ffi::OsString> =
-                std::env::args_os().skip(1).filter(|a| a != "--no-sudo" && a != "--show-nightly").collect();
-            args.extend(flag.map(Into::into));
-            let _ = tx.send(crate::elevate::spawn_with_sudo(&args));
-            ctx.request_repaint();
-        });
-        self.sudo_result = Some(rx);
     }
 
     pub(super) fn set_progress(&self, s: &str) {
@@ -269,28 +254,6 @@ impl ScannerApp {
             self.sudo_note = Some("The scan stopped without a result.".into());
         }
         self.rx = None;
-    }
-
-    pub(super) fn poll_sudo(&mut self, ctx: &egui::Context) {
-        let Some(rx) = &self.sudo_result else { return };
-        let res = match rx.try_recv() {
-            Ok(res) => res,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.sudo_result = None;
-                self.sudo_note =
-                    Some("Starting the scan as administrator failed: it stopped without an answer.".into());
-                return;
-            }
-        };
-        {
-            self.sudo_result = None;
-            match res {
-                // the root process has started in a new window: close this one
-                Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-                Err(msg) => self.sudo_note = Some(msg),
-            }
-        }
     }
 
     pub(super) fn handle_screenshot(&mut self, ctx: &egui::Context) {

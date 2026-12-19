@@ -201,16 +201,6 @@ fn main() -> ExitCode {
             }
         };
     }
-    // sudo runs the program as its password prompt (SUDO_ASKPASS), with the prompt as the only argument
-    if std::env::var_os(elevate::ASKPASS_ENV).is_some() && !scanner::sys::is_root() {
-        #[cfg(feature = "gui")]
-        {
-            let prompt = std::env::args().nth(1).unwrap_or_default();
-            return ExitCode::from(gui::run_askpass(prompt));
-        }
-        #[cfg(not(feature = "gui"))]
-        return ExitCode::from(1);
-    }
     // a flag that is wrong is a mistake in the command, not a finding: its own exit code (64, as
     // sysexits.h calls EX_USAGE), never 2, which means Critical, or 1, which means High
     let cli = match Cli::try_parse() {
@@ -410,25 +400,28 @@ fn real_main(cli: Cli) -> Result<u8> {
 
     let use_gui = cli.gui || cli.screenshot.is_some() || cli.show_nightly || (!wants_cli(&cli) && has_display());
 
-    // The window runs as the logged-in user and scans as root through the pkexec helper
-    // (scanner::helper). Only where the helper is missing does it fall back to restarting itself
-    // with sudo (and its password window). A terminal scan asks sudo in the terminal. Skipped for
-    // screenshots, for roots other than "/", and with --no-sudo or SCANNER_NO_SUDO=1.
+    // The window always runs as the logged-in user and scans as root through the pkexec helper
+    // (scanner::helper); without the helper it scans without root and says why. Only a terminal scan
+    // (--cli) restarts itself with sudo, which asks in the terminal. Skipped for screenshots, for
+    // roots other than "/", and with --no-sudo or SCANNER_NO_SUDO=1.
     let mut sudo_note: Option<String> = None;
-    let wants_root = !scanner::sys::is_root()
-        && !(use_gui && scanner::helper::available())
+    if use_gui && !scanner::sys::is_root() && !scanner::helper::available() {
+        sudo_note = Some(
+            "Scanning without administrator rights: the administrator helper is not installed (it needs pkexec and polkitd: sudo apt install pkexec polkitd, and the scanner from its .deb package). For a scan as root, run  sudo scanner --cli  in a terminal.".into(),
+        );
+    }
+    let wants_root = !use_gui
+        && !scanner::sys::is_root()
         && !cli.no_sudo
-        && cli.screenshot.is_none()
         && cli.root.as_os_str() == "/"
         && std::env::var_os("SCANNER_NO_SUDO").is_none();
     if wants_root {
         let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        match elevate::relaunch_with_sudo(&args, use_gui) {
-            // the root process has finished (the window was closed, or the report written)
+        match elevate::relaunch_with_sudo(&args) {
+            // the root process has finished (the report written)
             elevate::Outcome::Ran(code) => return Ok(code),
             elevate::Outcome::Declined(msg) => {
                 eprintln!("scanner: {}", shown(&msg));
-                sudo_note = Some(msg);
             }
         }
     }

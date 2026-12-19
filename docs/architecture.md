@@ -10,11 +10,10 @@ src/
 ├── main.rs             CLI with clap (+ the window with the "gui" feature)
 ├── gui/                the window (eframe/egui): mod.rs (state and frame), scan.rs (background scans),
 │                       findings.rs, changes.rs (whitelist changes through the helper), views.rs,
-│                       theme.rs, and askpass.rs (the password window, used only where pkexec or
-│                       the helper is missing)
+│                       theme.rs; the window never runs as root
 ├── offscreen.rs        draws the window's picture without a screen (--screenshot when locked)
-├── elevate.rs          the fallback where pkexec or the helper is missing: asks for the sudo password and
-│                       restarts as root (the window normally asks the helper for each change instead)
+├── elevate.rs          a terminal scan (--cli) asks sudo, in the terminal, and restarts as root; the window
+│                       asks the helper instead
 ├── finding.rs          Finding { severity, module, rule, title, evidence, description, verify }
 ├── display.rs          control and direction characters written out before anything is shown
 ├── error.rs            ScanError (thiserror); anyhow is only used in main

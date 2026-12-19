@@ -10,16 +10,13 @@
 //! * `findings`: the verdict, the summary, the list of findings and one finding's detail;
 //! * `changes`: changes to the whitelist through the helper, and the hidden findings;
 //! * `views`: the top bar, side panel, other tabs, bottom bar and exports;
-//! * `askpass`: the password window for `SUDO_ASKPASS`.
 
-mod askpass;
 mod changes;
 mod findings;
 mod scan;
 mod theme;
 mod views;
 
-pub use askpass::run_askpass;
 use changes::*;
 use scan::*;
 use theme::*;
@@ -90,7 +87,6 @@ pub struct ScannerApp {
     as_admin: bool,
     shot: Option<Shot>,
     /// Result of "Restart with sudo" (runs in its own thread so the window does not freeze).
-    sudo_result: Option<Receiver<Result<(), String>>>,
     /// A warning from startup (why the scanner runs without root, or why a whitelist was not used);
     /// stays visible.
     sudo_note: Option<String>,
@@ -177,7 +173,6 @@ impl ScannerApp {
             helper: !scanner::sys::is_root() && scanner::helper::available(),
             as_admin: !scanner::sys::is_root() && scanner::helper::available(),
             shot: shot.map(|path| Shot { path, frames: 0, requested: false, done: Arc::new(AtomicBool::new(false)) }),
-            sudo_result: None,
             sudo_note,
             scan_warning: None,
             selected: None,
@@ -222,7 +217,6 @@ impl eframe::App for ScannerApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll();
-        self.poll_sudo(&ctx);
         self.poll_helper();
         self.start_first_scan(&ctx);
         if self.helper_job.is_some() {

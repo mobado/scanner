@@ -32,18 +32,6 @@ impl ScannerApp {
                         let ctx = ui.ctx().clone();
                         self.start_scan(&ctx);
                     }
-                } else if !self.is_root {
-                    let waiting = self.sudo_result.is_some();
-                    let label = if waiting { "Waiting for password …" } else { "🔑  Restart with sudo" };
-                    let b = egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(ACCENT);
-                    if ui
-                        .add_enabled(!waiting, b)
-                        .on_hover_text("Asks for your sudo password and restarts the scanner with root privileges.")
-                        .clicked()
-                    {
-                        let ctx = ui.ctx().clone();
-                        self.restart_with_sudo(&ctx, None);
-                    }
                 }
                 pill(ui, txt, col);
                 if let Some(r) = &self.report {
