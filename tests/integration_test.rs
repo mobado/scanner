@@ -73,7 +73,8 @@ fn parses_ipv6_listener() {
 
 #[test]
 fn parses_sched_debug_and_ss() {
-    let sched = "cpu#0\nrunnable tasks:\n S task PID tree-key switches prio\n------\n S   systemd     1   1234.567  5000  120  0.0  1.0\n>R   my prog   4101   22.5   3  120  0.0  1.0\n";
+    // as the kernel prints it: the name right-aligned to 15, the PID to 5, under the header's `task` and `PID`
+    let sched = "cpu#0\nrunnable tasks:\n S            task   PID       tree-key  switches  prio\n------\n S         systemd     1    1234.567      5000   120\n >R        my prog  4101      22.500         3   120\n";
     let pids = parse_sched_debug(sched);
     assert!(pids.contains(&1) && pids.contains(&4101), "{pids:?}");
     let ss = "tcp   LISTEN 0      128          0.0.0.0:22        0.0.0.0:*\nudp   UNCONN 0      0      127.0.0.53%lo:53         0.0.0.0:*\n";

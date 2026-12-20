@@ -284,36 +284,97 @@ pub(super) fn check_ss_connections(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// Process ids from /proc/sched_debug or /sys/kernel/debug/sched/debug.
+/// The words of a line with where each begins and ends (byte offsets): `(start, end, word)`.
+fn words_at(line: &str) -> Vec<(usize, usize, &str)> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, b) in line.bytes().enumerate() {
+        match (b == b' ' || b == b'\t', start) {
+            (false, None) => start = Some(i),
+            (true, Some(s)) => {
+                out.push((s, i, &line[s..i]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        out.push((s, line.len(), &line[s..]));
+    }
+    out
+}
+
+/// The tasks of /proc/sched_debug or /sys/kernel/debug/sched/debug, as `Ok`, or why the table was not
+/// understood, as `Err`.
 ///
-/// The lines under "runnable tasks:" look like ` S   task-name   PID   tree-key  switches ...`, where
-/// tree-key is a decimal number.
-pub fn parse_sched_debug(content: &str) -> BTreeSet<u32> {
+/// Under each "runnable tasks:" there is a table with a header line (` S  task  PID  tree-key ...`, or
+/// `vruntime`, `weight` and more columns on newer kernels). The kernel prints the PID right-aligned
+/// under the header's `PID`, so the PID of a row is the whole number that ends there (a PID with more
+/// digits than the column has ends a little to the right of it), whatever columns come before or after
+/// and however many words the task's name has. Not the first number that is followed by a decimal
+/// number: on a kernel with a `weight` column that is the weight (1048576, the default), and every
+/// task then looked hidden. A table that has no header with `PID`, or of whose rows a tenth or more do
+/// not have a PID where the header says, is not understood.
+pub fn parse_sched_table(content: &str) -> std::result::Result<BTreeSet<u32>, String> {
     let mut pids = BTreeSet::new();
-    let mut in_tasks = false;
+    let (mut in_tasks, mut seen_table) = (false, false);
+    let mut pid_end: Option<usize> = None;
+    let (mut understood, mut not) = (0usize, 0usize);
     for line in content.lines() {
         if line.starts_with("cpu#") {
             in_tasks = false;
+            pid_end = None;
             continue;
         }
         if line.contains("runnable tasks:") {
             in_tasks = true;
+            seen_table = true;
+            pid_end = None;
             continue;
         }
-        if !in_tasks || line.trim().is_empty() || line.trim_start().starts_with('-') || line.contains("tree-key") {
+        let words = words_at(line);
+        if !in_tasks || words.is_empty() || line.trim_start().starts_with('-') {
             continue;
         }
-        let t: Vec<&str> = line.split_whitespace().collect();
-        for i in 1..t.len().saturating_sub(1) {
-            if let Ok(pid) = t[i].parse::<u32>() {
-                if t[i + 1].contains('.') && t[i + 1].parse::<f64>().is_ok() {
-                    pids.insert(pid);
-                    break;
+        if pid_end.is_none() {
+            // the header line of the table: the state column, `task` and `PID`
+            if words.iter().any(|w| w.2 == "task") {
+                pid_end = words.iter().find(|w| w.2 == "PID").map(|w| w.1);
+                if pid_end.is_none() {
+                    return Err("the header of the table of tasks has no PID column".into());
                 }
             }
+            continue;
+        }
+        let Some(end) = pid_end else { continue };
+        // the number that ends under `PID`, or a little to the right of it when it has more digits
+        let found = words
+            .iter()
+            .filter(|(_, e, w)| (end..=end + 3).contains(e) && w.bytes().all(|b| b.is_ascii_digit()))
+            .find_map(|(_, _, w)| w.parse::<u32>().ok());
+        match found {
+            Some(pid) => {
+                pids.insert(pid);
+                understood += 1;
+            }
+            None => not += 1,
         }
     }
-    pids
+    if !seen_table {
+        return Err("there is no table of runnable tasks".into());
+    }
+    if pid_end.is_none() && understood == 0 {
+        return Err("no header of the table of tasks was found".into());
+    }
+    if understood == 0 || not * 10 >= understood + not {
+        return Err(format!("{not} of {} rows of the table of tasks do not have a PID where the header says", understood + not));
+    }
+    Ok(pids)
+}
+
+/// [`parse_sched_table`] for those who do not need to know why a table was not understood: no tasks then.
+pub fn parse_sched_debug(content: &str) -> BTreeSet<u32> {
+    parse_sched_table(content).unwrap_or_default()
 }
 
 fn is_thread_of_other(ctx: &ScanCtx, pid: u32) -> Option<bool> {
@@ -328,13 +389,17 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
     let sched_sources = ["/proc/sched_debug", "/sys/kernel/debug/sched/debug"];
     let mut sched_pids: Option<BTreeSet<u32>> = None;
     let mut used = "";
+    let mut not_understood: Vec<String> = Vec::new();
     for src in sched_sources {
         if let Ok(text) = ctx.sys.read_string(src) {
-            let p = parse_sched_debug(&text);
-            if !p.is_empty() {
-                sched_pids = Some(p);
-                used = src;
-                break;
+            match parse_sched_table(&text) {
+                Ok(p) if !p.is_empty() => {
+                    sched_pids = Some(p);
+                    used = src;
+                    break;
+                }
+                Ok(_) => {}
+                Err(why) => not_understood.push(format!("{src}: {why}")),
             }
         }
     }
@@ -361,7 +426,23 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                 hidden.retain(|p, _| !again.contains(p) && sched_again.contains(p));
             }
         }
+        None if !not_understood.is_empty() => col.gap_outside_baseline(format!(
+            "the scheduler's list of tasks was not understood ({}), so the comparison with /proc was skipped; nothing is reported from it",
+            not_understood.join("; ")
+        )),
         None => col.gap_outside_baseline("/proc/sched_debug and /sys/kernel/debug/sched/debug could not be read (needs root and debugfs) – the scheduler comparison was skipped"),
+    }
+    // far more tasks missing from /proc than any hiding does is a table that was misread, or a /proc that
+    // could not be listed: not hundreds of findings, but a note that the comparison cannot be trusted
+    if let Some(sp) = &sched_pids {
+        let from_scheduler = hidden.values().filter(|from| **from).count();
+        if from_scheduler >= 20 && from_scheduler * 5 >= sp.len() {
+            hidden.retain(|_, from| !*from);
+            col.gap_outside_baseline(format!(
+                "{from_scheduler} of the scheduler's {} tasks are missing from /proc, which is too many to be hidden processes: the list was probably misread, so none of them is reported",
+                sp.len()
+            ));
+        }
     }
 
     if ctx.deep_pid_scan {
@@ -389,8 +470,13 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
             // proc-unchecked: text for the person, not a read
             (None, false) => format!("PID {pid} answered at /proc/{pid}/status and is missing from the /proc directory, but it could not be read in full"),
         };
+        // High when /proc answers for the number itself (a second source: the process is there and only
+        // left out of the listing); Medium when only the scheduler's list says that it exists, since that
+        // list is read from text, and a number that /proc has nothing about at all is also what a
+        // task that has ended since looks like
+        let severity = if info.is_some() || !from_scheduler { Severity::High } else { Severity::Medium };
         col.push(
-            Finding::new(Severity::High, MODULE, "NET-HIDDEN-PID", format!("Hidden process: PID {pid}"))
+            Finding::new(severity, MODULE, "NET-HIDDEN-PID", format!("Hidden process: PID {pid}"))
                 .evidence(evidence)
                 .about([info.as_ref().map_or_else(|| format!("a process that cannot be read {}", crate::finding::UNKNOWN), |p| p.subject(ctx))])
                 .description("The process is visible to the kernel scheduler but not in the /proc listing. That is a typical sign of a rootkit filtering readdir() on /proc.")
