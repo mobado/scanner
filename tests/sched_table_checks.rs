@@ -44,7 +44,8 @@ const WEIGHT_ROWS: [(char, &str, u32, &str); 4] = [
 
 #[test]
 fn the_default_kernels_table_is_read() {
-    let text = cpu(0, &table(NO_WEIGHT_HEADER, &NO_WEIGHT_ROWS)) + &cpu(1, &table(NO_WEIGHT_HEADER, &NO_WEIGHT_ROWS[..2]));
+    let text =
+        cpu(0, &table(NO_WEIGHT_HEADER, &NO_WEIGHT_ROWS)) + &cpu(1, &table(NO_WEIGHT_HEADER, &NO_WEIGHT_ROWS[..2]));
     let pids = parse_sched_table(&text).expect("understood");
     assert_eq!(pids.into_iter().collect::<Vec<_>>(), [1, 2, 4101, 4194304]);
 }
@@ -60,10 +61,13 @@ fn a_weight_column_does_not_make_the_weights_into_pids() {
 
 #[test]
 fn a_name_with_spaces_and_the_old_tree_key_header_are_read() {
-    let old = table("      tree-key  switches  prio     wait-time        sum-exec        sum-sleep", &[
-        ('S', "a b c", 77, "  142.213655     12345   120         0.000000       123.456000         0.000000"),
-        ('S', "systemd", 1, "  142.213655     12345   120         0.000000       123.456000         0.000000"),
-    ]);
+    let old = table(
+        "      tree-key  switches  prio     wait-time        sum-exec        sum-sleep",
+        &[
+            ('S', "a b c", 77, "  142.213655     12345   120         0.000000       123.456000         0.000000"),
+            ('S', "systemd", 1, "  142.213655     12345   120         0.000000       123.456000         0.000000"),
+        ],
+    );
     let pids = parse_sched_table(&cpu(0, &old)).expect("understood");
     assert_eq!(pids.into_iter().collect::<Vec<_>>(), [1, 77]);
 }
@@ -91,7 +95,11 @@ fn scan(sched: &str, visible: &[u32], with_status: &[u32]) -> scanner::report::R
     let root = dir.path();
     write(root, "/proc/sched_debug", sched);
     for pid in visible.iter().chain(with_status) {
-        write(root, &format!("/proc/{pid}/status"), &format!("Name:\tx\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t1\nUid:\t0\t0\t0\t0\n"));
+        write(
+            root,
+            &format!("/proc/{pid}/status"),
+            &format!("Name:\tx\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t1\nUid:\t0\t0\t0\t0\n"),
+        );
     }
     let opts = ScanOptions { modules: vec![ModuleId::NetProc], ..ScanOptions::default() };
     run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {})
@@ -105,7 +113,11 @@ fn a_kernel_with_weights_gives_no_hidden_processes_that_are_not() {
     let borrowed: Vec<(char, &str, u32, &str)> = rows.iter().map(|(s, n, p, r)| (*s, n.as_str(), *p, *r)).collect();
     let pids: Vec<u32> = (1..=40).collect();
     let report = scan(&cpu(0, &table(WEIGHT_HEADER, &borrowed)), &pids, &[]);
-    assert!(!report.findings.iter().any(|f| f.rule == "NET-HIDDEN-PID"), "{:?}", report.findings.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(
+        !report.findings.iter().any(|f| f.rule == "NET-HIDDEN-PID"),
+        "{:?}",
+        report.findings.iter().map(|f| &f.title).collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -113,7 +125,11 @@ fn a_list_that_is_not_understood_is_a_note_and_no_findings() {
     let text = "cpu#0\nrunnable tasks:\n S            task   ID  vruntime\n----\n S         systemd     1  12.5\n";
     let report = scan(text, &[1], &[]);
     assert!(!report.findings.iter().any(|f| f.rule == "NET-HIDDEN-PID"));
-    assert!(report.notes.iter().any(|n| n.contains("was not understood") && n.contains("nothing is reported")), "{:?}", report.notes);
+    assert!(
+        report.notes.iter().any(|n| n.contains("was not understood") && n.contains("nothing is reported")),
+        "{:?}",
+        report.notes
+    );
 }
 
 #[test]

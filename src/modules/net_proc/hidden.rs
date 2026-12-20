@@ -367,7 +367,10 @@ pub fn parse_sched_table(content: &str) -> std::result::Result<BTreeSet<u32>, St
         return Err("no header of the table of tasks was found".into());
     }
     if understood == 0 || not * 10 >= understood + not {
-        return Err(format!("{not} of {} rows of the table of tasks do not have a PID where the header says", understood + not));
+        return Err(format!(
+            "{not} of {} rows of the table of tasks do not have a PID where the header says",
+            understood + not
+        ));
     }
     Ok(pids)
 }
