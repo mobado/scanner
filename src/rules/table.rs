@@ -20,6 +20,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("NET-HIDDEN-CONN", Severity::High),
     ("NET-SS-MISMATCH", Severity::High),
     ("NET-HIDDEN-PID", Severity::High),
+    ("NET-TASK-NAME-ODD", Severity::High),
     ("NET-KTHREAD-FAKE", Severity::Critical),
     ("NET-NAME-ERASED", Severity::High),
     ("NET-KTHREAD-NAME", Severity::Low),

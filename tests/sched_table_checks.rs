@@ -133,14 +133,23 @@ fn a_list_that_is_not_understood_is_a_note_and_no_findings() {
 }
 
 #[test]
-fn far_too_many_missing_tasks_are_a_misread_list_not_hundreds_of_findings() {
+fn far_too_many_missing_tasks_are_one_finding_that_says_either_or() {
     let rows: Vec<(char, String, u32, &str)> =
         (100..=160u32).map(|pid| ('S', format!("t{pid}"), pid, WEIGHT_ROWS[0].3)).collect();
     let borrowed: Vec<(char, &str, u32, &str)> = rows.iter().map(|(s, n, p, r)| (*s, n.as_str(), *p, *r)).collect();
     // only two of sixty-one are in /proc
     let report = scan(&cpu(0, &table(WEIGHT_HEADER, &borrowed)), &[100, 101], &[]);
-    assert!(!report.findings.iter().any(|f| f.rule == "NET-HIDDEN-PID"), "{}", report.findings.len());
-    assert!(report.notes.iter().any(|n| n.contains("too many to be hidden processes")), "{:?}", report.notes);
+    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "NET-HIDDEN-PID").collect();
+    // one finding, not fifty-nine, and not only a note
+    assert_eq!(found.len(), 1, "{:?}", found.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert_eq!(found[0].severity, Severity::High);
+    assert!(found[0].title.contains("59 of the scheduler's 61 tasks are missing from /proc"), "{}", found[0].title);
+    assert!(
+        found[0].evidence.contains("could not be read right, or a great many processes are hidden"),
+        "{}",
+        found[0].evidence
+    );
+    // few missing on a small machine is not that: one task of thirty is reported by itself
 }
 
 #[test]
@@ -156,4 +165,68 @@ fn a_task_that_only_the_list_knows_is_still_reported_as_medium() {
     let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "NET-HIDDEN-PID").collect();
     assert_eq!((found.len(), found[0].severity), (1, Severity::Medium));
     assert!(found[0].evidence.contains("is in the scheduler"), "{}", found[0].evidence);
+}
+
+fn noisy(rows: &[(char, &str, u32, &str)]) -> String {
+    cpu(0, &table(WEIGHT_HEADER, rows))
+}
+
+#[test]
+fn a_name_with_a_line_break_is_read_as_one_row_and_is_told() {
+    // the kernel writes the name as it is: the row is two lines, and the PID is where the header says,
+    // counting the line break as one byte of the name
+    let name = "ev\nil";
+    let row = |pid: u32| format!(" S {name:>15} {pid:>5} {}\n", WEIGHT_ROWS[0].3);
+    let mut text = noisy(&[('S', "systemd", 1, WEIGHT_ROWS[0].3), ('S', "kthreadd", 2, WEIGHT_ROWS[0].3)]);
+    text.push_str(&row(4242));
+    let list = scanner::modules::net_proc::parse_sched_list(&text).expect("understood");
+    assert_eq!(list.pids.into_iter().collect::<Vec<_>>(), [1, 2, 4242]);
+    assert_eq!(list.odd_names, vec![(4242, "ev\nil".to_string())]);
+    // many such names do not make the list not understood
+    let mut many = noisy(&[('S', "systemd", 1, WEIGHT_ROWS[0].3)]);
+    for pid in 100..160 {
+        many.push_str(&row(pid));
+    }
+    let list = scanner::modules::net_proc::parse_sched_list(&many).expect("still understood");
+    assert_eq!((list.pids.len(), list.odd_names.len()), (61, 60));
+}
+
+#[test]
+fn a_name_with_a_control_character_is_reported_in_itself() {
+    let name = "x\u{1}y\nz";
+    let odd_row = format!(" S {name:>15} {:>5} {}\n", 7, WEIGHT_ROWS[0].3);
+    let sched = format!("{}{odd_row}", noisy(&[('S', "systemd", 1, WEIGHT_ROWS[0].3)]));
+    let report = scan(&sched, &[1, 7], &[]);
+    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "NET-TASK-NAME-ODD").collect();
+    assert_eq!(found.len(), 1, "{:?}", report.notes);
+    assert_eq!(found[0].severity, Severity::High);
+    assert!(!found[0].evidence.contains('\n') && !found[0].title.contains('\u{1}'), "{:?}", found[0].evidence);
+    // a name that is only a long word is nothing to tell
+    let plain = noisy(&[('S', "systemd", 1, WEIGHT_ROWS[0].3), ('S', "kworker/0:1-eve", 7, WEIGHT_ROWS[0].3)]);
+    assert!(!scan(&plain, &[1, 7], &[]).findings.iter().any(|f| f.rule == "NET-TASK-NAME-ODD"));
+}
+
+#[test]
+fn a_later_table_without_a_header_counts_against_the_list() {
+    // two tables; the second has rows and no header
+    let good = table(WEIGHT_HEADER, &WEIGHT_ROWS);
+    let second = "runnable tasks:\n S systemd 1 12.5\n S b 2 12.5\n S c 3 12.5\n S d 4 12.5\n S e 5 12.5\n";
+    let text = format!("cpu#0\n{good}\ncpu#1\n{second}");
+    let why = scanner::modules::net_proc::parse_sched_table(&text).expect_err("not understood");
+    assert!(why.contains("a table has no header"), "{why}");
+    // and the first table alone is fine
+    assert!(scanner::modules::net_proc::parse_sched_table(&format!("cpu#0\n{good}")).is_ok());
+}
+
+#[test]
+fn how_serious_a_hidden_task_is() {
+    use scanner::modules::net_proc::hidden_level;
+    // /proc answers for the number: High
+    assert_eq!(hidden_level(true, true, false), Severity::High);
+    // found by the deep check, not only by the list: High
+    assert_eq!(hidden_level(false, false, false), Severity::High);
+    // only the list, seen at two looks on a running system: High
+    assert_eq!(hidden_level(false, true, true), Severity::High);
+    // only the list, one look: Medium
+    assert_eq!(hidden_level(false, true, false), Severity::Medium);
 }
