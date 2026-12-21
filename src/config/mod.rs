@@ -326,9 +326,10 @@ impl Config {
 
     /// Is the path skipped by the file system walk? Supports '*' like `is_suid_allowed`.
     pub fn is_fs_excluded(&self, path: &str) -> bool {
-        self.fs_exclude_paths
-            .iter()
-            .any(|x| glob_match(x, path) || (!x.contains('*') && path.starts_with(&format!("{x}/"))))
+        self.fs_exclude_paths.iter().any(|x| {
+            glob_match(x, path)
+                || (!x.contains('*') && path.strip_prefix(x.as_str()).is_some_and(|rest| rest.starts_with('/')))
+        })
     }
 
     pub fn is_listen_allowed(&self, proto: &str, port: u16) -> bool {
