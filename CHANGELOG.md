@@ -2,6 +2,9 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.56
+* **The check of `getent` no longer runs `getent` again without end** (`trust::nss_has_members`): when `/`, `/usr`, `/usr/bin` or `getent` itself was writable by a group with no members in `/etc/group` (`root:root 0775`, say), checking `getent` asked the name service, which checked `getent`, until the stack ran out and the process was aborted; the nightly run, the helper and the window all died that way, and `catch_unwind` cannot catch it. The check of `getent` now never asks the name service: a group that may write on the way counts as having other members, `getent` is not run and is reported (`SCAN-TOOL-CHANGEABLE`). The other group checks are as before. `tests/getent_recursion_checks.rs` reproduces the stack overflow in a user namespace (`bwrap`) and is skipped where one cannot be made.
+
 ## 0.40.55
 * **`check_systemd` is seven functions** (`persistence::systemd`, a pure split; the behaviour is the same, which the persistence tests show): the folders, finding the unit files, following a unit link, reading one unit and the findings of one unit were 300 lines in one function. `tests/function_size_checks.rs` keeps each function of the file under 140 lines.
 

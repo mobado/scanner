@@ -115,8 +115,12 @@ pub fn nss_has_members(gid: u32) -> bool {
         let getent = Path::new("/usr/bin/getent");
         if !getent.is_file() {
             false
+        } else if let Some(why) = getent_problem(getent) {
+            // not run, so not known; the scan reports the program, as it does every one it does not run
+            crate::external_tools::note_changeable("/usr/bin/getent", getent.to_path_buf(), why);
+            true
         } else {
-            match crate::external_tools::run_capture(getent, &["group", &gid.to_string()], 5) {
+            match crate::external_tools::run_checked_by_caller(getent, &["group", &gid.to_string()], 5) {
                 Ok(out) if out.status == Some(0) && !out.timed_out => nss_entry_has_members(&out.stdout),
                 // not found in any service
                 Ok(out) if out.status == Some(2) && !out.timed_out => false,
@@ -129,6 +133,19 @@ pub fn nss_has_members(gid: u32) -> bool {
         m.insert(gid, answer);
     }
     answer
+}
+
+/// Why `getent` must not be run. This check never asks the name service, since asking it runs
+/// `getent`, which would be checked again, without end. A place on the way that a group may write
+/// therefore counts as changeable: whether the group has members cannot be settled here.
+fn getent_problem(getent: &Path) -> Option<String> {
+    let accounts =
+        Accounts { nss: Some(|_| true), ..Accounts::read(Path::new("/etc/group"), Path::new("/etc/passwd")) };
+    match follow_with(getent, &accounts) {
+        Ok(true) => None,
+        Ok(false) => Some(format!("{} cannot be checked", getent.display())),
+        Err(why) => Some(why),
+    }
 }
 
 /// Does the line that `getent group` prints (`name:x:gid:member,member`) list a member other than root?
