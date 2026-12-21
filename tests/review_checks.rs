@@ -7,7 +7,7 @@ use scanner::baseline::{self, Baseline};
 use scanner::config::Config;
 use scanner::finding::Finding;
 use scanner::modules::bootchain::weakening_options;
-use scanner::modules::common::{capped, take_cut_short};
+use scanner::modules::common::capped;
 use scanner::modules::firewall::{read_iptables, read_ruleset};
 use scanner::modules::persistence::editors::{editor_commands, folder_of, folder_open_tasks};
 use scanner::modules::persistence::packages::from_debian;
@@ -402,11 +402,12 @@ fn tasks_that_run_when_a_project_is_opened() {
 
 #[test]
 fn a_search_that_stops_early_says_so() {
-    take_cut_short();
-    assert_eq!(capped(0..3, 3, "three things").count(), 3);
-    assert!(take_cut_short().is_empty());
-    assert_eq!(capped(0..4, 3, "four things").count(), 3);
-    let notes = take_cut_short();
+    let sys = SysRoot::new(tempfile::tempdir().expect("tempdir").path());
+    sys.take_cut_short();
+    assert_eq!(capped(&sys, 0..3, 3, "three things").count(), 3);
+    assert!(sys.take_cut_short().is_empty());
+    assert_eq!(capped(&sys, 0..4, 3, "four things").count(), 3);
+    let notes = sys.take_cut_short();
     assert!(notes.len() == 1 && notes[0].contains("four things") && notes[0].contains('3'), "{notes:?}");
 
     // the note reaches the report

@@ -25,7 +25,7 @@ fn files_below(ctx: &ScanCtx, dir: &str, depth: usize) -> Vec<String> {
     }
     let walk =
         ctx.sys.walk(&ctx.sys.path(dir)).max_depth(depth).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
-    let mut out: Vec<String> = capped(walk, 2000, dir).map(|e| ctx.sys.display(e.path())).collect();
+    let mut out: Vec<String> = capped(ctx.sys, walk, 2000, dir).map(|e| ctx.sys.display(e.path())).collect();
     out.sort();
     out
 }

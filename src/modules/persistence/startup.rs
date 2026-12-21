@@ -185,13 +185,14 @@ fn check_pac_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             e.depth() == 0 || !e.file_type().is_dir() || !e.file_name().to_string_lossy().starts_with('.')
         })
         .filter_map(|e| e.ok());
-    let mut candidates: Vec<String> = capped(walk, 30_000, "/etc for proxy auto-config files (files and folders)")
-        .filter(|e| {
-            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-            e.file_type().is_file() && (name.ends_with(".pac") || name == "wpad.dat")
-        })
-        .map(|e| ctx.sys.display(e.path()))
-        .collect();
+    let mut candidates: Vec<String> =
+        capped(ctx.sys, walk, 30_000, "/etc for proxy auto-config files (files and folders)")
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+                e.file_type().is_file() && (name.ends_with(".pac") || name == "wpad.dat")
+            })
+            .map(|e| ctx.sys.display(e.path()))
+            .collect();
     for (_, _, home) in homes {
         candidates.extend(homeindex::of(ctx, home).pac_files.iter().cloned());
     }
@@ -304,7 +305,7 @@ fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<St
     let (mut candidates, mut listed) = (Vec::new(), Vec::new());
     for dir in PROGRAM_FOLDERS {
         let walk = ctx.sys.walk(&ctx.sys.path(dir)).filter_map(|e| e.ok());
-        for entry in capped(walk, 100_000, dir).filter(|e| !e.file_type().is_dir()) {
+        for entry in capped(ctx.sys, walk, 100_000, dir).filter(|e| !e.file_type().is_dir()) {
             let path = ctx.sys.display(entry.path());
             if owned.contains(&path) {
                 listed.push(path);
@@ -317,7 +318,7 @@ fn check_unowned_programs(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<St
             if is_program(ctx, &path, mode) {
                 candidates.push(path);
                 if candidates.len() >= 2000 {
-                    cut_short("the program folders for programs of no package (unlisted programs)", 2000);
+                    cut_short(ctx.sys, "the program folders for programs of no package (unlisted programs)", 2000);
                     break;
                 }
             }
@@ -485,7 +486,7 @@ fn record_local_programs(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         let walk = ctx.sys.walk(&ctx.sys.path(dir)).max_depth(2).filter_map(|e| e.ok());
-        for entry in capped(walk, 2000, dir) {
+        for entry in capped(ctx.sys, walk, 2000, dir) {
             let path = ctx.sys.display(entry.path());
             if entry.path_is_symlink() {
                 if let Some(target) = ctx.sys.read_link(&path) {
@@ -520,7 +521,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
                 && (e.file_name() != "modules" || e.depth() == 1))
         })
         .filter_map(|e| e.ok());
-    let walk = capped(walk, 600_000, "/usr/lib for programs of no package (files and folders)");
+    let walk = capped(ctx.sys, walk, 600_000, "/usr/lib for programs of no package (files and folders)");
     let (mut candidates, mut listed) = (Vec::new(), Vec::new());
     for entry in walk.filter(|e| !e.file_type().is_dir()) {
         let path = ctx.sys.display(entry.path());
@@ -539,7 +540,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
         if entry.file_type().is_file() && is_program(ctx, &path, mode) {
             candidates.push(path);
             if candidates.len() >= 2000 {
-                cut_short("/usr/lib for programs of no package (unlisted programs)", 2000);
+                cut_short(ctx.sys, "/usr/lib for programs of no package (unlisted programs)", 2000);
                 break;
             }
         }
@@ -580,7 +581,7 @@ fn check_unowned(ctx: &ScanCtx, col: &mut Collector) {
     let mut added = Vec::new();
     for dir in ["/etc/systemd/system", "/etc/systemd/user"] {
         let walk = ctx.sys.walk(&ctx.sys.path(dir)).max_depth(3).filter_map(|e| e.ok());
-        for entry in capped(walk, 2000, dir).filter(|e| e.file_type().is_file()) {
+        for entry in capped(ctx.sys, walk, 2000, dir).filter(|e| e.file_type().is_file()) {
             let path = ctx.sys.display(entry.path());
             // units, drop-ins and generators have their own checks
             let covered = [".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e))

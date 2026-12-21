@@ -131,7 +131,7 @@ fn check_mate_launchers(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     }
     let walk =
         ctx.sys.walk(&ctx.sys.path(&dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
-    let files: Vec<String> = capped(walk, 500, dir.as_str())
+    let files: Vec<String> = capped(ctx.sys, walk, 500, dir.as_str())
         .map(|e| ctx.sys.display(e.path()))
         .filter(|p| p.ends_with(".desktop"))
         .collect();

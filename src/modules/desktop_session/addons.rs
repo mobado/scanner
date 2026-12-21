@@ -111,7 +111,7 @@ pub(super) fn check_system(ctx: &ScanCtx, col: &mut Collector) {
     }
     for kind in KINDS {
         let base = format!("/usr/share/{}", kind.folder);
-        for id in capped(ctx.sys.dir_names(&base).into_iter(), 500, base.as_str()) {
+        for id in capped(ctx.sys, ctx.sys.dir_names(&base).into_iter(), 500, base.as_str()) {
             let folder = format!("{base}/{id}");
             let walk = ctx
                 .sys
@@ -120,7 +120,7 @@ pub(super) fn check_system(ctx: &ScanCtx, col: &mut Collector) {
                 .filter_map(|e| e.ok())
                 .filter(|e| !e.file_type().is_dir());
             // the code and its manifest; packages generate other files when they are installed
-            let files: Vec<String> = capped(walk, 500, folder.as_str())
+            let files: Vec<String> = capped(ctx.sys, walk, 500, folder.as_str())
                 .map(|e| ctx.sys.display(e.path()))
                 .filter(|p| p.ends_with(".js") || p.ends_with("/metadata.json"))
                 .collect();

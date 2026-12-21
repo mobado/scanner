@@ -100,7 +100,7 @@ fn files_in(ctx: &ScanCtx, dir: &str) -> Vec<String> {
         return Vec::new();
     }
     let walk = ctx.sys.walk(&ctx.sys.path(dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
-    capped(walk, MOST, dir).map(|e| ctx.sys.display(e.path())).collect()
+    capped(ctx.sys, walk, MOST, dir).map(|e| ctx.sys.display(e.path())).collect()
 }
 
 fn check_extension(ctx: &ScanCtx, col: &mut Collector, path: &str, manager: &str, text: &str) {

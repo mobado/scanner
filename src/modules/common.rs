@@ -10,9 +10,6 @@ use jiff::civil::DateTime;
 use jiff::SignedDuration;
 use std::os::unix::fs::MetadataExt;
 
-pub use crate::cutshort::{note_later, take_cut_short, take_cut_user_places};
-use crate::cutshort::{CUT_PLACES, CUT_SHORT};
-
 /// The finding for a folder that a user controls and whose search stopped at its limit.
 pub fn cut_place_finding(module: &str, what: &str, limit: usize) -> crate::finding::Finding {
     let folder = what.split(" for ").next().unwrap_or(what).to_string();
@@ -24,21 +21,17 @@ pub fn cut_place_finding(module: &str, what: &str, limit: usize) -> crate::findi
 }
 
 /// Record that a search stopped at its limit, so that an incomplete scan does not look clean.
-pub fn cut_short(what: &str, limit: usize) {
-    CUT_PLACES.with(|s| s.borrow_mut().insert((what.to_string(), limit)));
-    CUT_SHORT.with(|s| {
-        s.borrow_mut().insert(format!(
-            "Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at"
-        ))
-    });
+pub fn cut_short(sys: &crate::sys::SysRoot, what: &str, limit: usize) {
+    sys.note_cut_short(what, limit);
 }
 
-/// Like `take(limit)`, but records when there was more.
-pub fn capped<I: Iterator>(items: I, limit: usize, what: impl Into<String>) -> Capped<I> {
-    Capped { items, left: limit, limit, what: Some(what.into()) }
+/// Like `take(limit)`, but records when there was more (in `sys`, the system that is scanned).
+pub fn capped<I: Iterator>(sys: &crate::sys::SysRoot, items: I, limit: usize, what: impl Into<String>) -> Capped<I> {
+    Capped { sys: sys.clone(), items, left: limit, limit, what: Some(what.into()) }
 }
 
 pub struct Capped<I> {
+    sys: crate::sys::SysRoot,
     items: I,
     left: usize,
     limit: usize,
@@ -53,7 +46,7 @@ impl<I: Iterator> Iterator for Capped<I> {
             // look one item further, once, to know whether anything was left out
             if let Some(what) = self.what.take() {
                 if self.items.next().is_some() {
-                    cut_short(&what, self.limit);
+                    self.sys.note_cut_short(&what, self.limit);
                 }
             }
             return None;

@@ -1,31 +1,17 @@
-//! Searches that stopped at their limit, kept for the running scan so that an incomplete scan does
-//! not look clean. Lower layers that have no collector at hand add a note here
-//! ([`note_later`]); the scan takes them out ([`take_cut_short`]) and puts them in the report.
+//! Notes of the external tools about what they did not finish, kept for the scan that runs on this
+//! thread. A tool is started from places that have neither a collector nor a system to hand
+//! (`external_tools::run`), so these few notes are kept by thread, as the notes of programs that were
+//! not run are (`external_tools::note_changeable`): the scan takes them out where the tools ran
+//! (`scan::run_scan`, which runs the tools in a thread of its own and takes them there). The notes
+//! of searches that stopped at their limit are not kept here: they belong to the system that is
+//! scanned (`SysRoot::note_cut_short`).
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 thread_local! {
     /// Searches in the running scan that stopped at their limit.
-    pub(crate) static CUT_SHORT: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
-    /// The same searches as (what, limit), for the finding about a folder a user controls.
-    pub(crate) static CUT_PLACES: RefCell<BTreeSet<(String, usize)>> = const { RefCell::new(BTreeSet::new()) };
-}
-
-/// The searches that stopped at their limit in a folder that a user controls (a home folder, the
-/// autostart and menu folders in it), since the last call: `(what, limit)`. A person, or a
-/// program running as that person, can fill such a folder so that what is hidden among the files
-/// is never reached, so it is more than a note.
-pub fn take_cut_user_places() -> Vec<(String, usize)> {
-    CUT_PLACES
-        .with(|s| std::mem::take(&mut *s.borrow_mut()))
-        .into_iter()
-        .filter(|(what, _)| {
-            let folder = what.split(" for ").next().unwrap_or(what);
-            ["/home/", "/root/"].iter().any(|d| folder.starts_with(d))
-                || ["/autostart", "/share/applications", "/.config/", "/.local/"].iter().any(|d| folder.contains(d))
-        })
-        .collect()
+    static CUT_SHORT: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Add a note for the report from code that has no collector at hand.

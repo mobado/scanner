@@ -312,7 +312,7 @@ pub fn listen_with(
         std::thread::sleep(Duration::from_millis(50));
     }
     if matches!(child.try_wait(), Ok(None)) {
-        crate::modules::common::note_later(format!(
+        ctx.sys.note_incomplete(format!(
             "Incomplete: the listener on {address} did not end when it was told to; it was left running and not waited for"
         ));
     }

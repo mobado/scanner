@@ -65,7 +65,7 @@ fn files<'a>(ctx: &'a ScanCtx, folder: &str, depth: usize) -> impl Iterator<Item
         .filter_entry(|e| e.depth() == 0 || !SKIPPED.iter().any(|s| e.file_name() == *s))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file());
-    capped(walk, LIMIT, folder)
+    capped(ctx.sys, walk, LIMIT, folder)
 }
 
 /// The first line of a script that looks like an intrusion command.

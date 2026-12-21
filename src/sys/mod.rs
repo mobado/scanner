@@ -114,6 +114,26 @@ struct Shared {
     /// Files that only a package's file list claims, as noticed during the scan:
     /// path -> (the package, why the list is the only evidence).
     false_listings: Mutex<BTreeMap<String, (String, Unproven)>>,
+    /// Searches of this scan that stopped at their limit, and notes of lower layers that have no
+    /// collector at hand: the scan's honesty about what it did not look at. Kept here, with the
+    /// system that is scanned, and not in a variable of a thread: a module that works in a thread of
+    /// its own cannot lose them, and a scan starts with none (see [`SysRoot::forget_scan_notes`]).
+    cut: Mutex<CutNotes>,
+    /// What the checks built once for the scan and use again (the index of a home folder), by what
+    /// they are, and where.
+    memos: Mutex<Memos>,
+}
+
+/// What was built once for the scan: by what it is, and where.
+type Memos = BTreeMap<(&'static str, PathBuf), Arc<dyn std::any::Any + Send + Sync>>;
+
+/// What a scan noted about searches that stopped early.
+#[derive(Debug, Default)]
+struct CutNotes {
+    /// The notes, as the report says them.
+    notes: BTreeSet<String>,
+    /// The same searches as (what, limit), for the finding about a folder a user controls.
+    places: BTreeSet<(String, usize)>,
 }
 
 /// (device, inode, size, change time in seconds and nanoseconds)
@@ -520,6 +540,66 @@ impl SysRoot {
     /// The files noted by [`Self::note_false_listing`] since the last [`Self::take_false_listings`].
     pub fn false_listings(&self) -> BTreeMap<String, (String, Unproven)> {
         self.shared.false_listings.lock().unwrap_or_else(|broken| broken.into_inner()).clone()
+    }
+
+    /// Record that a search stopped at its limit, so that an incomplete scan does not look clean.
+    pub fn note_cut_short(&self, what: &str, limit: usize) {
+        let mut cut = self.shared.cut.lock().unwrap_or_else(|broken| broken.into_inner());
+        cut.places.insert((what.to_string(), limit));
+        cut.notes.insert(format!(
+            "Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at"
+        ));
+    }
+
+    /// Add a note for the report from code that has no collector at hand.
+    pub fn note_incomplete(&self, note: String) {
+        self.shared.cut.lock().unwrap_or_else(|broken| broken.into_inner()).notes.insert(note);
+    }
+
+    /// The notes about searches that stopped early, since the last call.
+    pub fn take_cut_short(&self) -> Vec<String> {
+        std::mem::take(&mut self.shared.cut.lock().unwrap_or_else(|broken| broken.into_inner()).notes)
+            .into_iter()
+            .collect()
+    }
+
+    /// The searches that stopped at their limit in a folder that a user controls (a home folder, the
+    /// autostart and menu folders in it), since the last call: `(what, limit)`. A person, or a program
+    /// running as that person, can fill such a folder so that what is hidden among the files is
+    /// never reached, so it is more than a note.
+    pub fn take_cut_user_places(&self) -> Vec<(String, usize)> {
+        std::mem::take(&mut self.shared.cut.lock().unwrap_or_else(|broken| broken.into_inner()).places)
+            .into_iter()
+            .filter(|(what, _)| {
+                let folder = what.split(" for ").next().unwrap_or(what);
+                ["/home/", "/root/"].iter().any(|d| folder.starts_with(d))
+                    || ["/autostart", "/share/applications", "/.config/", "/.local/"].iter().any(|d| folder.contains(d))
+            })
+            .collect()
+    }
+
+    /// What was built once for this scan under `kind` for `place`, built by `build` on the first
+    /// ask. The lock is not held while it is built.
+    pub fn memo<T: std::any::Any + Send + Sync>(
+        &self,
+        kind: &'static str,
+        place: &Path,
+        build: impl FnOnce() -> T,
+    ) -> Arc<T> {
+        let key = (kind, place.to_path_buf());
+        let known = self.shared.memos.lock().unwrap_or_else(|broken| broken.into_inner()).get(&key).cloned();
+        if let Some(found) = known.and_then(|any| any.downcast::<T>().ok()) {
+            return found;
+        }
+        let built = Arc::new(build());
+        self.shared.memos.lock().unwrap_or_else(|broken| broken.into_inner()).insert(key, built.clone());
+        built
+    }
+
+    /// A scan starts with no notes and no memos of an earlier one on this system.
+    pub fn forget_scan_notes(&self) {
+        *self.shared.cut.lock().unwrap_or_else(|broken| broken.into_inner()) = CutNotes::default();
+        self.shared.memos.lock().unwrap_or_else(|broken| broken.into_inner()).clear();
     }
 
     pub fn take_false_listings(&self) -> BTreeMap<String, (String, Unproven)> {

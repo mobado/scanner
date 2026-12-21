@@ -127,7 +127,7 @@ fn settings_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
     for dir in dirs.into_iter().filter(|d| ctx.sys.may_read(d)) {
         let walk =
             ctx.sys.walk(&ctx.sys.path(&dir)).max_depth(4).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
-        files.extend(capped(walk, 300, dir.as_str()).map(|e| ctx.sys.display(e.path())));
+        files.extend(capped(ctx.sys, walk, 300, dir.as_str()).map(|e| ctx.sys.display(e.path())));
     }
     files.sort();
     files

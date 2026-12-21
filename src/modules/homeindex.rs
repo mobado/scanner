@@ -5,10 +5,8 @@
 use super::common::cut_short;
 use super::ScanCtx;
 use crate::walk::Entry as DirEntry;
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::Path;
+use std::sync::Arc;
 
 /// The files and folders of one home folder that the checks need.
 #[derive(Debug, Default)]
@@ -82,25 +80,11 @@ const DEPTH: usize = 8;
 const NEEDED_DEPTH: usize = 10;
 const LIMIT: usize = 1_000_000;
 
-thread_local! {
-    /// The home folders already walked by the running scan.
-    static WALKED: RefCell<HashMap<PathBuf, Rc<HomeIndex>>> = RefCell::default();
-}
-
-/// Forget what an earlier scan found.
-pub fn forget() {
-    WALKED.with(|w| w.borrow_mut().clear());
-}
-
-/// The index of a home folder, built on first use.
-pub fn of(ctx: &ScanCtx, home: &str) -> Rc<HomeIndex> {
+/// The index of a home folder, built on first use for the scan (kept in the system that is scanned,
+/// so that a check that runs in another thread uses the same index, and a scan starts with none).
+pub fn of(ctx: &ScanCtx, home: &str) -> Arc<HomeIndex> {
     let root = ctx.sys.path(home);
-    if let Some(known) = WALKED.with(|w| w.borrow().get(&root).cloned()) {
-        return known;
-    }
-    let index = Rc::new(build(ctx, home, LIMIT));
-    WALKED.with(|w| w.borrow_mut().insert(root, index.clone()));
-    index
+    ctx.sys.memo("home index", &root, || build(ctx, home, LIMIT))
 }
 
 /// Search a home folder, looking at no more than `limit` files and folders per part: first each of
@@ -155,7 +139,7 @@ fn search(ctx: &ScanCtx, root: &Path, part: Option<&str>, limit: usize, index: &
         let Ok(entry) = entry else { continue };
         seen += 1;
         if seen > limit {
-            cut_short(&format!("{} (files and folders)", ctx.sys.display(&start)), limit);
+            cut_short(ctx.sys, &format!("{} (files and folders)", ctx.sys.display(&start)), limit);
             break;
         }
         let Ok(below) = entry.path().strip_prefix(root) else { continue };

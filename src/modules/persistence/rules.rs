@@ -19,7 +19,7 @@ pub(crate) fn files_at(ctx: &ScanCtx, path: &str) -> Vec<String> {
     }
     let walk =
         ctx.sys.walk(&ctx.sys.path(path)).max_depth(3).filter_map(|e| e.ok()).filter(|e| !e.file_type().is_dir());
-    let mut out: Vec<String> = capped(walk, 500, path).map(|e| ctx.sys.display(e.path())).collect();
+    let mut out: Vec<String> = capped(ctx.sys, walk, 500, path).map(|e| ctx.sys.display(e.path())).collect();
     out.sort();
     out
 }

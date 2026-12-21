@@ -274,7 +274,7 @@ fn check_ebpf(ctx: &ScanCtx, col: &mut Collector) {
         .max_depth(4)
         .filter_map(|e| e.ok())
         .filter(|e| !e.file_type().is_dir());
-    for entry in capped(walk, 100, "/sys/fs/bpf") {
+    for entry in capped(ctx.sys, walk, 100, "/sys/fs/bpf") {
         pinned.push(ctx.sys.display(entry.path()));
     }
     if !pinned.is_empty() {

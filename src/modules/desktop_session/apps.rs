@@ -249,7 +249,7 @@ fn check_appimages(ctx: &ScanCtx, col: &mut Collector, user: &str, home: &str) {
     folders.insert(home.to_string());
     let mut found = Vec::new();
     for folder in folders {
-        for name in capped(ctx.sys.dir_names(&folder).into_iter(), 2000, format!("{folder} for AppImages")) {
+        for name in capped(ctx.sys, ctx.sys.dir_names(&folder).into_iter(), 2000, format!("{folder} for AppImages")) {
             let path = format!("{folder}/{name}");
             let Ok(meta) = ctx.sys.symlink_metadata(&path) else { continue };
             if meta.is_file() && crate::perms::executable(meta.mode()) && is_appimage(ctx, &path) {

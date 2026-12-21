@@ -61,3 +61,34 @@ fn the_tools_run_beside_the_modules_and_what_they_say_is_in_the_report_once() {
     assert_eq!(said, 1, "{:?}", report.notes);
     assert!(report.module_status.iter().any(|m| m.module == "kernel"), "the modules ran too");
 }
+
+#[test]
+fn a_search_that_stopped_in_another_thread_is_still_said() {
+    use scanner::modules::common::capped;
+    let sys = SysRoot::new(tempfile::tempdir().expect("tempdir").path());
+    // a module that works in a thread of its own writes its notes to the system that is scanned
+    std::thread::scope(|scope| {
+        scope.spawn(|| assert_eq!(capped(&sys, 0..10, 3, "a folder in a thread").count(), 3));
+    });
+    let notes = sys.take_cut_short();
+    assert!(notes.len() == 1 && notes[0].contains("a folder in a thread"), "{notes:?}");
+    // and a scan starts with none of an earlier one's
+    assert_eq!(capped(&sys, 0..10, 3, "an earlier scan's folder").count(), 3);
+    sys.forget_scan_notes();
+    assert!(sys.take_cut_short().is_empty());
+    // what was built once for a scan is built once, in any thread, and again for the next scan
+    let built = std::sync::atomic::AtomicUsize::new(0);
+    let make = || {
+        built.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        7u32
+    };
+    let place = std::path::Path::new("/x");
+    std::thread::scope(|scope| {
+        scope.spawn(|| sys.memo("test", place, make));
+    });
+    assert_eq!(*sys.memo("test", place, make), 7);
+    assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 1);
+    sys.forget_scan_notes();
+    sys.memo("test", place, make);
+    assert_eq!(built.load(std::sync::atomic::Ordering::SeqCst), 2);
+}

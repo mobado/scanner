@@ -94,7 +94,9 @@ fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
                     e.file_type().is_file()
                         && e.file_name().to_str().is_some_and(|n| n.ends_with(".vim") || n.ends_with(".lua"))
                 });
-            files.extend(capped(walk, 5000, format!("{folder} for editor scripts")).map(|e| ctx.sys.display(e.path())));
+            files.extend(
+                capped(ctx.sys, walk, 5000, format!("{folder} for editor scripts")).map(|e| ctx.sys.display(e.path())),
+            );
         }
     }
     files

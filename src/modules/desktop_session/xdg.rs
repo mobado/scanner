@@ -327,7 +327,9 @@ pub(super) fn check_autostart(ctx: &ScanCtx, col: &mut Collector, homes: &[(Stri
 pub(super) fn check_user_launchers(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     for (_, _, home) in homes {
         let dir = format!("{home}/.local/share/applications");
-        for name in capped(ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(".desktop")), 500, dir.as_str()) {
+        for name in
+            capped(ctx.sys, ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(".desktop")), 500, dir.as_str())
+        {
             let path = format!("{dir}/{name}");
             let Ok(text) = ctx.sys.read_string(&path) else { continue };
             record(ctx, col, &path);

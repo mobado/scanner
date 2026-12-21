@@ -5,7 +5,6 @@
 use scanner::baseline::{self, Baseline};
 use scanner::config::Config;
 use scanner::finding::Finding;
-use scanner::modules::common::take_cut_short;
 use scanner::modules::homeindex;
 use scanner::modules::persistence::packages::{AptRecords, Installed};
 use scanner::modules::ScanCtx;
@@ -74,7 +73,7 @@ fn projects_come_before_caches_and_tool_folders() {
         processes: &[],
         accounts: scanner::procinfo::read_accounts(&sys),
     };
-    take_cut_short();
+    sys.take_cut_short();
     let index = homeindex::build(&ctx, home, 40);
     for wanted in [
         "zz-project/.venv",
@@ -88,10 +87,10 @@ fn projects_come_before_caches_and_tool_folders() {
     assert!(!index.site_packages.iter().any(|p| p.contains("registry")));
     assert_eq!(index.vscode_tasks, vec![format!("{home}/zz-project/.vscode/tasks.json")]);
     // the hidden tool folder came last and hit the limit
-    assert!(!take_cut_short().is_empty());
-    take_cut_short();
+    assert!(!sys.take_cut_short().is_empty());
+    sys.take_cut_short();
     homeindex::build(&ctx, home, 1000);
-    assert!(take_cut_short().is_empty(), "the caches are skipped, not counted");
+    assert!(sys.take_cut_short().is_empty(), "the caches are skipped, not counted");
 }
 
 #[test]

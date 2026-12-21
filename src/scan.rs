@@ -324,9 +324,9 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
 
     // left over from an earlier scan in this thread
     sys.take_false_listings();
-    crate::modules::common::take_cut_short();
-    crate::modules::common::take_cut_user_places();
-    crate::modules::homeindex::forget();
+    sys.forget_scan_notes();
+    // (what the external tools note from their own thread: see `cutshort`)
+    crate::cutshort::take_cut_short();
     external_tools::forget_changeable();
     let mut modules_run = Vec::new();
     let mut module_status = Vec::new();
@@ -339,11 +339,11 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     // tool took about as long as all the modules together.
     let (tools_run, tool_col, tool_changeable, tool_cut) = std::thread::scope(|scope| {
         let tools = scope.spawn(|| {
-            crate::modules::common::take_cut_short();
+            crate::cutshort::take_cut_short();
             external_tools::forget_changeable();
             let mut tool_col = Collector::default();
             let run = run_tools(sys, cfg, opts, &mut tool_col, &|_| {});
-            (run, tool_col, external_tools::take_changeable(), crate::modules::common::take_cut_short())
+            (run, tool_col, external_tools::take_changeable(), crate::cutshort::take_cut_short())
         });
         if !opts.tools.is_empty() && sys.is_live() {
             progress("Running the external tools beside the modules …");
@@ -432,10 +432,10 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
 
     // what the tools and the post-module checks (the baseline's package checks) left out
-    for note in crate::modules::common::take_cut_short() {
+    for note in sys.take_cut_short().into_iter().chain(crate::cutshort::take_cut_short()) {
         col.note(note);
     }
-    for (what, limit) in crate::modules::common::take_cut_user_places() {
+    for (what, limit) in sys.take_cut_user_places() {
         col.push(crate::modules::common::cut_place_finding("integrity", &what, limit));
     }
     reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col, sys, cfg);
@@ -592,10 +592,10 @@ fn run_module(
         ModuleId::Integrity => integrity::run(ctx, col),
     }));
     // searches that stopped at their limit, and tools that did not finish
-    for note in crate::modules::common::take_cut_short() {
+    for note in ctx.sys.take_cut_short().into_iter().chain(crate::cutshort::take_cut_short()) {
         col.gap(format!("{}: {note}", m.id()));
     }
-    for (what, limit) in crate::modules::common::take_cut_user_places() {
+    for (what, limit) in ctx.sys.take_cut_user_places() {
         col.push(crate::modules::common::cut_place_finding(m.id(), &what, limit));
     }
     let log = ctx.sys.take_read_log();
