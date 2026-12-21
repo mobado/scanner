@@ -70,8 +70,10 @@ fn package_records(sys: &SysRoot, paths: &[String]) -> HashMap<String, Vec<(Stri
     let mut out: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for p in paths {
         for name in dpkg_names(p) {
-            if let Some(records) = index.sums.get(&name) {
-                out.entry(p.clone()).or_default().extend(records.iter().cloned());
+            if let Some(records) = index.sums.get(name.as_str()) {
+                out.entry(p.clone())
+                    .or_default()
+                    .extend(records.iter().map(|(pkg, sum)| (pkg.to_string(), sum.clone())));
             }
         }
         // configuration files (conffiles) have their checksum in the status file
@@ -287,14 +289,14 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
     let mut listed: HashMap<&String, Vec<String>> = HashMap::new();
     let mut unknown: HashMap<&String, String> = HashMap::new();
     for (path, names) in &names_of {
-        for pkg in names.iter().filter_map(|n| index.listed.get(n)).flatten() {
+        for pkg in names.iter().filter_map(|n| index.listed.get(n.as_str())).flatten() {
             // without a status file there is nothing to check a list against
             if !(known.is_empty() || known.contains(bare(pkg))) {
                 unknown.insert(path, pkg.to_string());
                 continue;
             }
             let by = listed.entry(path).or_default();
-            if !by.iter().any(|p| p == pkg) {
+            if !by.iter().any(|p| **p == **pkg) {
                 by.push(pkg.to_string());
             }
         }
@@ -302,9 +304,9 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
     // the checksums the listing packages record for these files
     let mut recorded: HashMap<&String, Vec<(String, String)>> = HashMap::new();
     for (path, by) in &listed {
-        for (pkg, sum) in names_of[path].iter().filter_map(|n| index.sums.get(n)).flatten() {
-            if by.contains(pkg) {
-                recorded.entry(path).or_default().push((pkg.clone(), sum.clone()));
+        for (pkg, sum) in names_of[path].iter().filter_map(|n| index.sums.get(n.as_str())).flatten() {
+            if by.iter().any(|b| **b == **pkg) {
+                recorded.entry(path).or_default().push((pkg.to_string(), sum.clone()));
             }
         }
     }
@@ -328,7 +330,7 @@ pub fn owners(sys: &SysRoot, paths: &[String], check: Check) -> HashMap<String, 
         if meta.file_type().is_symlink() {
             // a package that records a checksum for this path ships a regular file here: a link
             // in its place is a replacement, whatever it points at (a program of the system, say)
-            if names_of.get(path).is_some_and(|names| names.iter().any(|n| index.sums.contains_key(n))) {
+            if names_of.get(path).is_some_and(|names| names.iter().any(|n| index.sums.contains_key(n.as_str()))) {
                 sys.note_replaced_by_link(path, bare(&first));
                 continue;
             }

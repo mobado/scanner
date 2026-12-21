@@ -559,7 +559,7 @@ pub fn package_times(ctx: &ScanCtx, wanted: &HashSet<String>) -> HashMap<String,
         let old = path.strip_prefix("/usr").filter(|rest| rest.starts_with("/bin/") || rest.starts_with("/sbin/"));
         for key in std::iter::once(path.as_str()).chain(old) {
             for package in index.listed.get(key.trim_start_matches('/')).into_iter().flatten() {
-                let time = *written.entry(package.as_str()).or_insert_with(|| {
+                let time = *written.entry(package.as_ref()).or_insert_with(|| {
                     ctx.sys.metadata(format!("/var/lib/dpkg/info/{package}.list")).ok().map(|m| m.ctime())
                 });
                 if let Some(time) = time {
