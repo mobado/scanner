@@ -468,36 +468,45 @@ pub fn compare(base: &Baseline, inv: &Inventory, modules_now: &[String]) -> (Vec
     compare_with(base, inv, modules_now, &|_, _| false)
 }
 
-/// [`compare`], leaving out new listening ports of programs accepted by
-/// `trusted(name, program file)`.
-pub fn compare_with(
-    base: &Baseline,
-    inv: &Inventory,
-    modules_now: &[String],
-    trusted: &dyn Fn(&str, &str) -> bool,
-) -> (Vec<Finding>, Vec<String>) {
-    let mut out = Vec::new();
-    let mut notes = Vec::new();
-    let both = |m: &str| base.modules.iter().any(|x| x == m) && modules_now.iter().any(|x| x == m);
-    let src = format!("baseline from {} ({})", base.created_at, base.hostname);
+/// What the comparison with a baseline looks at, and the ways it does: each kind of thing the baseline
+/// holds is compared by a function of its own, which adds findings (`out`) and notes about what was
+/// not compared. `compare_with` calls them in an order that matters (what is lowered afterwards must
+/// already be there).
+struct Comparing<'a> {
+    base: &'a Baseline,
+    inv: &'a Inventory,
+    modules_now: &'a [String],
+    src: String,
+}
 
-    if both("fs_perms") {
-        let old: BTreeMap<&str, &SuidEntry> = base.suid.iter().map(|e| (e.path.as_str(), e)).collect();
-        let new: BTreeMap<&str, &SuidEntry> = inv.suid.iter().map(|e| (e.path.as_str(), e)).collect();
-        for (path, e) in &new {
-            let ev = format!(
-                "{path} mode {} owner {}:{} sha256 {}",
-                e.mode,
-                e.uid,
-                e.gid,
-                e.sha256.as_deref().unwrap_or("(content not checked)")
-            );
-            let verify = vec![
-                Verify::cmd("stat").arg(path),
-                Verify::cmd("dpkg -S").arg(path),
-                Verify::cmd("sha256sum").arg(path),
-            ];
-            match old.get(path) {
+impl Comparing<'_> {
+    /// Did the module run in the scan of the baseline and in this one?
+    fn both(&self, module: &str) -> bool {
+        self.base.modules.iter().any(|x| x == module) && self.modules_now.iter().any(|x| x == module)
+    }
+
+    /// SUID and SGID files (`fs_perms`): new and changed ones, and the note when `fs_perms` did not run in both scans.
+    fn compare_suid(&self, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
+        let (base, inv) = (self.base, self.inv);
+        let src = self.src.as_str();
+        let both = |m: &str| self.both(m);
+        if both("fs_perms") {
+            let old: BTreeMap<&str, &SuidEntry> = base.suid.iter().map(|e| (e.path.as_str(), e)).collect();
+            let new: BTreeMap<&str, &SuidEntry> = inv.suid.iter().map(|e| (e.path.as_str(), e)).collect();
+            for (path, e) in &new {
+                let ev = format!(
+                    "{path} mode {} owner {}:{} sha256 {}",
+                    e.mode,
+                    e.uid,
+                    e.gid,
+                    e.sha256.as_deref().unwrap_or("(content not checked)")
+                );
+                let verify = vec![
+                    Verify::cmd("stat").arg(path),
+                    Verify::cmd("dpkg -S").arg(path),
+                    Verify::cmd("sha256sum").arg(path),
+                ];
+                match old.get(path) {
                 None => out.push(
                     Finding::new(Severity::Critical, MODULE, "BASE-SUID-NEW", format!("New SUID/SGID file since the baseline: {path}"))
                         .path(path)
@@ -525,79 +534,96 @@ pub fn compare_with(
                 ),
                 _ => {}
             }
+            }
+            for path in old.keys().filter(|p| !new.contains_key(*p)) {
+                out.push(
+                    Finding::new(
+                        Severity::Low,
+                        MODULE,
+                        "BASE-SUID-REMOVED",
+                        format!("SUID/SGID file gone since the baseline: {path}"),
+                    )
+                    .path(path)
+                    .evidence(format!("{path} was in {src}"))
+                    .description("The file was removed or lost SUID/SGID – usually an uninstall.")
+                    .verify(Verify::cmd("ls -l").arg(path)),
+                );
+            }
+        } else {
+            notes.push("SUID/SGID was not compared with the baseline (fs_perms did not run in both scans)".into());
         }
-        for path in old.keys().filter(|p| !new.contains_key(*p)) {
-            out.push(
-                Finding::new(
-                    Severity::Low,
-                    MODULE,
-                    "BASE-SUID-REMOVED",
-                    format!("SUID/SGID file gone since the baseline: {path}"),
-                )
-                .path(path)
-                .evidence(format!("{path} was in {src}"))
-                .description("The file was removed or lost SUID/SGID – usually an uninstall.")
-                .verify(Verify::cmd("ls -l").arg(path)),
-            );
-        }
-    } else {
-        notes.push("SUID/SGID was not compared with the baseline (fs_perms did not run in both scans)".into());
     }
 
-    if both("fs_perms") {
-        compare_capabilities(base, inv, &src, &mut out);
-        compare_home_programs(base, inv, &src, &mut out);
+    /// Capabilities, and the programs in home folders (`fs_perms`).
+    fn compare_file_programs(&self, out: &mut Vec<Finding>) {
+        let (base, inv) = (self.base, self.inv);
+        let src = self.src.as_str();
+        let both = |m: &str| self.both(m);
+        if both("fs_perms") {
+            compare_capabilities(base, inv, src, out);
+            compare_home_programs(base, inv, src, out);
+        }
     }
 
-    if both("net_proc") {
-        // Programs such as KDE Connect, Tailscale or the NFS client pick a random (ephemeral)
-        // port at every start. A random port of a program that already listened when the baseline
-        // was made is not new; any other new port is reported, grouped per program. Programs are
-        // identified by their full path, since anyone can name a program after another one.
-        let known: BTreeSet<(&str, &str)> =
-            base.listeners.iter().filter(|l| !l.exe.is_empty()).map(|l| (l.proto.as_str(), l.exe.as_str())).collect();
-        // sockets without a readable path, and all entries of older baselines, only have a name:
-        // the name is trusted for installed programs (and where there is no path now either)
-        let named: BTreeSet<(&str, &str)> = base
-            .listeners
-            .iter()
-            .filter(|l| l.exe.is_empty())
-            .map(|l| (l.proto.as_str(), l.process.as_str()))
-            .collect();
-        let mut fresh: BTreeMap<(String, String), Vec<ListenerKey>> = BTreeMap::new();
-        for l in listener_keys(inv) {
-            // the same port and program as at baseline time, and no more reachable than then
-            if crate::baseline::listener_known(&base.listeners, &l) {
-                continue;
+    /// Listening ports (`net_proc`), and the note that the firewall's rules could not be read.
+    fn compare_listeners(&self, trusted: &dyn Fn(&str, &str) -> bool, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
+        let (base, inv) = (self.base, self.inv);
+        let src = self.src.as_str();
+        let both = |m: &str| self.both(m);
+        if both("net_proc") {
+            // Programs such as KDE Connect, Tailscale or the NFS client pick a random (ephemeral)
+            // port at every start. A random port of a program that already listened when the baseline
+            // was made is not new; any other new port is reported, grouped per program. Programs are
+            // identified by their full path, since anyone can name a program after another one.
+            let known: BTreeSet<(&str, &str)> = base
+                .listeners
+                .iter()
+                .filter(|l| !l.exe.is_empty())
+                .map(|l| (l.proto.as_str(), l.exe.as_str()))
+                .collect();
+            // sockets without a readable path, and all entries of older baselines, only have a name:
+            // the name is trusted for installed programs (and where there is no path now either)
+            let named: BTreeSet<(&str, &str)> = base
+                .listeners
+                .iter()
+                .filter(|l| l.exe.is_empty())
+                .map(|l| (l.proto.as_str(), l.process.as_str()))
+                .collect();
+            let mut fresh: BTreeMap<(String, String), Vec<ListenerKey>> = BTreeMap::new();
+            for l in listener_keys(inv) {
+                // the same port and program as at baseline time, and no more reachable than then
+                if crate::baseline::listener_known(&base.listeners, &l) {
+                    continue;
+                }
+                let installed = l.exe.is_empty() || crate::exceptions::is_under_usr(&l.exe);
+                if l.port >= 32768
+                    && (known.contains(&(l.proto.as_str(), l.exe.as_str()))
+                        || (installed && named.contains(&(l.proto.as_str(), l.process.as_str()))))
+                {
+                    continue;
+                }
+                fresh.entry((l.process.clone(), l.exe.clone())).or_default().push(l);
             }
-            let installed = l.exe.is_empty() || crate::exceptions::is_under_usr(&l.exe);
-            if l.port >= 32768
-                && (known.contains(&(l.proto.as_str(), l.exe.as_str()))
-                    || (installed && named.contains(&(l.proto.as_str(), l.process.as_str()))))
-            {
-                continue;
-            }
-            fresh.entry((l.process.clone(), l.exe.clone())).or_default().push(l);
-        }
-        for ((process, exe), list) in fresh {
-            // new ports of a program the user trusts (by name and program file) are not reported
-            if trusted(&process, &exe) {
-                continue;
-            }
-            let fixed = list.iter().any(|l| l.port < 32768);
-            // a port reachable only from this computer (a development server, a program's own
-            // helper) is worth a look but is not a way in (found by the lab's false-alarm test)
-            let only_here = list.iter().all(|l| {
-                let mut seen = inv
-                    .connections
-                    .iter()
-                    .filter(|c| c.listening && c.local_port == l.port && c.proto.starts_with(l.proto.as_str()))
-                    .peekable();
-                seen.peek().is_some()
-                    && seen.all(|c| c.local_addr.parse().is_ok_and(|a| crate::modules::net_proc::ip_is_loopback(&a)))
-            });
-            let ports: Vec<String> = list.iter().map(|l| format!("{}/{}", l.proto, l.port)).collect();
-            out.push(
+            for ((process, exe), list) in fresh {
+                // new ports of a program the user trusts (by name and program file) are not reported
+                if trusted(&process, &exe) {
+                    continue;
+                }
+                let fixed = list.iter().any(|l| l.port < 32768);
+                // a port reachable only from this computer (a development server, a program's own
+                // helper) is worth a look but is not a way in (found by the lab's false-alarm test)
+                let only_here = list.iter().all(|l| {
+                    let mut seen = inv
+                        .connections
+                        .iter()
+                        .filter(|c| c.listening && c.local_port == l.port && c.proto.starts_with(l.proto.as_str()))
+                        .peekable();
+                    seen.peek().is_some()
+                        && seen
+                            .all(|c| c.local_addr.parse().is_ok_and(|a| crate::modules::net_proc::ip_is_loopback(&a)))
+                });
+                let ports: Vec<String> = list.iter().map(|l| format!("{}/{}", l.proto, l.port)).collect();
+                out.push(
                 Finding::new(
                     if fixed && !only_here { Severity::High } else { Severity::Medium },
                     MODULE,
@@ -631,27 +657,37 @@ pub fn compare_with(
                 // the program chose its own name, so it is quoted
                 .verify(Verify::cmd("ss -tulpn").pipe(Verify::cmd("grep -F --").arg(&process))),
             );
+            }
+        } else {
+            notes.push(
+                "Listening ports were not compared with the baseline (net_proc did not run in both scans)".into(),
+            );
         }
-    } else {
-        notes.push("Listening ports were not compared with the baseline (net_proc did not run in both scans)".into());
-    }
-    if both("net_proc") && base.firewall_rules.is_some() && inv.firewall_rules.is_none() {
-        notes.push(
-            "The firewall rules were NOT compared with the baseline: they could not be read in this scan.".into(),
-        );
+        if both("net_proc") && base.firewall_rules.is_some() && inv.firewall_rules.is_none() {
+            notes.push(
+                "The firewall rules were NOT compared with the baseline: they could not be read in this scan.".into(),
+            );
+        }
     }
 
-    // desktop files are recorded by desktop_session (by persistence in older versions)
-    let now = |m: &str| modules_now.iter().any(|x| x == m);
-    let desktop = now("desktop_session") && base.modules.iter().any(|m| m == "desktop_session" || m == "persistence");
-    // a baseline from before 0.40.50 holds ufw's files as persistence files; the firewall's own comparison
-    // (BASE-FIREWALL-*) judges them now, and a rule that closes or switches on is no alarm
-    let covered = |path: &str| {
-        !path.starts_with("/etc/ufw/") && if is_desktop_path(path) { desktop } else { both("persistence") }
-    };
-    if both("persistence") || desktop {
-        for (path, hash) in inv.persistence_files.iter().filter(|(p, _)| covered(p)) {
-            match base.persistence_files.get(path) {
+    /// Persistence files (desktop files too, which `desktop_session` records), enabled units, programs in /usr/local and accounts.
+    fn compare_persistence(&self, out: &mut Vec<Finding>, notes: &mut Vec<String>) {
+        let (base, inv) = (self.base, self.inv);
+        let src = self.src.as_str();
+        let both = |m: &str| self.both(m);
+        let modules_now = self.modules_now;
+        // desktop files are recorded by desktop_session (by persistence in older versions)
+        let now = |m: &str| modules_now.iter().any(|x| x == m);
+        let desktop =
+            now("desktop_session") && base.modules.iter().any(|m| m == "desktop_session" || m == "persistence");
+        // a baseline from before 0.40.50 holds ufw's files as persistence files; the firewall's own comparison
+        // (BASE-FIREWALL-*) judges them now, and a rule that closes or switches on is no alarm
+        let covered = |path: &str| {
+            !path.starts_with("/etc/ufw/") && if is_desktop_path(path) { desktop } else { both("persistence") }
+        };
+        if both("persistence") || desktop {
+            for (path, hash) in inv.persistence_files.iter().filter(|(p, _)| covered(p)) {
+                match base.persistence_files.get(path) {
                 None => out.push(
                     Finding::new(Severity::High, MODULE, "BASE-PERSIST-NEW", format!("New persistence file since the baseline: {path}"))
                         .path(path)
@@ -672,94 +708,136 @@ pub fn compare_with(
                 ),
                 _ => {}
             }
-        }
-        // (environment files in /run were recorded by 0.40.5 to 0.40.7: gone from the list, not removed)
-        for path in base.persistence_files.keys().filter(|p| {
-            covered(p)
-                && !inv.persistence_files.contains_key(*p)
-                && !(p.starts_with("/run/") && !p.starts_with("/run/systemd/"))
-        }) {
-            out.push(
-                Finding::new(
-                    Severity::Low,
-                    MODULE,
-                    "BASE-PERSIST-REMOVED",
-                    format!("Persistence file gone since the baseline: {path}"),
-                )
-                .path(path)
-                .evidence(format!("{path} was in {src}"))
-                .description("The file has been removed since the baseline.")
-                .verify(Verify::cmd("ls -l").arg(path)),
+            }
+            // (environment files in /run were recorded by 0.40.5 to 0.40.7: gone from the list, not removed)
+            for path in base.persistence_files.keys().filter(|p| {
+                covered(p)
+                    && !inv.persistence_files.contains_key(*p)
+                    && !(p.starts_with("/run/") && !p.starts_with("/run/systemd/"))
+            }) {
+                out.push(
+                    Finding::new(
+                        Severity::Low,
+                        MODULE,
+                        "BASE-PERSIST-REMOVED",
+                        format!("Persistence file gone since the baseline: {path}"),
+                    )
+                    .path(path)
+                    .evidence(format!("{path} was in {src}"))
+                    .description("The file has been removed since the baseline.")
+                    .verify(Verify::cmd("ls -l").arg(path)),
+                );
+            }
+        } else {
+            notes.push(
+                "Persistence files were not compared with the baseline (persistence did not run in both scans)".into(),
             );
         }
-    } else {
-        notes.push(
-            "Persistence files were not compared with the baseline (persistence did not run in both scans)".into(),
-        );
-    }
-    if both("persistence") {
-        compare_enabled_units(base, inv, &src, &mut out);
-        compare_local_programs(base, inv, &src, &mut out);
-    }
-    if both("persistence") && !base.accounts.is_empty() && !inv.accounts.is_empty() {
-        compare_accounts(&base.accounts, &inv.accounts, &src, &mut out);
-    }
-
-    // a user's own desktop settings change in daily use; system files and other files do not
-    for f in out.iter_mut().filter(|f| f.rule == "BASE-PERSIST-NEW" || f.rule == "BASE-PERSIST-CHANGED") {
-        // the file the finding is about, from its own field: never cut out of the evidence text, which
-        // a file name can shape (and which starts with a size, not a hash, for a large file); a
-        // finding without it is not lowered
-        let path = f.path.as_deref().unwrap_or("");
-        let own = path.starts_with("/home/") || path.starts_with("/root/");
-        if is_desktop_path(path) && own {
-            f.severity = Severity::Medium;
-            f.description = "A file that starts things in a desktop session is new or changed. Adding an autostart entry or changing a desktop setting does this; check that it was you.".into();
-        } else if own
-            && (path.ends_with("mimeapps.list")
-                || path.ends_with("/.vimrc")
-                || path.contains("/.vim/")
-                || path.contains("/.config/nvim/"))
-        {
-            f.severity = Severity::Medium;
-            f.description = "Your editor's settings or the list of programs that open your files is new or changed. Using the editor or choosing a default program does this; check that it was you.".into();
-        } else if path.ends_with("/tasks.json") && own {
-            f.severity = Severity::Medium;
-            f.description =
-                "A task that runs when a folder is opened is new or changed. Check the command it runs.".into();
-        } else if path.ends_with(".pth") && own {
-            f.severity = Severity::Medium;
-            f.description = "A Python path file in your home folder is new or changed. Installing or removing a Python package does this; check the folders and lines it names.".into();
-        } else if path.ends_with("/pkcs11.txt") && own {
-            // browsers and mail clients write these themselves; PERS-KEY-MODULE judges the libraries
-            f.severity = Severity::Medium;
-            f.description = "The list of key libraries of a browser or mail program is new or changed. The program writes it itself; check that the library= lines name nothing you do not know.".into();
+        if both("persistence") {
+            compare_enabled_units(base, inv, src, out);
+            compare_local_programs(base, inv, src, out);
+        }
+        if both("persistence") && !base.accounts.is_empty() && !inv.accounts.is_empty() {
+            compare_accounts(&base.accounts, &inv.accounts, src, out);
         }
     }
-    compare_access(base, inv, &both, &src, &mut out);
-    if both("desktop_session") {
-        compare_desktop(base.desktop.as_deref(), inv.desktop.as_deref(), &src, &mut out);
-    }
 
-    if both("kernel") && !base.boot.is_empty() && !inv.boot.is_empty() {
-        compare_boot(&base.boot, &inv.boot, &src, &mut out);
-    }
-
-    // a baseline made by an older version did not record every kind of file yet (the library path
-    // files /etc/ld.so.conf* were added later); those are "newly tracked", not suspicious
-    // (what was held back from the baseline stays what it was, whatever version it now says)
-    let older = base.scanner_version != env!("CARGO_PKG_VERSION");
-    if older || !base.held_back.is_empty() {
-        for f in out.iter_mut() {
-            let Some(path) = f.path.as_deref() else { continue };
-            if f.rule == "BASE-PERSIST-NEW"
-                && (base.held_back.contains(path) || older && newly_watched(inv, path, &base.scanner_version))
+    /// A user's own desktop settings change in daily use: findings about them are lowered; system files and others are not.
+    fn lower_own_desktop_settings(&self, out: &mut [Finding]) {
+        // a user's own desktop settings change in daily use; system files and other files do not
+        for f in out.iter_mut().filter(|f| f.rule == "BASE-PERSIST-NEW" || f.rule == "BASE-PERSIST-CHANGED") {
+            // the file the finding is about, from its own field: never cut out of the evidence text, which
+            // a file name can shape (and which starts with a size, not a hash, for a large file); a
+            // finding without it is not lowered
+            let path = f.path.as_deref().unwrap_or("");
+            let own = path.starts_with("/home/") || path.starts_with("/root/");
+            if is_desktop_path(path) && own {
+                f.severity = Severity::Medium;
+                f.description = "A file that starts things in a desktop session is new or changed. Adding an autostart entry or changing a desktop setting does this; check that it was you.".into();
+            } else if own
+                && (path.ends_with("mimeapps.list")
+                    || path.ends_with("/.vimrc")
+                    || path.contains("/.vim/")
+                    || path.contains("/.config/nvim/"))
             {
-                f.severity = Severity::Low;
-                f.description = "This kind of file was not tracked yet when the baseline was made by an older scanner version, so it is new to the baseline, not necessarily new on the machine. It is added to the baseline automatically after a clean scan as root.".into();
+                f.severity = Severity::Medium;
+                f.description = "Your editor's settings or the list of programs that open your files is new or changed. Using the editor or choosing a default program does this; check that it was you.".into();
+            } else if path.ends_with("/tasks.json") && own {
+                f.severity = Severity::Medium;
+                f.description =
+                    "A task that runs when a folder is opened is new or changed. Check the command it runs.".into();
+            } else if path.ends_with(".pth") && own {
+                f.severity = Severity::Medium;
+                f.description = "A Python path file in your home folder is new or changed. Installing or removing a Python package does this; check the folders and lines it names.".into();
+            } else if path.ends_with("/pkcs11.txt") && own {
+                // browsers and mail clients write these themselves; PERS-KEY-MODULE judges the libraries
+                f.severity = Severity::Medium;
+                f.description = "The list of key libraries of a browser or mail program is new or changed. The program writes it itself; check that the library= lines name nothing you do not know.".into();
             }
         }
     }
+
+    /// Who may log in or use what, the desktop, and the boot settings.
+    fn compare_access_and_boot(&self, out: &mut Vec<Finding>) {
+        let (base, inv) = (self.base, self.inv);
+        let src = self.src.as_str();
+        let both = |m: &str| self.both(m);
+        compare_access(base, inv, &both, src, out);
+        if both("desktop_session") {
+            compare_desktop(base.desktop.as_deref(), inv.desktop.as_deref(), src, out);
+        }
+
+        if both("kernel") && !base.boot.is_empty() && !inv.boot.is_empty() {
+            compare_boot(&base.boot, &inv.boot, src, out);
+        }
+    }
+
+    /// A baseline from an older version did not record every kind of file: what is new for that reason is Low.
+    fn lower_what_the_baseline_did_not_track(&self, out: &mut [Finding]) {
+        let (base, inv) = (self.base, self.inv);
+        // a baseline made by an older version did not record every kind of file yet (the library path
+        // files /etc/ld.so.conf* were added later); those are "newly tracked", not suspicious
+        // (what was held back from the baseline stays what it was, whatever version it now says)
+        let older = base.scanner_version != env!("CARGO_PKG_VERSION");
+        if older || !base.held_back.is_empty() {
+            for f in out.iter_mut() {
+                let Some(path) = f.path.as_deref() else { continue };
+                if f.rule == "BASE-PERSIST-NEW"
+                    && (base.held_back.contains(path) || older && newly_watched(inv, path, &base.scanner_version))
+                {
+                    f.severity = Severity::Low;
+                    f.description = "This kind of file was not tracked yet when the baseline was made by an older scanner version, so it is new to the baseline, not necessarily new on the machine. It is added to the baseline automatically after a clean scan as root.".into();
+                }
+            }
+        }
+    }
+}
+
+/// [`compare`], leaving out new listening ports of programs accepted by
+/// `trusted(name, program file)`.
+pub fn compare_with(
+    base: &Baseline,
+    inv: &Inventory,
+    modules_now: &[String],
+    trusted: &dyn Fn(&str, &str) -> bool,
+) -> (Vec<Finding>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    let comparing =
+        Comparing { base, inv, modules_now, src: format!("baseline from {} ({})", base.created_at, base.hostname) };
+
+    comparing.compare_suid(&mut out, &mut notes);
+
+    comparing.compare_file_programs(&mut out);
+
+    comparing.compare_listeners(trusted, &mut out, &mut notes);
+
+    comparing.compare_persistence(&mut out, &mut notes);
+
+    comparing.lower_own_desktop_settings(&mut out);
+    comparing.compare_access_and_boot(&mut out);
+
+    comparing.lower_what_the_baseline_did_not_track(&mut out);
     (out, notes)
 }
 
