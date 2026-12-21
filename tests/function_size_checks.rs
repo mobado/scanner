@@ -6,11 +6,12 @@
 use std::fs;
 
 /// The longest function of each file, in lines (a limit is lowered as the long ones that are left are split).
-const LIMITS: [(&str, usize); 4] = [
+const LIMITS: [(&str, usize); 5] = [
     ("src/baseline/compare.rs", 200),
     ("src/modules/proc_audit.rs", 160),
     ("src/modules/persistence/systemd.rs", 140),
     ("src/modules/correlate/mod.rs", 140),
+    ("src/modules/net_proc/mod.rs", 130),
 ];
 
 fn longest(text: &str) -> Vec<(usize, String)> {
