@@ -74,10 +74,13 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
 /// request and the reply going through it (`--pipe`). `probe` runs `/usr/bin/true` instead, to see
 /// whether the sandbox can be made at all.
 pub fn sandbox_arguments(mode: Mode, caller: Option<u32>, probe: bool) -> Vec<String> {
-    let mut args: Vec<String> = ["--pipe", "--wait", "--quiet", "--collect", "--description=scanner helper"]
-        .iter()
-        .map(|a| a.to_string())
-        .collect();
+    // systemd-run would otherwise expand "$$" and "${...}" in the command's arguments, and the text
+    // the password dialog showed (`--described=`) would reach the helper changed
+    let mut args: Vec<String> =
+        ["--pipe", "--wait", "--quiet", "--collect", "--expand-environment=no", "--description=scanner helper"]
+            .iter()
+            .map(|a| a.to_string())
+            .collect();
     for property in sandbox_properties(mode) {
         args.push(format!("--property={property}"));
     }

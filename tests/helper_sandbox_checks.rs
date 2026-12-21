@@ -300,3 +300,35 @@ fn what_the_nightly_service_and_the_scan_helper_write_differs_only_on_purpose() 
     let journal = scanner::modules::integrity::JOURNAL_TMPDIR;
     assert!(nightly.contains(journal) && helper.contains(journal), "{journal}");
 }
+
+#[test]
+fn what_the_password_dialog_showed_reaches_the_helper_unchanged_through_a_real_systemd_run() {
+    // systemd-run expands "$$" and "${...}" in the command's arguments unless told not to; the text
+    // the dialog showed would then differ from the one the helper compares with
+    let args = sandbox_arguments(Mode::Change, None, false);
+    let at = args.iter().position(|a| a == "--").expect("separator");
+    assert!(args[..at].contains(&"--expand-environment=no".to_string()), "systemd-run must not expand: {args:?}");
+    // the same options, without the sandbox's properties, in the user's own service manager
+    let options: Vec<&String> =
+        args[..at].iter().filter(|a| !a.starts_with("--property=") && !a.starts_with("--setenv=")).collect();
+    let user = std::process::Command::new("systemd-run")
+        .args(["--user", "--pipe", "--wait", "--quiet", "--collect", "--", "/usr/bin/true"])
+        .stdin(std::process::Stdio::null())
+        .output();
+    if !user.is_ok_and(|o| o.status.success()) {
+        eprintln!("skipped: no systemd-run --user here; the lab's helper test runs the whole chain");
+        return;
+    }
+    for text in ["hide $$ now", "hide ${X} now", "hide ${text with spaces} now", "$HOME and $(id) and `id`"] {
+        let described = format!("--described={text}");
+        let out = std::process::Command::new("systemd-run")
+            .arg("--user")
+            .args(&options)
+            .args(["--", "/usr/bin/printf", "%s", &described])
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("systemd-run");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), described);
+    }
+}
