@@ -1024,6 +1024,28 @@ mod approvals_after_a_partial_scan {
     }
 
     #[test]
+    fn reports_are_read_newest_first_and_only_until_the_answer_is_settled() {
+        let dir = folder();
+        let places = places(dir.path());
+        evil_cron(&places);
+        for _ in 0..3 {
+            scan(&places, &["kernel"]);
+        }
+        let last = scan(&places, &["persistence"]);
+        let finding = last.findings.iter().find(|f| f.rule.starts_with("PERS-CRON")).expect("a cron finding");
+        let before = scanner::helper::reports_read();
+        let answer = scanner::helper::check_approval(
+            &places,
+            &finding.rule,
+            &finding.title,
+            finding.severity,
+            &finding.subjects,
+        );
+        assert_eq!(answer, Ok(()));
+        assert_eq!(scanner::helper::reports_read() - before, 1, "the last scan holds it");
+    }
+
+    #[test]
     fn only_the_newest_few_earlier_scans_are_kept_and_only_root_can_enter_the_folder() {
         use std::os::unix::fs::PermissionsExt;
         let dir = folder();

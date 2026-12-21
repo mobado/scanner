@@ -666,6 +666,7 @@ const MOST_REPORT_AGE_DAYS: i64 = 30;
 /// A report root wrote, read for checking a request: as root only if nobody else could have written
 /// it, at most [`MOST_REPORT_AGE_DAYS`] old, with its texts as the window shows them.
 fn root_report(path: &Path) -> Result<crate::report::Report, String> {
+    REPORTS_READ.with(|n| n.set(n.get() + 1));
     if crate::sys::is_root() {
         if let Some(why) = crate::trust::changeable_by_others(path) {
             return Err(format!("{} was not opened: {why}", path.display()));
@@ -678,6 +679,15 @@ fn root_report(path: &Path) -> Result<crate::report::Report, String> {
         serde_json::from_str(&text).map_err(|e| format!("{} is not a report: {e}", path.display()))?;
     recent(&report).map_err(|why| format!("{} {why}", path.display()))?;
     Ok(report.shown())
+}
+
+thread_local! {
+    static REPORTS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many of the helper's saved reports this thread has read (for tests).
+pub fn reports_read() -> usize {
+    REPORTS_READ.with(std::cell::Cell::get)
 }
 
 /// How far ahead of this computer's clock a report's time may be.
@@ -699,32 +709,58 @@ fn recent(report: &crate::report::Report) -> Result<(), String> {
     Ok(())
 }
 
-/// The reports root wrote that can vouch for a request (the last scan through the helper, the last
-/// nightly report; each recent), with why the others cannot.
-fn vouching_reports(places: &Places) -> (Vec<(&'static str, crate::report::Report)>, Vec<String>) {
-    let mut reports: Vec<(&'static str, crate::report::Report)> = Vec::new();
-    let mut unusable = Vec::new();
-    let mut sources: Vec<(&'static str, Result<crate::report::Report, String>)> =
-        vec![("the last scan as administrator", root_report(&places.last_scan))];
-    for path in earlier_scans(&places.last_scan) {
-        sources.push(("an earlier scan as administrator", root_report(&path)));
+/// The reports root wrote that can vouch for a request (the scans through the helper, the last nightly
+/// report; each recent), read one at a time, the newest first: the answer is usually settled by the
+/// last scan, and each report can be large.
+struct Vouching {
+    /// The helper's saved scans that are not read yet, the newest first.
+    scans: std::collections::VecDeque<(&'static str, PathBuf)>,
+    next_scan: Option<(&'static str, crate::report::Report)>,
+    nightly: Option<(&'static str, crate::report::Report)>,
+    nightly_unusable: Option<String>,
+    /// Why some of them cannot vouch.
+    unusable: Vec<String>,
+    /// Those that have been read and looked at, the newest first.
+    read: Vec<(&'static str, crate::report::Report)>,
+}
+
+impl Vouching {
+    fn of(places: &Places) -> Vouching {
+        let mut scans =
+            std::collections::VecDeque::from([("the last scan as administrator", places.last_scan.clone())]);
+        scans.extend(earlier_scans(&places.last_scan).into_iter().map(|p| ("an earlier scan as administrator", p)));
+        let name = "the last nightly report";
+        let (nightly, nightly_unusable) = match crate::nightly::latest_report(&places.reports)
+            .and_then(|(path, r)| recent(&r).map(|_| r).map_err(|why| format!("{} {why}", path.display())))
+        {
+            Ok(report) => (Some((name, report)), None),
+            Err(why) => (None, Some(format!("{name}: {why}"))),
+        };
+        Vouching { scans, next_scan: None, nightly, nightly_unusable, unusable: Vec::new(), read: Vec::new() }
     }
-    sources.push((
-        "the last nightly report",
-        crate::nightly::latest_report(&places.reports)
-            .and_then(|(path, r)| recent(&r).map(|_| r).map_err(|why| format!("{} {why}", path.display()))),
-    ));
-    for (name, read) in sources {
-        match read {
-            Ok(report) => reports.push((name, report)),
-            // a missing earlier scan is nothing to say; the last one and the nightly report are
-            Err(_) if name.starts_with("an earlier") => {}
-            Err(why) => unusable.push(format!("{name}: {why}")),
+
+    /// Read and take the newest report that is left.
+    fn next(&mut self) -> Option<(&'static str, crate::report::Report)> {
+        while self.next_scan.is_none() {
+            let Some((name, path)) = self.scans.pop_front() else { break };
+            match root_report(&path) {
+                Ok(report) => self.next_scan = Some((name, report)),
+                // a missing earlier scan is nothing to say; the last one and the nightly report are
+                Err(_) if name.starts_with("an earlier") => {}
+                Err(why) => self.unusable.push(format!("{name}: {why}")),
+            }
         }
+        let made = |r: &Option<(&str, crate::report::Report)>| {
+            r.as_ref().and_then(|(_, r)| crate::clock::parse_stamp(&r.generated_at))
+        };
+        let nightly_is_newer = self.next_scan.is_none() || made(&self.nightly) > made(&self.next_scan);
+        let taken =
+            if nightly_is_newer && self.nightly.is_some() { self.nightly.take() } else { self.next_scan.take() };
+        if taken.is_none() {
+            self.unusable.extend(self.nightly_unusable.take());
+        }
+        taken
     }
-    // the newest first: what a newer scan that covered the same module no longer holds is gone
-    reports.sort_by_key(|(_, r)| std::cmp::Reverse(crate::clock::parse_stamp(&r.generated_at)));
-    (reports, unusable)
 }
 
 /// Why a request was not vouched for: no usable report, or none of them holds what it names.
@@ -813,19 +849,19 @@ fn keep_earlier_scan(last_scan: &Path) {
 /// of the same module has replaced does not vouch: if a newer scan covered the module of the finding
 /// and no longer holds it, the finding is gone, and approving it would be approving in advance.
 /// `Err(Some(why))` says that; `Err(None)` that no report holds it.
-fn vouched(
-    reports: &[(&'static str, crate::report::Report)],
-    holds: &dyn Fn(&crate::finding::Finding) -> bool,
-) -> Result<(), Option<String>> {
-    for (at, (name, report)) in reports.iter().enumerate() {
-        let Some(found) = report.findings.iter().find(|f| holds(f)) else { continue };
+fn vouched(reports: &mut Vouching, holds: &dyn Fn(&crate::finding::Finding) -> bool) -> Result<(), Option<String>> {
+    while let Some((name, report)) = reports.next() {
+        let Some(found) = report.findings.iter().find(|f| holds(f)) else {
+            reports.read.push((name, report));
+            continue;
+        };
         // a newer scan that did less (no deep check, not the tool that found it) did not look for it
         let looked = |newer: &crate::report::Report| {
             newer.modules.contains(&found.module)
                 && (newer.deep_pid_scan || !report.deep_pid_scan)
                 && report.tools_run.iter().all(|tool| newer.tools_run.contains(tool))
         };
-        if let Some((newer, _)) = reports[..at].iter().find(|(_, r)| looked(r)) {
+        if let Some((newer, _)) = reports.read.iter().find(|(_, r)| looked(r)) {
             return Err(Some(format!(
                 "{newer} covered {} and no longer holds it (it was in {name}), so it is gone",
                 found.module
@@ -844,13 +880,13 @@ pub fn check_approval(
     subjects: &[String],
 ) -> Result<(), String> {
     use std::collections::BTreeSet;
-    let (reports, unusable) = vouching_reports(places);
+    let mut reports = Vouching::of(places);
     let wanted: BTreeSet<&String> = subjects.iter().collect();
     let holds = |f: &crate::finding::Finding| {
         let level = f.severity == severity || f.lowered_from == Some(severity) || f.approved_as == Some(severity);
         f.rule == rule && f.title == title && level && f.subjects.iter().collect::<BTreeSet<_>>() == wanted
     };
-    match vouched(&reports, &holds) {
+    match vouched(&mut reports, &holds) {
         Ok(()) => return Ok(()),
         Err(Some(gone)) => {
             return Err(format!(
@@ -861,8 +897,8 @@ pub fn check_approval(
         Err(None) => {}
     }
     Err(not_vouched(
-        &reports,
-        &unusable,
+        &reports.read,
+        &reports.unusable,
         &format!("{rule} \"{}\" with these subjects and this level", crate::modules::common::clip(title, 120)),
         "hide it",
     ))
@@ -886,14 +922,16 @@ pub fn is_installed_program(f: &crate::finding::Finding, name: &str) -> bool {
 }
 
 pub fn check_trust(places: &Places, name: &str) -> Result<(), String> {
-    let (reports, unusable) = vouching_reports(places);
+    let mut reports = Vouching::of(places);
     let holds = |f: &crate::finding::Finding| f.rule == "NET-LISTEN-UNKNOWN" && is_installed_program(f, name);
-    match vouched(&reports, &holds) {
+    match vouched(&mut reports, &holds) {
         Ok(()) => Ok(()),
         Err(Some(gone)) => {
             Err(format!("an unknown listener of {name}: {gone}. Scan as administrator again, then trust it"))
         }
-        Err(None) => Err(not_vouched(&reports, &unusable, &format!("an unknown listener of {name}"), "trust it")),
+        Err(None) => {
+            Err(not_vouched(&reports.read, &reports.unusable, &format!("an unknown listener of {name}"), "trust it"))
+        }
     }
 }
 
