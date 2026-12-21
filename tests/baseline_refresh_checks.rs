@@ -98,3 +98,29 @@ fn an_apt_file_that_a_verified_upgrade_changed_is_no_reason_to_hold_back() {
     assert_eq!(may_take_in(&nightly, &base), Ok(()));
     assert_eq!(refresh_upgraded_written(&nightly, &path).expect("refresh").updated, 2);
 }
+
+#[test]
+fn a_removed_package_is_not_dropped_from_the_baseline_while_the_scan_finds_something_serious() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("baseline.json");
+    let mut first = report("old", &[(SOURCES, "s1")], &[]);
+    first.inventory.installed_packages = Some(vec!["auditd 1:4.0.2-2 amd64".into(), "tool 1.0 amd64".into()]);
+    Baseline::from_report(&first).save(&path).expect("save");
+    let before = std::fs::read(&path).expect("read");
+    // auditd is gone, nothing was upgraded, and the scan found something High
+    let mut nightly = report("old", &[(SOURCES, "s1")], &[]);
+    nightly.inventory.installed_packages = Some(vec!["tool 1.0 amd64".into()]);
+    nightly.findings.push(Finding::new(Severity::High, "net_proc", "NET-REVSHELL", "a shell talks to the internet"));
+    nightly.finalize();
+    let refresh = refresh_upgraded_written(&nightly, &path).expect("refresh");
+    assert!(refresh.written.is_none());
+    assert!(refresh.held_back.expect("held back").contains("1 high"));
+    assert_eq!(std::fs::read(&path).expect("read"), before, "the baseline is as it was");
+    // a clean scan drops it
+    nightly.findings.clear();
+    nightly.finalize();
+    let refresh = refresh_upgraded_written(&nightly, &path).expect("refresh");
+    assert!(refresh.written.is_some() && refresh.held_back.is_none());
+    let packages = Baseline::load(&path).expect("load").installed_packages.expect("packages");
+    assert_eq!(packages, vec!["tool 1.0 amd64".to_string()]);
+}

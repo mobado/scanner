@@ -128,7 +128,7 @@ pub struct Refresh {
     pub updated: usize,
     /// SHA-256 of the written baseline, if it was written.
     pub written: Option<String>,
-    /// Why nothing was updated although there were verified upgrades.
+    /// Why nothing was updated although there were verified upgrades or removed packages.
     pub held_back: Option<String>,
 }
 
@@ -177,14 +177,12 @@ pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
     Ok(())
 }
 
-/// [`refresh_upgraded`], plus what it wrote. Nothing is recorded when [`may_take_in`] refuses.
+/// [`refresh_upgraded`], plus what it wrote. Nothing is recorded when [`may_take_in`] refuses: not an
+/// upgrade, and not a removed package either.
 pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Result<Refresh, crate::error::ScanError> {
     let mut base = Baseline::load(path)?;
-    if !report.upgraded_files.is_empty() || !report.updated_packages.is_empty() {
-        if let Err(why) = may_take_in(report, &base) {
-            return Ok(Refresh { held_back: Some(why), ..Refresh::default() });
-        }
-    }
+    // asked of the baseline as it was, before anything is changed in it
+    let allowed = may_take_in(report, &base);
     let mut n = 0;
     for file in &report.upgraded_files {
         // a boot file that GRUB or fwupd rewrote after their own update
@@ -238,7 +236,15 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
             sums.retain(|key, _| installed.contains(&name_of(key)));
         }
     }
-    let written = if n > 0 || removed { Some(base.save(path)?) } else { None };
+    if n == 0 && !removed {
+        // verified upgrades that touch nothing recorded: say why, as before
+        let upgrades = !report.upgraded_files.is_empty() || !report.updated_packages.is_empty();
+        return Ok(Refresh { held_back: allowed.err().filter(|_| upgrades), ..Refresh::default() });
+    }
+    if let Err(why) = allowed {
+        return Ok(Refresh { held_back: Some(why), ..Refresh::default() });
+    }
+    let written = Some(base.save(path)?);
     Ok(Refresh { updated: n, written, held_back: None })
 }
 
