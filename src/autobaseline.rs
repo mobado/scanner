@@ -42,11 +42,11 @@ pub fn auto_save(report: &Report) -> AutoBaseline {
     auto_save_to(report, &default_path())
 }
 
+/// [`auto_save`] to this file.
 pub fn auto_save_to(report: &Report, path: &std::path::Path) -> AutoBaseline {
     auto_save_written(report, path).0
 }
 
-/// [`auto_save_to`], plus the SHA-256 of the file it wrote, if it wrote one.
 /// The core modules that ran but did not look at everything (`limited`), or failed: a baseline made
 /// from such a scan would count what they did not see as known. With the reason, naming them.
 fn not_everything_seen(report: &Report) -> Option<String> {
@@ -74,6 +74,7 @@ fn not_everything_seen(report: &Report) -> Option<String> {
     })
 }
 
+/// [`auto_save_to`], plus the SHA-256 of the file it wrote, if it wrote one.
 pub fn auto_save_written(report: &Report, path: &std::path::Path) -> (AutoBaseline, Option<String>) {
     if report.scan_root != "/" {
         return (AutoBaseline::NotNeeded, None);

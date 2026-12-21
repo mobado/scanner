@@ -418,7 +418,7 @@ pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 .about(jobs.iter().map(|job| format!("/var/spool/cron/atjobs/{job}")))
                 .description("at jobs run once at a given time and can be used to restart a backdoor.")
                 .verify("atq")
-                .verify("at -c <jobbnummer>"),
+                .verify("at -c <job-number>"),
         );
     }
 }

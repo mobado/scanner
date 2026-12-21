@@ -781,10 +781,6 @@ fn not_vouched(
     }
 }
 
-/// May this approval be carried out? Only if the last scan through the helper, or the last nightly
-/// report, holds a finding with this rule, title and level and exactly these subjects. The
-/// whitelist is the user's to change, but not to change in advance of a finding: a request for a
-/// finding that no report of root's holds is refused, however plausible it reads.
 /// The folder that holds the scans before the last one.
 fn earlier_folder(last_scan: &Path) -> PathBuf {
     last_scan.with_file_name("earlier-scans")
@@ -872,6 +868,10 @@ fn vouched(reports: &mut Vouching, holds: &dyn Fn(&crate::finding::Finding) -> b
     Err(None)
 }
 
+/// May this approval be carried out? Only if the last scan through the helper, or the last nightly
+/// report, holds a finding with this rule, title and level and exactly these subjects. The
+/// whitelist is the user's to change, but not to change in advance of a finding: a request for a
+/// finding that no report of root's holds is refused, however plausible it reads.
 pub fn check_approval(
     places: &Places,
     rule: &str,
@@ -904,10 +904,6 @@ pub fn check_approval(
     ))
 }
 
-/// May this program be trusted for its listening ports? Only if the last scan through the helper, or
-/// the last nightly report, holds an unknown listener of exactly that program: trusting a name that
-/// nothing listens under is trusting it in advance, and trusting `python3` hides every listener of
-/// every Python program.
 /// Does this finding say that `name` is the file name of a program under `/usr` that listens? Read
 /// from the finding's own fields (`program`, `program_path`), never from its title: a program in a
 /// home folder called `python3` must not be an excuse to trust every Python program under `/usr`, and
@@ -921,6 +917,10 @@ pub fn is_installed_program(f: &crate::finding::Finding, name: &str) -> bool {
         && path.rsplit('/').next() == Some(name)
 }
 
+/// May this program be trusted for its listening ports? Only if the last scan through the helper, or
+/// the last nightly report, holds an unknown listener of exactly that program: trusting a name that
+/// nothing listens under is trusting it in advance, and trusting `python3` hides every listener of
+/// every Python program.
 pub fn check_trust(places: &Places, name: &str) -> Result<(), String> {
     let mut reports = Vouching::of(places);
     let holds = |f: &crate::finding::Finding| f.rule == "NET-LISTEN-UNKNOWN" && is_installed_program(f, name);

@@ -15,6 +15,7 @@ The current series. Older minor versions are kept in [docs/changelog/](docs/chan
 * **The newest nightly report is the one written last** (`nightly::reports_in`): the newest was chosen by the local time in the file name, so a report written while the clock was wrong stayed "newest" and was never thinned out. Reports are now ordered by when the file was written, and one dated in the future counts as the oldest. Test in `tests/nightly_checks.rs`.
 * **One dpkg index for a whole scan** (`SysRoot::dpkg_index`): it was read again after two minutes, so a long scan could judge files of one report by two versions of dpkg's records. It is now kept until the next scan starts. `tests/dpkg_index_checks.rs` (the slow test is run by hand with `-- --ignored`).
 * **Check-it-yourself commands work on Debian 13** (`auth_logs`, `integrity`, `history`): they offered `last`, which a standard installation does not have. They use `journalctl`. The scanner does not read wtmpdb, where Debian 13 keeps logins; `docs/CHECKS.md` says so. `tests/verify_tip_checks.rs`.
+* **Comments on the right functions, and an English placeholder** (`helper`, `sys`, `common`, `autobaseline`; `at -c <job-number>` in `cron`).
 
 ## 0.40.55
 * **`check_systemd` is seven functions** (`persistence::systemd`, a pure split; the behaviour is the same, which the persistence tests show): the folders, finding the unit files, following a unit link, reading one unit and the findings of one unit were 300 lines in one function. `tests/function_size_checks.rs` keeps each function of the file under 140 lines.

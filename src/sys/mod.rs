@@ -746,7 +746,6 @@ impl SysRoot {
         Ok(StartFound { found: own.found, meta, trail, folder })
     }
 
-    /// The trail to the contents of `folder` (found by a walk at the end of `up`).
     /// Did the walk step from `from` onto a user's FUSE mount at `to`? Asked by mount id, without a
     /// request to that file system (see [`mount_of`]).
     pub(crate) fn entered_user_fuse(&self, from: &fs::File, to: &fs::File) -> bool {
@@ -754,6 +753,7 @@ impl SysRoot {
         to.is_some() && to != mount_of(from) && to.is_some_and(|id| self.user_fuse_mount(id) == Some(true))
     }
 
+    /// The trail to the contents of `folder` (found by a walk at the end of `up`).
     pub(crate) fn trail_below(&self, up: &Arc<Trail>, folder: &fs::File, meta: &fs::Metadata) -> Arc<Trail> {
         let mut choosers = up.choosers.clone();
         if meta.uid() != 0 && !self.own_folders().contains(&(meta.dev(), meta.ino())) && !kernels(folder) {
@@ -985,7 +985,6 @@ impl SysRoot {
         index
     }
 
-    /// Forget dpkg's records: the next question reads them again. Called when a scan starts.
     /// Change how many bytes of files that root does not own a scan may hash in all (tests use a
     /// small number). The next scan starts with the new amount.
     pub fn set_hash_budget(&self, bytes: u64) {
@@ -1035,6 +1034,7 @@ impl SysRoot {
         found
     }
 
+    /// Forget dpkg's records: the next question reads them again. Called when a scan starts.
     pub fn reset_dpkg_index(&self) {
         *self.shared.removals.lock().unwrap_or_else(|broken| broken.into_inner()) = None;
         // a scan starts with the whole budget for hashing what users own

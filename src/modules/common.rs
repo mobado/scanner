@@ -178,7 +178,6 @@ pub fn is_appimage_mount(sys: &crate::sys::SysRoot, exe: &str) -> bool {
         })
 }
 
-/// Assess a command or script line. An empty list means nothing suspicious.
 /// The commands of a line, as lists of words: split at `;`, `&&`, `||`, `&` and `|` (a pipe) outside
 /// quotes, also where no space is written (`curl x|sh`). `piped` says that the command reads what the
 /// one before it writes.
@@ -358,6 +357,7 @@ fn calls(lower: &str, needle: &str) -> bool {
         .any(|(at, _)| !lower[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
+/// Assess a command or script line. An empty list means nothing suspicious.
 pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     let mut out = Vec::new();
     let lower = cmd.to_lowercase();

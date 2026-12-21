@@ -37,3 +37,9 @@ fn no_finding_offers_a_command_that_debian_13_does_not_have() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn placeholders_in_commands_are_english() {
+    let cron = fs::read_to_string("src/modules/persistence/cron.rs").expect("source");
+    assert!(cron.contains(".verify(\"at -c <job-number>\")"));
+}
