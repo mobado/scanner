@@ -357,8 +357,34 @@ fn calls(lower: &str, needle: &str) -> bool {
         .any(|(at, _)| !lower[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
 }
 
-/// Assess a command or script line. An empty list means nothing suspicious.
+/// The names netcat is installed under.
+const NETCATS: [&str; 5] = ["nc", "ncat", "netcat", "nc.traditional", "nc.openbsd"];
+
+/// What ends a command on a line, as a word of its own.
+const SEPARATORS: [&str; 5] = ["|", "||", "&&", ";", "&"];
+
+/// The longest line that is analyzed whole (1 MiB). A history file or a script may hold a longer
+/// one; then only its beginning is analyzed, and the scan says so as a gap.
+pub const ANALYZED_LINE: usize = 1024 * 1024;
+
+/// Assess a command or script line. An empty list means nothing suspicious. A line longer than
+/// [`ANALYZED_LINE`] is analyzed in its first [`ANALYZED_LINE`] bytes, and the rest is noted as not
+/// looked at.
 pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
+    let cmd = if cmd.len() > ANALYZED_LINE {
+        let mut end = ANALYZED_LINE;
+        while !cmd.is_char_boundary(end) {
+            end -= 1;
+        }
+        crate::cutshort::note_later(format!(
+            "Incomplete: a command line of {} bytes was analyzed only in its first {} bytes",
+            cmd.len(),
+            end
+        ));
+        &cmd[..end]
+    } else {
+        cmd
+    };
     let mut out = Vec::new();
     let lower = cmd.to_lowercase();
     let mut add = |sev: Severity, reason: &str| {
@@ -439,20 +465,32 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     let has_tool = |names: &[&str]| tokens.iter().any(|t| names.contains(&crate::procinfo::basename(t)));
     // the options must be netcat's own: "sh -c 'echo x | nc -U socket | sh'" gives -c to the shell
     // (cloud-init writes its units like that)
-    let netcat_runs_a_program = tokens.iter().enumerate().any(|(i, t)| {
-        ["nc", "ncat", "netcat", "nc.traditional", "nc.openbsd"].contains(&crate::procinfo::basename(t)) && {
-            let own: Vec<&&str> =
-                tokens[i + 1..].iter().take_while(|a| !["|", "||", "&&", ";", "&"].contains(a)).collect();
-            own.iter().enumerate().any(|(n, a)| {
-                // "-e", "-c", "--exec", "--sh-exec", and combined as in "-lvpe /bin/sh"
-                ["-e", "-c", "--exec", "--sh-exec", "--lua-exec"].contains(*a)
-                    || a.starts_with('-')
-                        && !a.starts_with("--")
-                        && a.ends_with('e')
-                        && own.get(n + 1).is_some_and(|next| next.starts_with("/bin") || next.starts_with("/usr/bin"))
-            })
+    // One pass: the arguments of a later netcat in the same command are also those of the first, so
+    // it is enough to know whether a netcat came before in this command.
+    let mut after_netcat = false;
+    let mut netcat_runs_a_program = false;
+    for (i, a) in tokens.iter().enumerate() {
+        if SEPARATORS.contains(a) {
+            after_netcat = false;
+            continue;
         }
-    });
+        if after_netcat {
+            let next = tokens.get(i + 1).filter(|next| !SEPARATORS.contains(*next));
+            // "-e", "-c", "--exec", "--sh-exec", and combined as in "-lvpe /bin/sh"
+            if ["-e", "-c", "--exec", "--sh-exec", "--lua-exec"].contains(a)
+                || a.starts_with('-')
+                    && !a.starts_with("--")
+                    && a.ends_with('e')
+                    && next.is_some_and(|next| next.starts_with("/bin") || next.starts_with("/usr/bin"))
+            {
+                netcat_runs_a_program = true;
+                break;
+            }
+        }
+        if NETCATS.contains(&crate::procinfo::basename(a)) {
+            after_netcat = true;
+        }
+    }
     if netcat_runs_a_program {
         add(Severity::Critical, "netcat with -e/-c (starts a shell over the network)");
     }
