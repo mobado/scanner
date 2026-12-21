@@ -735,17 +735,23 @@ allowed_ld_preload = [
     "libgtk3-nocsd",
     "libjemalloc",
     "libtcmalloc",
+    "libtcmalloc_minimal",
     "libmimalloc",
     "libfakeroot",
     "libeatmydata",
     "libstdbuf",
-    "vgpreload",
+    "vgpreload_memcheck-amd64-linux",
+    "vgpreload_core-amd64-linux",
+    "vgpreload_helgrind-amd64-linux",
+    "vgpreload_drd-amd64-linux",
+    "vgpreload_massif-amd64-linux",
     "libgamemodeauto",
     "libMangoHud",
     "libvkbasalt",
     "libsnoopy",
     "libfaketime",
     "libsteam",
+    "libsteam_api",
     "steamclient",
 ]
 external_tool_timeout_secs = 900
@@ -796,6 +802,7 @@ common_remote_ports = [
     4070,
     8801,
     8802,
+    5230,
 ]
 trusted_resolvers = [
     "1.1.1.1",
