@@ -399,7 +399,7 @@ fn steps_after_modules(
 }
 
 /// Pass everything that carries text from the system through [`crate::redact`].
-fn hide_secrets(col: &mut Collector, modules: &mut [crate::report::ModuleStatus], spaced: &[String]) {
+fn hide_secrets(col: &mut Collector, modules: &mut [crate::report::ModuleStatus], spaced: &[(String, String)]) {
     let hide = |text: &mut String| {
         crate::redact::hide_known(text, spaced);
         crate::redact::hide(text);
@@ -530,7 +530,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     left_out_notes(&ctx, &mut col, &mut reads);
 
     // no secret value goes into the report: everything has been judged on the original text by now
-    let spaced: Vec<String> = processes.iter().flat_map(|p| crate::redact::spaced_arguments(&p.cmdline)).collect();
+    let spaced: Vec<(String, String)> =
+        processes.iter().flat_map(|p| crate::redact::spaced_arguments(&p.cmdline)).collect();
     hide_secrets(&mut col, &mut module_status, &spaced);
 
     // the processes were read at the start; a long scan (the file walk, the journal) ends much later

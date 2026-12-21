@@ -265,9 +265,12 @@ fn url(word: &str) -> Option<(usize, usize)> {
     Some((start, start + authority.rfind('@')?))
 }
 
-/// The arguments of a process that are secrets and hold spaces. In the command line as it is quoted
-/// (arguments joined by spaces) nothing shows where they end, so they are hidden wherever they stand.
-pub fn spaced_arguments(args: &[String]) -> Vec<String> {
+/// The arguments of a process that are secrets and hold spaces, each with what stands before it in
+/// the command line as it is quoted (arguments joined by spaces): `("--password ", "a b")`,
+/// `("--password=", "a b")`, `("-p", "a b")` for mysql. In that quote nothing shows where such a
+/// value ends, so [`text`] cannot find it; [`hide_known`] hides it where it follows what stands before
+/// it, that is where this process's command line is quoted, and nowhere else.
+pub fn spaced_arguments(args: &[String]) -> Vec<(String, String)> {
     let program = args.first().map(|a| program_name(a)).unwrap_or_default();
     let mut found = Vec::new();
     for (i, arg) in args.iter().enumerate().skip(1) {
@@ -276,24 +279,26 @@ pub fn spaced_arguments(args: &[String]) -> Vec<String> {
             || before == "-p" && program == "sshpass"
             || ["-u", "--user"].contains(&before) && arg.contains(':')
         {
-            Some(arg.as_str())
+            Some((format!("{before} "), arg.as_str()))
         } else if MYSQL.contains(&program) {
-            arg.strip_prefix("-p")
+            arg.strip_prefix("-p").map(|value| ("-p".to_string(), value))
         } else {
-            arg.split_once('=').filter(|(name, _)| secret_name(name)).map(|(_, value)| value)
+            arg.split_once('=').filter(|(name, _)| secret_name(name)).map(|(name, value)| (format!("{name}="), value))
         };
-        if let Some(value) = value.filter(|v| v.contains(char::is_whitespace)) {
-            found.push(value.to_string());
+        if let Some((before, value)) = value.filter(|(_, v)| v.contains(char::is_whitespace)) {
+            found.push((before, value.to_string()));
         }
     }
     found
 }
 
-/// Hide each of these values wherever it stands.
-pub fn hide_known(s: &mut String, values: &[String]) {
-    for value in values {
-        if s.contains(value.as_str()) {
-            *s = s.replace(value.as_str(), &marker(value));
+/// Hide each of these values (from [`spaced_arguments`]) where it follows what stood before it in its
+/// command line. The text around it, and the same characters anywhere else, stay as they are.
+pub fn hide_known(s: &mut String, values: &[(String, String)]) {
+    for (before, value) in values {
+        let quoted = format!("{before}{value}");
+        if s.contains(&quoted) {
+            *s = s.replace(&quoted, &format!("{before}{}", marker(value)));
         }
     }
 }
