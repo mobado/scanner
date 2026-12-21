@@ -103,18 +103,10 @@ impl ScannerApp {
         change: &scanner::helper::Request,
         path: &Path,
     ) -> Result<PathBuf, String> {
-        let path = path.to_path_buf();
-        scanner::helper::apply(change, &mut self.cfg);
-        // the file as it is: comments, layout and keys the scanner does not know are kept
-        let existing = std::fs::read_to_string(&path).ok();
         let header = "# Whitelist for scanner (Debian 13 \"Trixie\"), saved from the window.\n# Remove a line from ignore_findings / ignore_rules, or an [[approved_findings]] entry, to show\n# those findings again.\n";
-        let text = scanner::config_update::edited_whitelist(existing.as_deref(), &self.cfg, header)
-            .map_err(|e| e.to_string())?;
-        // a personal whitelist is written as the user, also when the window runs as root
-        scanner::saving::save(&path, text.as_bytes()).map_err(|e| e.to_string())?;
-        scanner::config_update::write_record(&path).map_err(|e| e.to_string())?;
+        scanner::helper::change_file(change, path, &mut self.cfg, header)?;
         self.cfg_path = path.display().to_string();
-        Ok(path)
+        Ok(path.to_path_buf())
     }
 
     /// Send a request to the helper in a separate thread. False when another request is still running.
@@ -183,7 +175,7 @@ impl ScannerApp {
                 self.status = if action.is_some() {
                     format!("Nothing was hidden: the whitelist could not be changed: {e}")
                 } else {
-                    format!("{what} for now, but the whitelist could not be saved: {e}")
+                    format!("Nothing was changed: the whitelist could not be saved: {e}")
                 };
                 return;
             }

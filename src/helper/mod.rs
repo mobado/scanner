@@ -897,6 +897,31 @@ pub fn check_trust(places: &Places, name: &str) -> Result<(), String> {
     }
 }
 
+/// Make one change to a whitelist file that the caller writes itself (the window's own, or root's when
+/// the window runs as root), and give `cfg` what the file then says. The change is made to the file as
+/// it is on disk now, so that what was edited by hand since `cfg` was loaded stays; `cfg` is what the
+/// change starts from only where there is no file yet. When the file cannot be read or saved, `cfg`
+/// is left as it was: what was not saved hides nothing.
+pub fn change_file(change: &Request, path: &std::path::Path, cfg: &mut Config, header: &str) -> Result<(), String> {
+    // the file as it is: comments, layout and keys the scanner does not know are kept
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let mut new = match existing {
+        Some(_) => crate::config::load_whitelist(path).map_err(|e| e.to_string())?,
+        None => cfg.clone(),
+    };
+    apply(change, &mut new);
+    let text = crate::config_update::edited_whitelist(existing.as_deref(), &new, header).map_err(|e| e.to_string())?;
+    // a personal whitelist is written as the user, also when the window runs as root
+    crate::saving::save(path, text.as_bytes()).map_err(|e| e.to_string())?;
+    crate::config_update::write_record(path).map_err(|e| e.to_string())?;
+    *cfg = new;
+    Ok(())
+}
+
 /// Make the one change a request names to `cfg` (also used by the window for a personal whitelist).
 pub fn apply(request: &Request, cfg: &mut Config) {
     match request {
