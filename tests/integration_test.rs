@@ -612,6 +612,8 @@ fn apt_upgrades_are_verified_and_only_other_changes_are_flagged() {
     write(&root, "/var/lib/dpkg/info/iputils-ping.md5sums", &format!("{}  usr/bin/ping6x\n", md5_of("ping")));
     write(&root, "/var/lib/dpkg/status", &format!("Package: libpam-runtime\nStatus: install ok installed\nConffiles:\n /etc/pam.d/common-auth {}\nDescription: x\n", md5_of("auth required pam_unix.so nullok\n")));
     write(&root, "/var/log/dpkg.log", "2026-06-01 10:00:00 upgrade passwd:amd64 1:4.17-1 1:4.17-2\n2026-06-01 10:00:01 upgrade util-linux:amd64 2.41-1 2.41-2\n2026-06-01 10:00:02 upgrade libpam-runtime:all 1.7-1 1.7-2\n");
+    // the apt run that did it: the SUID files were written while it ran
+    write(&root, "/var/log/apt/history.log", "Start-Date: 2026-06-01  10:00:00\nCommandline: apt-get upgrade\nUpgrade: passwd:amd64 (1:4.17-1, 1:4.17-2), util-linux:amd64 (2.41-1, 2.41-2)\nEnd-Date: 2099-01-01  00:00:00\n");
 
     let o = ScanOptions { baseline_compare: Some(base.clone()), ..o };
     let report = run_scan(&sys, &Config::default(), &o, &|_| {});

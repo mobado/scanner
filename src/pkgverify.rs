@@ -28,6 +28,9 @@ pub const FALSE_LISTING: &str = "PERS-FALSE-LISTING";
 /// The rules this module checks.
 const CHECKED: [&str; 4] = ["BASE-SUID-CHANGED", "BASE-SUID-NEW", "BASE-PERSIST-CHANGED", "BASE-PERSIST-NEW"];
 
+/// The rules about SUID and SGID files, among [`CHECKED`].
+const SUID: [&str; 2] = ["BASE-SUID-CHANGED", "BASE-SUID-NEW"];
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
     /// The content equals the package's file, and the package was installed or upgraded after the baseline.
@@ -580,8 +583,9 @@ fn explain_boot_files(sys: &SysRoot, findings: &mut [Finding], created: SystemTi
     }
 }
 
-/// Drop units enabled since the baseline whose unit file came with an apt install or upgrade:
-/// installing a package enables its services.
+/// Drop units enabled since the baseline whose unit file came with an apt install or upgrade and whose
+/// link was made while apt ran: installing a package enables its services. That the package was
+/// upgraded says nothing about who made the link.
 fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
     // evidence: the link, then "-> its target"
     let parts = |f: &Finding| {
@@ -594,9 +598,15 @@ fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: Sy
         return;
     }
     let verdicts = verify_paths(sys, &targets, created);
+    let links: Vec<String> =
+        findings.iter().filter(|f| f.rule == UNIT_ENABLED).filter_map(|f| Some(parts(f)?.0)).collect();
+    let during = written_during_apt(sys, created, &links);
     findings.retain(|f| {
         let Some((link, target)) = parts(f).filter(|_| f.rule == UNIT_ENABLED) else { return true };
         let Some(Verdict::Upgraded { package, how }) = verdicts.get(&target) else { return true };
+        if !during.contains(&link) {
+            return true;
+        }
         applied.upgraded.push((link, package.clone()));
         if !applied.operations.contains(how) {
             applied.operations.push(how.clone());
@@ -643,6 +653,10 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
         return applied;
     }
     let verdicts = verify_paths(sys, &paths, created);
+    // who set a SUID bit is not told by the package: only a file changed while apt ran is apt's doing
+    let suid: Vec<String> =
+        findings.iter().filter(|f| SUID.contains(&f.rule.as_str())).filter_map(|f| f.path.clone()).collect();
+    let during = written_during_apt(sys, created, &suid);
     let mut ops: HashSet<String> = HashSet::new();
     let mut kept = Vec::new();
     // newly tracked files of no package that have not changed since before the baseline
@@ -673,6 +687,10 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
         // the comparison marks kinds of files older versions did not record as Low
         let new_kind = f.rule == "BASE-PERSIST-NEW" && f.severity == Severity::Low;
         match verdicts.get(&path) {
+            Some(Verdict::Upgraded { package, .. }) if SUID.contains(&f.rule.as_str()) && !during.contains(&path) => {
+                f.description = format!("Checked: the content matches package {}, and the package was upgraded after the baseline, but the file's owner or mode was last changed while apt was not installing – so the upgrade does not explain its SUID/SGID bit. Treat this as serious.", bare(package));
+                kept.push(f);
+            }
             Some(Verdict::Upgraded { package, how }) => {
                 applied.upgraded.push((path.clone(), package.clone()));
                 ops.insert(how.clone());
