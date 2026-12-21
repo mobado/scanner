@@ -142,7 +142,7 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
                     .about(about)
                     .description("These commands were typed in a shell. If you or an installer you trust ran them, that is fine; if you do not recognise them, someone else has used the account.")
                     .verify(Verify::cmd("less").arg(&path))
-                    .verify("last -F | head -20"),
+                    .verify("sudo journalctl -t systemd-logind | tail -20"),
             );
         }
     }

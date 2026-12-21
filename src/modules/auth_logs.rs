@@ -608,7 +608,7 @@ fn public_logins(source: &str, list: &[&Event], col: &mut Collector, journal: &d
             .about(who.iter().map(|who| format!("{who} from {source}")))
             .description("Someone logged in to this machine from an address on the internet. Check that it was you. If SSH does not need to be reachable from outside, close the port in the router or firewall.")
             .verify(journal(source))
-            .verify("sudo last -i | head -40"),
+            .verify("sudo journalctl -t sshd -t sshd-session | grep Accepted | tail -40"),
     );
 }
 
@@ -666,7 +666,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
                                 .about([format!("root with a password from {source} at {}", e.time)])
                                 .description("Someone logged in as root with a password over the network. If that was not you, the password is known to someone else. Use SSH keys and keep PermitRootLogin at prohibit-password.")
                                 .verify(journal(source))
-                                .verify("sudo last -x | head -40"),
+                                .verify("sudo journalctl -t sshd -t sshd-session | grep Accepted | tail -40"),
                         );
                     }
                 }
@@ -680,7 +680,7 @@ pub fn evaluate(events: &[Event], threshold: usize, col: &mut Collector) {
                     .about([format!("{} from {source} at {}", e.user, e.time)])
                     .description("An address that kept guessing eventually got in. Unless this was you mistyping, treat the account as taken over: change the password, check authorized_keys, and look at what the session did.")
                     .verify(journal(source))
-                    .verify("sudo last -x | head -40")
+                    .verify("sudo journalctl -t sshd -t sshd-session | grep Accepted | tail -40")
                     .verify(Verify::cmd("sudo grep -rn . /root/.ssh/authorized_keys").arg(format!("/home/{}/.ssh/authorized_keys", e.user))),
             );
         }

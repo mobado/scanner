@@ -373,6 +373,10 @@ every network, to one address, or only to this computer.
 
 ## Logs and clock (`integrity`)
 
+The login records `/var/log/wtmp` and `btmp` are checked where they exist. Debian 13 keeps its logins
+in wtmpdb (`/var/lib/wtmpdb`), which the scanner does not read yet, and does not install `last`; the
+commands findings offer use `journalctl` instead.
+
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
 | `INT-LOG-DEVNULL` | High/Medium | A log or shell history linked to `/dev/null` |

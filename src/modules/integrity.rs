@@ -125,7 +125,7 @@ fn check_wtmp(ctx: &ScanCtx, col: &mut Collector) {
 .evidence(format!("{path}: {len} bytes{}, {zero} empty record(s)", if torn { " (not a whole number of records)" } else { "" }))
                     .about([torn.then(|| format!("{path}: not a whole number of records")), (zero > 0).then(|| format!("{path}: {zero} empty record(s)"))].into_iter().flatten())
                     .description("Login history with holes can mean entries were erased to hide a login; a crash or power cut also does it.")
-                    .verify("last -x -f /var/log/wtmp | head -40"),
+                    .verify("sudo journalctl -t systemd-logind | tail -40"),
             );
         }
     }
@@ -299,7 +299,7 @@ pub fn journal_finding(failed: &[&str]) -> Finding {
         .evidence(failed.join("\n"))
         .description(text)
         .verify("sudo journalctl --verify")
-        .verify("last -x | grep -E 'crash|shutdown|reboot' | head -20")
+        .verify("journalctl --list-boots | tail -20")
 }
 
 fn check_clock(col: &mut Collector) {
