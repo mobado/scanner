@@ -562,24 +562,14 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
         .collect()
 }
 
-/// A Critical finding for each program of no package that shows one of these sets of signs:
-///
-/// * it starts automatically, is on the network, and deleted its own file, is linked to a program
-///   that hides (see [`linked`]), or is run by root and tied to other findings (see
-///   [`system_signs`]);
-/// * root runs it from a place users can write to, and it talks to the internet. Nothing needs to
-///   start it: Mirai and much other post-intrusion malware lives only until a restart;
-/// * its file poses as another program (see [`sandboxes::posing`]), or it cleared its name and
-///   command line, and it is on the network;
-/// * it deleted its own file from a place users can write to (or runs from memory), and it is on
-///   the network. Nothing needs to start it either;
-/// * it is directly in a home folder, in a temporary or download folder, or has a hidden name; it
-///   is on the network; and such a deleted program started it (see [`removed_starter`]) or it
-///   claims to be a system program (see [`borrowed_name`]); a UPX-packed program started that way
-///   needs no network;
-/// * it runs from such a place, and a hidden copy of the same file is in a home or temporary
-///   folder (see [`hidden_copies`]). Nothing needs to be on the network.
-pub fn link(ctx: &ScanCtx, col: &mut Collector) {
+/// The programs that run and that no package installed, by file, with what is known about them.
+struct Running<'a> {
+    processes: BTreeMap<String, Vec<&'a ProcInfo>>,
+    removed_by_pid: BTreeMap<u32, bool>,
+    pretends: BTreeMap<String, String>,
+}
+
+fn running_programs<'a>(ctx: &ScanCtx<'a>) -> Running<'a> {
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.state != 'Z' && !p.forged()) {
         if let Some(exe) = p.exe_path().filter(|_| !crate::procinfo::is_own_process(ctx.sys, p)) {
@@ -598,237 +588,343 @@ pub fn link(ctx: &ScanCtx, col: &mut Collector) {
         pretends.insert(real.clone(), claimed);
         processes.insert(real, group);
     }
-    if processes.is_empty() {
-        return;
-    }
-    let files: Vec<(String, String, Option<String>)> = col
-        .inventory
+    Running { processes, removed_by_pid, pretends }
+}
+
+/// The files that start things by themselves, read once: (file, text, home folder it belongs to).
+fn starting_files(ctx: &ScanCtx, col: &Collector) -> Vec<(String, String, Option<String>)> {
+    col.inventory
         .persistence_files
         .keys()
         .filter(|file| starts_by_itself(file))
         .filter_map(|file| {
             Some((file.clone(), ctx.sys.read_string_max(file, STARTER_BYTES).ok()?, home_for(ctx, file, None)))
         })
+        .collect()
+}
+
+/// What is known about one running program: what starts it, where it talks, and what ties it to an intrusion.
+struct Signs<'a> {
+    starts: Vec<(String, String)>,
+    its: Vec<&'a Connection>,
+    network: BTreeSet<String>,
+    internet: BTreeSet<String>,
+    loose_root: Option<&'a ProcInfo>,
+    ties: Vec<(String, Option<&'a ProcInfo>)>,
+    tie_files: Vec<String>,
+    claimed: Option<&'a String>,
+    disguised: Option<&'a String>,
+    erased: Option<&'a ProcInfo>,
+    persisted: bool,
+    vanished: bool,
+    dropped: Option<(u32, &'a ProcInfo)>,
+    copies: Vec<String>,
+    borrowed: Option<(u32, &'a str)>,
+}
+
+impl Signs<'_> {
+    /// Whether the signs add up to a finding (see [`link`]).
+    fn is_case(&self) -> bool {
+        self.persisted
+            || self.loose_root.is_some()
+            || self.disguised.is_some()
+            || self.erased.is_some()
+            || self.borrowed.is_some()
+            || !self.copies.is_empty()
+            || self.vanished
+            || self.dropped.is_some()
+    }
+}
+
+fn signs_of<'a>(
+    ctx: &ScanCtx<'a>,
+    col: &'a Collector,
+    program: &str,
+    group: &[&'a ProcInfo],
+    run: &'a Running<'a>,
+    files: &[(String, String, Option<String>)],
+) -> Signs<'a> {
+    // something starts it automatically
+    let starts = starters(ctx, program, files);
+    let sockets: BTreeSet<u64> = group.iter().flat_map(|p| p.socket_fds.iter().map(|(_, inode)| *inode)).collect();
+    let its: Vec<&Connection> = col
+        .inventory
+        .connections
+        .iter()
+        .filter(|c| sockets.contains(&c.inode) || c.pid.is_some_and(|pid| group.iter().any(|p| p.pid == pid)))
         .collect();
+    let mut network: BTreeSet<String> = its.iter().filter_map(|c| on_network(c)).collect();
+    // root runs it (a program in a container runs the container's files)
+    let as_root = group.iter().find(|p| (p.uid == 0 || p.euid == Some(0)) && p.claimed().is_none());
+    let internet: BTreeSet<String> = its.iter().filter_map(|c| to_the_internet(c)).collect();
+    let loose_root = as_root.filter(|_| in_writable_place(program) && !internet.is_empty());
+    // what hides, or ties it to the system's files
+    let mut ties = linked(ctx, program, group, &run.processes, &run.removed_by_pid);
+    let mut tie_files = Vec::new();
+    if as_root.is_some() {
+        for (what, file) in system_signs(ctx, col, program, group, &starts) {
+            ties.push((what, None));
+            tie_files.push(file);
+        }
+    }
+    // a package's file list claims it, or what starts it, without a checksum
+    let listed = ctx.sys.false_listings();
+    for file in std::iter::once(program).chain(starts.iter().map(|(file, _)| file.as_str()).collect::<BTreeSet<_>>()) {
+        if let Some((package, _)) = listed.get(file) {
+            ties.push((format!("{file} is listed as part of {package}, but nothing else bears that out"), None));
+            tie_files.push(file.to_string());
+        }
+    }
+    let claimed = run.pretends.get(program);
+    let disguised = claimed.filter(|_| !network.is_empty());
+    if let Some(claimed) = claimed {
+        ties.insert(0, (format!("PID {}'s program file pretends to be {claimed}", group[0].pid), None));
+    }
+    let erased = group.iter().find(|p| claimed.is_none() && p.name_erased()).filter(|_| !network.is_empty());
+    if let Some(p) = erased {
+        ties.insert(0, (format!("PID {} wiped its name and command line", p.pid), None));
+    }
+    let persisted = !starts.is_empty() && !network.is_empty() && !ties.is_empty();
+    let vanished = !network.is_empty()
+        && group.iter().any(|p| p.claimed().is_none() && run.removed_by_pid.get(&p.pid).copied().unwrap_or(false))
+        && (in_writable_place(program) || program.starts_with("/memfd:"))
+        && !updated_away(ctx, program);
+    // a program dropped and started by one that deleted itself does the talking for it; a
+    // UPX-packed one needs no network to be reported (Prometei, seen in the offline lab
+    // before it reached the network)
+    let packed = || group.iter().find_map(|p| programs::of_process(ctx.sys, p)).is_some_and(|f| f.upx);
+    let dropped = ((!network.is_empty() || packed()) && sign(ctx, program, false).is_some())
+        .then(|| group.iter().find_map(|p| Some((p.pid, removed_starter(ctx, p)?))))
+        .flatten()
+        .filter(|(_, starter)| starter.exe_path() != Some(program));
+    // a hidden copy of itself in a home or temporary folder
+    let copies = if sign(ctx, program, false).is_some() {
+        group
+            .iter()
+            .find_map(|p| programs::of_process(ctx.sys, p))
+            .map(|facts| hidden_copies(ctx, col, program, &facts))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if !copies.is_empty() {
+        ties.insert(
+            0,
+            (
+                format!(
+                    "a copy of the same file is hidden at {}",
+                    copies.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
+                ),
+                None,
+            ),
+        );
+    }
+    // from such a place, on the network, and posing as a system program
+    let borrowed = (!network.is_empty() && sign(ctx, program, false).is_some())
+        .then(|| group.iter().filter(|p| p.claimed().is_none()).find_map(|p| Some((p.pid, borrowed_name(ctx, p)?))))
+        .flatten();
+    if let Some((pid, name)) = borrowed {
+        ties.insert(0, (format!("PID {pid} calls itself {name}, which is not the program it runs"), None));
+    }
+    if let Some((pid, starter)) = dropped {
+        let gone = starter.exe_path().unwrap_or("?");
+        ties.retain(|(_, other)| other.is_none_or(|q| q.pid != starter.pid));
+        ties.insert(
+            0,
+            (
+                format!(
+                    "PID {pid} was started by PID {}, which removed the file it was started from: {gone}",
+                    starter.pid
+                ),
+                Some(starter),
+            ),
+        );
+    }
+    network.extend(internet.iter().cloned());
+    Signs {
+        starts,
+        its,
+        network,
+        internet,
+        loose_root: loose_root.copied(),
+        ties,
+        tie_files,
+        claimed,
+        disguised,
+        erased: erased.copied(),
+        persisted,
+        vanished,
+        dropped,
+        copies,
+        borrowed,
+    }
+}
+
+/// What the person is told about a program, by which signs there are.
+fn what_it_means(s: &Signs) -> &'static str {
+    let Signs { network, loose_root, disguised, erased, persisted, vanished, dropped, copies, borrowed, .. } = s;
+    if disguised.is_some() {
+        "The file this program runs is not the one its path names: it arranged a view of the file system of its own, so that it looks like another program, and it is on the network. Containers, Steam and Flatpak bring files of their own and are not counted here. Disconnect the computer from the network. Before you delete or restart anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar."
+    } else if *persisted {
+        "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
+    } else if erased.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
+        "This program belongs to no package, is on the network, and erased its own name and command line, so that a process list shows nothing to know it by. Malware that arrives as a download does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
+    } else if !copies.is_empty() && borrowed.is_none() && loose_root.is_none() && !vanished && dropped.is_none() {
+        "This program belongs to no package, runs from a place users can write to, and has copied itself to a hidden place in a home or temporary folder (the lines starting \"linked\"). Malware does this so that it lives on when the file it arrived as is removed, and starts again from the copy. Disconnect the computer from the network if it is connected. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
+    } else if borrowed.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
+        "This program belongs to no package, runs from a place users can write to, is on the network, and calls itself a program of the system, so that a process list looks ordinary. Malware such as Tsunami does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
+    } else if network.is_empty() && dropped.is_some() && loose_root.is_none() && !vanished {
+        "This program belongs to no package, is packed with UPX so that its contents cannot be read, lies loose in a home, temporary or download folder, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, starts it and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar."
+    } else if loose_root.is_none() && !vanished {
+        "This program belongs to no package, is on the network, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, lets that one do the talking and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar. If you know both programs, approve this finding."
+    } else if loose_root.is_none() {
+        "This program belongs to no package, removed its own file after it started, and is on the network. Malware that arrives as a download does this so that there is nothing to find on the disk; it needs nothing to start it again. Disconnect the computer from the network. The program still runs from memory: before you stop it or restart, copy it (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If you removed the file yourself, of a program you know, approve this finding."
+    } else {
+        "Root runs this program from a place users can write to, no package installed it, and it talks to the internet. Each of these happens; all four at once hardly ever do, except after a break-in. Malware such as Mirai sets up nothing to start it again and lives only until the next restart. Disconnect the computer from the network. Before you restart or delete anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you built or fetched and run as root yourself, approve this finding."
+    }
+}
+
+fn same_program(
+    ctx: &ScanCtx,
+    col: &Collector,
+    program: &str,
+    group: &[&ProcInfo],
+    signs: &Signs,
+) -> (Finding, Linked) {
+    let Signs { starts, its, network, loose_root, ties, tie_files, claimed, copies, .. } = signs;
+    let first = group[0];
+    let facts = group.iter().find_map(|p| programs::of_process(ctx.sys, p));
+    let pids: Vec<String> = group.iter().take(8).map(|p| p.pid.to_string()).collect();
+    let mut evidence = format!(
+        "PID {} runs {program}  (processes: {})\ncmdline=\"{}\"",
+        first.pid,
+        pids.join(", "),
+        clip(&first.cmdline_str(), 300)
+    );
+    evidence.push_str(&format!(
+        "\nthe program: {}",
+        facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into())
+    ));
+    if let Some(p) = loose_root {
+        evidence.push_str(&format!("\nroot runs it (PID {}) from a place users can write to, no package installed it, and it talks to the internet", p.pid));
+    }
+    for (file, line) in starts.iter().take(8) {
+        evidence.push_str(&format!("\nstarts by itself: {file}: {line}"));
+    }
+    for socket in network.iter().take(8) {
+        evidence.push_str(&format!("\non the network: {socket}"));
+    }
+    // a port reachable only from this computer often prevents a second copy from starting
+    let local: BTreeSet<String> = its
+        .iter()
+        .filter(|c| c.listening && c.local_addr.parse().is_ok_and(|a: IpAddr| ip_is_loopback(&a)))
+        .map(|c| format!("listens on {} port {}", c.proto, c.local_port))
+        .collect();
+    for socket in local.iter().take(4) {
+        evidence.push_str(&format!("\non this computer only: {socket}"));
+    }
+    // process ids change between runs, so they are not part of the title
+    let named =
+        claimed.map_or_else(|| program.to_string(), |claimed| format!("a program that pretends to be {claimed}"));
+    let title = format!("Several signs point to the same program: {named}");
+    let mut belongs = Linked {
+        title: title.clone(),
+        // each process of a posing program is reached by a path of its own
+        programs: std::iter::once(program.to_string())
+            .chain(group.iter().filter(|_| claimed.is_some()).filter_map(|p| p.exe_path().map(str::to_string)))
+            .collect(),
+        hashes: facts.iter().map(|f| f.sha256.clone()).collect(),
+        pids: group.iter().map(|p| p.pid).collect(),
+        entries: starts.iter().map(|(file, line)| format!("{file}: {line}")).collect(),
+        files: starts.iter().map(|(file, _)| file.clone()).chain(tie_files.iter().cloned()).collect(),
+    };
+    let switched_on: Vec<String> = col
+        .inventory
+        .enabled_units
+        .iter()
+        .flatten()
+        .filter(|(_, target)| belongs.files.contains(target))
+        .map(|(link, _)| link.clone())
+        .collect();
+    belongs.files.extend(switched_on);
+    for (what, other) in ties.iter().take(8) {
+        evidence.push_str(&format!("\nlinked: {what}"));
+        let Some(q) = other else { continue };
+        belongs.programs.extend(q.exe_path().map(str::to_string));
+        belongs.pids.push(q.pid);
+        if let Some(hash) = programs::of_process(ctx.sys, q) {
+            evidence.push_str(&format!(" ({})", hash.line()));
+            belongs.hashes.push(hash.sha256);
+        }
+    }
+    belongs.programs.extend(copies.iter().cloned());
+    let content = facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into());
+    let finding = Finding::new(Severity::Critical, MODULE, SAME_PROGRAM, title)
+        .pid(group[0].pid)
+        .evidence(evidence)
+        .about([format!("{named} {content}")])
+        .about(starts.iter().map(|(file, line)| format!("{named} starts from {file}: {line}")))
+        .description(what_it_means(signs))
+        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(program))
+        .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", first.pid)))
+        .verify(
+            Verify::cmd("cp")
+                // proc-unchecked: a command shown to the person, not a read
+                .arg(format!("/proc/{}/exe", first.pid))
+                .arg(format!("/root/pid{}-exe.bin", first.pid))
+                .comment("keep a copy for analysis"),
+        )
+        .verify(
+            Verify::cmd("grep -rnF")
+                .arg(basename(program))
+                .fixed("/var/spool/cron /etc/cron* /etc/systemd /home/*/.config 2>/dev/null"),
+        )
+        .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", first.pid))));
+    (finding, belongs)
+}
+
+/// A Critical finding for each program of no package that shows one of these sets of signs:
+///
+/// * it starts automatically, is on the network, and deleted its own file, is linked to a program
+///   that hides (see [`linked`]), or is run by root and tied to other findings (see
+///   [`system_signs`]);
+/// * root runs it from a place users can write to, and it talks to the internet. Nothing needs to
+///   start it: Mirai and much other post-intrusion malware lives only until a restart;
+/// * its file poses as another program (see [`sandboxes::posing`]), or it cleared its name and
+///   command line, and it is on the network;
+/// * it deleted its own file from a place users can write to (or runs from memory), and it is on
+///   the network. Nothing needs to start it either;
+/// * it is directly in a home folder, in a temporary or download folder, or has a hidden name; it
+///   is on the network; and such a deleted program started it (see [`removed_starter`]) or it
+///   claims to be a system program (see [`borrowed_name`]); a UPX-packed program started that way
+///   needs no network;
+/// * it runs from such a place, and a hidden copy of the same file is in a home or temporary
+///   folder (see [`hidden_copies`]). Nothing needs to be on the network.
+pub fn link(ctx: &ScanCtx, col: &mut Collector) {
+    let run = running_programs(ctx);
+    if run.processes.is_empty() {
+        return;
+    }
+    let files = starting_files(ctx, col);
     let mut found = Vec::new();
     let mut folds = Vec::new();
-    for (program, group) in &processes {
-        // something starts it automatically
-        let starts = starters(ctx, program, &files);
-        let sockets: BTreeSet<u64> = group.iter().flat_map(|p| p.socket_fds.iter().map(|(_, inode)| *inode)).collect();
-        let its: Vec<&Connection> = col
-            .inventory
-            .connections
-            .iter()
-            .filter(|c| sockets.contains(&c.inode) || c.pid.is_some_and(|pid| group.iter().any(|p| p.pid == pid)))
-            .collect();
-        let mut network: BTreeSet<String> = its.iter().filter_map(|c| on_network(c)).collect();
-        // root runs it (a program in a container runs the container's files)
-        let as_root = group.iter().find(|p| (p.uid == 0 || p.euid == Some(0)) && p.claimed().is_none());
-        let internet: BTreeSet<String> = its.iter().filter_map(|c| to_the_internet(c)).collect();
-        let loose_root = as_root.filter(|_| in_writable_place(program) && !internet.is_empty());
-        // what hides, or ties it to the system's files
-        let mut ties = linked(ctx, program, group, &processes, &removed_by_pid);
-        let mut tie_files = Vec::new();
-        if as_root.is_some() {
-            for (what, file) in system_signs(ctx, col, program, group, &starts) {
-                ties.push((what, None));
-                tie_files.push(file);
-            }
-        }
-        // a package's file list claims it, or what starts it, without a checksum
-        let listed = ctx.sys.false_listings();
-        for file in std::iter::once(program).chain(starts.iter().map(|(file, _)| file).collect::<BTreeSet<_>>()) {
-            if let Some((package, _)) = listed.get(file.as_str()) {
-                ties.push((format!("{file} is listed as part of {package}, but nothing else bears that out"), None));
-                tie_files.push(file.clone());
-            }
-        }
-        let claimed = pretends.get(program);
-        let disguised = claimed.filter(|_| !network.is_empty());
-        if let Some(claimed) = claimed {
-            ties.insert(0, (format!("PID {}'s program file pretends to be {claimed}", group[0].pid), None));
-        }
-        let erased = group.iter().find(|p| claimed.is_none() && p.name_erased()).filter(|_| !network.is_empty());
-        if let Some(p) = erased {
-            ties.insert(0, (format!("PID {} wiped its name and command line", p.pid), None));
-        }
-        let persisted = !starts.is_empty() && !network.is_empty() && !ties.is_empty();
-        let vanished = !network.is_empty()
-            && group.iter().any(|p| p.claimed().is_none() && removed_by_pid.get(&p.pid).copied().unwrap_or(false))
-            && (in_writable_place(program) || program.starts_with("/memfd:"))
-            && !updated_away(ctx, program);
-        // a program dropped and started by one that deleted itself does the talking for it; a
-        // UPX-packed one needs no network to be reported (Prometei, seen in the offline lab
-        // before it reached the network)
-        let packed = || group.iter().find_map(|p| programs::of_process(ctx.sys, p)).is_some_and(|f| f.upx);
-        let dropped = ((!network.is_empty() || packed()) && sign(ctx, program, false).is_some())
-            .then(|| group.iter().find_map(|p| Some((p.pid, removed_starter(ctx, p)?))))
-            .flatten()
-            .filter(|(_, starter)| starter.exe_path() != Some(program.as_str()));
-        // a hidden copy of itself in a home or temporary folder
-        let copies = if sign(ctx, program, false).is_some() {
-            group
-                .iter()
-                .find_map(|p| programs::of_process(ctx.sys, p))
-                .map(|facts| hidden_copies(ctx, col, program, &facts))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        if !copies.is_empty() {
-            ties.insert(
-                0,
-                (
-                    format!(
-                        "a copy of the same file is hidden at {}",
-                        copies.iter().take(4).cloned().collect::<Vec<_>>().join(", ")
-                    ),
-                    None,
-                ),
-            );
-        }
-        // from such a place, on the network, and posing as a system program
-        let borrowed = (!network.is_empty() && sign(ctx, program, false).is_some())
-            .then(|| group.iter().filter(|p| p.claimed().is_none()).find_map(|p| Some((p.pid, borrowed_name(ctx, p)?))))
-            .flatten();
-        if let Some((pid, name)) = borrowed {
-            ties.insert(0, (format!("PID {pid} calls itself {name}, which is not the program it runs"), None));
-        }
-        if !persisted
-            && loose_root.is_none()
-            && disguised.is_none()
-            && erased.is_none()
-            && borrowed.is_none()
-            && copies.is_empty()
-            && !vanished
-            && dropped.is_none()
-        {
+    for (program, group) in &run.processes {
+        let signs = signs_of(ctx, col, program, group, &run, &files);
+        if !signs.is_case() {
             // not a whole intrusion, but how one starts: a program of no package run straight
             // from the download folder that connects to an address on the internet. Users keep
             // downloaded applications elsewhere (~/Applications, ~/.local, ~/bin), and AppImages
             // are excluded. Snowlight and many droppers look like this when they start.
             let from_downloads = !program.to_ascii_lowercase().ends_with(".appimage")
                 && risky_home_place(program, ctx.cfg) == Some("the download folder");
-            if from_downloads && !internet.is_empty() {
-                found.push(download_calls_out(ctx, program, group, &internet));
+            if from_downloads && !signs.internet.is_empty() {
+                found.push(download_calls_out(ctx, program, group, &signs.internet));
             }
             continue;
         }
-        if let Some((pid, starter)) = dropped {
-            let gone = starter.exe_path().unwrap_or("?");
-            ties.retain(|(_, other)| other.is_none_or(|q| q.pid != starter.pid));
-            ties.insert(
-                0,
-                (
-                    format!(
-                        "PID {pid} was started by PID {}, which removed the file it was started from: {gone}",
-                        starter.pid
-                    ),
-                    Some(starter),
-                ),
-            );
-        }
-        network.extend(internet);
-        let first = group[0];
-        let facts = group.iter().find_map(|p| programs::of_process(ctx.sys, p));
-        let pids: Vec<String> = group.iter().take(8).map(|p| p.pid.to_string()).collect();
-        let mut evidence = format!(
-            "PID {} runs {program}  (processes: {})\ncmdline=\"{}\"",
-            first.pid,
-            pids.join(", "),
-            clip(&first.cmdline_str(), 300)
-        );
-        evidence.push_str(&format!(
-            "\nthe program: {}",
-            facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into())
-        ));
-        if let Some(p) = loose_root {
-            evidence.push_str(&format!("\nroot runs it (PID {}) from a place users can write to, no package installed it, and it talks to the internet", p.pid));
-        }
-        for (file, line) in starts.iter().take(8) {
-            evidence.push_str(&format!("\nstarts by itself: {file}: {line}"));
-        }
-        for socket in network.iter().take(8) {
-            evidence.push_str(&format!("\non the network: {socket}"));
-        }
-        // a port reachable only from this computer often prevents a second copy from starting
-        let local: BTreeSet<String> = its
-            .iter()
-            .filter(|c| c.listening && c.local_addr.parse().is_ok_and(|a: IpAddr| ip_is_loopback(&a)))
-            .map(|c| format!("listens on {} port {}", c.proto, c.local_port))
-            .collect();
-        for socket in local.iter().take(4) {
-            evidence.push_str(&format!("\non this computer only: {socket}"));
-        }
-        // process ids change between runs, so they are not part of the title
-        let named =
-            claimed.map_or_else(|| program.clone(), |claimed| format!("a program that pretends to be {claimed}"));
-        let title = format!("Several signs point to the same program: {named}");
-        let mut belongs = Linked {
-            title: title.clone(),
-            // each process of a posing program is reached by a path of its own
-            programs: std::iter::once(program.clone())
-                .chain(group.iter().filter(|_| claimed.is_some()).filter_map(|p| p.exe_path().map(str::to_string)))
-                .collect(),
-            hashes: facts.iter().map(|f| f.sha256.clone()).collect(),
-            pids: group.iter().map(|p| p.pid).collect(),
-            entries: starts.iter().map(|(file, line)| format!("{file}: {line}")).collect(),
-            files: starts.iter().map(|(file, _)| file.clone()).chain(tie_files).collect(),
-        };
-        let switched_on: Vec<String> = col
-            .inventory
-            .enabled_units
-            .iter()
-            .flatten()
-            .filter(|(_, target)| belongs.files.contains(target))
-            .map(|(link, _)| link.clone())
-            .collect();
-        belongs.files.extend(switched_on);
-        for (what, other) in ties.iter().take(8) {
-            evidence.push_str(&format!("\nlinked: {what}"));
-            let Some(q) = other else { continue };
-            belongs.programs.extend(q.exe_path().map(str::to_string));
-            belongs.pids.push(q.pid);
-            if let Some(hash) = programs::of_process(ctx.sys, q) {
-                evidence.push_str(&format!(" ({})", hash.line()));
-                belongs.hashes.push(hash.sha256);
-            }
-        }
-        belongs.programs.extend(copies.iter().cloned());
+        let (finding, belongs) = same_program(ctx, col, program, group, &signs);
+        found.push(finding);
         folds.push(belongs);
-        let content = facts.as_ref().map(programs::Facts::hash).unwrap_or_else(|| "(content not checked)".into());
-        found.push(
-            Finding::new(Severity::Critical, MODULE, SAME_PROGRAM, title)
-                .pid(group[0].pid)
-                .evidence(evidence)
-                .about([format!("{named} {content}")])
-                .about(starts.iter().map(|(file, line)| format!("{named} starts from {file}: {line}")))
-                .description(if disguised.is_some() {
-                    "The file this program runs is not the one its path names: it arranged a view of the file system of its own, so that it looks like another program, and it is on the network. Containers, Steam and Flatpak bring files of their own and are not counted here. Disconnect the computer from the network. Before you delete or restart anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar."
-                } else if persisted {
-                    "This program belongs to no package, something starts it by itself, it is on the network, and something else ties it to an intrusion (the lines starting \"linked\"): it removed its own file, it is linked to a program that hides, a package's list claims it or what starts it with nothing else to bear that out, or, for a program root runs, it and its unit pose as parts of the system or a file everyone may write to changed in the minute it started. That is what malware that installed itself looks like. Disconnect the computer from the network. Before you delete or restart anything, copy the program and note the hashes (look them up on VirusTotal or MalwareBazaar): a restart removes evidence."
-                } else if erased.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
-                    "This program belongs to no package, is on the network, and erased its own name and command line, so that a process list shows nothing to know it by. Malware that arrives as a download does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
-                } else if !copies.is_empty() && borrowed.is_none() && loose_root.is_none() && !vanished && dropped.is_none() {
-                    "This program belongs to no package, runs from a place users can write to, and has copied itself to a hidden place in a home or temporary folder (the lines starting \"linked\"). Malware does this so that it lives on when the file it arrived as is removed, and starts again from the copy. Disconnect the computer from the network if it is connected. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
-                } else if borrowed.is_some() && loose_root.is_none() && !vanished && dropped.is_none() {
-                    "This program belongs to no package, runs from a place users can write to, is on the network, and calls itself a program of the system, so that a process list looks ordinary. Malware such as Tsunami does this. Disconnect the computer from the network. Before you stop it or restart, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you know, approve this finding."
-                } else if network.is_empty() && dropped.is_some() && loose_root.is_none() && !vanished {
-                    "This program belongs to no package, is packed with UPX so that its contents cannot be read, lies loose in a home, temporary or download folder, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, starts it and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar."
-                } else if loose_root.is_none() && !vanished {
-                    "This program belongs to no package, is on the network, and was started by a program that removed its own file after it started. Malware that arrives as a download does this: it drops a second program, lets that one do the talking and leaves nothing of the first on the disk. Disconnect the computer from the network. Before you stop anything or restart, copy both programs (cp /proc/PID/exe, as root) and note their hashes to look up on VirusTotal or MalwareBazaar. If you know both programs, approve this finding."
-                } else if loose_root.is_none() {
-                    "This program belongs to no package, removed its own file after it started, and is on the network. Malware that arrives as a download does this so that there is nothing to find on the disk; it needs nothing to start it again. Disconnect the computer from the network. The program still runs from memory: before you stop it or restart, copy it (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If you removed the file yourself, of a program you know, approve this finding."
-                } else {
-                    "Root runs this program from a place users can write to, no package installed it, and it talks to the internet. Each of these happens; all four at once hardly ever do, except after a break-in. Malware such as Mirai sets up nothing to start it again and lives only until the next restart. Disconnect the computer from the network. Before you restart or delete anything, copy the program (cp /proc/PID/exe, as root) and note its hash to look up on VirusTotal or MalwareBazaar. If it is a program you built or fetched and run as root yourself, approve this finding."
-                })
-                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(program))
-                .verify(Verify::cmd("sha256sum").arg(format!("/proc/{}/exe", first.pid)))
-                .verify(Verify::cmd("cp").arg(format!("/proc/{}/exe", first.pid)).arg(format!("/root/pid{}-exe.bin", first.pid)).comment("keep a copy for analysis"))
-                .verify(Verify::cmd("grep -rnF").arg(basename(program)).fixed("/var/spool/cron /etc/cron* /etc/systemd /home/*/.config 2>/dev/null"))
-                .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", first.pid)))),
-        );
     }
     col.findings.extend(found);
     col.linked = folds;
