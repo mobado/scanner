@@ -183,6 +183,24 @@ impl Verify {
         Some(out)
     }
 
+    /// The same command with each value from the system passed through `change`.
+    pub fn change_values(&self, change: &dyn Fn(&mut String)) -> Verify {
+        let parts = self
+            .parts
+            .iter()
+            .map(|part| match part {
+                Part::Arg(value) => {
+                    let mut value = value.clone();
+                    change(&mut value);
+                    Part::Arg(value)
+                }
+                Part::Output(inner) => Part::Output(inner.change_values(change)),
+                other => other.clone(),
+            })
+            .collect();
+        Verify { parts }
+    }
+
     /// The values from the system, in order.
     pub fn values(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -365,6 +383,17 @@ impl Line {
             Some(built) => built.as_root().into(),
             // read back from a report: made as root already, or nothing is known of its parts
             None => self.clone(),
+        }
+    }
+
+    /// Pass each value from the system through `change` (see [`crate::redact`]); the command is built
+    /// again from its parts, so a changed value is still one quoted word and the command still reads
+    /// as built. A command read back from a saved report is left as it is: it was hidden when made.
+    pub fn change_values(&mut self, change: &dyn Fn(&mut String)) {
+        let Some(built) = &self.built else { return };
+        let changed = built.change_values(change);
+        if changed.text() != self.text {
+            *self = changed.into();
         }
     }
 

@@ -1,8 +1,10 @@
 //! Secret values do not reach a report. Command lines, crontabs, units, shell histories and variables
 //! are quoted as evidence, and passwords and tokens are typed into all of them.
 //!
-//! [`text`] hides what it recognizes: `NAME=value` with a name that says it is secret, the value of an
-//! option that names a secret (`--password x`, `-u user:password`, `mysql -px`, `sshpass -p x`), an
+//! [`text`] hides what it recognizes: `NAME=value` with a name that says it is secret (`DB_PWD`,
+//! `PRIVATE_KEY`; not `PWD`, and not a key given as the file that holds it), the value of an option
+//! that names a secret (`--password x`, `--key=x`, `-u user:password`, `mysql -px`, `sshpass -p x`,
+//! `redis-cli -a x`, `docker login -p x`), an
 //! `Authorization` or `X-Api-Key` header, a password in a URL and in JSON. A scan passes every finding,
 //! note and gap through it once, after everything has been judged on the original text
 //! (see `scan::run_scan`).
@@ -22,7 +24,17 @@ thread_local! {
 const HIDDEN: &str = "<hidden>";
 
 /// Parts of a name that say its value is secret.
-const SECRET_NAMES: [&str; 7] = ["pass", "token", "secret", "apikey", "api_key", "api-key", "_auth"];
+const SECRET_NAMES: [&str; 8] = ["pass", "token", "secret", "apikey", "api_key", "api-key", "_auth", "pwd"];
+/// Names with "pwd" in them that are no secret: the working folder.
+const FOLDERS: [&str; 2] = ["pwd", "oldpwd"];
+/// The last part of a name that is a key (`PRIVATE_KEY`, `--access-key`, `ACCESSKEY`).
+const KEYS: [&str; 6] = ["key", "privatekey", "accesskey", "secretkey", "signingkey", "masterkey"];
+/// What before `key` makes it no secret: a public key, or the key of a keyboard or a key server.
+const NOT_SECRET_KEYS: [&str; 7] = ["public", "pub", "recv", "hot", "shortcut", "default", "trusted"];
+/// Programs whose `-a` is a password (`redis-cli -a x`).
+const PASSWORD_A: [&str; 2] = ["redis-cli", "keydb-cli"];
+/// Programs whose `login -p` is a password (`docker login -p x`); their `run -p` is a port.
+const LOGIN_P: [&str; 3] = ["docker", "podman", "nerdctl"];
 /// Headers whose value is a credential, besides `X-...` headers with a secret name.
 const HEADERS: [&str; 5] = ["authorization", "proxy-authorization", "api-key", "apikey", "private-token"];
 const SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
@@ -63,10 +75,39 @@ pub fn hide(s: &mut String) -> bool {
 
 fn secret_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
+    let bare = name.trim_start_matches(['-', '$']);
     // `SSH_ASKPASS` names a program and `--password-file` a file: both are what a finding is about
     !["askpass", "_file", "-file", "_path", "nopasswd"].iter().any(|not| name.ends_with(not))
         && !name.starts_with("--no-")
-        && SECRET_NAMES.iter().any(|part| name.contains(part))
+        && (SECRET_NAMES.iter().any(|part| name.contains(part)) && !FOLDERS.contains(&bare) || key_name(&name))
+}
+
+/// Does the name say that its value is a key: `--key`, `PRIVATE_KEY`, `--access-key`? Not a bare
+/// `key` (`"key": "ctrl+s"`), a public key, or the key of a keyboard or a key server.
+fn key_name(name: &str) -> bool {
+    let bare = name.trim_start_matches(['-', '$']);
+    if bare == "key" {
+        return name.starts_with("--");
+    }
+    let parts: Vec<&str> = bare.split(['_', '-', '.']).filter(|p| !p.is_empty()).collect();
+    match parts.as_slice() {
+        [.., before, "key"] => !NOT_SECRET_KEYS.contains(before) && !parts.contains(&"public"),
+        [.., last] => KEYS[1..].contains(last),
+        [] => false,
+    }
+}
+
+/// Is the value of a key a file that holds it (a path or a `.pem` file)? That name is what a finding
+/// is about, and it is no secret itself.
+fn key_file(value: &str) -> bool {
+    let value = value.trim_matches(['"', '\'']);
+    ["/", "./", "../", "~/", "$HOME", "${HOME}"].iter().any(|p| value.starts_with(p))
+        || [".pem", ".key", ".crt", ".der", ".p12", ".pfx"].iter().any(|e| value.ends_with(e))
+}
+
+/// Is `value` of the name `name` a secret to hide?
+fn secret_value(name: &str, value: &str) -> bool {
+    secret_name(name) && !(key_name(&name.to_ascii_lowercase()) && key_file(value))
 }
 
 fn header_name(name: &str) -> bool {
@@ -169,6 +210,10 @@ fn words(line: &str, depth: usize) -> String {
     let mut copied = 0;
     // the next word is a secret; after a header or `Bearer`, the scheme word is passed first
     let mut next_is_secret = false;
+    // the word after a key's option may be the file that holds it
+    let mut next_may_be_file = false;
+    // `docker login`: its `-p` is a password
+    let mut login = false;
     let mut after_header = false;
     let mut program = "";
     let spans = split(line);
@@ -188,7 +233,9 @@ fn words(line: &str, depth: usize) -> String {
                 change = secret(from, to);
             }
         } else if std::mem::take(&mut next_is_secret) {
-            change = secret(from, to);
+            if !(std::mem::take(&mut next_may_be_file) && key_file(core)) {
+                change = secret(from, to);
+            }
         } else if from > 0 && core.contains(char::is_whitespace) && depth < 3 {
             // a command line or a header of its own: `sh -c '...'`, `-H "X-Api-Key: ..."`
             change = Some((from, to, words(core, depth + 1)));
@@ -196,7 +243,7 @@ fn words(line: &str, depth: usize) -> String {
             let at = from + name.len() + 1;
             let (a, b) = unquoted(value);
             let user = ["-u", "--user"].contains(&name) && value.contains(':');
-            if (secret_name(name) || user) && !value.is_empty() {
+            if (secret_value(name, value) || user) && !value.is_empty() {
                 change = secret(at + a, at + b);
             } else if a > 0 && value.contains(char::is_whitespace) && depth < 3 {
                 change = Some((at + a, at + b, words(&value[a..b], depth + 1)));
@@ -233,14 +280,27 @@ fn words(line: &str, depth: usize) -> String {
             } else if !core.starts_with('-') {
                 program = "";
             }
+        } else if PASSWORD_A.contains(&program) && core == "-a" {
+            next_is_secret = true;
+        } else if LOGIN_P.contains(&program) && core == "login" {
+            login = true;
+        } else if login && core == "-p" {
+            next_is_secret = true;
+        } else if login && core.starts_with("-p") && !core.starts_with("--") {
+            change = secret(from + 2, to);
         } else if core.starts_with('-') && secret_name(core) {
             next_is_secret = true;
+            next_may_be_file = key_name(&lower);
         }
         let name = program_name(core.trim_end_matches(';'));
-        if let Some(known) = MYSQL.iter().chain(&["sshpass", "curl"]).find(|k| **k == name) {
+        if let Some(known) =
+            MYSQL.iter().chain(&["sshpass", "curl"]).chain(&PASSWORD_A).chain(&LOGIN_P).find(|k| **k == name)
+        {
             program = known;
+            login = false;
         } else if matches!(core, "|" | "||" | "&&" | ";" | "&") || core.ends_with(';') {
             program = "";
+            login = false;
         }
         if let Some((a, b, new)) = change {
             out.push_str(&line[copied..start + a]);
@@ -275,15 +335,19 @@ pub fn spaced_arguments(args: &[String]) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for (i, arg) in args.iter().enumerate().skip(1) {
         let before = args[i - 1].as_str();
-        let value = if before.starts_with('-') && !before.contains('=') && secret_name(before)
-            || before == "-p" && program == "sshpass"
+        let login = LOGIN_P.contains(&program) && args.iter().any(|a| a == "login");
+        let value = if before.starts_with('-') && !before.contains('=') && secret_value(before, arg)
+            || before == "-p" && (program == "sshpass" || login)
+            || before == "-a" && PASSWORD_A.contains(&program)
             || ["-u", "--user"].contains(&before) && arg.contains(':')
         {
             Some((format!("{before} "), arg.as_str()))
         } else if MYSQL.contains(&program) {
             arg.strip_prefix("-p").map(|value| ("-p".to_string(), value))
         } else {
-            arg.split_once('=').filter(|(name, _)| secret_name(name)).map(|(name, value)| (format!("{name}="), value))
+            arg.split_once('=')
+                .filter(|(name, value)| secret_value(name, value))
+                .map(|(name, value)| (format!("{name}="), value))
         };
         if let Some((before, value)) = value.filter(|(_, v)| v.contains(char::is_whitespace)) {
             found.push((before, value.to_string()));

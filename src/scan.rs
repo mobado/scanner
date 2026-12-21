@@ -405,10 +405,7 @@ fn hide_secrets(col: &mut Collector, modules: &mut [crate::report::ModuleStatus]
         crate::redact::hide(text);
     };
     for f in &mut col.findings {
-        hide(&mut f.title);
-        hide(&mut f.evidence);
-        hide(&mut f.description);
-        f.subjects.iter_mut().for_each(hide);
+        f.hide_secrets(spaced);
     }
     col.notes.iter_mut().chain(&mut col.gaps).for_each(hide);
     for module in modules {

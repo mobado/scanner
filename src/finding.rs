@@ -371,6 +371,24 @@ impl Finding {
         self.tidy_subjects();
     }
 
+    /// Hide the secret values in what the finding shows (see [`crate::redact`]): its title, evidence,
+    /// description, subjects and the values in its commands to verify it, which stay commands that
+    /// read as they were built. `spaced` are the secrets with spaces of the processes' command lines
+    /// ([`crate::redact::spaced_arguments`]).
+    pub fn hide_secrets(&mut self, spaced: &[(String, String)]) {
+        let hide = |text: &mut String| {
+            crate::redact::hide_known(text, spaced);
+            crate::redact::hide(text);
+        };
+        hide(&mut self.title);
+        hide(&mut self.evidence);
+        hide(&mut self.description);
+        self.subjects.iter_mut().for_each(hide);
+        for command in &mut self.verify {
+            command.change_values(&hide);
+        }
+    }
+
     pub fn verify_all<I, S>(mut self, cmds: I) -> Self
     where
         I: IntoIterator<Item = S>,

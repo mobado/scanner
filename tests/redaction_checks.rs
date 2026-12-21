@@ -148,3 +148,72 @@ fn a_value_of_one_process_is_hidden_only_after_its_option() {
     scanner::redact::hide_known(&mut quoted, &known);
     assert_eq!(quoted, "ran: tool --password <hidden>");
 }
+
+#[test]
+fn the_common_forms_of_keys_and_passwords_are_hidden() {
+    for command in [
+        "DB_PWD=Zq9secret app",
+        "export MYSQL_PWD=Zq9secret",
+        "PRIVATE_KEY=Zq9secret app",
+        "AWS_SECRET_ACCESS_KEY=Zq9secret aws s3 ls",
+        "STRIPE_PRIVATE_KEY=\"Zq9secret\" node app.js",
+        "tool --key=Zq9secret",
+        "tool --key Zq9secret",
+        "tool --private-key=Zq9secret",
+        "redis-cli -a Zq9secret ping",
+        "redis-cli -h 10.0.0.5 -p 6379 -a Zq9secret info",
+        "docker login -u bob -p Zq9secret registry.example.com",
+        "docker login -pZq9secret registry.example.com",
+        "podman login --username bob -p Zq9secret quay.io",
+        "curl -d '{\"private_key\": \"Zq9secret\"}' http://host/",
+    ] {
+        let shown = hide_command_secrets(command);
+        assert!(!shown.contains("Zq9secret"), "{command} -> {shown}");
+        assert_eq!(hide_command_secrets(&shown), shown, "hidden once is hidden: {command}");
+    }
+}
+
+#[test]
+fn ordinary_text_that_looks_like_those_forms_stays_as_it_is() {
+    for text in [
+        "PWD=/home/x",
+        "OLDPWD=/tmp cd -",
+        "cd $PWD && make",
+        "KEYMAP=sv-latin1",
+        "XKBLAYOUT=se keyboard",
+        "docker run -p 8080:80 nginx",
+        "redis-cli -h 10.0.0.5 ping",
+        "tool --key-file=/etc/x.key",
+        "tool --private-key=/etc/ssl/private/site.key",
+        "PRIVATE_KEY=/etc/ssl/private/site.pem app",
+        "openssl req -new -key site.key -out site.csr",
+        "SSH_PUBLIC_KEY=ssh-ed25519 AAAA bob@host",
+        "gpg --keyserver keys.example.org --recv-keys ABCD",
+        "{\"key\": \"ctrl+s\", \"command\": \"save\"}",
+        "Press any key to continue",
+    ] {
+        assert_eq!(hide_command_secrets(text), text);
+    }
+}
+
+#[test]
+fn a_secret_in_a_command_to_verify_is_hidden_and_the_command_still_reads_as_built() {
+    use scanner::finding::{Finding, Severity};
+    use scanner::verify::Verify;
+    let mut f = Finding::new(Severity::High, "persistence", "PERS-CRON-SUSP", "cron")
+        .evidence("DB_PWD=Zq9secret app")
+        .verify(Verify::cmd("grep -F --").arg("DB_PWD=Zq9secret app").fixed("/etc/crontab"))
+        .verify(Verify::cmd("grep -E").arg(" (install|upgrade) tool:").fixed("/var/log/dpkg.log"));
+    let untouched = f.verify[1].as_str().to_string();
+    f.hide_secrets(&[]);
+    assert!(!f.evidence.contains("Zq9secret"), "{}", f.evidence);
+    let line = &f.verify[0];
+    assert!(!line.as_str().contains("Zq9secret"), "{}", line.as_str());
+    assert!(line.as_str().starts_with("grep -F -- 'DB_PWD=<hidden>"), "{}", line.as_str());
+    // a shell still splits it into the words it was built from, one of them the hidden value
+    let words = scanner::verify::words(line.as_str()).expect("words");
+    assert_eq!(Some(words.as_slice()), line.intended_words());
+    assert_eq!(words.len(), 5);
+    // a command without a secret is as it was
+    assert_eq!(f.verify[1].as_str(), untouched);
+}
