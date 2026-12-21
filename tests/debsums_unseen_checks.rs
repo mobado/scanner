@@ -11,9 +11,12 @@ fn missing(path: &str, package: &str) -> String {
 }
 
 fn settle(stdout: &str, stderr: &str, all: &[(&str, usize)]) -> (Vec<scanner::finding::Finding>, Vec<String>) {
-    settle_missing(parse_debsums(stdout, stderr), RUNNING, &|package| {
-        all.iter().find(|(name, _)| *name == package).map(|(_, count)| *count)
-    })
+    settle_missing(
+        parse_debsums(stdout, stderr),
+        RUNNING,
+        &|package| all.iter().find(|(name, _)| *name == package).map(|(_, count)| *count),
+        &|_| false,
+    )
 }
 
 #[test]
@@ -74,4 +77,37 @@ fn a_changed_kernel_module_is_critical_whatever_else_is_missing() {
     assert_eq!((found[0].rule.as_str(), found[0].severity), ("EXT-DEBSUMS-CHANGED", Severity::Critical));
     assert!(found[0].title.contains("e1000e.ko.xz"));
     assert_eq!(said.len(), 1);
+}
+
+#[test]
+fn a_file_the_scanner_sees_is_gone_is_a_finding_even_where_debsums_is_not_believed() {
+    let gone_module = format!("/usr/lib/modules/{RUNNING}/kernel/crypto/m1.ko.xz");
+    let package = format!("linux-modules-{RUNNING}");
+    let stderr: Vec<String> =
+        (0..300).map(|i| missing(&format!("/usr/lib/modules/{RUNNING}/kernel/crypto/m{i}.ko.xz"), &package)).collect();
+    let (found, said) =
+        settle_missing(parse_debsums("", &stderr.join("\n")), RUNNING, &|_| None, &|path| path == gone_module);
+    assert_eq!(found.len(), 1, "{:?}", found.iter().map(|f| &f.title).collect::<Vec<_>>());
+    assert!(found[0].title.contains(&gone_module));
+    assert!(said[0].contains("299 file(s)"), "{said:?}");
+}
+
+#[test]
+fn a_file_is_seen_to_be_gone_only_where_its_folder_can_be_seen() {
+    use scanner::external_tools::seen_to_be_gone;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("usr/bin")).expect("mkdir");
+    std::fs::write(root.join("usr/bin/other"), "x").expect("write");
+    std::fs::create_dir_all(root.join("boot")).expect("mkdir");
+    let sys = scanner::SysRoot::new(root);
+    // removed from a folder that is there and holds other things
+    assert!(seen_to_be_gone(&sys, "/usr/bin/sudo"));
+    // a folder of its own removed with it
+    assert!(seen_to_be_gone(&sys, "/usr/bin/tool.d/inner/file"));
+    // an empty folder: a file system that is not mounted, or one a sandbox hides
+    assert!(!seen_to_be_gone(&sys, "/boot/vmlinuz-6.12"));
+    assert!(!seen_to_be_gone(&sys, "/boot/efi/EFI/debian/grubx64.efi"));
+    // it is there
+    assert!(!seen_to_be_gone(&sys, "/usr/bin/other"));
 }

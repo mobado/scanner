@@ -487,9 +487,12 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
             let release =
                 live.read_string("/proc/sys/kernel/osrelease").map(|r| r.trim().to_string()).unwrap_or_default();
             let counts = listed_file_counts(&live);
-            let (found, unseen) = settle_missing(parse_debsums(&out.stdout, &out.stderr), &release, &|package| {
-                counts.get(package.split(':').next().unwrap_or(package)).copied()
-            });
+            let (found, unseen) = settle_missing(
+                parse_debsums(&out.stdout, &out.stderr),
+                &release,
+                &|package| counts.get(package.split(':').next().unwrap_or(package)).copied(),
+                &|path| seen_to_be_gone(&live, path),
+            );
             for line in unseen {
                 col.gap(line);
             }
@@ -503,9 +506,12 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
             let release =
                 live.read_string("/proc/sys/kernel/osrelease").map(|r| r.trim().to_string()).unwrap_or_default();
             let counts = listed_file_counts(&live);
-            let (mut found, unseen) = settle_missing(parse_debsums(&out.stdout, &out.stderr), &release, &|package| {
-                counts.get(package.split(':').next().unwrap_or(package)).copied()
-            });
+            let (mut found, unseen) = settle_missing(
+                parse_debsums(&out.stdout, &out.stderr),
+                &release,
+                &|package| counts.get(package.split(':').next().unwrap_or(package)).copied(),
+                &|path| seen_to_be_gone(&live, path),
+            );
             for line in unseen {
                 col.gap(line);
             }
@@ -578,12 +584,14 @@ fn debsums_severity(path: &str) -> Severity {
 /// not be seen, so that a thousand Low findings neither bury the report nor stand in for a changed
 /// file: files of the kernel that is running (`release`, as `uname -r` says it), and files of a
 /// package of which nearly all (90 %, and at least 10) are said to be missing (`files_of(package)` is how
-/// many files the package lists; `None` when that is not known). Returns the findings that are left
-/// and one line for each thing that was not seen.
+/// many files the package lists; `None` when that is not known). A file that the scanner itself sees
+/// to be gone (`removed(path)`, see [`seen_to_be_gone`]) stays a finding all the same: it was removed.
+/// Returns the findings that are left and one line for each thing that was not seen.
 pub fn settle_missing(
     findings: Vec<Finding>,
     release: &str,
     files_of: &dyn Fn(&str) -> Option<usize>,
+    removed: &dyn Fn(&str) -> bool,
 ) -> (Vec<Finding>, Vec<String>) {
     let package_of = |f: &Finding| -> Option<String> {
         let rest = f.evidence.split("(from ").nth(1)?;
@@ -605,6 +613,7 @@ pub fn settle_missing(
     let (mut kept, mut gone): (Vec<Finding>, Vec<Finding>) = (Vec::new(), Vec::new());
     for f in findings {
         let unseen = is_missing(&f)
+            && !removed(&path_of(&f))
             && (!release.is_empty() && kernel_folders.iter().any(|d| path_of(&f).starts_with(d))
                 || package_of(&f).is_some_and(|p| nearly_all(&p)));
         if unseen {
@@ -632,6 +641,28 @@ pub fn settle_missing(
         ));
     }
     (kept, said)
+}
+
+/// Does the scanner see that this file was removed: it is not there, and the nearest folder above it
+/// that is there can be listed and holds something? An empty folder is a file system that is not
+/// mounted or one that a sandbox hides, and a folder that cannot be listed shows nothing: then the
+/// file was not seen, which says nothing about whether it is there.
+pub fn seen_to_be_gone(sys: &crate::sys::SysRoot, path: &str) -> bool {
+    let absent = |p: &str| matches!(sys.symlink_metadata(p), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if !path.starts_with('/') || !absent(path) {
+        return false;
+    }
+    let mut folder = path;
+    while let Some((up, _)) = folder.rsplit_once('/') {
+        folder = if up.is_empty() { "/" } else { up };
+        if !absent(folder) {
+            return sys.metadata(folder).is_ok_and(|m| m.is_dir()) && !sys.dir_names(folder).is_empty();
+        }
+        if folder == "/" {
+            break;
+        }
+    }
+    false
 }
 
 /// How many files each package lists, by the package's name without its architecture: from the dpkg
