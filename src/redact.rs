@@ -236,7 +236,7 @@ fn words(line: &str, depth: usize) -> String {
         } else if core.starts_with('-') && secret_name(core) {
             next_is_secret = true;
         }
-        let name = crate::procinfo::basename(core.trim_end_matches(';'));
+        let name = program_name(core.trim_end_matches(';'));
         if let Some(known) = MYSQL.iter().chain(&["sshpass", "curl"]).find(|k| **k == name) {
             program = known;
         } else if matches!(core, "|" | "||" | "&&" | ";" | "&") || core.ends_with(';') {
@@ -252,6 +252,11 @@ fn words(line: &str, depth: usize) -> String {
     out
 }
 
+/// The file name of a program given by its path.
+fn program_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 /// The credentials of a URL in this word: what stands between `://` and the `@` of the host.
 fn url(word: &str) -> Option<(usize, usize)> {
     let start = word.find("://")? + 3;
@@ -263,7 +268,7 @@ fn url(word: &str) -> Option<(usize, usize)> {
 /// The arguments of a process that are secrets and hold spaces. In the command line as it is quoted
 /// (arguments joined by spaces) nothing shows where they end, so they are hidden wherever they stand.
 pub fn spaced_arguments(args: &[String]) -> Vec<String> {
-    let program = args.first().map(|a| crate::procinfo::basename(a)).unwrap_or_default();
+    let program = args.first().map(|a| program_name(a)).unwrap_or_default();
     let mut found = Vec::new();
     for (i, arg) in args.iter().enumerate().skip(1) {
         let before = args[i - 1].as_str();

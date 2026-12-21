@@ -117,13 +117,13 @@ pub fn nss_has_members(gid: u32) -> bool {
             false
         } else if let Some(why) = getent_problem(getent) {
             // not run, so not known; the scan reports the program, as it does every one it does not run
-            crate::external_tools::note_changeable("/usr/bin/getent", getent.to_path_buf(), why);
+            note_changeable("/usr/bin/getent", getent.to_path_buf(), why);
             true
         } else {
-            match crate::external_tools::run_checked_by_caller(getent, &["group", &gid.to_string()], 5) {
-                Ok(out) if out.status == Some(0) && !out.timed_out => nss_entry_has_members(&out.stdout),
+            match crate::getent::group(getent, gid) {
+                Some((0, said)) => nss_entry_has_members(&said),
                 // not found in any service
-                Ok(out) if out.status == Some(2) && !out.timed_out => false,
+                Some((2, _)) => false,
                 // did not answer, or failed: not known, so not "only root's"
                 _ => true,
             }
@@ -154,6 +154,31 @@ pub fn nss_entry_has_members(entry: &str) -> bool {
         .lines()
         .filter_map(|l| l.split(':').nth(3))
         .any(|members| members.split(',').map(str::trim).any(|m| !m.is_empty() && m != "root"))
+}
+
+/// Programs found but not run because someone other than root can change them: name -> (path, why).
+/// The scan makes a finding of each at its end ([`take_changeable`]).
+///
+/// Belongs to the scan that is running on this thread, as the notes of searches that stopped early do
+/// (`cutshort`): not to the process, where another scan or test on another thread would find, and
+/// take, what this one noted. `run_scan` starts with it empty ([`forget_changeable`]).
+type Changeable = std::collections::BTreeMap<String, (PathBuf, String)>;
+thread_local! {
+    static CHANGEABLE: std::cell::RefCell<Changeable> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+pub fn note_changeable(name: &str, path: PathBuf, why: String) {
+    CHANGEABLE.with(|c| c.borrow_mut().insert(name.to_string(), (path, why)));
+}
+
+/// The programs found changeable by others since the last call: (path, why).
+pub fn take_changeable() -> Vec<(PathBuf, String)> {
+    CHANGEABLE.with(|c| std::mem::take(&mut *c.borrow_mut())).into_values().collect()
+}
+
+/// Forget what was noted before: a scan reports only the programs it found changeable itself.
+pub fn forget_changeable() {
+    CHANGEABLE.with(|c| c.borrow_mut().clear());
 }
 
 /// The group ids of this process, or none when it runs as root (whose groups are root's own).

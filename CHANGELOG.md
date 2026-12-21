@@ -16,6 +16,7 @@ The current series. Older minor versions are kept in [docs/changelog/](docs/chan
 * **One dpkg index for a whole scan** (`SysRoot::dpkg_index`): it was read again after two minutes, so a long scan could judge files of one report by two versions of dpkg's records. It is now kept until the next scan starts. `tests/dpkg_index_checks.rs` (the slow test is run by hand with `-- --ignored`).
 * **Check-it-yourself commands work on Debian 13** (`auth_logs`, `integrity`, `history`): they offered `last`, which a standard installation does not have. They use `journalctl`. The scanner does not read wtmpdb, where Debian 13 keeps logins; `docs/CHECKS.md` says so. `tests/verify_tip_checks.rs`.
 * **Comments on the right functions, and an English placeholder** (`helper`, `sys`, `common`, `autobaseline`; `at -c <job-number>` in `cron`).
+* **The files of the core no longer depend on each other in circles.** `trust` does not depend on `external_tools`, and `external_tools` does not depend on `helper`; `walk.rs`, `mounttable.rs` and `dpkg_index.rs` now belong to `sys/`, and what is told about a process with the scan's settings is in `claims.rs`. The layer test finds such circles. No behaviour changes.
 
 ## 0.40.55
 * **`check_systemd` is seven functions** (`persistence::systemd`, a pure split; the behaviour is the same, which the persistence tests show): the folders, finding the unit files, following a unit link, reading one unit and the findings of one unit were 300 lines in one function. `tests/function_size_checks.rs` keeps each function of the file under 140 lines.

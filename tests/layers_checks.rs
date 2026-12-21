@@ -18,7 +18,7 @@ const LOWEST: [&str; 16] = [
     "src/sys/access.rs",
     "src/trust.rs",
     "src/verify.rs",
-    "src/walk.rs",
+    "src/sys/walk.rs",
     "src/config_update.rs",
     "src/rules/mod.rs",
     "src/rules/table.rs",
@@ -28,12 +28,15 @@ const LOWEST: [&str; 16] = [
 /// history, the dpkg records and what a check is handed. These are what the modules are built on,
 /// so they do not name a module (a cycle such as sys -> dpkg_index -> debianfs -> sys is the way
 /// that goes wrong).
-const CORE: [&str; 13] = [
+const CORE: [&str; 16] = [
+    "src/claims.rs",
+    "src/cgroup.rs",
+    "src/getent.rs",
     "src/apt_history.rs",
     "src/cutshort.rs",
-    "src/dpkg_index.rs",
+    "src/sys/dpkg_index.rs",
     "src/external_tools.rs",
-    "src/mounttable.rs",
+    "src/sys/mounttable.rs",
     "src/notes.rs",
     "src/pkgverify.rs",
     "src/procinfo.rs",
@@ -198,4 +201,87 @@ fn every_file_and_folder_that_the_architecture_page_names_exists() {
         }
     }
     assert!(missing.is_empty(), "docs/architecture.md names what is not in src/: {missing:?}");
+}
+
+/// The name a file of `src` is known by: `src/sys/access.rs` belongs to `sys`.
+fn module_of(path: &str) -> String {
+    let inside = path.trim_start_matches("src/");
+    inside.split(['/', '.']).next().unwrap_or(inside).to_string()
+}
+
+/// Which modules of the core a file names: `crate::x`, also in `use crate::{x, y::z}`. Test modules at
+/// the end of a file are not the file's dependencies.
+fn named(path: &str) -> std::collections::BTreeSet<String> {
+    let code = code_lines(path).join("\n");
+    let code = code.split("#[cfg(test)]").next().unwrap_or("");
+    let mut found = std::collections::BTreeSet::new();
+    for (at, _) in code.match_indices("crate::") {
+        let rest = &code[at + "crate::".len()..];
+        let word = |s: &str| s.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect::<String>();
+        match rest.strip_prefix('{') {
+            None => {
+                found.insert(word(rest));
+            }
+            Some(group) => {
+                let mut depth = 0;
+                let mut start = true;
+                for (i, c) in group.char_indices() {
+                    if start && !c.is_whitespace() {
+                        found.insert(word(&group[i..]));
+                        start = false;
+                    }
+                    match c {
+                        '{' => depth += 1,
+                        '}' if depth == 0 => break,
+                        '}' => depth -= 1,
+                        ',' if depth == 0 => start = true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_files_of_the_core_do_not_depend_on_each_other_in_a_circle() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut uses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for path in LOWEST.iter().chain(&CORE) {
+        uses.entry(module_of(path)).or_default().extend(named(path));
+    }
+    let core: BTreeSet<String> = uses.keys().cloned().collect();
+    // the helper is above the core: nothing below may name it
+    let below_helper: Vec<&String> = uses.iter().filter(|(_, u)| u.contains("helper")).map(|(m, _)| m).collect();
+    assert!(below_helper.is_empty(), "the core names the helper: {below_helper:?}");
+    for (module, named) in &mut uses {
+        named.retain(|n| n != module && core.contains(n));
+    }
+    fn visit<'a>(
+        module: &'a str,
+        uses: &'a BTreeMap<String, BTreeSet<String>>,
+        path: &mut Vec<&'a str>,
+        done: &mut BTreeSet<&'a str>,
+        circles: &mut Vec<String>,
+    ) {
+        if let Some(at) = path.iter().position(|m| *m == module) {
+            circles.push(format!("{} -> {module}", path[at..].join(" -> ")));
+            return;
+        }
+        if done.contains(module) {
+            return;
+        }
+        path.push(module);
+        for next in &uses[module] {
+            visit(next, uses, path, done, circles);
+        }
+        path.pop();
+        done.insert(module);
+    }
+    let (mut done, mut circles) = (BTreeSet::new(), Vec::new());
+    for module in uses.keys() {
+        visit(module, &uses, &mut Vec::new(), &mut done, &mut circles);
+    }
+    assert!(circles.is_empty(), "the core depends on itself in circles:\n{}", circles.join("\n"));
 }

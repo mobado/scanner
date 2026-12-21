@@ -23,20 +23,23 @@ src/
 ├── config_update.rs    new defaults added to an existing whitelist, its record and backup
 ├── exceptions.rs       the built-in allowances, in one place
 ├── redact.rs           secret values are hidden before anything goes into a report
+├── cgroup.rs           which service this process runs in (the helper's sandbox)
+├── getent.rs           asks who is in a group, for trust.rs
 ├── clock.rs            dates and times in the machine's time zone
 ├── sys/                all file access goes through a selectable root (/ or a test directory); access.rs
 │                       decides who may use a file (access lists, owner, mode)
+│   ├── mounttable.rs   the one reader of /proc/mounts, which decodes it
+│   ├── dpkg_index.rs   dpkg's records read once per scan
+│   └── walk.rs         folder walks that ask before they open
 ├── procinfo.rs         reads /proc/<pid>/{stat,status,cmdline,exe,fd,environ}
 ├── scanctx.rs          what a check is given to run (the system, the settings, the processes)
+├── claims.rs           a process's subject, what it was told to run, and code that is not its own
 ├── notes.rs            the trait the lower layers write notes, gaps and findings to
 ├── cutshort.rs         searches that stopped at their limit, kept for the running scan
-├── mounttable.rs       the one reader of /proc/mounts, which decodes it
-├── dpkg_index.rs       dpkg's records read once per scan
 ├── apt_history.rs      what apt and aptitude did and when (their logs)
 ├── content.rs          what a file holds, read once, with the reason when it could not be
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)
 ├── reading.rs          what was read in part, or not read for a person, said in the report
-├── walk.rs             folder walks that ask before they open
 ├── perms.rs            what a file mode says (executable, others can write, sticky...), asked in one place
 ├── mapped.rs           where a process's code comes from (`/proc/<pid>/maps`), well-known libraries
 ├── nightly.rs          the nightly run's mark, summary and notification; old reports
@@ -46,22 +49,22 @@ src/
 │   │                   reverse/bind shells (mod.rs); socket tables (sockets.rs); ss, ps and
 │   │                   scheduler comparisons (hidden.rs); disguised names (masquerade.rs)
 │   ├── proc_audit.rs   run paths in /tmp,/var/tmp,/dev/shm,/run, "(deleted)", memfd, LD_PRELOAD
-│   ├── fs_perms.rs     SUID/SGID (0o4000/0o2000) on local file systems (by the covering mount, so btrfs subvolumes are walked), dangerous permissions
-│   ├── filemarks.rs    capabilities, immutable files, programs in temp folders, system program checksums
-│   ├── homefiles.rs    download folder, ~/.local/bin, hidden programs in home folders
-│   ├── browsers.rs     Firefox and Chromium-family add-ons, settings, launchers, policies
-│   ├── procwatch.rs    traced processes, mounts that hide or replace files
-│   ├── tunnels.rs      tunnel interfaces, WireGuard peers, tunnel tools, reverse SSH
+│   ├── fs_perms.rs    SUID/SGID (0o4000/0o2000) on local file systems (by the covering mount, so btrfs subvolumes are walked), dangerous permissions
+│   ├── filemarks.rs   capabilities, immutable files, programs in temp folders, system program checksums
+│   ├── homefiles.rs   download folder, ~/.local/bin, hidden programs in home folders
+│   ├── browsers.rs    Firefox and Chromium-family add-ons, settings, launchers, policies
+│   ├── procwatch.rs   traced processes, mounts that hide or replace files
+│   ├── tunnels.rs     tunnel interfaces, WireGuard peers, tunnel tools, reverse SSH
 │   ├── kernelstate.rs  eBPF, taint marks, Secure Boot, lockdown, UEFI boot entries, AppArmor
-│   ├── netlocal.rs     Bluetooth, shared folders, DNS settings, DNS around a VPN
-│   ├── secrets.rs      open password stores, readable keys, environment variables
-│   ├── sandboxes.rs    io_uring, posing programs, namespaces no known sandbox explains
-│   ├── wallet.rs       listens for programs asking the password wallet
-│   ├── hardware.rs     USB keyboard-and-drive devices, Thunderbolt
-│   ├── bootchain.rs    kernel start options, GRUB scripts, kernel file, disk errors
-│   ├── debianfs.rs     merged /usr links, diversions
-│   ├── firewall.rs     whether incoming connections are refused, odd allow rules
-│   ├── journal.rs      login messages in the journal, only from the programs that write them
+│   ├── netlocal.rs    Bluetooth, shared folders, DNS settings, DNS around a VPN
+│   ├── secrets.rs     open password stores, readable keys, environment variables
+│   ├── sandboxes.rs   io_uring, posing programs, namespaces no known sandbox explains
+│   ├── wallet.rs      listens for programs asking the password wallet
+│   ├── hardware.rs    USB keyboard-and-drive devices, Thunderbolt
+│   ├── bootchain.rs   kernel start options, GRUB scripts, kernel file, disk errors
+│   ├── debianfs.rs    merged /usr links, diversions
+│   ├── firewall.rs    whether incoming connections are refused, odd allow rules
+│   ├── journal.rs     login messages in the journal, only from the programs that write them
 │   ├── procrights.rs   root-like capabilities of running programs
 │   ├── desktop_session/    the desktop module (labels, server detection)
 │   │   ├── xdg.rs      autostart, session and login-screen scripts
@@ -70,12 +73,12 @@ src/
 │   │   ├── input.rs    keyboard readers, Wayland or X11
 │   │   ├── session.rs  automatic login, sessions, open X servers, typing tools
 │   │   └── media.rs    PipeWire, recording, camera and microphone, portal permissions
-│   ├── auth_logs.rs    logins, sudo and su from the journal or auth.log
-│   ├── kernel.rs       kernel modules, sysctl settings, FUSE
-│   ├── netwatch.rs     routes, NAT redirects, connections that change
-│   ├── services.rs     what runs as a service, and as whom
-│   ├── integrity.rs    the scan's own state: unfinished runs, searches that stopped
-│   ├── homeindex.rs    which home folders there are (shared by the modules)
+│   ├── auth_logs.rs   logins, sudo and su from the journal or auth.log
+│   ├── kernel.rs      kernel modules, sysctl settings, FUSE
+│   ├── netwatch.rs    routes, NAT redirects, connections that change
+│   ├── services.rs    what runs as a service, and as whom
+│   ├── integrity.rs   the scan's own state: unfinished runs, searches that stopped
+│   ├── homeindex.rs   which home folders there are (shared by the modules)
 │   ├── desktop_file.rs reading .desktop files
 │   ├── persistence.rs  systemd units and timers, cron, at, rc.local, ld.so.preload
 │   │   ├── systemd.rs  systemd units read as systemd reads them, and what they start
@@ -92,7 +95,7 @@ src/
 │   │   ├── hooks.rs    systemd generators/drop-ins, binfmt, git and installer hooks, initramfs
 │   │   ├── apt.rs      software sources (.list and .sources) and apt hooks
 │   │   └── history.rs  suspicious commands in shell histories
-│   └── common.rs       assessment of command lines (base64, /dev/tcp, curl|sh, nc -e …)
+│   └── common.rs      assessment of command lines (base64, /dev/tcp, curl|sh, nc -e …)
 ├── external_tools.rs   debsums -c and lynis; tools only from system folders, with a timeout
 ├── trust.rs            only root may be able to change sudo, what runs as root and its whitelist
 ├── verify.rs           the check-it-yourself commands: built from parts, every value from the system quoted as one word

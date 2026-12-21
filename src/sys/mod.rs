@@ -16,6 +16,9 @@
 //!   lookup cannot take the scanner outside it.
 
 mod access;
+pub mod dpkg_index;
+pub mod mounttable;
+pub mod walk;
 pub use access::*;
 
 use crate::error::{Result, ScanError};

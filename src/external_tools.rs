@@ -110,30 +110,7 @@ pub fn locate_in(dirs: &[&str], name: &str) -> Located {
     }
 }
 
-/// Programs found but not run because someone other than root can change them: name -> (path, why).
-/// The scan makes a finding of each at its end ([`take_changeable`]).
-///
-/// Belongs to the scan that is running on this thread, as the notes of searches that stopped early do
-/// (`cutshort`): not to the process, where another scan or test on another thread would find, and
-/// take, what this one noted. `run_scan` starts with it empty ([`forget_changeable`]).
-type Changeable = std::collections::BTreeMap<String, (PathBuf, String)>;
-thread_local! {
-    static CHANGEABLE: std::cell::RefCell<Changeable> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
-}
-
-pub fn note_changeable(name: &str, path: PathBuf, why: String) {
-    CHANGEABLE.with(|c| c.borrow_mut().insert(name.to_string(), (path, why)));
-}
-
-/// The programs found changeable by others since the last call: (path, why).
-pub fn take_changeable() -> Vec<(PathBuf, String)> {
-    CHANGEABLE.with(|c| std::mem::take(&mut *c.borrow_mut())).into_values().collect()
-}
-
-/// Forget what was noted before: a scan reports only the programs it found changeable itself.
-pub fn forget_changeable() {
-    CHANGEABLE.with(|c| c.borrow_mut().clear());
-}
+pub use crate::trust::{forget_changeable, note_changeable, take_changeable};
 
 /// Find a program in the system folders. The caller's PATH is ignored: it may start with a folder
 /// in the home folder (`~/.local/bin`), where any program of the user could put a fake `ss` that
@@ -324,13 +301,6 @@ pub fn run_capture_with(
     run(program, args, Some(env), timeout_secs, OUTPUT_LIMIT, false)
 }
 
-/// [`run_capture`] for a program the caller has just checked to be changeable by root only, without
-/// checking it again: for [`crate::trust`], which cannot use the ordinary check on the program that
-/// the check itself asks.
-pub fn run_checked_by_caller(program: &Path, args: &[&str], timeout_secs: u64) -> Result<CmdOutput, ScanError> {
-    run(program, args, None, timeout_secs, OUTPUT_LIMIT, true)
-}
-
 /// [`run_capture`] for the program the administrator set up to be told of alarms: it gets the
 /// scanner's `HOME`, the service's `SERVICE_RESULT` and extra variables, and nothing else of the
 /// scanner's environment.
@@ -461,7 +431,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
         Tool::Lynis => {
             // in the helper's sandbox only /run/scanner can be written
             let base = if crate::sys::is_root() {
-                std::path::PathBuf::from(if crate::helper::in_sandbox() { "/run/scanner" } else { "/run" })
+                std::path::PathBuf::from(if crate::cgroup::in_sandbox() { "/run/scanner" } else { "/run" })
             } else {
                 std::env::temp_dir()
             };
