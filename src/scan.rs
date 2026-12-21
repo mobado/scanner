@@ -279,6 +279,167 @@ pub fn run_scan_guarded(
     report
 }
 
+/// What the progress line says about a module that is known to be slow, so the window does not look stuck.
+fn slow_note(ctx: &ScanCtx, opts: &ScanOptions, m: ModuleId) -> String {
+    let (sys, cfg, privileged, wallet_watch_secs) = (ctx.sys, ctx.cfg, ctx.privileged, ctx.wallet_watch_secs);
+    if m == ModuleId::Integrity && opts.deep_pid_scan && privileged && sys.is_live() && cfg.journal_verify_secs > 0 {
+        format!(" (verifying the system journal, at most {} s)", cfg.journal_verify_secs)
+    } else if m == ModuleId::ProcAudit && wallet_watch_secs > 0 && sys.is_live() {
+        format!(" (listening {wallet_watch_secs} s for programs asking the password wallet)")
+    } else {
+        String::new()
+    }
+}
+
+/// What the modules and the external tools did.
+struct Ran {
+    modules_run: Vec<String>,
+    module_status: Vec<crate::report::ModuleStatus>,
+    tools_run: Vec<String>,
+    reads: crate::reading::Reported,
+}
+
+/// The modules in order, with the external tools beside them; their findings are put after the modules'.
+fn run_modules_and_tools(ctx: &ScanCtx, opts: &ScanOptions, col: &mut Collector, progress: &dyn Fn(&str)) -> Ran {
+    let (sys, cfg) = (ctx.sys, ctx.cfg);
+    let mut modules_run = Vec::new();
+    let mut module_status = Vec::new();
+    let mut reads = crate::reading::Reported::default();
+    // The external tools (debsums, Lynis) wait for programs that take minutes and use no more of
+    // this scan than the files they read, so they run beside the modules, in a thread of their own
+    // with a collector of their own, and what they found is put after the modules' findings, as
+    // before. The notes that a thread keeps for itself (`cutshort`, the changeable programs) are
+    // taken in that thread and handed over. Measured on a scan as administrator with debsums: the
+    // tool took about as long as all the modules together.
+    let (tools_run, tool_col, tool_changeable, tool_cut) = std::thread::scope(|scope| {
+        let tools = scope.spawn(|| {
+            crate::cutshort::take_cut_short();
+            external_tools::forget_changeable();
+            let mut tool_col = Collector::default();
+            let run = run_tools(sys, cfg, opts, &mut tool_col, &|_| {});
+            (run, tool_col, external_tools::take_changeable(), crate::cutshort::take_cut_short())
+        });
+        if !opts.tools.is_empty() && sys.is_live() {
+            progress("Running the external tools beside the modules …");
+        }
+        for m in ModuleId::ALL {
+            if !opts.modules.contains(&m) {
+                continue;
+            }
+            let slow = slow_note(ctx, opts, m);
+            progress(&format!("Running {} – {}{slow} …", m.id(), m.label()));
+            let status = run_module(m, ctx, col, &mut reads);
+            if status.outcome != "failed" {
+                modules_run.push(status.module.clone());
+            }
+            module_status.push(status);
+        }
+
+        tools.join().unwrap_or_else(|_| {
+            let mut broken = Collector::default();
+            broken.gap(
+                "the external tools stopped with an internal error, so what they check is missing from this report",
+            );
+            (Vec::new(), broken, Vec::new(), Vec::new())
+        })
+    });
+    col.findings.extend(tool_col.findings);
+    col.notes.extend(tool_col.notes);
+    col.gaps.extend(tool_col.gaps);
+    for (path, why) in tool_changeable {
+        external_tools::note_changeable(&path.display().to_string(), path, why);
+    }
+    for note in tool_cut {
+        crate::cutshort::note_later(note);
+    }
+    // programs that were not run because someone other than root can change them
+    for (path, why) in external_tools::take_changeable() {
+        col.push(changeable_finding(&path, &why));
+    }
+    Ran { modules_run, module_status, tools_run, reads }
+}
+
+/// The steps after the modules: the comparison with the baseline, the linking of findings and their
+/// context. Returns the comparison and the steps that went wrong.
+fn steps_after_modules(
+    ctx: &ScanCtx,
+    opts: &ScanOptions,
+    col: &mut Collector,
+    modules_run: &[String],
+    progress: &dyn Fn(&str),
+) -> (Compared, Vec<String>) {
+    let (sys, cfg) = (ctx.sys, ctx.cfg);
+    // the steps after the modules each run on their own: one that goes wrong inside loses only its own
+    // work, and the findings of the modules are in the report
+    let mut failed_steps: Vec<String> = Vec::new();
+    let mut compared = None;
+    guarded_step("the comparison with the baseline", col, &mut failed_steps, |col| {
+        compared = Some(compare_baseline(sys, cfg, opts, modules_run, col, progress));
+    });
+    let compared = compared.unwrap_or_default();
+    let baseline_made = compared.baseline_made;
+
+    progress("Linking the findings …");
+    guarded_step("the linking of findings", col, &mut failed_steps, |col| {
+        correlate::raise_unpackaged_starts(ctx, col);
+        if let Some(made) = baseline_made {
+            correlate::raise_new_reboot_jobs(ctx, col, made);
+        }
+        correlate::link(ctx, col);
+        // files that only a package's file list claims, as noticed by any of the checks above
+        crate::pkgverify::report_false_listings(sys, &mut col.findings);
+    });
+
+    progress("Adding context to the findings …");
+    guarded_step("the context of findings", col, &mut failed_steps, |col| crate::context::add(sys, ctx.processes, col));
+    // names from the system may contain characters that fool a terminal or the reader
+    col.findings.iter_mut().for_each(Finding::make_visible);
+    col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
+    (compared, failed_steps)
+}
+
+/// What the tools and the post-module checks (the baseline's package checks) left out.
+fn left_out_notes(ctx: &ScanCtx, col: &mut Collector, reads: &mut crate::reading::Reported) {
+    let (sys, cfg) = (ctx.sys, ctx.cfg);
+    for note in sys.take_cut_short().into_iter().chain(crate::cutshort::take_cut_short()) {
+        col.note(note);
+    }
+    for (what, limit) in sys.take_cut_user_places() {
+        col.push(crate::modules::common::cut_place_finding("integrity", &what, limit));
+    }
+    reads.report(ModuleId::Integrity.id(), sys.take_read_log(), col, sys, cfg);
+
+    // every finding within the level its rule is registered for (docs/CHECKS.md): a test fails on
+    // one that is not; a scan notes it, and turning its rule off does not hide it
+    let beyond = crate::rules::beyond(&col.findings);
+    debug_assert!(beyond.is_empty(), "findings above their rule's registered level: {beyond:?}");
+    if !beyond.is_empty() {
+        col.note(format!(
+            "{} finding(s) are more severe than their rule is registered for, so turning the rule off does not hide them: {}",
+            beyond.len(),
+            crate::modules::common::clip(&beyond.join("; "), 900)
+        ));
+    }
+}
+
+/// In tests (debug builds), every verify command of every finding must split, in a shell, into
+/// exactly the words it was built from: a name from the system is one word.
+#[cfg(debug_assertions)]
+fn check_verify_commands(report: &Report) {
+    for finding in &report.findings {
+        for line in &finding.verify {
+            if let Some(meant) = line.intended_words() {
+                assert_eq!(
+                    crate::verify::words(line).as_deref(),
+                    Some(meant),
+                    "{}: the command {line:?} does not read as built",
+                    finding.rule
+                );
+            }
+        }
+    }
+}
+
 /// Run a full scan. Never panics because of system data; everything that could not be read ends
 /// up in `Report::notes`.
 pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn Fn(&str)) -> Report {
@@ -328,129 +489,13 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     // (what the external tools note from their own thread: see `cutshort`)
     crate::cutshort::take_cut_short();
     external_tools::forget_changeable();
-    let mut modules_run = Vec::new();
-    let mut module_status = Vec::new();
-    let mut reads = crate::reading::Reported::default();
-    // The external tools (debsums, Lynis) wait for programs that take minutes and use no more of
-    // this scan than the files they read, so they run beside the modules, in a thread of their own
-    // with a collector of their own, and what they found is put after the modules' findings, as
-    // before. The notes that a thread keeps for itself (`cutshort`, the changeable programs) are
-    // taken in that thread and handed over. Measured on a scan as administrator with debsums: the
-    // tool took about as long as all the modules together.
-    let (tools_run, tool_col, tool_changeable, tool_cut) = std::thread::scope(|scope| {
-        let tools = scope.spawn(|| {
-            crate::cutshort::take_cut_short();
-            external_tools::forget_changeable();
-            let mut tool_col = Collector::default();
-            let run = run_tools(sys, cfg, opts, &mut tool_col, &|_| {});
-            (run, tool_col, external_tools::take_changeable(), crate::cutshort::take_cut_short())
-        });
-        if !opts.tools.is_empty() && sys.is_live() {
-            progress("Running the external tools beside the modules …");
-        }
-        for m in ModuleId::ALL {
-            if !opts.modules.contains(&m) {
-                continue;
-            }
-            // announce steps that are known to be slow, so the window does not look stuck
-            let slow = if m == ModuleId::Integrity
-                && opts.deep_pid_scan
-                && privileged
-                && sys.is_live()
-                && cfg.journal_verify_secs > 0
-            {
-                format!(" (verifying the system journal, at most {} s)", cfg.journal_verify_secs)
-            } else if m == ModuleId::ProcAudit && wallet_watch_secs > 0 && sys.is_live() {
-                format!(" (listening {wallet_watch_secs} s for programs asking the password wallet)")
-            } else {
-                String::new()
-            };
-            progress(&format!("Running {} – {}{slow} …", m.id(), m.label()));
-            let status = run_module(m, &ctx, &mut col, &mut reads);
-            if status.outcome != "failed" {
-                modules_run.push(status.module.clone());
-            }
-            module_status.push(status);
-        }
-
-        tools.join().unwrap_or_else(|_| {
-            let mut broken = Collector::default();
-            broken.gap(
-                "the external tools stopped with an internal error, so what they check is missing from this report",
-            );
-            (Vec::new(), broken, Vec::new(), Vec::new())
-        })
-    });
-    col.findings.extend(tool_col.findings);
-    col.notes.extend(tool_col.notes);
-    col.gaps.extend(tool_col.gaps);
-    for (path, why) in tool_changeable {
-        external_tools::note_changeable(&path.display().to_string(), path, why);
-    }
-    for note in tool_cut {
-        crate::cutshort::note_later(note);
-    }
-    // programs that were not run because someone other than root can change them
-    for (path, why) in external_tools::take_changeable() {
-        col.push(changeable_finding(&path, &why));
-    }
-
-    // the steps after the modules each run on their own: one that goes wrong inside loses only its own
-    // work, and the findings of the modules are in the report
-    let mut failed_steps: Vec<String> = Vec::new();
-    let mut compared = None;
-    guarded_step("the comparison with the baseline", &mut col, &mut failed_steps, |col| {
-        compared = Some(compare_baseline(sys, cfg, opts, &modules_run, col, progress));
-    });
-    let compared = compared.unwrap_or_default();
+    let Ran { modules_run, module_status, tools_run, mut reads } =
+        run_modules_and_tools(&ctx, opts, &mut col, progress);
+    let (compared, failed_steps) = steps_after_modules(&ctx, opts, &mut col, &modules_run, progress);
     let Compared {
-        baseline_compared,
-        baseline_made,
-        upgraded_files,
-        updated_packages,
-        new_since_baseline,
-        baseline_unreadable,
+        baseline_compared, upgraded_files, updated_packages, new_since_baseline, baseline_unreadable, ..
     } = compared;
-
-    progress("Linking the findings …");
-    guarded_step("the linking of findings", &mut col, &mut failed_steps, |col| {
-        correlate::raise_unpackaged_starts(&ctx, col);
-        if let Some(made) = baseline_made {
-            correlate::raise_new_reboot_jobs(&ctx, col, made);
-        }
-        correlate::link(&ctx, col);
-        // files that only a package's file list claims, as noticed by any of the checks above
-        crate::pkgverify::report_false_listings(sys, &mut col.findings);
-    });
-
-    progress("Adding context to the findings …");
-    guarded_step("the context of findings", &mut col, &mut failed_steps, |col| {
-        crate::context::add(sys, &processes, col)
-    });
-    // names from the system may contain characters that fool a terminal or the reader
-    col.findings.iter_mut().for_each(Finding::make_visible);
-    col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
-
-    // what the tools and the post-module checks (the baseline's package checks) left out
-    for note in sys.take_cut_short().into_iter().chain(crate::cutshort::take_cut_short()) {
-        col.note(note);
-    }
-    for (what, limit) in sys.take_cut_user_places() {
-        col.push(crate::modules::common::cut_place_finding("integrity", &what, limit));
-    }
-    reads.report(ModuleId::Integrity.id(), sys.take_read_log(), &mut col, sys, cfg);
-
-    // every finding within the level its rule is registered for (docs/CHECKS.md): a test fails on
-    // one that is not; a scan notes it, and turning its rule off does not hide it
-    let beyond = crate::rules::beyond(&col.findings);
-    debug_assert!(beyond.is_empty(), "findings above their rule's registered level: {beyond:?}");
-    if !beyond.is_empty() {
-        col.note(format!(
-            "{} finding(s) are more severe than their rule is registered for, so turning the rule off does not hide them: {}",
-            beyond.len(),
-            crate::modules::common::clip(&beyond.join("; "), 900)
-        ));
-    }
+    left_out_notes(&ctx, &mut col, &mut reads);
 
     // the processes were read at the start; a long scan (the file walk, the journal) ends much later
     let processes_age_secs =
@@ -500,21 +545,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         inventory: col.inventory,
     };
     report.finalize();
-    // in tests (debug builds), every verify command of every finding must split, in a shell, into
-    // exactly the words it was built from: a name from the system is one word
     #[cfg(debug_assertions)]
-    for finding in &report.findings {
-        for line in &finding.verify {
-            if let Some(meant) = line.intended_words() {
-                assert_eq!(
-                    crate::verify::words(line).as_deref(),
-                    Some(meant),
-                    "{}: the command {line:?} does not read as built",
-                    finding.rule
-                );
-            }
-        }
-    }
+    check_verify_commands(&report);
     progress("Done.");
     report
 }
