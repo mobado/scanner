@@ -202,7 +202,7 @@ reports any change to the system whitelist (`CFG-WHITELIST-CHANGED`):
 
 ## Severity across similar rules
 
-The level of each rule is its ceiling in `docs/CHECKS.md`, which the code may not go above
+The level of each rule is its ceiling in the registry (`src/rules/table.rs`, which `docs/CHECKS.md` is checked against), which the code may not go above
 (`rules::beyond`; every test stops on a finding above it). `tests/rules_checks.rs` also keeps the
 rules that go together consistent: the same finding from two modules has the same ceiling
 (`PERS-ENV-INJECT`, `PROC-ENV-INJECT`), something new since the baseline is at least as serious as

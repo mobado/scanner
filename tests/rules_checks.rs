@@ -1,8 +1,8 @@
-//! The rule registry (src/rules.rs): the rule tables of docs/CHECKS.md, built into the program.
+//! The rule registry (src/rules/): the table in code, and the check that docs/CHECKS.md says the same.
 
 use scanner::config::Config;
 use scanner::finding::Finding;
-use scanner::rules::{self, Rule, UNHIDEABLE};
+use scanner::rules::{self, Documented, UNHIDEABLE};
 use scanner::Severity;
 use std::collections::BTreeSet;
 use std::fs;
@@ -18,7 +18,7 @@ fn ids_suffixes_and_prefixes_of_a_table_are_registered() {
 | `DESK-X` | Info | worth knowing |
 | not a rule row |
 ";
-    let parsed = rules::parse(table);
+    let parsed = rules::documented(table);
     let ids: Vec<&str> = parsed.iter().map(|r| r.id.as_str()).collect();
     // a suffix replaces the last part of the id before it, and only that reading is registered
     assert_eq!(
@@ -27,12 +27,11 @@ fn ids_suffixes_and_prefixes_of_a_table_are_registered() {
     );
     assert_eq!(
         parsed[0],
-        Rule { id: "NET-REVSHELL".into(), levels: "**Critical**".into(), serious: true, most: Severity::Critical }
+        Documented { id: "NET-REVSHELL".into(), levels: "**Critical**".into(), most: Severity::Critical }
     );
     let most: Vec<Severity> = parsed.iter().map(|r| r.most).collect();
     use Severity::*;
     assert_eq!(most, [Critical, High, High, Medium, Medium, Medium, Info]);
-    assert!(!parsed[3].serious && parsed[1].serious);
 }
 
 #[test]
@@ -84,21 +83,16 @@ fn every_registered_rule_is_one_the_source_writes() {
     let mut source = String::new();
     files(Path::new("src"), &mut source);
     // each id as a whole string literal; a family, as the start of one
-    let missing: BTreeSet<&str> = rules::all()
-        .iter()
-        .map(|r| r.id.as_str())
-        .filter(|id| match id.strip_suffix('*') {
-            Some(prefix) => !source.contains(&format!("\"{prefix}")),
-            None => !source.contains(&format!("\"{id}\"")),
-        })
-        .collect();
+    let missing: BTreeSet<&str> =
+        rules::all().iter().map(|r| r.id.as_str()).filter(|id| !source.contains(&format!("\"{id}\""))).collect();
     assert!(missing.is_empty(), "registered in docs/CHECKS.md but never written in src/: {missing:?}");
 }
 
 #[test]
 fn the_built_in_registry_answers_for_every_rule() {
     assert!(rules::all().len() > 200, "{}", rules::all().len());
-    assert!(rules::known("NET-REVSHELL") && rules::known("PERS-SSHD-ROOT-LOGIN"));
+    assert!(rules::known("NET-REVSHELL") && rules::known("PERS-SSHD-ROOTLOGIN"));
+    assert!(!rules::known("PERS-SSHD-ROOT-LOGIN"), "a family does not make every id with its start a rule");
     assert!(!rules::known("NO-SUCH-RULE"));
     assert!(rules::can_be_serious("NET-REVSHELL") && !rules::can_be_serious("INT-CLOCK"));
     // the rules about whitelist changes are registered, and cannot be hidden
@@ -149,5 +143,54 @@ fn similar_rules_have_consistent_levels() {
     // failed logins are never more than Medium: they are noise until they add up (the guesses-then-success rule)
     for id in ["AUTH-SSH-FAILED", "AUTH-SUDO-FAILED", "AUTH-SU-FAILED", "AUTH-LOCAL-FAILED", "AUTH-POLKIT-FAILED"] {
         assert!(most(id) <= Severity::Medium, "{id}");
+    }
+}
+
+/// The documentation and the table say the same: every rule of the table is in `docs/CHECKS.md`, with the
+/// same highest level, and every rule that the documentation names (exactly, or by a family such as
+/// `PERS-SSHD-*`) is in the table. The program reads only the table; this is what keeps the page honest.
+#[test]
+fn docs_checks_md_and_the_registry_say_the_same() {
+    let docs = rules::documented(&fs::read_to_string("docs/CHECKS.md").expect("docs"));
+    let covers = |d: &Documented, id: &str| match d.id.strip_suffix('*') {
+        Some(prefix) => id.starts_with(prefix),
+        None => d.id == id,
+    };
+    let mut wrong = Vec::new();
+    for rule in rules::all() {
+        // the rows that name it: its own row is the one that counts, a family's only when none does
+        let own: Vec<&Documented> = docs.iter().filter(|d| d.id == rule.id).collect();
+        let named: Vec<&Documented> =
+            if own.is_empty() { docs.iter().filter(|d| covers(d, &rule.id)).collect() } else { own };
+        match named.iter().map(|d| d.most).max() {
+            None => wrong.push(format!("{} is in the registry and not in docs/CHECKS.md", rule.id)),
+            Some(most) if most != rule.most => {
+                wrong.push(format!("{}: the registry says {:?}, docs/CHECKS.md says {most:?}", rule.id, rule.most))
+            }
+            Some(_) => {}
+        }
+    }
+    for d in &docs {
+        let matches = rules::all().iter().filter(|r| covers(d, &r.id)).count();
+        if matches == 0 {
+            wrong.push(format!("{} is in docs/CHECKS.md and not in the registry", d.id));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn the_registry_is_not_read_from_the_documentation_when_the_program_runs() {
+    let source = fs::read_to_string("src/rules/mod.rs").expect("source");
+    assert!(!source.contains("include_str!"), "the registry reads no document");
+    let table = fs::read_to_string("src/rules/table.rs").expect("table");
+    assert!(!table.contains("*\""), "no family: every rule has an entry of its own");
+    // every id is written exactly once
+    let ids: Vec<&rules::Rule> = rules::all().iter().collect();
+    let unique: BTreeSet<&str> = ids.iter().map(|r| r.id.as_str()).collect();
+    assert_eq!(ids.len(), unique.len(), "an id is in the table twice");
+    // what may not be hidden is a property of the entry
+    for rule in rules::all() {
+        assert_eq!(rule.hideable, !UNHIDEABLE.contains(&rule.id.as_str()), "{}", rule.id);
     }
 }

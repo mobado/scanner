@@ -120,11 +120,20 @@ fn only_rules_that_checks_md_lists_are_taken() {
         "INT-CLOCK",
         "INT-JOURNAL-VOLATILE",
         "PERS-SSH-ENV",
-        "PERS-SSHD-ROOT-LOGIN",
+        "PERS-SSHD-ROOTLOGIN",
         "BASE-BOOT-ENTRY-CHANGED",
         "KERN-EBPF-PINNED",
     ] {
         assert!(scanner::rules::known(rule), "{rule}");
+    }
+    // an id that only starts like a registered one, or is spelt a little differently, is no rule
+    for rule in ["PERS-SSHD-ROOT-LOGIN", "PERS-SSHD-", "PERS-SSHD-ANYTHING", "NET-REVSHEL", "INT-CLOCK-X"] {
+        assert!(!scanner::rules::known(rule), "{rule}");
+        let hide = Request::HideRule { rule: rule.into(), confirm_rule_id: Some(rule.into()) };
+        assert!(
+            parse_request(&serde_json::to_vec(&hide).expect("json")).is_err(),
+            "{rule} can be hidden from the window"
+        );
     }
     assert!(!scanner::rules::can_be_serious("INT-CLOCK"));
     assert!(scanner::rules::can_be_serious("NET-REVSHELL"));

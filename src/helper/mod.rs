@@ -469,11 +469,13 @@ fn rule_shaped(rule: &str) -> Result<(), String> {
     }
 }
 
-/// A rule listed in docs/CHECKS.md that the whitelist may hide.
+/// A rule in the registry (by its exact id) that the whitelist may hide.
 fn hideable_rule(rule: &str) -> Result<(), String> {
     rule_shaped(rule)?;
     if !crate::rules::known(rule) {
-        return Err(format!("{rule} is not a rule docs/CHECKS.md lists"));
+        return Err(format!(
+            "{rule} is not a rule of the scanner (exactly as written: an id that only starts like one is not)"
+        ));
     }
     if !crate::rules::can_be_hidden(rule) {
         return Err(format!("{rule} reports changes to the whitelist or baseline and cannot be hidden"));
