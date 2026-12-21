@@ -280,10 +280,28 @@ pub fn listen_with(
         .spawn()
         .ok()?;
     let out = child.stdout.take()?;
-    let (send, receive) = mpsc::channel();
+    // the user's programs choose what the listener prints: lines, all of it and the queue are bounded
+    let (send, receive) = mpsc::sync_channel::<Heard>(HEARD_QUEUE);
     std::thread::spawn(move || {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            if send.send(line).is_err() {
+        let mut reader = BufReader::new(out);
+        let (mut total, mut line) = (0u64, Vec::new());
+        loop {
+            line.clear();
+            let read = std::io::Read::take(&mut reader, HEARD_LINE as u64 + 1).read_until(b'\n', &mut line);
+            let heard = match read {
+                Ok(0) | Err(_) => break,
+                Ok(_) if line.len() > HEARD_LINE => Heard::Over(format!("a line longer than {HEARD_LINE} bytes")),
+                Ok(n) => {
+                    total += n as u64;
+                    if total > HEARD_TOTAL {
+                        Heard::Over(format!("more than {} MiB in all", HEARD_TOTAL >> 20))
+                    } else {
+                        Heard::Line(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']).to_string())
+                    }
+                }
+            };
+            let over = matches!(heard, Heard::Over(_));
+            if send.send(heard).is_err() || over {
                 break;
             }
         }
@@ -293,7 +311,17 @@ pub fn listen_with(
     // the channel closes early if the listener could not start
     let mut heard_anything = false;
     while let Some(left) = end.checked_duration_since(Instant::now()) {
-        let Ok(line) = receive.recv_timeout(left) else { break };
+        let line = match receive.recv_timeout(left) {
+            Ok(Heard::Line(line)) => line,
+            Ok(Heard::Over(what)) => {
+                ctx.sys.note_incomplete(format!(
+                    "Incomplete: the scanner stopped listening on {address} early, because the listener printed {what}; requests for passwords after that were not seen"
+                ));
+                heard_anything = true;
+                break;
+            }
+            Err(_) => break,
+        };
         heard_anything = true;
         let Some((sender, interface, member)) = parse_call(&line) else { continue };
         if !asks_for_secrets(member) || calls.len() >= 50 && !calls.contains_key(sender) {
@@ -318,6 +346,19 @@ pub fn listen_with(
     }
     (!failed).then(|| calls.into_values().collect())
 }
+
+/// What the listener's reader hands on: a line, or that a limit was reached.
+enum Heard {
+    Line(String),
+    Over(String),
+}
+
+/// The longest line of the listener that is read (a call is a short line; a long one is data).
+const HEARD_LINE: usize = 64 * 1024;
+/// The most the listener's output is read, in all.
+const HEARD_TOTAL: u64 = 64 * 1024 * 1024;
+/// Lines read and not yet looked at; when it is full, the reader waits and so does the listener.
+const HEARD_QUEUE: usize = 1024;
 
 /// How worrying it is that this program owns the name. `None` for the usual providers, recognised
 /// by their program file only.
