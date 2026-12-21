@@ -22,6 +22,7 @@ src/
 ├── config_check.rs     mistakes in the whitelist (entries that match nothing)
 ├── config_update.rs    new defaults added to an existing whitelist, its record and backup
 ├── exceptions.rs       the built-in allowances, in one place
+├── redact.rs           secret values are hidden before anything goes into a report
 ├── clock.rs            dates and times in the machine's time zone
 ├── sys/                all file access goes through a selectable root (/ or a test directory); access.rs
 │                       decides who may use a file (access lists, owner, mode)

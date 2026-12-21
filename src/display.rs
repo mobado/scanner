@@ -112,6 +112,7 @@ pub fn clip_id(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         s.to_string()
     } else {
-        format!("{} ({})", clip(s, max), crate::finding::fingerprint(s))
+        // a fingerprint of a text is of what may be shown of it, never of a secret in it
+        format!("{} ({})", clip(s, max), crate::finding::fingerprint(&crate::redact::text(s)))
     }
 }

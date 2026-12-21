@@ -41,6 +41,7 @@ pub mod pkgverify;
 pub mod procinfo;
 pub mod programs;
 pub mod reading;
+pub mod redact;
 pub mod report;
 pub mod rules;
 pub mod sandbox;

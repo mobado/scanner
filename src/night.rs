@@ -101,7 +101,15 @@ impl<'a> NightWatch<'a> {
         // a change keeps the watch shut until root has seen it
         self.shut = watch::stays_shut(&self.changed);
         if !self.changed.is_empty() {
-            // added after the whitelist was applied, so nothing in it can hide them
+            // added after the whitelist was applied, so nothing in it can hide them; they quote the
+            // whitelist, so secrets in it are hidden as in every other finding
+            for f in &mut self.changed {
+                crate::redact::hide(&mut f.title);
+                crate::redact::hide(&mut f.evidence);
+                f.subjects.iter_mut().for_each(|s| {
+                    crate::redact::hide(s);
+                });
+            }
             report.findings.extend(std::mem::take(&mut self.changed));
             report.finalize();
         }

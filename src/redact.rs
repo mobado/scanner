@@ -1,0 +1,294 @@
+//! Secret values do not reach a report. Command lines, crontabs, units, shell histories and variables
+//! are quoted as evidence, and passwords and tokens are typed into all of them.
+//!
+//! [`text`] hides what it recognizes: `NAME=value` with a name that says it is secret, the value of an
+//! option that names a secret (`--password x`, `-u user:password`, `mysql -px`, `sshpass -p x`), an
+//! `Authorization` or `X-Api-Key` header, a password in a URL and in JSON. A scan passes every finding,
+//! note and gap through it once, after everything has been judged on the original text
+//! (see `scan::run_scan`).
+//!
+//! A hidden value is shown as `<hidden>`, during a scan followed by `#` and eight digits made from the
+//! value and the computer's `machine-id`. So two commands that differ only in a password are still
+//! two commands (an approval of one does not cover the other), the same command reads the same in the
+//! next scan, and a report alone does not let the value be guessed.
+
+use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+
+thread_local! {
+    static KEY: RefCell<Option<Vec<u8>>> = const { RefCell::new(None) };
+}
+
+const HIDDEN: &str = "<hidden>";
+
+/// Parts of a name that say its value is secret.
+const SECRET_NAMES: [&str; 7] = ["pass", "token", "secret", "apikey", "api_key", "api-key", "_auth"];
+/// Headers whose value is a credential, besides `X-...` headers with a secret name.
+const HEADERS: [&str; 5] = ["authorization", "proxy-authorization", "api-key", "apikey", "private-token"];
+const SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
+const MYSQL: [&str; 7] =
+    ["mysql", "mysqldump", "mysqladmin", "mysqlimport", "mariadb", "mariadb-dump", "mariadb-admin"];
+
+/// The key of the digits after `<hidden>`, for this thread (the scan's `machine-id`); `None` shows no
+/// digits.
+pub fn set_key(key: Option<Vec<u8>>) {
+    KEY.with(|k| *k.borrow_mut() = key);
+}
+
+fn marker(value: &str) -> String {
+    KEY.with(|k| match k.borrow().as_deref() {
+        Some(key) => {
+            let digest = Sha256::new().chain_update(key).chain_update([0]).chain_update(value.as_bytes()).finalize();
+            let digits: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            format!("{HIDDEN}#{digits}")
+        }
+        None => HIDDEN.to_string(),
+    })
+}
+
+/// The text with its secret values hidden. Nothing else of it changes.
+pub fn text(s: &str) -> String {
+    s.split_inclusive('\n').map(|line| words(&json(line), 0)).collect()
+}
+
+/// [`text`] in place; says whether anything was hidden.
+pub fn hide(s: &mut String) -> bool {
+    let new = text(s);
+    let changed = new != *s;
+    if changed {
+        *s = new;
+    }
+    changed
+}
+
+fn secret_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    // `SSH_ASKPASS` names a program and `--password-file` a file: both are what a finding is about
+    !["askpass", "_file", "-file", "_path", "nopasswd"].iter().any(|not| name.ends_with(not))
+        && !name.starts_with("--no-")
+        && SECRET_NAMES.iter().any(|part| name.contains(part))
+}
+
+fn header_name(name: &str) -> bool {
+    let name = name.trim_start_matches(['"', '\'']).to_ascii_lowercase();
+    HEADERS.contains(&name.as_str())
+        || name.starts_with("x-") && ["key", "token", "auth", "secret"].iter().any(|part| name.contains(part))
+}
+
+/// The values of secret keys in JSON (`"password": "x"`, also with escaped quotes).
+fn json(line: &str) -> String {
+    let mut out = line.to_string();
+    let mut from = 0;
+    while let Some(colon) = out[from..].find(':').map(|at| from + at) {
+        from = colon + 1;
+        let before = out[..colon].trim_end();
+        let Some(quote) = ["\\\"", "\""].into_iter().find(|q| before.ends_with(q)) else { continue };
+        let inner = &before[..before.len() - quote.len()];
+        let Some(open) = inner.rfind(quote) else { continue };
+        if !secret_name(&inner[open + quote.len()..]) && &inner[open + quote.len()..] != "auth" {
+            continue;
+        }
+        let after = &out[colon + 1..];
+        let value = after.trim_start();
+        if !value.starts_with(quote) {
+            continue;
+        }
+        let start = colon + 1 + (after.len() - value.len()) + quote.len();
+        let end = closing(&out[start..], quote).map_or(out.trim_end().len(), |n| start + n);
+        if end > start && !out[start..].starts_with(HIDDEN) {
+            let hidden = marker(&out[start..end]);
+            out.replace_range(start..end, &hidden);
+            from = start + hidden.len();
+        }
+    }
+    out
+}
+
+/// Where the quote that closes a value is: the first one that no backslash escapes.
+fn closing(text: &str, quote: &str) -> Option<usize> {
+    text.match_indices(quote).map(|(at, _)| at).find(|&at| {
+        let slashes = text[..at].chars().rev().take_while(|&c| c == '\\').count();
+        slashes % 2 == 0
+    })
+}
+
+/// The words of a line, as byte ranges. A quoted part belongs to its word.
+fn split(line: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut chars = line.char_indices().peekable();
+    while let Some(&(start, c)) = chars.peek() {
+        if c.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut end = start;
+        let mut previous = None;
+        while let Some(&(at, c)) = chars.peek() {
+            if c.is_whitespace() {
+                break;
+            }
+            chars.next();
+            end = at + c.len_utf8();
+            // an apostrophe inside a word ("user's") opens nothing
+            let opens = matches!(c, '"' | '\'')
+                && (matches!(previous, None | Some('=' | ':')) || line[start..].starts_with('-'));
+            if opens {
+                let value_of_name = previous == Some('=');
+                match closing(&line[end..], if c == '"' { "\"" } else { "'" }) {
+                    Some(n) => {
+                        let stop = end + n + 1;
+                        while chars.peek().is_some_and(|&(i, _)| i < stop) {
+                            chars.next();
+                        }
+                        end = stop;
+                    }
+                    // a value that was cut off is hidden to the end of the line
+                    None if value_of_name => {
+                        while chars.next().is_some() {}
+                        end = line.trim_end().len();
+                    }
+                    None => {}
+                }
+            }
+            previous = Some(c);
+        }
+        out.push((start, end));
+    }
+    out
+}
+
+/// A word without the quotes around it, and where that is in the word.
+fn unquoted(word: &str) -> (usize, usize) {
+    let start = usize::from(word.starts_with(['"', '\'']));
+    let end = if word.len() > start && word.ends_with(['"', '\'']) { word.len() - 1 } else { word.len() };
+    (start, end)
+}
+
+fn words(line: &str, depth: usize) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    // the next word is a secret; after a header or `Bearer`, the scheme word is passed first
+    let mut next_is_secret = false;
+    let mut after_header = false;
+    let mut program = "";
+    let spans = split(line);
+    for (i, &(start, end)) in spans.iter().enumerate() {
+        let word = &line[start..end];
+        let (from, to) = unquoted(word);
+        let core = &word[from..to];
+        // the part of the word to put in another form
+        let mut change: Option<(usize, usize, String)> = None;
+        let secret =
+            |a: usize, b: usize| (b > a && !word[a..].starts_with(HIDDEN)).then(|| (a, b, marker(&word[a..b])));
+        let lower = core.to_ascii_lowercase();
+        if std::mem::take(&mut after_header) {
+            if SCHEMES.contains(&lower.as_str()) {
+                next_is_secret = true;
+            } else {
+                change = secret(from, to);
+            }
+        } else if std::mem::take(&mut next_is_secret) {
+            change = secret(from, to);
+        } else if from > 0 && core.contains(char::is_whitespace) && depth < 3 {
+            // a command line or a header of its own: `sh -c '...'`, `-H "X-Api-Key: ..."`
+            change = Some((from, to, words(core, depth + 1)));
+        } else if let Some((name, value)) = core.split_once('=') {
+            let at = from + name.len() + 1;
+            let (a, b) = unquoted(value);
+            let user = ["-u", "--user"].contains(&name) && value.contains(':');
+            if (secret_name(name) || user) && !value.is_empty() {
+                change = secret(at + a, at + b);
+            } else if a > 0 && value.contains(char::is_whitespace) && depth < 3 {
+                change = Some((at + a, at + b, words(&value[a..b], depth + 1)));
+            } else {
+                change = url(core).map(|(a, b)| (from + a, from + b, marker(&core[a..b])));
+            }
+        } else if let Some((a, b)) = url(core) {
+            change = secret(from + a, from + b);
+        } else if lower.strip_suffix(':').is_some_and(header_name) {
+            after_header = true;
+        } else if let Some((name, value)) = core.split_once(':').filter(|(name, _)| header_name(name)) {
+            if SCHEMES.contains(&value.to_ascii_lowercase().as_str()) {
+                next_is_secret = true;
+            } else {
+                change = secret(from + name.len() + 1, to);
+            }
+        } else if lower == "bearer"
+            || ["-u", "--user"].contains(&core) && spans.get(i + 1).is_some_and(|&(a, b)| line[a..b].contains(':'))
+        {
+            next_is_secret = true;
+        } else if program == "curl" && core.starts_with('-') && !core.starts_with("--") {
+            // `-uname:password`, also after other letters: `-sSuname:password`
+            let letters = core[1..].find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(0) + 1;
+            if let Some(u) = core[1..letters].find('u').map(|u| u + 2).filter(|&u| core[u..].contains(':')) {
+                change = secret(from + u, to);
+            }
+        } else if MYSQL.contains(&program) && core.starts_with("-p") {
+            change = secret(from + 2, to);
+        } else if program == "sshpass" {
+            if core == "-p" {
+                next_is_secret = true;
+            } else if core.starts_with("-p") {
+                change = secret(from + 2, to);
+            } else if !core.starts_with('-') {
+                program = "";
+            }
+        } else if core.starts_with('-') && secret_name(core) {
+            next_is_secret = true;
+        }
+        let name = crate::procinfo::basename(core.trim_end_matches(';'));
+        if let Some(known) = MYSQL.iter().chain(&["sshpass", "curl"]).find(|k| **k == name) {
+            program = known;
+        } else if matches!(core, "|" | "||" | "&&" | ";" | "&") || core.ends_with(';') {
+            program = "";
+        }
+        if let Some((a, b, new)) = change {
+            out.push_str(&line[copied..start + a]);
+            out.push_str(&new);
+            copied = start + b;
+        }
+    }
+    out.push_str(&line[copied..]);
+    out
+}
+
+/// The credentials of a URL in this word: what stands between `://` and the `@` of the host.
+fn url(word: &str) -> Option<(usize, usize)> {
+    let start = word.find("://")? + 3;
+    let authority = &word[start..];
+    let authority = &authority[..authority.find('/').unwrap_or(authority.len())];
+    Some((start, start + authority.rfind('@')?))
+}
+
+/// The arguments of a process that are secrets and hold spaces. In the command line as it is quoted
+/// (arguments joined by spaces) nothing shows where they end, so they are hidden wherever they stand.
+pub fn spaced_arguments(args: &[String]) -> Vec<String> {
+    let program = args.first().map(|a| crate::procinfo::basename(a)).unwrap_or_default();
+    let mut found = Vec::new();
+    for (i, arg) in args.iter().enumerate().skip(1) {
+        let before = args[i - 1].as_str();
+        let value = if before.starts_with('-') && !before.contains('=') && secret_name(before)
+            || before == "-p" && program == "sshpass"
+            || ["-u", "--user"].contains(&before) && arg.contains(':')
+        {
+            Some(arg.as_str())
+        } else if MYSQL.contains(&program) {
+            arg.strip_prefix("-p")
+        } else {
+            arg.split_once('=').filter(|(name, _)| secret_name(name)).map(|(_, value)| value)
+        };
+        if let Some(value) = value.filter(|v| v.contains(char::is_whitespace)) {
+            found.push(value.to_string());
+        }
+    }
+    found
+}
+
+/// Hide each of these values wherever it stands.
+pub fn hide_known(s: &mut String, values: &[String]) {
+    for value in values {
+        if s.contains(value.as_str()) {
+            *s = s.replace(value.as_str(), &marker(value));
+        }
+    }
+}

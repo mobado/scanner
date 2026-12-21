@@ -173,11 +173,13 @@ The report of a scan as administrator goes to the window, which runs as the pers
 compromised, and can save it. So it holds what root can see and the person cannot: names of files
 and folders that only root can list, which programs run, which account did what. It never holds a
 secret value. The fields that carry text from the system are `title`, `evidence`, `description` and
-`subjects` of a finding, the notes and the gaps; a finding that quotes a command line, a
-variable or a line of a file (a shell history, a unit, an environment file, a proxy setting) shows
-it with its secrets hidden (`secrets::hide_secrets`, and `hide_command_secrets` for what somebody
-typed: `--password x`, `-u user:pass`, `Authorization: Bearer x`, a password in a URL). A new check that quotes
-text from a file that only root can read has to do the same; `tests/history_secrets_checks.rs` shows how.
+`subjects` of a finding, the notes, the gaps, and the command lines of connections and units in the
+inventory. `scan::run_scan` passes all of them through `redact::text` once, after everything has been
+judged on the original text, so a new check cannot leave one out. A hidden value reads
+`<hidden>#1a2b3c4d`; the digits are made from the value and the computer's `machine-id`, so two
+commands that differ only in a password stay apart. What is recognized is listed at the top of
+`src/redact.rs`; a secret typed in another way (a bare argument of a program the scanner does not
+know) is not recognized. `tests/redaction_checks.rs` shows the forms.
 
 ## Known limits
 

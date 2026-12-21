@@ -398,6 +398,36 @@ fn steps_after_modules(
     (compared, failed_steps)
 }
 
+/// Pass everything that carries text from the system through [`crate::redact`].
+fn hide_secrets(col: &mut Collector, modules: &mut [crate::report::ModuleStatus], spaced: &[String]) {
+    let hide = |text: &mut String| {
+        crate::redact::hide_known(text, spaced);
+        crate::redact::hide(text);
+    };
+    for f in &mut col.findings {
+        hide(&mut f.title);
+        hide(&mut f.evidence);
+        hide(&mut f.description);
+        f.subjects.iter_mut().for_each(hide);
+    }
+    col.notes.iter_mut().chain(&mut col.gaps).for_each(hide);
+    for module in modules {
+        module.gaps.iter_mut().chain(&mut module.not_in_baseline).for_each(hide);
+    }
+    // what linked findings are matched by is hidden the same way, or it would no longer match
+    for link in &mut col.linked {
+        hide(&mut link.title);
+        link.entries.iter_mut().for_each(hide);
+    }
+    // what the report records about connections and units
+    for c in &mut col.inventory.connections {
+        c.cmdline.iter_mut().for_each(hide);
+    }
+    for unit in &mut col.inventory.units {
+        unit.exec.iter_mut().for_each(hide);
+    }
+}
+
 /// What the tools and the post-module checks (the baseline's package checks) left out.
 fn left_out_notes(ctx: &ScanCtx, col: &mut Collector, reads: &mut crate::reading::Reported) {
     let (sys, cfg) = (ctx.sys, ctx.cfg);
@@ -446,6 +476,8 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     let start = Instant::now();
     // dpkg's records are read once for this scan, not again from an earlier one
     sys.reset_dpkg_index();
+    // what hidden values are told apart by (see `redact`)
+    crate::redact::set_key(sys.read_string("/etc/machine-id").ok().map(String::into_bytes));
     let running_as_root = sys::is_root();
     let privileged = !sys.is_live() || running_as_root;
     let (hostname, kernel, os) = sys::host_facts(sys);
@@ -489,13 +521,17 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     // (what the external tools note from their own thread: see `cutshort`)
     crate::cutshort::take_cut_short();
     external_tools::forget_changeable();
-    let Ran { modules_run, module_status, tools_run, mut reads } =
+    let Ran { modules_run, mut module_status, tools_run, mut reads } =
         run_modules_and_tools(&ctx, opts, &mut col, progress);
     let (compared, failed_steps) = steps_after_modules(&ctx, opts, &mut col, &modules_run, progress);
     let Compared {
         baseline_compared, upgraded_files, updated_packages, new_since_baseline, baseline_unreadable, ..
     } = compared;
     left_out_notes(&ctx, &mut col, &mut reads);
+
+    // no secret value goes into the report: everything has been judged on the original text by now
+    let spaced: Vec<String> = processes.iter().flat_map(|p| crate::redact::spaced_arguments(&p.cmdline)).collect();
+    hide_secrets(&mut col, &mut module_status, &spaced);
 
     // the processes were read at the start; a long scan (the file walk, the journal) ends much later
     let processes_age_secs =
@@ -547,6 +583,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     report.finalize();
     #[cfg(debug_assertions)]
     check_verify_commands(&report);
+    crate::redact::set_key(None);
     progress("Done.");
     report
 }

@@ -286,7 +286,8 @@ impl Finding {
     fn tidy_subjects(&mut self) {
         for subject in &mut self.subjects {
             if subject.chars().count() > SUBJECT_CHARS {
-                let print = fingerprint(subject);
+                // of what may be shown of it, never of a secret in it
+                let print = fingerprint(&crate::redact::text(subject));
                 let start: String = subject.chars().take(SUBJECT_CHARS - 80).collect();
                 // the marks for "rests on the process's own word" and "cannot be identified"
                 // must survive the cut

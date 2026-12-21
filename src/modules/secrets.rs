@@ -388,66 +388,14 @@ pub fn judge_variable_on(
     }
 }
 
-/// A variable's value as it may be shown: passwords in options ("-Dproxy.password=x") and in URLs
-/// ("https://user:x@host") are hidden.
+/// A variable's value or a command line as it may be shown: see [`crate::redact`].
 pub fn hide_secrets(value: &str) -> String {
-    let words = value.split(' ').map(|word| {
-        if let Some((left, _)) = word.split_once('=') {
-            let lower = left.to_ascii_lowercase();
-            if ["pass", "token", "secret", "apikey", "api_key", "api-key", "_auth"].iter().any(|k| lower.contains(k)) {
-                return format!("{left}=<hidden>");
-            }
-        }
-        match word.split_once("://") {
-            Some((scheme, rest)) => {
-                let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-                match authority.rsplit_once('@') {
-                    Some((_, host)) => format!("{scheme}://<hidden>@{host}{path}"),
-                    None => word.to_string(),
-                }
-            }
-            None => word.to_string(),
-        }
-    });
-    words.collect::<Vec<_>>().join(" ")
+    crate::redact::text(value)
 }
 
-/// A command line as it may be shown: what [`hide_secrets`] hides, and the word after an option that
-/// names a secret (`--password x`, `--token x`, `-u user:pass`), and the credentials after `Bearer`,
-/// `Basic` or `Token` in a header (`-H "Authorization: Bearer x"`). For shell histories, where the
-/// commands are what somebody typed, tokens and passwords included.
+/// [`hide_secrets`], for what somebody typed (shell histories).
 pub fn hide_command_secrets(command: &str) -> String {
-    let hidden = |word: &str| {
-        let quote = if word.ends_with('"') {
-            "\""
-        } else if word.ends_with('\'') {
-            "'"
-        } else {
-            ""
-        };
-        format!("<hidden>{quote}")
-    };
-    let words: Vec<String> = hide_secrets(command).split(' ').map(str::to_string).collect();
-    let mut out: Vec<String> = Vec::with_capacity(words.len());
-    let mut hide_next = false;
-    for (at, word) in words.iter().enumerate() {
-        if std::mem::take(&mut hide_next) {
-            out.push(hidden(word));
-            continue;
-        }
-        let name = word.to_ascii_lowercase();
-        let name = name.trim_matches(|c| c == '"' || c == '\'');
-        // "Authorization: Bearer abc": the word after the scheme
-        // an option that names a secret takes it as the next word; `-u user:password` (curl) when the
-        // next word has a colon
-        hide_next = ["bearer", "basic", "token"].contains(&name)
-            || (name.starts_with('-')
-                && !name.contains('=')
-                && ["pass", "token", "secret", "apikey", "api-key", "api_key"].iter().any(|k| name.contains(k)))
-            || (["-u", "--user"].contains(&name) && words.get(at + 1).is_some_and(|next| next.contains(':')));
-        out.push(word.clone());
-    }
-    out.join(" ")
+    crate::redact::text(command)
 }
 
 /// "http_proxy", "HTTPS_PROXY", "all_proxy"...
