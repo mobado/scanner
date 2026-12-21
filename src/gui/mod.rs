@@ -105,6 +105,13 @@ pub struct ScannerApp {
     /// written here as JSON and the window's note about root next to it (`FILE.note`), then the
     /// window closes. Written as the user who runs the window.
     lab_report: Option<PathBuf>,
+    /// Also for the lab's helper test (`SCANNER_LAB_HIDE`): after that first scan, the first finding
+    /// whose title holds this text is hidden the way the "Hide" button does it (as a normal user,
+    /// through the helper and the desktop's password dialog), and the report is written when the
+    /// change has been answered.
+    lab_hide: Option<String>,
+    /// The lab report waits for the change of the whitelist ([`Self::lab_hide`]).
+    lab_report_after_change: Option<PathBuf>,
     /// Close the window at the next frame.
     close_now: bool,
     /// The findings (by title) whose related findings are unfolded in the list.
@@ -180,6 +187,8 @@ impl ScannerApp {
             ack_confirm: None,
             helper_job: None,
             lab_report: std::env::var_os(LAB_REPORT_ENV).map(PathBuf::from),
+            lab_hide: std::env::var(LAB_HIDE_ENV).ok().filter(|text| !text.is_empty()),
+            lab_report_after_change: None,
             close_now: false,
             unfolded: Default::default(),
             nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),

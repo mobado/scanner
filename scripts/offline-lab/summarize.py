@@ -551,8 +551,8 @@ def desktop_lines(folder, desktops):
 
 HELPER_DESKTOPS = ["kde", "gnome", "xfce"]
 # the checks of the helper test, in order (guest-detonate.sh, HELPER_TEST)
-HELPER_CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "kernel-module", "non-admin-refused", "window-says-why"]
-HELPER_LINE = re.compile(rb"^LAB: helper check (password-dialog|window-report|root-scan|window-not-root|kernel-module|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
+HELPER_CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "hide-dialog-text", "hide-helper-done", "hide-result", "kernel-module", "non-admin-refused", "window-says-why"]
+HELPER_LINE = re.compile(rb"^LAB: helper check (password-dialog|window-report|root-scan|window-not-root|hide-dialog-text|hide-helper-done|hide-result|kernel-module|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
 
 
 # what the helper test notes to tell why a check failed: fixed words only, shown, never judged

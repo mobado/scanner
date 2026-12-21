@@ -168,6 +168,14 @@ impl ScannerApp {
     /// After a whitelist change: remove what it now hides from the displayed report, and say in the
     /// status line what happened.
     pub(super) fn whitelist_changed(&mut self, after: AfterHelper, saved: Result<PathBuf, String>) {
+        self.show_whitelist_change(after, saved);
+        // the lab's helper test waited for this answer (`lab_hide`)
+        if let Some(path) = self.lab_report_after_change.take() {
+            self.write_lab_report(&path);
+        }
+    }
+
+    fn show_whitelist_change(&mut self, after: AfterHelper, saved: Result<PathBuf, String>) {
         let AfterHelper::Whitelist { action, what } = after else { return };
         let saved = match saved {
             Ok(path) => path,

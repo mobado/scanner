@@ -20,6 +20,8 @@ pub(super) fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request
 
 /// Set by the offline lab's helper test (see `ScannerApp::lab_report`).
 pub(super) const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
+/// Set by the offline lab's helper test (see `ScannerApp::lab_hide`).
+pub(super) const LAB_HIDE_ENV: &str = "SCANNER_LAB_HIDE";
 
 /// A baseline to compare with, by the name the helper accepts: the automatic one
 /// (/var/lib/scanner/baseline.json) is `baseline`, a saved one (/var/lib/scanner/saved/NAME.json)
@@ -229,7 +231,17 @@ impl ScannerApp {
                     self.report = Some(*r);
                     self.selected = None;
                     if let Some(path) = self.lab_report.take() {
-                        self.write_lab_report(&path);
+                        let text = self.lab_hide.take();
+                        let found = text.and_then(|text| {
+                            self.report.as_ref()?.findings.iter().find(|f| f.title.contains(&text)).cloned()
+                        });
+                        match found {
+                            Some(finding) => {
+                                self.lab_report_after_change = Some(path);
+                                self.apply_hide(HideAction::One(Box::new(finding)));
+                            }
+                            None => self.write_lab_report(&path),
+                        }
                     }
                     if std::mem::take(&mut self.auto_export) {
                         self.export(false);
@@ -286,7 +298,8 @@ impl ScannerApp {
     /// The offline lab's helper test: write the report and the window's note, then close.
     pub(super) fn write_lab_report(&mut self, path: &Path) {
         let json = self.report.as_ref().and_then(|r| r.to_json().ok()).unwrap_or_default();
-        let note = self.sudo_note.clone().unwrap_or_default();
+        // the window's note about root, and its status line (what came of a change)
+        let note = format!("{}\nstatus: {}", self.sudo_note.clone().unwrap_or_default(), self.status);
         let written = std::fs::write(path, json).and_then(|_| std::fs::write(path.with_extension("note"), note));
         if let Err(e) = written {
             eprintln!("scanner: the lab report could not be written: {e}");

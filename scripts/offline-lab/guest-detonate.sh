@@ -187,6 +187,10 @@ fi
 # polkit dialog asks for the password, which is typed into it with ydotool as a person would.
 # Then bo, who is not an administrator, starts the window (on a screen of his own, without a
 # session): he must get a plain no, a scan without root, and a note in the window that says why.
+# After anna's scan her window hides one finding the way the "Hide" button does, through the change
+# helper and the desktop's password dialog again: a SUID program the test puts in /usr/local/bin,
+# whose name holds "$$", "${X}" and "${text with spaces}". The text that polkit hands the dialog,
+# the helper's answer, the whitelist and the window's report are checked.
 # Only fixed lines come out: "LAB: helper check NAME passed|failed".
 if [ -n "${HELPER_TEST:-}" ]; then
     check() { if [ "$2" = yes ]; then echo "LAB: helper check $1 passed"; else echo "LAB: helper check $1 failed"; fi; }
@@ -202,6 +206,12 @@ if [ -n "${HELPER_TEST:-}" ]; then
         [ -z "$value" ] || setenv="$setenv --setenv=$key=$value"
     done
     rm -f /home/anna/lab-window.json /home/anna/lab-window.note
+    # the finding to hide; the dollar signs are part of the name
+    hide_name='lab-hide-me $$ ${X} ${text with spaces}'
+    install -m 4755 -o root -g root /usr/bin/true "/usr/local/bin/$hide_name"
+    # what polkit hands the desktop's dialog to show (the system bus, read as root)
+    dbus-monitor --system "type='method_call',interface='org.freedesktop.PolicyKit1.AuthenticationAgent',member='BeginAuthentication'" >/root/lab-polkit.txt 2>/dev/null &
+    monitor=$!
     session_type=$(tr '\0' '\n' <"/proc/$shell/environ" 2>/dev/null | sed -n 's/^XDG_SESSION_TYPE=//p' | head -n 1)
     case "$session_type" in x11 | wayland) note session "$session_type" ;; *) note session other ;; esac
     anna_uid=$(id -u anna)
@@ -248,7 +258,7 @@ if [ -n "${HELPER_TEST:-}" ]; then
     # the window as anna, in her user manager, as a launcher in the desktop starts it
     # shellcheck disable=SC2086
     systemd-run --user --machine=anna@.host --collect --unit=lab-scanner-window $setenv \
-        --setenv=SCANNER_LAB_REPORT=/home/anna/lab-window.json /usr/bin/scanner --gui
+        --setenv=SCANNER_LAB_REPORT=/home/anna/lab-window.json --setenv=SCANNER_LAB_HIDE=lab-hide-me /usr/bin/scanner --gui
     # the desktop's dialog: wait for pkexec, then type anna's password where the dialog has focus
     ydotoold >/dev/null 2>&1 &
     dialog=no
@@ -257,11 +267,12 @@ if [ -n "${HELPER_TEST:-}" ]; then
     root_window=no
     waited=0
     while [ $waited -lt 900 ] && [ ! -s /home/anna/lab-window.json ]; do
-        # pkexec waits while the desktop's dialog is up; type again if it is still waiting 20 s
-        # later (the dialog may not have had the focus yet), at most 5 times
+        # pkexec waits while the desktop's dialog is up (once for the scan, once for hiding); type
+        # again if it is still waiting 20 s later (the dialog may not have had the focus yet), at
+        # most 8 times
         if pgrep -x pkexec >/dev/null; then
             dialog=yes
-            if [ $typed -lt 5 ] && [ $((waited - last)) -ge 20 -o $typed = 0 ]; then
+            if [ $typed -lt 8 ] && [ $((waited - last)) -ge 20 -o $typed = 0 ]; then
                 sleep 4
                 set -- $(agent_of)
                 agent=$1
@@ -297,6 +308,29 @@ if [ -n "${HELPER_TEST:-}" ]; then
     [ $as_root = yes ] && [ $logged = yes ] && check root-scan yes || check root-scan no
     # judged on its own: a root process of the window, whether a report came or not
     if [ $root_window = no ]; then check window-not-root yes; else check window-not-root no; fi
+
+    # hiding a finding through the whole chain: the dialog showed the change with the name as it is
+    kill "$monitor" 2>/dev/null
+    hide_text=no
+    grep -F 'org.scanner.helper.change' /root/lab-polkit.txt >/dev/null 2>&1 \
+        && grep -F 'Hide the finding "' /root/lab-polkit.txt >/dev/null 2>&1 \
+        && grep -F "$hide_name" /root/lab-polkit.txt >/dev/null 2>&1 && hide_text=yes
+    check hide-dialog-text $hide_text
+    # the helper took the change: what the dialog showed is what it compared
+    hide_done=no
+    journalctl -t scanner-helper --no-pager 2>/dev/null \
+        | grep -q "request=approve-finding mode=change caller_uid=$anna_uid done" && hide_done=yes
+    check hide-helper-done $hide_done
+    # and the result: in root's whitelist, gone from the window's report, and the window says so
+    hide_result=no
+    if grep -F "$hide_name" /etc/scanner/whitelist.toml >/dev/null 2>&1 \
+        && [ -s /home/anna/lab-window.json ] \
+        && ! jq -e --arg name "$hide_name" '[.findings[] | select(.title | contains($name))] | length > 0' /home/anna/lab-window.json >/dev/null 2>&1 \
+        && grep -Fq 'status: The finding is hidden' /home/anna/lab-window.note 2>/dev/null; then
+        hide_result=yes
+    fi
+    check hide-result $hide_result
+    rm -f "/usr/local/bin/$hide_name"
 
     # a changed kernel module is Critical, seen through the helper's sandbox (which no longer hides
     # /usr/lib/modules), and no module file is called missing for being out of sight. The helper is

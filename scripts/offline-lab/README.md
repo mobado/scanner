@@ -255,19 +255,27 @@ it for root alone. For each desktop, without a network:
    The scanner's code never sees the password.
 3. While the window runs, `ps` is looked at every two seconds: no process of the window may run
    as root (only the helper, `--scan-helper=read`, does).
-4. The window writes what it got (`SCANNER_LAB_REPORT`) and closes. `root-scan` passes when the
+4. The window hides a finding the way the "Hide" button does (`SCANNER_LAB_HIDE`): a SUID
+   program that the test put in `/usr/local/bin`, named `lab-hide-me $$ ${X} ${text with spaces}`.
+   The desktop's dialog comes up a second time, and the password is typed again.
+   `hide-dialog-text` passes when the text that polkit handed the dialog (read on the system bus
+   with `dbus-monitor`) names that change with the name as it is; `hide-helper-done` when the
+   journal shows that the change helper took it (it refuses a change that is not what the dialog
+   showed); `hide-result` when root's whitelist holds it, the finding is gone from the window's
+   report and the window said it was hidden. The program is removed afterwards.
+5. The window writes what it got (`SCANNER_LAB_REPORT`) and closes. `root-scan` passes when the
    report was made as root and the journal shows the helper's scan for `anna`.
-5. `kernel-module` passes when a kernel module of the running kernel, changed by one byte, is a
+6. `kernel-module` passes when a kernel module of the running kernel, changed by one byte, is a
    Critical `EXT-DEBSUMS-CHANGED` in a scan that the helper makes (debsums as the tool, in the
    helper's sandbox), and no module file under `/usr/lib/modules` is called missing. The module is
    put back as it was.
-6. `bo` starts the window on a screen of his own. `non-admin-refused` passes when his scan came
+7. `bo` starts the window on a screen of his own. `non-admin-refused` passes when his scan came
    back without root and the helper did nothing for him; `window-says-why` when the window said
    why.
 
 Two more checks say where it stopped, when it does: `password-dialog` (the desktop's dialog
 came up: pkexec waited for it) and `window-report` (the window wrote what it got). The password
-is typed again every 20 seconds while the dialog is still up, at most five times.
+is typed again every 20 seconds while a dialog is still up, at most eight times.
 
 `summary.txt` says only `passed` or `failed` for each desktop and check, and the test passes
 (exit 0) only if all of them passed. Run it before releasing a change to the helper, the window

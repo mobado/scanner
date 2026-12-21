@@ -33,7 +33,8 @@ if [ "$desktop" != none ]; then
     # dialog, as a person would (it works under X11 and Wayland); the scanner never sees it.
     # xdotool gives the dialog the focus under X11 before the password is typed
     # debsums and jq: a changed kernel module must be Critical through the helper's sandbox (check kernel-module)
-    apt-get install -y --no-install-recommends ydotool xdotool pkexec polkitd debsums jq || fail "tools for the helper test"
+    # dbus-monitor (dbus-bin): the text that polkit hands the password dialog (check hide-dialog-text)
+    apt-get install -y --no-install-recommends ydotool xdotool pkexec polkitd debsums jq dbus-bin || fail "tools for the helper test"
     usermod -aG sudo anna || fail "anna as administrator"
     id bo >/dev/null 2>&1 || adduser --disabled-password --gecos Bo bo || fail "the user bo"
     for who in anna bo; do
