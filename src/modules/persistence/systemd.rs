@@ -682,8 +682,8 @@ pub(crate) struct UnitRef {
     local: bool,
 }
 
-pub(crate) fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
-    let active = active_units(ctx, col);
+/// The folders unit files are read from, with their scope and whether the files in them are local.
+fn unit_dirs(homes: &[(String, u32, String)]) -> Vec<(String, &'static str, bool)> {
     // in systemd's own order of precedence: the "control" folders (systemctl set-property) first
     let mut dirs: Vec<(String, &'static str, bool)> = vec![
         ("/etc/systemd/system.control".into(), "system", true),
@@ -709,20 +709,28 @@ pub(crate) fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String
         dirs.push((format!("/run/user/{uid}/systemd/user.control"), "user", true));
         dirs.push((format!("/run/user/{uid}/systemd/user"), "user", true));
     }
+    dirs
+}
 
-    // the folders a unit link may lead into, as they are for real
-    let places: HashSet<PathBuf> = dirs
-        .iter()
-        .filter_map(|(dir, _, _)| ctx.sys.canonicalize_real(&ctx.sys.path(dir)).ok())
-        .map(|real| PathBuf::from(ctx.sys.display(&real)))
-        .collect();
+/// What step 1 found: the unit files to read, the units that are enabled, and what is switched on.
+struct FoundUnits {
+    enabled: HashSet<String>,
+    units: Vec<UnitRef>,
+    switched_on: std::collections::BTreeMap<String, String>,
+}
 
-    // step 1: find unit files and enabled units (links in *.wants/*.requires)
+/// Step 1: find unit files and enabled units (links in *.wants/*.requires).
+fn find_units(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    dirs: &[(String, &'static str, bool)],
+    places: &HashSet<PathBuf>,
+) -> FoundUnits {
     let mut enabled: HashSet<String> = HashSet::new();
     let mut seen_real = HashSet::new();
     let mut units: Vec<UnitRef> = Vec::new();
     let mut switched_on = std::collections::BTreeMap::new();
-    for (dir, scope, local) in &dirs {
+    for (dir, scope, local) in dirs {
         let real = ctx.sys.path(dir);
         let canon = ctx.sys.canonicalize_real(&real).unwrap_or_else(|_| real.clone());
         if !seen_real.insert(canon) || !ctx.sys.may_read(dir) {
@@ -765,7 +773,7 @@ pub(crate) fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String
                 if e.path_is_symlink() {
                     if let Some(t) = ctx.sys.read_link(&abs) {
                         let target = ctx.sys.resolve_link_target(&abs, &t);
-                        let place = unit_place(ctx, &target, &places);
+                        let place = unit_place(ctx, &target, places);
                         if place == Place::Gone {
                             col.push(dangling_finding(&abs, &t, &name));
                         }
@@ -794,31 +802,34 @@ pub(crate) fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String
             }
         }
     }
+    FoundUnits { enabled, units, switched_on }
+}
 
-    // step 2: read and assess every unit file
-    let mut summaries = Vec::new();
-    let mut env_files_seen: HashSet<String> = HashSet::new();
-    // a template is filled in with each instance there is: enabled, or running now (started by a
-    // socket or another unit without being enabled)
-    let instances: HashSet<String> = enabled.iter().chain(active.iter().flatten()).cloned().collect();
-    for u in units {
-        let is_link = ctx.sys.symlink_metadata(&u.abs).map(|m| m.file_type().is_symlink()).unwrap_or(false);
-        let mut read_from = u.abs.clone();
-        // a unit file that is a link to a file outside systemd's own folders (`systemctl link
-        // /opt/app/x.service`) is a local unit like any other, and the file it leads to is the unit
-        let mut linked_out: Option<String> = None;
-        if is_link {
-            if let Some(t) = ctx.sys.read_link(&u.abs) {
-                let target = ctx.sys.resolve_link_target(&u.abs, &t);
-                if target == "/dev/null" {
-                    continue; // masked unit
-                }
-                let place = unit_place(ctx, &target, &places);
-                if u.local && place == Place::Gone {
-                    col.push(dangling_finding(&u.abs, &t, &u.name));
-                }
-                if u.local && place == Place::Odd {
-                    col.push(
+/// Follows a unit file that is a link: (is it a link, the file that is read, the target when it is outside
+/// systemd's own folders). None for a masked unit.
+fn follow_unit_link(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    u: &UnitRef,
+    places: &HashSet<PathBuf>,
+) -> Option<(bool, String, Option<String>)> {
+    let is_link = ctx.sys.symlink_metadata(&u.abs).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+    let mut read_from = u.abs.clone();
+    // a unit file that is a link to a file outside systemd's own folders (`systemctl link
+    // /opt/app/x.service`) is a local unit like any other, and the file it leads to is the unit
+    let mut linked_out: Option<String> = None;
+    if is_link {
+        if let Some(t) = ctx.sys.read_link(&u.abs) {
+            let target = ctx.sys.resolve_link_target(&u.abs, &t);
+            if target == "/dev/null" {
+                return None; // masked unit
+            }
+            let place = unit_place(ctx, &target, places);
+            if u.local && place == Place::Gone {
+                col.push(dangling_finding(&u.abs, &t, &u.name));
+            }
+            if u.local && place == Place::Odd {
+                col.push(
                         Finding::new(Severity::High, MODULE, "PERS-SYSTEMD-LINK", format!("Unit file is a link to an unusual location: {}", u.name))
                             .evidence(format!("{} -> {t}", u.abs))
                             .about([format!("{} -> {t}", u.abs)])
@@ -826,14 +837,151 @@ pub(crate) fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String
                             .verify(Verify::cmd("ls -l").arg(&u.abs))
                             .verify(unit_cat(&u.abs, &u.name)),
                     );
-                    linked_out = Some(target.clone());
-                }
-                read_from = target;
+                linked_out = Some(target.clone());
             }
+            read_from = target;
         }
-        let Ok(text) = ctx.sys.read_string(&read_from) else { continue };
+    }
+    Some((is_link, read_from, linked_out))
+}
+
+/// What `report_unit` knows about one unit that has been read.
+struct UnitFacts<'a> {
+    exec: &'a [String],
+    envs: &'a [String],
+    timer_info: &'a [String],
+    text: &'a str,
+    read_from: &'a str,
+    is_enabled: bool,
+    is_active: Option<bool>,
+    real_local: bool,
+    runtime_link: bool,
+}
+
+/// The findings of one unit: a suspicious command, or a local unit that is not allowed by name.
+fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
+    let UnitFacts { exec, envs, timer_info, text, read_from, is_enabled, is_active, real_local, runtime_link } = *f;
+    let mut issues = Vec::new();
+    // a user's own services naturally point into the home folder
+    let own = u.scope == "user" && ["/home/", "/root/", "/run/user/"].iter().any(|d| u.abs.starts_with(d));
+    let host = hostname_of(ctx);
+    for line in exec.iter().chain(envs.iter()) {
+        let cmd =
+            line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line);
+        // as the file says it, and as systemd runs it (escapes, quotes, %T)
+        merge_issues(&mut issues, analyze_as_systemd_runs(cmd, own, ctx.cfg, &u.name, &host, u.scope == "system"));
+    }
+    if !u.local {
+        // units from packages (/usr/lib/systemd): debsums catches changes; report clear backdoors only
+        issues.retain(|i| i.severity == Severity::Critical);
+    }
+    let state = format!(
+        "{}{}",
+        if is_enabled { "enabled" } else { "not enabled" },
+        match is_active {
+            Some(true) => ", active",
+            Some(false) => ", inactive",
+            None => "",
+        }
+    );
+    // what a path or socket unit waits for
+    let triggers =
+        if u.name.ends_with(".path") || u.name.ends_with(".socket") { hooks::trigger_lines(text) } else { Vec::new() };
+    let body: Vec<String> =
+        exec.iter().chain(envs.iter()).chain(timer_info.iter()).chain(triggers.iter()).cloned().collect();
+    let evidence = format!(
+        "{}{} ({}, {state})\n{}",
+        u.abs,
+        if read_from != u.abs { format!(" -> {read_from}") } else { String::new() },
+        u.scope,
+        clip(&body.join("\n"), 800)
+    );
+    // the unit, and each thing it runs or waits for
+    let from = if read_from != u.abs { format!("{} -> {read_from}", u.abs) } else { u.abs.clone() };
+    let about: Vec<String> =
+        std::iter::once(from).chain(body.iter().map(|line| format!("{}: {line}", u.abs))).collect();
+    let kind = match u.name.rsplit('.').next() {
+        Some("timer") => "timer",
+        Some("path") => "path trigger",
+        Some("socket") => "socket",
+        _ => "unit",
+    };
+
+    if let Some(mut f) = issue_finding(
+        "PERS-SYSTEMD-EXEC",
+        format!("Suspicious command in systemd {kind}: {}", u.name),
+        &issues,
+        evidence.clone(),
+        "The unit starts something that looks like a backdoor or a downloaded script.",
+    ) {
+        if is_enabled && f.severity == Severity::High {
+            f.severity = Severity::Critical;
+        }
+        col.push(
+            f.about(&about)
+                .verify(unit_cat(&u.abs, &u.name))
+                .verify(unit_status(&u.abs, &u.name))
+                .verify(Verify::cmd("dpkg -S").arg(read_from)),
+        );
+    } else if real_local && u.scope == "system" && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
+        // timers and path triggers run things later; a socket lets the network start them
+        let sev = if is_enabled
+            && (kind == "timer" || kind == "path trigger" || kind == "socket" && hooks::listens_to_network(&triggers))
+        {
+            Severity::Medium
+        } else {
+            Severity::Low
+        };
+        col.push(
+                Finding::new(sev, MODULE, "PERS-SYSTEMD-LOCAL", format!("Locally created systemd {kind}: {}", u.name))
+                    .evidence(evidence.clone())
+                    .about(&about)
+                    .description("The unit file is in /etc/systemd/system (or /usr/local) and does not come from a package. Check that it is intended and otherwise add it to allowed_systemd_units.")
+                    .verify(unit_cat(&u.abs, &u.name))
+                    .verify(Verify::cmd("dpkg -S").arg(&u.abs))
+                    .verify("systemctl list-timers --all"),
+            );
+    } else if (real_local || runtime_link)
+        && u.scope == "user"
+        && !u.abs.starts_with("/etc/")
+        && !ctx.cfg.allowed_systemd_units.contains(&u.name)
+    {
+        let place = if u.abs.starts_with("/run/user/") {
+            "systemd user unit that lasts until logout"
+        } else if own {
+            "systemd user unit in a home directory"
+        } else {
+            "Locally added systemd user unit"
+        };
+        col.push(
+                Finding::new(if is_enabled { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SYSTEMD-USER", format!("{place}: {}", u.name))
+                    .evidence(evidence.clone())
+                    .about(&about)
+                    .description("User units start when the user logs in (or at boot with lingering) and need no root privileges – a common way to survive reboots.")
+                    .verify(Verify::cmd("cat").arg(&u.abs))
+                    .verify("loginctl list-users; ls /var/lib/systemd/linger"),
+            );
+    }
+}
+
+/// What step 2 needs to know about all the units while it reads one of them.
+struct Reading<'a> {
+    places: &'a HashSet<PathBuf>,
+    enabled: &'a HashSet<String>,
+    active: &'a Option<HashSet<String>>,
+    instances: &'a HashSet<String>,
+    env_files_seen: HashSet<String>,
+}
+
+/// Step 2 for one unit: read it, report what is wrong with it, and return its line for the inventory
+/// (None for a masked or unreadable unit, or one that is not local).
+fn assess_unit(ctx: &ScanCtx, col: &mut Collector, u: UnitRef, rd: &mut Reading) -> Option<UnitSummary> {
+    let (places, enabled, active, instances) = (rd.places, rd.enabled, rd.active, rd.instances);
+    {
+        let (is_link, read_from, linked_out) = follow_unit_link(ctx, col, &u, places)?;
+        let Ok(text) = ctx.sys.read_string(&read_from) else { return None };
         let entries = parse_systemd_unit(&text);
-        environment_findings(ctx, col, &u.name, &u.abs, &entries, &instances, &mut env_files_seen);
+        environment_findings(ctx, col, &u.name, &u.abs, &entries, instances, &mut rd.env_files_seen);
         let exec: Vec<String> = entries
             .iter()
             .filter(|(_, k, _)| EXEC_KEYS.contains(&k.as_str()))
@@ -862,125 +1010,52 @@ pub(crate) fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String
             check_perms(ctx, col, &u.abs, "PERS-SYSTEMD-PERMS", "systemd unit");
         }
 
-        let mut issues = Vec::new();
-        // a user's own services naturally point into the home folder
-        let own = u.scope == "user" && ["/home/", "/root/", "/run/user/"].iter().any(|d| u.abs.starts_with(d));
-        let host = hostname_of(ctx);
-        for line in exec.iter().chain(envs.iter()) {
-            let cmd =
-                line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line);
-            // as the file says it, and as systemd runs it (escapes, quotes, %T)
-            merge_issues(&mut issues, analyze_as_systemd_runs(cmd, own, ctx.cfg, &u.name, &host, u.scope == "system"));
-        }
-        if !u.local {
-            // units from packages (/usr/lib/systemd): debsums catches changes; report clear backdoors only
-            issues.retain(|i| i.severity == Severity::Critical);
-        }
-        let state = format!(
-            "{}{}",
-            if is_enabled { "enabled" } else { "not enabled" },
-            match is_active {
-                Some(true) => ", active",
-                Some(false) => ", inactive",
-                None => "",
-            }
-        );
-        // what a path or socket unit waits for
-        let triggers = if u.name.ends_with(".path") || u.name.ends_with(".socket") {
-            hooks::trigger_lines(&text)
-        } else {
-            Vec::new()
+        let facts = UnitFacts {
+            exec: &exec,
+            envs: &envs,
+            timer_info: &timer_info,
+            text: &text,
+            read_from: &read_from,
+            is_enabled,
+            is_active,
+            real_local,
+            runtime_link,
         };
-        let body: Vec<String> =
-            exec.iter().chain(envs.iter()).chain(timer_info.iter()).chain(triggers.iter()).cloned().collect();
-        let evidence = format!(
-            "{}{} ({}, {state})\n{}",
-            u.abs,
-            if read_from != u.abs { format!(" -> {read_from}") } else { String::new() },
-            u.scope,
-            clip(&body.join("\n"), 800)
-        );
-        // the unit, and each thing it runs or waits for
-        let from = if read_from != u.abs { format!("{} -> {read_from}", u.abs) } else { u.abs.clone() };
-        let about: Vec<String> =
-            std::iter::once(from).chain(body.iter().map(|line| format!("{}: {line}", u.abs))).collect();
-        let kind = match u.name.rsplit('.').next() {
-            Some("timer") => "timer",
-            Some("path") => "path trigger",
-            Some("socket") => "socket",
-            _ => "unit",
-        };
+        report_unit(ctx, col, &u, &facts);
 
-        if let Some(mut f) = issue_finding(
-            "PERS-SYSTEMD-EXEC",
-            format!("Suspicious command in systemd {kind}: {}", u.name),
-            &issues,
-            evidence.clone(),
-            "The unit starts something that looks like a backdoor or a downloaded script.",
-        ) {
-            if is_enabled && f.severity == Severity::High {
-                f.severity = Severity::Critical;
-            }
-            col.push(
-                f.about(&about)
-                    .verify(unit_cat(&u.abs, &u.name))
-                    .verify(unit_status(&u.abs, &u.name))
-                    .verify(Verify::cmd("dpkg -S").arg(&read_from)),
-            );
-        } else if real_local && u.scope == "system" && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
-            // timers and path triggers run things later; a socket lets the network start them
-            let sev = if is_enabled
-                && (kind == "timer"
-                    || kind == "path trigger"
-                    || kind == "socket" && hooks::listens_to_network(&triggers))
-            {
-                Severity::Medium
-            } else {
-                Severity::Low
-            };
-            col.push(
-                Finding::new(sev, MODULE, "PERS-SYSTEMD-LOCAL", format!("Locally created systemd {kind}: {}", u.name))
-                    .evidence(evidence.clone())
-                    .about(&about)
-                    .description("The unit file is in /etc/systemd/system (or /usr/local) and does not come from a package. Check that it is intended and otherwise add it to allowed_systemd_units.")
-                    .verify(unit_cat(&u.abs, &u.name))
-                    .verify(Verify::cmd("dpkg -S").arg(&u.abs))
-                    .verify("systemctl list-timers --all"),
-            );
-        } else if (real_local || runtime_link)
-            && u.scope == "user"
-            && !u.abs.starts_with("/etc/")
-            && !ctx.cfg.allowed_systemd_units.contains(&u.name)
-        {
-            let place = if u.abs.starts_with("/run/user/") {
-                "systemd user unit that lasts until logout"
-            } else if own {
-                "systemd user unit in a home directory"
-            } else {
-                "Locally added systemd user unit"
-            };
-            col.push(
-                Finding::new(if is_enabled { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SYSTEMD-USER", format!("{place}: {}", u.name))
-                    .evidence(evidence.clone())
-                    .about(&about)
-                    .description("User units start when the user logs in (or at boot with lingering) and need no root privileges – a common way to survive reboots.")
-                    .verify(Verify::cmd("cat").arg(&u.abs))
-                    .verify("loginctl list-users; ls /var/lib/systemd/linger"),
-            );
-        }
-
-        if u.local {
-            summaries.push(UnitSummary {
-                name: u.name,
-                path: u.abs,
-                scope: u.scope.to_string(),
-                enabled: is_enabled,
-                active: is_active,
-                local: real_local,
-                exec,
-            });
-        }
+        u.local.then(|| UnitSummary {
+            name: u.name,
+            path: u.abs,
+            scope: u.scope.to_string(),
+            enabled: is_enabled,
+            active: is_active,
+            local: real_local,
+            exec,
+        })
     }
+}
+
+pub(crate) fn check_systemd(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
+    let active = active_units(ctx, col);
+    let dirs = unit_dirs(homes);
+    // the folders a unit link may lead into, as they are for real
+    let places: HashSet<PathBuf> = dirs
+        .iter()
+        .filter_map(|(dir, _, _)| ctx.sys.canonicalize_real(&ctx.sys.path(dir)).ok())
+        .map(|real| PathBuf::from(ctx.sys.display(&real)))
+        .collect();
+    let FoundUnits { enabled, units, switched_on } = find_units(ctx, col, &dirs, &places);
+    // a template is filled in with each instance there is: enabled, or running now (started by a
+    // socket or another unit without being enabled)
+    let instances: HashSet<String> = enabled.iter().chain(active.iter().flatten()).cloned().collect();
+    let mut rd = Reading {
+        places: &places,
+        enabled: &enabled,
+        active: &active,
+        instances: &instances,
+        env_files_seen: HashSet::new(),
+    };
+    let mut summaries: Vec<UnitSummary> = units.into_iter().filter_map(|u| assess_unit(ctx, col, u, &mut rd)).collect();
     summaries.sort_by(|a, b| a.name.cmp(&b.name));
     col.inventory.units = summaries;
     col.inventory.enabled_units = Some(switched_on);
