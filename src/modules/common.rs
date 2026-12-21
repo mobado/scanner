@@ -251,7 +251,7 @@ fn segment_clone(s: &Segment) -> Segment {
 
 /// The program of a command and its arguments, past what only starts it: `sudo`, `env NAME=v`, `nice`,
 /// `exec`, `command`, `nohup`, `setsid`, `doas` and their options.
-fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
+pub(super) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
     const WRAPPERS: [&str; 9] = ["sudo", "doas", "env", "nice", "ionice", "exec", "command", "nohup", "setsid"];
     // options of a wrapper that take a value as the next word
     const WITH_VALUE: [&str; 11] = ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-n"];
@@ -283,7 +283,7 @@ fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
 /// script, module or code on its command line: `sh`, `bash -s`, `python3 -`, `perl`. With a script
 /// file (`python3 tool.py`), a module (`python3 -m json.tool`) or code (`perl -pe '...'`) what comes
 /// in the pipe is data for it, not code.
-fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
+pub(super) fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
     let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     let shells = ["sh", "bash", "dash", "zsh", "ash", "ksh", "mksh", "fish", "csh", "tcsh", "busybox"];
     let interpreters = ["python", "perl", "ruby", "php", "node", "nodejs", "lua", "tclsh", "pwsh"];
@@ -466,7 +466,7 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     // a pipe into a shell or an interpreter that runs what comes in; a filter (`| python3 -m json.tool`,
     // `| perl -pe '...'`, `| sh script.sh`) takes it as data
     let pipes_to_shell = pipes_into_code(cmd);
-    if downloads && pipes_to_shell {
+    if downloads && pipes_to_shell || super::substitution::runs_downloaded(cmd) {
         add(Severity::Critical, "downloads and runs code directly (curl/wget | sh)");
     } else if pipes_to_shell {
         add(Severity::High, "pipes data straight into a shell");

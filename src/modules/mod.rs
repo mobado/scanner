@@ -29,6 +29,7 @@ pub mod procwatch;
 pub mod sandboxes;
 pub mod secrets;
 pub mod services;
+mod substitution;
 pub mod tunnels;
 pub mod updates;
 pub mod wallet;
