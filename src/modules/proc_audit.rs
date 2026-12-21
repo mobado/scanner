@@ -57,241 +57,11 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
 
-        // known malware names
-        let names = p.candidate_names();
-        if let Some(bad) = names.iter().find(|n| cfg.known_malware_names.iter().any(|m| m.eq_ignore_ascii_case(n))) {
-            col.push(
-                Finding::new(
-                    Severity::Critical,
-                    MODULE,
-                    "PROC-MALWARE-NAME",
-                    format!("Process with a known malware name: {bad}"),
-                )
-                .pid(p.pid)
-                .evidence(evidence(p))
-                .about([format!("{} {}: goes by {bad}]", p.subject(ctx), crate::procinfo::CLAIM)])
-                .description("The name matches known malware (e.g. crypto miners such as xmrig or kinsing).")
-                .verify_all(verify(p)),
-            );
-        }
-
-        let Some(exe) = p.exe_path() else { continue };
-
-        for dir in p.ld_library_path.as_deref().unwrap_or("").split(':').filter(|d| !d.is_empty()) {
-            // AppImages run from their own mount point in /tmp
-            let temp = cfg.is_temp_path(dir) && !dir.starts_with("/tmp/.mount_");
-            if temp || dir.starts_with('.') {
-                library_paths.entry(dir.to_string()).or_default().push(p);
-            }
-        }
-
-        if let Some((percent, alive)) = uptime.and_then(|up| average_cpu(ctx, p, up)) {
-            // compilers installed by rustup are in the home folder but are installed programs
-            let system = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d))
-                || exe.contains("/.rustup/toolchains/")
-                || is_appimage_mount(ctx.sys, exe);
-            // browsers, compilers, players and indexers are busy by nature (installed ones only)
-            let heavy = system && p.is_program(&cfg.cpu_heavy_programs);
-            // an installed program must stay busy much longer than an unknown one
-            let needed = if system { f64::from(cfg.high_cpu_minutes) * 60.0 } else { CPU_MIN_SECONDS };
-            if !heavy && cfg.high_cpu_percent > 0 && alive >= needed && percent >= f64::from(cfg.high_cpu_percent) {
-                col.push(
-                    Finding::new(if system { Severity::Low } else { Severity::Medium }, MODULE, "PROC-HIGH-CPU", format!("Process using a lot of CPU: {}", p.display_name()))
-                        .evidence(format!("{}\naverage CPU since it started: {percent:.0} % (100 % = one core)", evidence(p)))
-                        .about([p.subject(ctx)])
-                        .description("The process has kept the processor busy for a long time. Games, video encoding and compilers do that; so do crypto miners, which is why unknown programs outside the system folders are worth a look.")
-                        .verify_all(verify(p))
-                        .verify(Verify::cmd("ps -o pid,user,%cpu,etime,cmd -p").arg(p.pid)),
-                );
-            }
-        }
-
-        if exe.starts_with("/memfd:") {
-            col.push(
-                Finding::new(Severity::Critical, MODULE, "PROC-MEMFD", format!("Fileless process running from memory: {}", p.display_name()))
-                    .pid(p.pid)
-.evidence(evidence(p))
-                    .about([p.subject(ctx)])
-                    .description("The binary was loaded from a memfd (an anonymous memory area) and does not exist on disk. Fileless malware uses this to avoid file scanning.")
-                    .verify_all(verify(p))
-                    .verify(Verify::cmd("cp").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/root/pid{}-memfd.bin", p.pid)).comment("keep a copy for analysis")),
-            );
+        if audit_process(ctx, col, p, uptime, &mut library_paths, &mut writable).is_none() {
             continue;
         }
-
-        let program = exe.strip_suffix(" (deleted)").unwrap_or(exe).rsplit('/').next().unwrap_or("");
-        if crate::mapped::NEVER_GENERATE_CODE.contains(&program) {
-            if let Some(areas) = p.anonymous_exec(ctx.sys).filter(|areas| !areas.is_empty()) {
-                col.push(
-                    Finding::new(Severity::High, MODULE, "PROC-ANON-EXEC", format!("Writable and executable memory in {program}: {}", p.display_name()))
-                        .evidence(format!("{}\nanonymous rwx memory: {}", evidence(p), areas.join(", ")))
-                        .about([p.subject(ctx)])
-                        .description("This program never builds code while it runs, yet part of its memory is writable and executable at once and belongs to no file. Injected shell code and payloads loaded into a process look like this.")
-                        .verify_all(verify(p))
-                        .verify(Verify::cmd("grep -E ' rwx[ps] '").arg(format!("/proc/{}/maps", p.pid))),
-                );
-            }
-        }
-
-        if in_writable_place(exe) && !p.forged() && !is_appimage_mount(ctx.sys, exe) {
-            writable.entry(p.exe.as_deref().unwrap_or(exe)).or_default().push(p);
-        }
-
-        if is_appimage_mount(ctx.sys, exe) {
-            col.push(
-                Finding::new(Severity::Low, MODULE, "PROC-APPIMAGE", format!("Program running from an AppImage: {}", p.display_name()))
-                    .pid(p.pid)
-.evidence(evidence(p))
-                    .about([p.subject(ctx)])
-                    .description("AppImages mount themselves under /tmp while they run. That is how they work; check that you started this one.")
-                    .verify_all(verify(p))
-                    .verify("grep mount_ /proc/mounts"),
-            );
-        } else if cfg.is_temp_path(exe) {
-            let hidden = exe.rsplit('/').next().map(|n| n.starts_with('.')).unwrap_or(false);
-            col.push(
-                Finding::new(
-                    if hidden || exe.contains("/shm/") { Severity::Critical } else { Severity::High },
-                    MODULE,
-                    "PROC-TMP-EXE",
-                    format!("Process running from a temporary directory: {exe}"),
-                )
-                .pid(p.pid)
-.evidence(evidence(p))
-                .description("Programs in /tmp, /var/tmp, /dev/shm or /run are unusual in production and a common foothold for attackers (hidden names starting with a dot are extra suspicious).")
-                .verify_all(verify(p)),
-            );
-        }
-
-        if p.exe_deleted() {
-            // a package explains it only when it replaced the file or the log shows its removal
-            let pkg_dir = super::correlate::package_explains_deletion(ctx, p);
-            // an application that updated itself: the next version is next to the old one
-            let updated = !pkg_dir && super::correlate::updated_away(ctx, exe);
-            // a program in a temporary folder that also deleted itself is the clearest sign there is
-            let sev = if pkg_dir || updated {
-                Severity::Low
-            } else if cfg.is_temp_path(exe) {
-                Severity::Critical
-            } else {
-                Severity::High
-            };
-            col.push(
-                Finding::new(sev, MODULE, "PROC-DELETED", format!("The process binary has been deleted: {exe}"))
-                    .pid(p.pid)
-.evidence(evidence(p))
-                    .description(if updated {
-                        "The binary is gone while the process runs, and a newer version lies beside the folder it was in: an application that updated itself. Restart it to use the new version."
-                    } else if pkg_dir {
-                        "The binary was replaced on disk while the process runs, or its package was removed – a package upgrade or removal explains it. Restart the service (needrestart / checkrestart shows which)."
-                    } else {
-                        "The binary was removed from disk while the process runs. Malware often deletes itself after starting to avoid being found."
-                    })
-                    .verify_all(verify(p))
-                    .verify("needrestart -r l   # if needrestart is installed"),
-            );
-        }
-
-        // each entry is judged once, and at most PRELOAD_ENTRIES of them: a process can name the same
-        // library thousands of times to make the scan slow
-        let (entries, dropped) = preload_entries(p.ld_preload.as_deref().unwrap_or(""));
-        // Steam's overlay in Steam's own folders, in a process that started from the Steam client:
-        // reported, quietly (Low), never left out
-        let from_steam = entries.iter().any(|l| cfg.is_steam_library(Some(ctx.sys), l))
-            && crate::modules::sandboxes::started_by_steam(p, ctx.processes);
-        let approved = |l: &str| {
-            // a bare name (Firefox sets LD_PRELOAD=libmozsandbox.so) is looked for beside the
-            // program that runs, and is approved only if that file is where it belongs
-            let beside = (!l.contains('/'))
-                .then(|| p.exe_path().and_then(|e| e.rsplit_once('/')).map(|(dir, _)| format!("{dir}/{l}")))
-                .flatten();
-            // Mozilla's own sandbox library beside a Mozilla program, also one unpacked in a
-            // home folder (a downloaded Firefox): no package owns that
-            let mozilla = l == "libmozsandbox.so"
-                && p.exe_path().and_then(|e| e.rsplit('/').next()).is_some_and(|name| {
-                    ["firefox", "plugin-container", "thunderbird", "librewolf", "waterfox"]
-                        .iter()
-                        .any(|m| name.starts_with(m))
-                })
-                && beside.as_deref().is_some_and(|f| ctx.sys.exists(f));
-            mozilla || cfg.allowed_preload(Some(ctx.sys), Some(p), beside.as_deref().unwrap_or(l))
-        };
-        let steam_entry = |l: &str| from_steam && cfg.is_steam_library(Some(ctx.sys), l);
-        // entries that are not skipped were not approved: Steam's own are the exception that is
-        // still reported
-        let unapproved = entries.iter().any(|&l| !approved(l) && !steam_entry(l));
-        let steam_only = !unapproved && entries.iter().any(|&l| steam_entry(l));
-        // entries that were not judged at all (more than the limit) always give a finding: what
-        // they name could be anything, whatever the judged ones were
-        let preload = p.ld_preload.as_ref().filter(|_| unapproved || steam_only || dropped > 0);
-        if let Some(pre) = preload {
-            if dropped > 0 {
-                col.note(format!("proc_audit: {dropped} more LD_PRELOAD entries of process {} were not judged", p.pid));
-            }
-            let libs: Vec<&str> = entries.clone();
-            // as the loader walks each path: a `..` or a link cannot hide a temporary folder
-            let risky = libs.iter().any(|l| {
-                let walked = cfg.preload_path(Some(ctx.sys), l);
-                [*l, walked.as_str()]
-                    .iter()
-                    .any(|l| cfg.is_temp_path(l) || l.starts_with("/home/") || l.starts_with("/dev/shm"))
-            });
-            let sev = if steam_only && dropped == 0 {
-                Severity::Low
-            } else if risky && !steam_only {
-                Severity::Critical
-            } else if p.uid == 0 {
-                Severity::High
-            } else {
-                Severity::Medium
-            };
-            col.push(
-                Finding::new(sev, MODULE, "PROC-LD-PRELOAD", format!("Process runs with LD_PRELOAD: {}", p.display_name()))
-                    .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), entries.join(":")))
-                    .about(libs.iter().map(|lib| format!("{} loads {lib}", p.subject(ctx))))
-                    .description(if dropped > 0 {
-                        format!("LD_PRELOAD loads libraries before all others and is used by user-mode rootkits to hide files and processes. This process names {dropped} more entries than the scanner judges (at most {PRELOAD_ENTRIES} different ones), so those were not looked at.")
-                    } else if steam_only {
-                        "The Steam client's overlay is loaded into a game, as Steam does it. It lies in a folder the user can write to, so it is listed, quietly, and never left out.".to_string()
-                    } else {
-                        "LD_PRELOAD loads a library before all others and is used by user-mode rootkits to hide files and processes.".to_string()
-                    })
-                    .verify(Verify::cmd("tr '\\0' '\\n' <").arg(format!("/proc/{}/environ", p.pid)).pipe(Verify::cmd("grep LD_PRELOAD")))
-                    .verify(Verify::cmd("ls -l").arg(pre)),
-            );
-        }
-
-        if let Some(cwd) = &p.cwd {
-            if cwd.starts_with("/dev/shm") {
-                col.push(
-                    Finding::new(
-                        Severity::Medium,
-                        MODULE,
-                        "PROC-SHM-CWD",
-                        format!("Process working in /dev/shm: {}", p.display_name()),
-                    )
-                    .pid(p.pid)
-                    .evidence(evidence(p))
-                    .about([p.subject(ctx)])
-                    .description("The working directory is in shared memory, which is unusual for normal programs.")
-                    .verify_all(verify(p)),
-                );
-            }
-        }
-
-        if p.uid == 0 && !cfg.is_temp_path(exe) && !STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d)) {
-            let sev =
-                if exe.starts_with("/home/") || exe.starts_with("/root/") { Severity::Medium } else { Severity::Low };
-            col.push(
-                Finding::new(sev, MODULE, "PROC-ROOT-ODD-PATH", format!("Root process from an unusual path: {exe}"))
-                    .pid(p.pid)
-.evidence(evidence(p))
-                    .about([p.subject(ctx)])
-                    .description("The process runs as root from a place outside /usr, /opt and similar package directories. Check that the program is known.")
-                    .verify_all(verify(p))
-                    .verify(Verify::cmd("dpkg -S").arg(exe)),
-            );
-        }
+        audit_preload(ctx, col, p);
+        audit_place(ctx, col, p);
     }
     check_writable_programs(ctx, col, &writable);
     super::procwatch::check_tracing(ctx, col);
@@ -374,6 +144,267 @@ fn home_place(exe: &str, cfg: &Config) -> Option<(Severity, &'static str)> {
         None if rest.split('/').any(|part| part.starts_with('.')) => (Severity::Low, "a hidden folder"),
         None => (Severity::Low, "a folder in a home folder"),
     })
+}
+
+/// What one process gives away by itself: a known malware name, a library path that it was started
+/// with, what it keeps the processor busy with, memory that it can write and run, where its program
+/// is, and a program that has been deleted or replaced. `None` when the process has no program file to
+/// look at (nothing more is asked of it).
+fn audit_process<'a>(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    p: &'a ProcInfo,
+    uptime: Option<f64>,
+    library_paths: &mut BTreeMap<String, Vec<&'a ProcInfo>>,
+    writable: &mut BTreeMap<&'a str, Vec<&'a ProcInfo>>,
+) -> Option<()> {
+    let cfg = ctx.cfg;
+    // known malware names
+    let names = p.candidate_names();
+    if let Some(bad) = names.iter().find(|n| cfg.known_malware_names.iter().any(|m| m.eq_ignore_ascii_case(n))) {
+        col.push(
+            Finding::new(
+                Severity::Critical,
+                MODULE,
+                "PROC-MALWARE-NAME",
+                format!("Process with a known malware name: {bad}"),
+            )
+            .pid(p.pid)
+            .evidence(evidence(p))
+            .about([format!("{} {}: goes by {bad}]", p.subject(ctx), crate::procinfo::CLAIM)])
+            .description("The name matches known malware (e.g. crypto miners such as xmrig or kinsing).")
+            .verify_all(verify(p)),
+        );
+    }
+
+    let exe = p.exe_path()?;
+
+    for dir in p.ld_library_path.as_deref().unwrap_or("").split(':').filter(|d| !d.is_empty()) {
+        // AppImages run from their own mount point in /tmp
+        let temp = cfg.is_temp_path(dir) && !dir.starts_with("/tmp/.mount_");
+        if temp || dir.starts_with('.') {
+            library_paths.entry(dir.to_string()).or_default().push(p);
+        }
+    }
+
+    if let Some((percent, alive)) = uptime.and_then(|up| average_cpu(ctx, p, up)) {
+        // compilers installed by rustup are in the home folder but are installed programs
+        let system = STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d))
+            || exe.contains("/.rustup/toolchains/")
+            || is_appimage_mount(ctx.sys, exe);
+        // browsers, compilers, players and indexers are busy by nature (installed ones only)
+        let heavy = system && p.is_program(&cfg.cpu_heavy_programs);
+        // an installed program must stay busy much longer than an unknown one
+        let needed = if system { f64::from(cfg.high_cpu_minutes) * 60.0 } else { CPU_MIN_SECONDS };
+        if !heavy && cfg.high_cpu_percent > 0 && alive >= needed && percent >= f64::from(cfg.high_cpu_percent) {
+            col.push(
+                    Finding::new(if system { Severity::Low } else { Severity::Medium }, MODULE, "PROC-HIGH-CPU", format!("Process using a lot of CPU: {}", p.display_name()))
+                        .evidence(format!("{}\naverage CPU since it started: {percent:.0} % (100 % = one core)", evidence(p)))
+                        .about([p.subject(ctx)])
+                        .description("The process has kept the processor busy for a long time. Games, video encoding and compilers do that; so do crypto miners, which is why unknown programs outside the system folders are worth a look.")
+                        .verify_all(verify(p))
+                        .verify(Verify::cmd("ps -o pid,user,%cpu,etime,cmd -p").arg(p.pid)),
+                );
+        }
+    }
+
+    if exe.starts_with("/memfd:") {
+        col.push(
+                Finding::new(Severity::Critical, MODULE, "PROC-MEMFD", format!("Fileless process running from memory: {}", p.display_name()))
+                    .pid(p.pid)
+.evidence(evidence(p))
+                    .about([p.subject(ctx)])
+                    .description("The binary was loaded from a memfd (an anonymous memory area) and does not exist on disk. Fileless malware uses this to avoid file scanning.")
+                    .verify_all(verify(p))
+                    .verify(Verify::cmd("cp").arg(format!("/proc/{}/exe", p.pid)).arg(format!("/root/pid{}-memfd.bin", p.pid)).comment("keep a copy for analysis")),
+            );
+        return None;
+    }
+
+    let program = exe.strip_suffix(" (deleted)").unwrap_or(exe).rsplit('/').next().unwrap_or("");
+    if crate::mapped::NEVER_GENERATE_CODE.contains(&program) {
+        if let Some(areas) = p.anonymous_exec(ctx.sys).filter(|areas| !areas.is_empty()) {
+            col.push(
+                    Finding::new(Severity::High, MODULE, "PROC-ANON-EXEC", format!("Writable and executable memory in {program}: {}", p.display_name()))
+                        .evidence(format!("{}\nanonymous rwx memory: {}", evidence(p), areas.join(", ")))
+                        .about([p.subject(ctx)])
+                        .description("This program never builds code while it runs, yet part of its memory is writable and executable at once and belongs to no file. Injected shell code and payloads loaded into a process look like this.")
+                        .verify_all(verify(p))
+                        .verify(Verify::cmd("grep -E ' rwx[ps] '").arg(format!("/proc/{}/maps", p.pid))),
+                );
+        }
+    }
+
+    if in_writable_place(exe) && !p.forged() && !is_appimage_mount(ctx.sys, exe) {
+        writable.entry(p.exe.as_deref().unwrap_or(exe)).or_default().push(p);
+    }
+
+    if is_appimage_mount(ctx.sys, exe) {
+        col.push(
+                Finding::new(Severity::Low, MODULE, "PROC-APPIMAGE", format!("Program running from an AppImage: {}", p.display_name()))
+                    .pid(p.pid)
+.evidence(evidence(p))
+                    .about([p.subject(ctx)])
+                    .description("AppImages mount themselves under /tmp while they run. That is how they work; check that you started this one.")
+                    .verify_all(verify(p))
+                    .verify("grep mount_ /proc/mounts"),
+            );
+    } else if cfg.is_temp_path(exe) {
+        let hidden = exe.rsplit('/').next().map(|n| n.starts_with('.')).unwrap_or(false);
+        col.push(
+                Finding::new(
+                    if hidden || exe.contains("/shm/") { Severity::Critical } else { Severity::High },
+                    MODULE,
+                    "PROC-TMP-EXE",
+                    format!("Process running from a temporary directory: {exe}"),
+                )
+                .pid(p.pid)
+.evidence(evidence(p))
+                .description("Programs in /tmp, /var/tmp, /dev/shm or /run are unusual in production and a common foothold for attackers (hidden names starting with a dot are extra suspicious).")
+                .verify_all(verify(p)),
+            );
+    }
+
+    if p.exe_deleted() {
+        // a package explains it only when it replaced the file or the log shows its removal
+        let pkg_dir = super::correlate::package_explains_deletion(ctx, p);
+        // an application that updated itself: the next version is next to the old one
+        let updated = !pkg_dir && super::correlate::updated_away(ctx, exe);
+        // a program in a temporary folder that also deleted itself is the clearest sign there is
+        let sev = if pkg_dir || updated {
+            Severity::Low
+        } else if cfg.is_temp_path(exe) {
+            Severity::Critical
+        } else {
+            Severity::High
+        };
+        col.push(
+                Finding::new(sev, MODULE, "PROC-DELETED", format!("The process binary has been deleted: {exe}"))
+                    .pid(p.pid)
+.evidence(evidence(p))
+                    .description(if updated {
+                        "The binary is gone while the process runs, and a newer version lies beside the folder it was in: an application that updated itself. Restart it to use the new version."
+                    } else if pkg_dir {
+                        "The binary was replaced on disk while the process runs, or its package was removed – a package upgrade or removal explains it. Restart the service (needrestart / checkrestart shows which)."
+                    } else {
+                        "The binary was removed from disk while the process runs. Malware often deletes itself after starting to avoid being found."
+                    })
+                    .verify_all(verify(p))
+                    .verify("needrestart -r l   # if needrestart is installed"),
+            );
+    }
+    Some(())
+}
+
+/// The libraries that a process loads before all others (`LD_PRELOAD`): each judged once, and at most
+/// `PRELOAD_ENTRIES` of them.
+fn audit_preload(ctx: &ScanCtx, col: &mut Collector, p: &ProcInfo) {
+    let cfg = ctx.cfg;
+    // each entry is judged once, and at most PRELOAD_ENTRIES of them: a process can name the same
+    // library thousands of times to make the scan slow
+    let (entries, dropped) = preload_entries(p.ld_preload.as_deref().unwrap_or(""));
+    // Steam's overlay in Steam's own folders, in a process that started from the Steam client:
+    // reported, quietly (Low), never left out
+    let from_steam = entries.iter().any(|l| cfg.is_steam_library(Some(ctx.sys), l))
+        && crate::modules::sandboxes::started_by_steam(p, ctx.processes);
+    let approved = |l: &str| {
+        // a bare name (Firefox sets LD_PRELOAD=libmozsandbox.so) is looked for beside the
+        // program that runs, and is approved only if that file is where it belongs
+        let beside = (!l.contains('/'))
+            .then(|| p.exe_path().and_then(|e| e.rsplit_once('/')).map(|(dir, _)| format!("{dir}/{l}")))
+            .flatten();
+        // Mozilla's own sandbox library beside a Mozilla program, also one unpacked in a
+        // home folder (a downloaded Firefox): no package owns that
+        let mozilla = l == "libmozsandbox.so"
+            && p.exe_path().and_then(|e| e.rsplit('/').next()).is_some_and(|name| {
+                ["firefox", "plugin-container", "thunderbird", "librewolf", "waterfox"]
+                    .iter()
+                    .any(|m| name.starts_with(m))
+            })
+            && beside.as_deref().is_some_and(|f| ctx.sys.exists(f));
+        mozilla || cfg.allowed_preload(Some(ctx.sys), Some(p), beside.as_deref().unwrap_or(l))
+    };
+    let steam_entry = |l: &str| from_steam && cfg.is_steam_library(Some(ctx.sys), l);
+    // entries that are not skipped were not approved: Steam's own are the exception that is
+    // still reported
+    let unapproved = entries.iter().any(|&l| !approved(l) && !steam_entry(l));
+    let steam_only = !unapproved && entries.iter().any(|&l| steam_entry(l));
+    // entries that were not judged at all (more than the limit) always give a finding: what
+    // they name could be anything, whatever the judged ones were
+    let preload = p.ld_preload.as_ref().filter(|_| unapproved || steam_only || dropped > 0);
+    if let Some(pre) = preload {
+        if dropped > 0 {
+            col.note(format!("proc_audit: {dropped} more LD_PRELOAD entries of process {} were not judged", p.pid));
+        }
+        let libs: Vec<&str> = entries.clone();
+        // as the loader walks each path: a `..` or a link cannot hide a temporary folder
+        let risky = libs.iter().any(|l| {
+            let walked = cfg.preload_path(Some(ctx.sys), l);
+            [*l, walked.as_str()]
+                .iter()
+                .any(|l| cfg.is_temp_path(l) || l.starts_with("/home/") || l.starts_with("/dev/shm"))
+        });
+        let sev = if steam_only && dropped == 0 {
+            Severity::Low
+        } else if risky && !steam_only {
+            Severity::Critical
+        } else if p.uid == 0 {
+            Severity::High
+        } else {
+            Severity::Medium
+        };
+        col.push(
+                Finding::new(sev, MODULE, "PROC-LD-PRELOAD", format!("Process runs with LD_PRELOAD: {}", p.display_name()))
+                    .evidence(format!("{}\nLD_PRELOAD={}", evidence(p), entries.join(":")))
+                    .about(libs.iter().map(|lib| format!("{} loads {lib}", p.subject(ctx))))
+                    .description(if dropped > 0 {
+                        format!("LD_PRELOAD loads libraries before all others and is used by user-mode rootkits to hide files and processes. This process names {dropped} more entries than the scanner judges (at most {PRELOAD_ENTRIES} different ones), so those were not looked at.")
+                    } else if steam_only {
+                        "The Steam client's overlay is loaded into a game, as Steam does it. It lies in a folder the user can write to, so it is listed, quietly, and never left out.".to_string()
+                    } else {
+                        "LD_PRELOAD loads a library before all others and is used by user-mode rootkits to hide files and processes.".to_string()
+                    })
+                    .verify(Verify::cmd("tr '\\0' '\\n' <").arg(format!("/proc/{}/environ", p.pid)).pipe(Verify::cmd("grep LD_PRELOAD")))
+                    .verify(Verify::cmd("ls -l").arg(pre)),
+            );
+    }
+}
+
+/// Where a process works and runs from: a working directory in shared memory, and root from a path
+/// outside the package folders.
+fn audit_place(ctx: &ScanCtx, col: &mut Collector, p: &ProcInfo) {
+    let cfg = ctx.cfg;
+    let Some(exe) = p.exe_path() else { return };
+    if let Some(cwd) = &p.cwd {
+        if cwd.starts_with("/dev/shm") {
+            col.push(
+                Finding::new(
+                    Severity::Medium,
+                    MODULE,
+                    "PROC-SHM-CWD",
+                    format!("Process working in /dev/shm: {}", p.display_name()),
+                )
+                .pid(p.pid)
+                .evidence(evidence(p))
+                .about([p.subject(ctx)])
+                .description("The working directory is in shared memory, which is unusual for normal programs.")
+                .verify_all(verify(p)),
+            );
+        }
+    }
+
+    if p.uid == 0 && !cfg.is_temp_path(exe) && !STANDARD_PREFIXES.iter().any(|d| exe.starts_with(d)) {
+        let sev = if exe.starts_with("/home/") || exe.starts_with("/root/") { Severity::Medium } else { Severity::Low };
+        col.push(
+                Finding::new(sev, MODULE, "PROC-ROOT-ODD-PATH", format!("Root process from an unusual path: {exe}"))
+                    .pid(p.pid)
+.evidence(evidence(p))
+                    .about([p.subject(ctx)])
+                    .description("The process runs as root from a place outside /usr, /opt and similar package directories. Check that the program is known.")
+                    .verify_all(verify(p))
+                    .verify(Verify::cmd("dpkg -S").arg(exe)),
+            );
+    }
 }
 
 /// One finding for each program run from a home folder, and one for each packed program run from
