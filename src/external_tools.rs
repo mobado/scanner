@@ -314,6 +314,16 @@ pub fn run_capture(program: &Path, args: &[&str], timeout_secs: u64) -> Result<C
     run_limited(program, args, timeout_secs, OUTPUT_LIMIT)
 }
 
+/// [`run_capture`] with these variables besides the scanner's own.
+pub fn run_capture_with(
+    program: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    timeout_secs: u64,
+) -> Result<CmdOutput, ScanError> {
+    run(program, args, Some(env), timeout_secs, OUTPUT_LIMIT, false)
+}
+
 /// [`run_capture`] for a program the caller has just checked to be changeable by root only, without
 /// checking it again: for [`crate::trust`], which cannot use the ordinary check on the program that
 /// the check itself asks.

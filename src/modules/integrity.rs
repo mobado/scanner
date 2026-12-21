@@ -197,6 +197,11 @@ fn check_time_order(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
+/// Where `journalctl --verify` makes its temporary files. Its own choice is `/var/tmp`, which the nightly
+/// service may not write: the journal was then not checked. This folder is the nightly service's and
+/// the helper's own. Where it does not exist, `journalctl` uses `/var/tmp` as before.
+pub const JOURNAL_TMPDIR: &str = "/run/scanner";
+
 fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
     if !ctx.sys.exists("/var/log/journal") {
         col.push(
@@ -219,7 +224,8 @@ fn check_journal(ctx: &ScanCtx, col: &mut Collector) {
         return;
     }
     let Some(journalctl) = crate::external_tools::find_binary("journalctl") else { return };
-    match crate::external_tools::run_capture(&journalctl, &["--verify", "-q"], limit) {
+    let temporary = [("TMPDIR", JOURNAL_TMPDIR)];
+    match crate::external_tools::run_capture_with(&journalctl, &["--verify", "-q"], &temporary, limit) {
         Ok(o) => {
             if o.timed_out {
                 col.gap(format!("integrity: verifying the journal was stopped after {limit} s (journal_verify_secs); run 'sudo journalctl --verify' to check all of it"));

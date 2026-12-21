@@ -258,3 +258,45 @@ fn the_sandbox_lets_debsums_read_the_modules_and_still_cannot_load_one() {
         assert!(!caps.contains("CAP_SYS_MODULE"));
     }
 }
+
+/// What a service or a sandbox may write, as names: `LogsDirectory` -> `/var/log/scanner`.
+fn writes(lines: &[String]) -> std::collections::BTreeSet<String> {
+    let folders = [
+        ("RuntimeDirectory=", "/run/"),
+        ("StateDirectory=", "/var/lib/"),
+        ("LogsDirectory=", "/var/log/"),
+        ("CacheDirectory=", "/var/cache/"),
+        ("ConfigurationDirectory=", "/etc/"),
+    ];
+    lines
+        .iter()
+        .flat_map(|line| {
+            if let Some(paths) = line.strip_prefix("ReadWritePaths=") {
+                return paths.split_whitespace().map(|p| p.trim_start_matches('-').to_string()).collect();
+            }
+            folders
+                .iter()
+                .filter_map(|(key, parent)| Some(format!("{parent}{}", line.strip_prefix(key)?)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn what_the_nightly_service_and_the_scan_helper_write_differs_only_on_purpose() {
+    let text = fs::read_to_string("packaging/scanner-diff.service").expect("service");
+    let nightly = writes(&text.lines().map(|l| l.trim().to_string()).collect::<Vec<_>>());
+    let helper = writes(&sandbox_properties(Mode::Read));
+    let only = |a: &std::collections::BTreeSet<String>, b: &std::collections::BTreeSet<String>| {
+        a.difference(b).cloned().collect::<Vec<_>>()
+    };
+    // the nightly run writes its reports and the summary; the helper hands its report to the window
+    assert_eq!(only(&nightly, &helper), ["/var/cache/scanner", "/var/log/scanner"]);
+    // the temporary folders are Lynis's, which the nightly run does not start
+    assert_eq!(only(&helper, &nightly), ["/tmp", "/var/tmp"]);
+    let start = text.lines().find(|l| l.starts_with("ExecStart=")).expect("ExecStart");
+    assert!(!start.contains("--tools"), "the nightly run starts a tool: give it the folders the tool writes");
+    // what both do needs a folder that both may write: `journalctl --verify` makes temporary files
+    let journal = scanner::modules::integrity::JOURNAL_TMPDIR;
+    assert!(nightly.contains(journal) && helper.contains(journal), "{journal}");
+}

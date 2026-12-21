@@ -77,7 +77,7 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
     .map(|p| p.to_string())
     .collect();
     match mode {
-        // `journalctl --verify` and Lynis make their temporary files here
+        // Lynis makes its temporary files here (`journalctl --verify` gets the runtime folder)
         Mode::Read => properties.push("ReadWritePaths=-/tmp -/var/tmp".into()),
         // `-`: a folder that is not there does not make the sandbox fail (the helper would then have
         // run without it); systemd makes /etc/scanner before the service starts
