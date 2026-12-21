@@ -18,6 +18,8 @@ The current series. Older minor versions are kept in [docs/changelog/](docs/chan
 * **Comments on the right functions, and an English placeholder** (`helper`, `sys`, `common`, `autobaseline`; `at -c <job-number>` in `cron`).
 * **The files of the core no longer depend on each other in circles.** `trust` does not depend on `external_tools`, and `external_tools` does not depend on `helper`; `walk.rs`, `mounttable.rs` and `dpkg_index.rs` now belong to `sys/`, and what is told about a process with the scan's settings is in `claims.rs`. The layer test finds such circles. No behaviour changes.
 
+Lab tests run for 0.40.56: `as-scanlab.sh clean` (7 of 7 clean), `as-scanlab.sh clean --desktop all` (6 of 6 clean) and `as-scanlab.sh helper --desktop all` (22 passed).
+
 ## 0.40.55
 * **`check_systemd` is seven functions** (`persistence::systemd`, a pure split; the behaviour is the same, which the persistence tests show): the folders, finding the unit files, following a unit link, reading one unit and the findings of one unit were 300 lines in one function. `tests/function_size_checks.rs` keeps each function of the file under 140 lines.
 
