@@ -134,21 +134,49 @@ pub fn compare_versions(a: &str, b: &str) -> Ordering {
         .then_with(|| compare_part(a.2.as_bytes(), b.2.as_bytes()))
 }
 
-/// Add the versions a package list offers for the requested packages.
-fn read_list(reader: &mut impl BufRead, wanted: &HashMap<&str, &str>, out: &mut HashMap<String, Vec<String>>) {
+/// The longest line of a package list that is read; Debian's longest are some tens of kilobytes.
+const LIST_LINE: usize = 1024 * 1024;
+
+/// Add the versions a package list offers for the requested packages. False when a line was longer
+/// than [`LIST_LINE`]: it was passed over, not held in memory.
+fn read_list(reader: &mut impl BufRead, wanted: &HashMap<&str, &str>, out: &mut HashMap<String, Vec<String>>) -> bool {
+    let mut whole = true;
     let mut line = Vec::new();
     let mut package: Option<String> = None;
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line) {
+        match std::io::Read::take(&mut *reader, LIST_LINE as u64 + 1).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => break,
             Ok(_) => {}
+        }
+        if line.len() > LIST_LINE {
+            whole = false;
+            if !line.ends_with(b"\n") {
+                skip_line(reader);
+            }
+            continue;
         }
         if let Some(value) = line.strip_prefix(b"Package: ") {
             let value = String::from_utf8_lossy(value).trim().to_string();
             package = wanted.contains_key(value.as_str()).then_some(value);
         } else if let (Some(p), Some(value)) = (&package, line.strip_prefix(b"Version: ")) {
             out.entry(p.clone()).or_default().push(String::from_utf8_lossy(value).trim().to_string());
+        }
+    }
+    whole
+}
+
+/// Pass over the rest of a line.
+fn skip_line(reader: &mut impl BufRead) {
+    loop {
+        let Ok(buffer) = reader.fill_buf() else { return };
+        let (used, ended) = match buffer.iter().position(|&b| b == b'\n') {
+            Some(at) => (at + 1, true),
+            None => (buffer.len(), buffer.is_empty()),
+        };
+        reader.consume(used);
+        if ended {
+            return;
         }
     }
 }
@@ -170,11 +198,15 @@ fn offered(ctx: &ScanCtx, col: &mut Collector, wanted: &HashMap<&str, &str>) -> 
         if !ctx.sys.metadata_real(&path).is_ok_and(|m| m.is_file()) {
             continue;
         }
+        let mut whole = true;
         if !compressed(&name) {
             let Ok(file) = ctx.sys.open_real(&path) else { continue };
-            read_list(&mut BufReader::new(file), wanted, &mut out);
-        } else if let Err(why) = unpack(ctx.sys, &path, |reader| read_list(reader, wanted, &mut out)) {
+            whole = read_list(&mut BufReader::new(file), wanted, &mut out);
+        } else if let Err(why) = unpack(ctx.sys, &path, |reader| whole = read_list(reader, wanted, &mut out)) {
             col.gap(format!("The compressed package list {name} could not be read: {why}"));
+        }
+        if !whole {
+            col.gap(format!("The package list {name} has a line over {LIST_LINE} bytes, which was not read"));
         }
     }
     Some(out)
@@ -444,5 +476,20 @@ pub fn check_packages(ctx: &ScanCtx, col: &mut Collector) {
                 })
                 .verify(Verify::cmd("apt-cache policy").arg(&newer[0].0.name)),
         );
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn an_endless_line_of_a_package_list_is_passed_over_and_said() {
+        let text = format!("Package: a\nVersion: 1\n{}\nPackage: b\nVersion: 2\n", "x".repeat(LIST_LINE * 2));
+        let wanted = HashMap::from([("a", ""), ("b", "")]);
+        let mut out = HashMap::new();
+        assert!(!read_list(&mut text.as_bytes(), &wanted, &mut out));
+        assert_eq!(out["a"], ["1"]);
+        assert_eq!(out["b"], ["2"], "what follows the line is read");
     }
 }

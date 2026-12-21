@@ -109,6 +109,8 @@ struct Shared {
     md5s: Mutex<BTreeMap<FileState, String>>,
     /// dpkg's records, read once per scan (see [`crate::dpkg_index`]) and when it was read.
     dpkg: Mutex<Option<(Instant, Arc<crate::dpkg_index::DpkgIndex>)>>,
+    /// How much a packed file may unpack to; 0 is [`LARGE_READ`] (see [`SysRoot::set_packed_limit`]).
+    packed_limit: std::sync::atomic::AtomicU64,
     /// How many times the index was built (for tests).
     dpkg_builds: std::sync::atomic::AtomicUsize,
     /// Files that only a package's file list claims, as noticed during the scan:
@@ -549,6 +551,19 @@ impl SysRoot {
         cut.notes.insert(format!(
             "Incomplete: the search of {what} stopped at its limit of {limit}; the rest was not looked at"
         ));
+    }
+
+    /// How much a packed file may unpack to: [`LARGE_READ`], as for other large files.
+    pub fn packed_limit(&self) -> u64 {
+        match self.shared.packed_limit.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => LARGE_READ,
+            limit => limit,
+        }
+    }
+
+    /// A smaller limit, for tests.
+    pub fn set_packed_limit(&self, limit: u64) {
+        self.shared.packed_limit.store(limit, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Add a note for the report from code that has no collector at hand.

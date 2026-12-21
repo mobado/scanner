@@ -305,7 +305,7 @@ pub const UNPACKERS: [(&str, &str); 6] = [
 pub fn unpack(
     sys: &SysRoot,
     path: &Path,
-    read: impl FnOnce(&mut BufReader<std::process::ChildStdout>),
+    read: impl FnOnce(&mut BufReader<std::io::Take<std::process::ChildStdout>>),
 ) -> Result<(), String> {
     let name = path.to_string_lossy();
     let program = UNPACKERS
@@ -327,8 +327,21 @@ pub fn unpack(
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("{program}: {e}"))?;
+    // no more than the limit: a small file can unpack to more than the memory holds
+    let limit = sys.packed_limit();
+    let mut more = false;
     if let Some(stdout) = child.stdout.take() {
-        read(&mut BufReader::new(stdout));
+        let mut reader = BufReader::new(stdout.take(limit));
+        read(&mut reader);
+        let mut rest = reader.into_inner();
+        more = rest.limit() == 0 && rest.get_mut().read(&mut [0]).is_ok_and(|n| n > 0);
+    }
+    if more {
+        // it would wait for its output to be read
+        let _ = child.kill();
+        let _ = child.wait();
+        sys.note_incomplete(format!("Incomplete: {name} unpacks to more than {limit} bytes; the rest was not read"));
+        return Ok(());
     }
     match child.wait() {
         Ok(status) if status.success() => Ok(()),
