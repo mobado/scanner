@@ -577,6 +577,11 @@ pub fn tool_completed(tool: Tool, out: &CmdOutput) -> bool {
     !out.timed_out && !out.cut && !out.unfinished && out.status.is_some_and(|code| codes.contains(&code))
 }
 
+/// Folders under /usr/share whose files decide what runs as root or who may do what: polkit's rules and
+/// actions, the services the system bus starts, and the scripts put into the boot image.
+const OBEYED_BY_ROOT: [&str; 3] =
+    ["/usr/share/polkit-1/", "/usr/share/dbus-1/system-services/", "/usr/share/initramfs-tools/"];
+
 fn debsums_severity(path: &str) -> Severity {
     let bin_dirs =
         ["/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/libexec/", "/lib/modules/", "/usr/lib/modules/", "/boot/"];
@@ -586,6 +591,8 @@ fn debsums_severity(path: &str) -> Severity {
         || path.contains("/security/")
     {
         Severity::Critical
+    } else if OBEYED_BY_ROOT.iter().any(|d| path.starts_with(d)) {
+        Severity::High
     } else if path.starts_with("/usr/share/") {
         Severity::Low
     } else if path.starts_with("/etc/") {
