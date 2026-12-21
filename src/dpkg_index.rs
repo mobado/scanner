@@ -3,7 +3,7 @@
 //!
 //! Every question about package ownership used to read all of `/var/lib/dpkg/info` again. The
 //! index is built once (lazily, on the first question) and shared by every copy of a `SysRoot`
-//! until the next scan starts ([`SysRoot::reset_dpkg_index`]) or it gets old.
+//! until the next scan starts ([`SysRoot::reset_dpkg_index`]).
 
 use crate::sys::SysRoot;
 use std::collections::{HashMap, HashSet};

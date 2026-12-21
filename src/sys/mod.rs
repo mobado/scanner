@@ -107,8 +107,8 @@ struct Shared {
     hashes: Mutex<BTreeMap<(FileState, u64), String>>,
     /// The same for [`SysRoot::md5_once`], the checksum dpkg records.
     md5s: Mutex<BTreeMap<FileState, String>>,
-    /// dpkg's records, read once per scan (see [`crate::dpkg_index`]) and when it was read.
-    dpkg: Mutex<Option<(Instant, Arc<crate::dpkg_index::DpkgIndex>)>>,
+    /// dpkg's records, read once per scan (see [`crate::dpkg_index`]).
+    dpkg: Mutex<Option<Arc<crate::dpkg_index::DpkgIndex>>>,
     /// How much a packed file may unpack to; 0 is [`LARGE_READ`] (see [`SysRoot::set_packed_limit`]).
     packed_limit: std::sync::atomic::AtomicU64,
     /// How many times the index was built (for tests).
@@ -971,18 +971,17 @@ impl SysRoot {
         names
     }
 
-    /// dpkg's records as of this scan: built on the first question and kept until the scan ends
-    /// ([`Self::reset_dpkg_index`]) or two minutes pass (a long-lived window does not go stale).
+    /// dpkg's records as of this scan: built on the first question and kept until the next scan starts
+    /// ([`Self::reset_dpkg_index`]), however long this one takes: two parts of one report must not
+    /// judge by two versions of them.
     pub fn dpkg_index(&self) -> Arc<crate::dpkg_index::DpkgIndex> {
         let mut slot = self.shared.dpkg.lock().unwrap_or_else(|broken| broken.into_inner());
-        if let Some((at, index)) = slot.as_ref() {
-            if at.elapsed() < Duration::from_secs(120) {
-                return index.clone();
-            }
+        if let Some(index) = slot.as_ref() {
+            return index.clone();
         }
         self.shared.dpkg_builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let index = Arc::new(crate::dpkg_index::DpkgIndex::build(self));
-        *slot = Some((Instant::now(), index.clone()));
+        *slot = Some(index.clone());
         index
     }
 
