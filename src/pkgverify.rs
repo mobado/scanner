@@ -11,8 +11,11 @@
 //! Only a file that passes all three is accepted as "changed by an upgrade". Everything else is
 //! still reported, with the reason.
 
-use crate::apt_history::{explained_by_apt, written_during_apt};
-use crate::baseline::{FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REPLACED, UNIT_ENABLED};
+use crate::apt_history::{explained_by_apt, removed_by_apt, written_during_apt, written_while_removing};
+use crate::baseline::{
+    protecting_package, FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REMOVED, PACKAGE_REPLACED,
+    PROTECTING_UNITS, UNIT_DISABLED, UNIT_ENABLED,
+};
 use crate::clock;
 use crate::finding::{Finding, Severity};
 use crate::sys::SysRoot;
@@ -615,6 +618,102 @@ fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: Sy
     });
 }
 
+/// Packages removed since the baseline that apt or aptitude removed after it: the ordinary ones are
+/// gathered in one Info finding, and one that protects the system stays a finding of its own at
+/// Medium (whoever had root could have run apt too). Removed otherwise (`dpkg -r`), they stay as
+/// they are.
+fn explain_removed_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime) {
+    let name = |f: &Finding| f.evidence.lines().next().unwrap_or("").to_string();
+    let bare = |n: &str| n.split(':').next().unwrap_or(n).to_string();
+    let names: Vec<String> = findings.iter().filter(|f| f.rule == PACKAGE_REMOVED).map(|f| bare(&name(f))).collect();
+    let by_apt = removed_by_apt(sys, created, &names);
+    if by_apt.is_empty() {
+        return;
+    }
+    let mut ordinary = Vec::new();
+    findings.retain_mut(|f| {
+        if f.rule != PACKAGE_REMOVED || !by_apt.contains(&bare(&name(f))) {
+            return true;
+        }
+        if protecting_package(&name(f)) {
+            f.severity = Severity::Medium;
+            f.description = "apt's history shows that apt removed this package after the baseline. It protects the system (auditing, AppArmor, a firewall, automatic updates or file checks): check that you removed it, and why.".into();
+            return true;
+        }
+        ordinary.push(name(f));
+        false
+    });
+    if ordinary.is_empty() {
+        return;
+    }
+    let first = bare(&ordinary[0]);
+    let mut shown = ordinary.clone();
+    if shown.len() > 40 {
+        let more = shown.len() - 40;
+        shown.truncate(40);
+        shown.push(format!("… and {more} more"));
+    }
+    findings.push(
+        Finding::new(
+            Severity::Info,
+            crate::baseline::MODULE,
+            PACKAGE_REMOVED,
+            format!("{} package(s) were removed with apt since the baseline", ordinary.len()),
+        )
+        .about(ordinary.iter().map(|n| format!("{n} removed")))
+        .evidence(shown.join("\n"))
+        .description("apt's history shows that apt removed these packages after the baseline.")
+        .verify(Verify::cmd("grep -B4 -A2").arg(format!("{first}:")).fixed("/var/log/apt/history.log")),
+    );
+}
+
+/// Units switched off since the baseline: a link that cannot be seen to be gone (a folder this scan
+/// may not read) is not reported but counted as unreadable. One whose unit file is gone too, while
+/// the folder of its link was last changed during an apt run after the baseline, went with its
+/// package: Info, or Medium for one that protects the system.
+fn explain_disabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
+    // evidence: the link, then "-> its target"
+    let parts = |f: &Finding| {
+        let mut lines = f.evidence.lines();
+        Some((lines.next()?.to_string(), lines.next()?.strip_prefix("-> ")?.to_string()))
+    };
+    let gone = |path: &str| matches!(sys.symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    // the nearest folder above the link that is still there
+    let folder = |link: &str| {
+        let mut at = link.to_string();
+        while let Some((up, _)) = at.rsplit_once('/') {
+            at = up.to_string();
+            if at.is_empty() || !gone(&at) {
+                break;
+            }
+        }
+        at
+    };
+    let mut folders = Vec::new();
+    findings.retain(|f| {
+        let Some((link, target)) = parts(f).filter(|_| f.rule == UNIT_DISABLED) else { return true };
+        if !gone(&link) {
+            applied.unreadable.push(link);
+            return false;
+        }
+        if gone(&target) {
+            folders.push(folder(&link));
+        }
+        true
+    });
+    let during = written_while_removing(sys, created, &folders);
+    for f in findings.iter_mut().filter(|f| f.rule == UNIT_DISABLED) {
+        let Some((link, target)) = parts(f) else { continue };
+        if !gone(&target) || !during.contains(&folder(&link)) {
+            continue;
+        }
+        let name = link.rsplit('/').next().unwrap_or(&link);
+        let protecting = PROTECTING_UNITS.contains(&name);
+        f.severity = if protecting { Severity::Medium } else { Severity::Info };
+        f.description = format!("Its unit file is gone too, and the folder of the link was last changed while apt was running after the baseline: it went with its package.{}", if protecting { " It protects the system: check that you removed it, and why." } else { "" });
+    }
+}
+
 /// A package's file list is rewritten when another package takes over one of its files. Drop
 /// changes of only the list that were written while apt was installing.
 fn explain_file_lists(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
@@ -646,6 +745,8 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     explain_boot_files(sys, findings, created, &mut applied);
     explain_packages(sys, findings, created, &mut applied);
     explain_enabled_units(sys, findings, created, &mut applied);
+    explain_removed_packages(sys, findings, created);
+    explain_disabled_units(sys, findings, created, &mut applied);
     explain_file_lists(sys, findings, created, &mut applied);
     let paths: Vec<String> =
         findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(|f| f.path.clone()).collect();

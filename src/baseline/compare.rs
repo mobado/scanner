@@ -363,6 +363,80 @@ fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
                 .verify(Verify::cmd("dpkg -S").arg(target)),
         );
     }
+    // a link that is gone: the unit no longer starts by itself
+    for (link, target) in old.iter().filter(|(link, _)| !new.contains_key(*link) && !link.starts_with("/run/")) {
+        let name = link.rsplit('/').next().unwrap_or(link);
+        let protecting = PROTECTING_UNITS.contains(&name);
+        // a person may switch off their own units
+        let severity = if protecting {
+            Severity::High
+        } else if link.starts_with("/home/") {
+            Severity::Low
+        } else {
+            Severity::Medium
+        };
+        let why = if protecting {
+            " It protects the system (auditing, AppArmor, a firewall, updates or this scanner's nightly scan): while it is off, that protection is gone."
+        } else {
+            ""
+        };
+        out.push(
+            Finding::new(severity, MODULE, UNIT_DISABLED, format!("A unit was switched off since the baseline: {name}"))
+                .evidence(format!("{link}\n-> {target}\n(link in {src}, gone now)"))
+                .about([format!("{link} -> {target} switched off")])
+                .description(format!("A unit that started by itself when the baseline was made no longer does. No apt removal since the baseline explains it: check that you switched it off.{why}"))
+                .verify(Verify::cmd("systemctl is-enabled").arg(name))
+                .verify(Verify::cmd("grep -B4 -A2").arg(name.rsplit_once('.').map_or(name, |(stem, _)| stem)).fixed("/var/log/apt/history.log")),
+        );
+    }
+}
+
+/// Rule id for a link of a switched-on unit that the baseline recorded and that is gone now.
+pub const UNIT_DISABLED: &str = "BASE-UNIT-DISABLED";
+
+/// Units that protect the system: auditing, AppArmor, firewalls, automatic updates, file checks
+/// and the scanner's own nightly scan. Switched off, they are High.
+pub const PROTECTING_UNITS: [&str; 14] = [
+    "auditd.service",
+    "apparmor.service",
+    "ufw.service",
+    "firewalld.service",
+    "nftables.service",
+    "netfilter-persistent.service",
+    "fail2ban.service",
+    "unattended-upgrades.service",
+    "apt-daily.timer",
+    "apt-daily-upgrade.timer",
+    "dailyaidecheck.timer",
+    "usbguard.service",
+    "scanner-diff.timer",
+    "scanner-notify.timer",
+];
+
+/// Rule id for a package that the baseline recorded and that is no longer installed.
+pub const PACKAGE_REMOVED: &str = "BASE-PACKAGE-REMOVED";
+
+/// Packages that protect the system. Removed, they are High, or Medium when apt removed them.
+pub const PROTECTING_PACKAGES: [&str; 14] = [
+    "auditd",
+    "apparmor",
+    "ufw",
+    "firewalld",
+    "nftables",
+    "iptables",
+    "fail2ban",
+    "aide",
+    "aide-common",
+    "unattended-upgrades",
+    "debsums",
+    "rkhunter",
+    "chkrootkit",
+    "usbguard",
+];
+
+/// Is this package (with or without its architecture) one of [`PROTECTING_PACKAGES`]?
+pub fn protecting_package(name: &str) -> bool {
+    PROTECTING_PACKAGES.contains(&name.split(':').next().unwrap_or(name))
 }
 
 /// New and changed files in /usr/local/bin and /usr/local/sbin.
@@ -458,6 +532,30 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
             .description("The installed package is not the one the baseline recorded.")
             .verify(Verify::cmd("apt-cache policy").arg(name))
             .verify(Verify::cmd("grep -E").arg(format!(" (install|upgrade) {name}:")).fixed("/var/log/dpkg.log")),
+        );
+    }
+    // a package that is gone: what it did is no longer done
+    let list = |v: &BTreeSet<String>| v.iter().cloned().collect::<Vec<_>>().join(", ");
+    for (name, versions) in then.iter().filter(|(name, _)| !now.contains_key(*name)) {
+        let protecting = protecting_package(name);
+        let why = if protecting {
+            " It protects the system (auditing, AppArmor, a firewall, automatic updates or file checks): without it, that protection is gone."
+        } else {
+            ""
+        };
+        let bare = name.split(':').next().unwrap_or(name);
+        out.push(
+            Finding::new(
+                if protecting { Severity::High } else { Severity::Medium },
+                MODULE,
+                PACKAGE_REMOVED,
+                format!("A package was removed since the baseline: {name}"),
+            )
+            .about([format!("{name} removed")])
+            .evidence(format!("{name}\nbefore: {}  now: not installed\n(compared with {src})", list(versions)))
+            .description(format!("The package that the baseline recorded is no longer installed, and apt's history does not show that apt removed it after the baseline. Removing it with dpkg does this.{why}"))
+            .verify(Verify::cmd("grep -B4 -A2").arg(format!("{bare}:")).fixed("/var/log/apt/history.log"))
+            .verify(Verify::cmd("grep -E").arg(format!(" (remove|purge) {bare}:")).fixed("/var/log/dpkg.log")),
         );
     }
 }

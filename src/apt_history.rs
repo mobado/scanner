@@ -23,6 +23,8 @@ pub struct Run {
     pub installed: Vec<(String, String)>,
     /// It was given a `.deb` file: `installed` holds only what came from a source along with it.
     pub from_file: bool,
+    /// The names of the packages it removed or purged.
+    pub removed: Vec<String>,
 }
 
 pub fn local_time(text: &str) -> Option<SystemTime> {
@@ -42,9 +44,16 @@ pub fn history_runs(text: &str) -> Vec<Run> {
                     || c.split_whitespace().any(|w| w.trim_matches(['"', '\'']).ends_with(".deb"))
             });
             let time = |key: &str| block.lines().find_map(|l| l.strip_prefix(key)).and_then(local_time);
-            let mut run =
-                Run { began: time("Start-Date: "), ended: time("End-Date: "), installed: Vec::new(), from_file };
+            let mut run = Run { began: time("Start-Date: "), ended: time("End-Date: "), from_file, ..Run::default() };
             for line in block.lines() {
+                // "Remove: name:amd64 (1.0), other:amd64 (2.0)"
+                if let Some(list) = ["Remove: ", "Purge: "].iter().find_map(|k| line.strip_prefix(k)) {
+                    for entry in list.split("), ") {
+                        let name = entry.split(" (").next().unwrap_or(entry);
+                        run.removed.push(name.split(':').next().unwrap_or(name).trim().to_string());
+                    }
+                    continue;
+                }
                 // "Upgrade: name:amd64 (old, new), ..." gives the new version second
                 let Some((list, second)) =
                     ["Install: ", "Reinstall: "].iter().find_map(|k| line.strip_prefix(k).map(|l| (l, false))).or_else(
@@ -83,6 +92,12 @@ pub fn aptitude_runs(text: &str) -> Vec<Run> {
             continue;
         }
         let Some((tag, entry)) = line.strip_prefix('[').and_then(|l| l.split_once("] ")) else { continue };
+        if ["REMOVE", "PURGE"].contains(&tag.split(',').next().unwrap_or("")) {
+            if let (Some(name), Some(run)) = (entry.split_whitespace().next(), runs.last_mut()) {
+                run.removed.push(name.split(':').next().unwrap_or(name).to_string());
+            }
+            continue;
+        }
         if !["INSTALL", "UPGRADE", "DOWNGRADE", "REINSTALL"].contains(&tag.split(',').next().unwrap_or("")) {
             continue;
         }
@@ -92,8 +107,43 @@ pub fn aptitude_runs(text: &str) -> Vec<Run> {
             run.installed.push((name.split(':').next().unwrap_or(name).to_string(), version.to_string()));
         }
     }
-    runs.retain(|r| !r.installed.is_empty());
+    runs.retain(|r| !r.installed.is_empty() || !r.removed.is_empty());
     runs
+}
+
+/// Of these packages (names without the architecture), those that apt or aptitude removed or purged
+/// in a run that ended after `since`. Removing a package with `dpkg` leaves no such run.
+pub fn removed_by_apt(sys: &SysRoot, since: SystemTime, names: &[String]) -> HashSet<String> {
+    let mut removed = HashSet::new();
+    if names.is_empty() {
+        return removed;
+    }
+    let mut take = |runs: &[Run]| {
+        for run in runs {
+            let Some(ended) = run.ended.or_else(|| run.began.map(|b| b + Duration::from_secs(6 * 3600))) else {
+                continue;
+            };
+            if ended >= since {
+                removed.extend(run.removed.iter().filter(|r| names.contains(r)).cloned());
+            }
+        }
+    };
+    let mut unread = Vec::new();
+    for path in aptitude_logs(sys) {
+        if let Some(text) = read_log(sys, &mut unread, &path) {
+            take(&aptitude_runs(&text));
+        }
+    }
+    for path in std::iter::once("/var/log/apt/history.log".to_string()).chain(older_histories(sys)) {
+        let Some(text) = read_log(sys, &mut unread, &path) else { continue };
+        let runs = history_runs(&text);
+        take(&runs);
+        // a file older than `since` is the last one that matters
+        if runs.iter().any(|r| r.began.is_some_and(|b| b < since)) {
+            break;
+        }
+    }
+    removed
 }
 
 /// The text of a log file that may be compressed.
@@ -241,14 +291,34 @@ pub fn changed_at(sys: &SysRoot, file: &str) -> Option<SystemTime> {
 
 /// Was a file written while this apt or aptitude run was in progress?
 pub fn during(run: &Run, time: SystemTime) -> bool {
+    !run.installed.is_empty() && within(run, time)
+}
+
+/// Is `time` within the run (a minute either side)?
+fn within(run: &Run, time: SystemTime) -> bool {
     let Some(began) = run.began else { return false };
     // aptitude logs no end time, and an interrupted apt run has none either
     let ended = run.ended.unwrap_or(began + Duration::from_secs(6 * 3600));
-    !run.installed.is_empty() && time + Duration::from_secs(60) >= began && time <= ended + Duration::from_secs(60)
+    time + Duration::from_secs(60) >= began && time <= ended + Duration::from_secs(60)
 }
 
 /// Which of these files were last written while apt or aptitude was installing, after `since`?
 pub fn written_during_apt(sys: &SysRoot, since: SystemTime, files: &[String]) -> HashSet<String> {
+    written_during(sys, since, files, during)
+}
+
+/// Of these files, those last changed (ctime after `since`) while apt or aptitude was removing
+/// packages, as [`written_during_apt`] for installs.
+pub fn written_while_removing(sys: &SysRoot, since: SystemTime, files: &[String]) -> HashSet<String> {
+    written_during(sys, since, files, |run, time| !run.removed.is_empty() && within(run, time))
+}
+
+fn written_during(
+    sys: &SysRoot,
+    since: SystemTime,
+    files: &[String],
+    counts: impl Fn(&Run, SystemTime) -> bool,
+) -> HashSet<String> {
     let times: Vec<(&String, SystemTime)> =
         files.iter().filter_map(|f| Some((f, changed_at(sys, f)?))).filter(|(_, t)| *t >= since).collect();
     let mut found = HashSet::new();
@@ -270,7 +340,7 @@ pub fn written_during_apt(sys: &SysRoot, since: SystemTime, files: &[String]) ->
         }
     }
     for (file, time) in times {
-        if runs.iter().any(|run| during(run, time)) {
+        if runs.iter().any(|run| counts(run, time)) {
             found.insert(file.clone());
         }
     }

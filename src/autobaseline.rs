@@ -236,6 +236,18 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
             sums.retain(|key, _| installed.contains(&name_of(key)));
         }
     }
+    // a unit switched off since the baseline (seen to be gone, see `pkgverify`) is struck out too
+    let switched_off: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == crate::baseline::UNIT_DISABLED)
+        .filter_map(|f| f.evidence.lines().next())
+        .collect();
+    if let Some(known) = base.enabled_units.as_mut() {
+        let before = known.len();
+        known.retain(|link, _| !switched_off.contains(&link.as_str()));
+        removed |= known.len() != before;
+    }
     if n == 0 && !removed {
         // verified upgrades that touch nothing recorded: say why, as before
         let upgrades = !report.upgraded_files.is_empty() || !report.updated_packages.is_empty();

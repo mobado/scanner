@@ -124,3 +124,27 @@ fn a_removed_package_is_not_dropped_from_the_baseline_while_the_scan_finds_somet
     let packages = Baseline::load(&path).expect("load").installed_packages.expect("packages");
     assert_eq!(packages, vec!["tool 1.0 amd64".to_string()]);
 }
+
+#[test]
+fn a_unit_seen_to_be_switched_off_is_struck_out_by_a_clean_scan_only() {
+    let link = "/etc/systemd/system/multi-user.target.wants/demo.service";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("baseline.json");
+    let mut first = report("old", &[(SOURCES, "s1")], &[]);
+    first.inventory.enabled_units = Some([(link.to_string(), "/usr/lib/systemd/system/demo.service".into())].into());
+    Baseline::from_report(&first).save(&path).expect("save");
+    let mut nightly = report("old", &[(SOURCES, "s1")], &[]);
+    nightly.inventory.enabled_units = Some(Default::default());
+    nightly.findings.push(
+        Finding::new(Severity::Medium, "baseline", "BASE-UNIT-DISABLED", "switched off")
+            .evidence(format!("{link}\n-> /usr/lib/systemd/system/demo.service")),
+    );
+    nightly.findings.push(Finding::new(Severity::High, "net_proc", "NET-REVSHELL", "a shell talks to the internet"));
+    nightly.finalize();
+    assert!(refresh_upgraded_written(&nightly, &path).expect("refresh").written.is_none());
+    assert!(Baseline::load(&path).expect("load").enabled_units.expect("units").contains_key(link));
+    nightly.findings.retain(|f| f.rule != "NET-REVSHELL");
+    nightly.finalize();
+    assert!(refresh_upgraded_written(&nightly, &path).expect("refresh").written.is_some());
+    assert!(Baseline::load(&path).expect("load").enabled_units.expect("units").is_empty());
+}
