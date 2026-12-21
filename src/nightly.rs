@@ -368,14 +368,25 @@ fn is_nightly_report(name: &str) -> bool {
         .is_some_and(|(day, time)| digits(day, 8) && digits(time, 4))
 }
 
-/// The nightly reports in a folder, oldest first.
+/// How far ahead of the clock a report file's time may be before the clock it was written by is not
+/// believed.
+const FUTURE_SLACK: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// The nightly reports in a folder, oldest first: by when each file was written, not by the local time
+/// in its name. A file written by a clock that was ahead (its time is still in the future) counts as
+/// the oldest, so that it is neither shown as the newest nor kept for ever.
 fn reports_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let mut found: Vec<PathBuf> = std::fs::read_dir(folder)?
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_str().is_some_and(is_nightly_report) && e.file_type().is_ok_and(|t| t.is_file()))
         .map(|e| e.path())
         .collect();
-    found.sort();
+    let limit = std::time::SystemTime::now() + FUTURE_SLACK;
+    let written = |p: &PathBuf| {
+        let time = std::fs::metadata(p).and_then(|m| m.modified()).ok().filter(|t| *t <= limit);
+        time.unwrap_or(std::time::UNIX_EPOCH)
+    };
+    found.sort_by_cached_key(|p| (written(p), p.clone()));
     Ok(found)
 }
 

@@ -541,3 +541,33 @@ fn the_example_alarm_is_loud_only_for_what_is_new() {
         assert_eq!(said.contains("/fail"), serious, "{said}");
     }
 }
+
+/// A report with this name, written `ago` seconds ago (negative: dated ahead of the clock).
+fn report_written(folder: &std::path::Path, name: &str, ago: i64) {
+    let path = folder.join(name);
+    fs::write(&path, report_with(&[Severity::Low]).to_json().expect("json")).expect("write");
+    let now = std::time::SystemTime::now();
+    let when = if ago >= 0 {
+        now - std::time::Duration::from_secs(ago as u64)
+    } else {
+        now + std::time::Duration::from_secs(ago.unsigned_abs())
+    };
+    fs::File::options().write(true).open(&path).expect("open").set_modified(when).expect("time");
+}
+
+#[test]
+fn a_report_named_by_a_wrong_clock_does_not_stay_the_newest_or_escape_the_thinning() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let folder = dir.path();
+    // written while the clock was a year ahead (name and time), then two nights with it right
+    report_written(folder, "report-20991231-0330.json", -30_000_000);
+    report_written(folder, "report-20980101-0330.json", 200);
+    report_written(folder, "report-20260101-0330.json", 100);
+    report_written(folder, "report-20260102-0330.json", 0);
+    let (path, _) = latest_report(folder).expect("report");
+    assert!(path.ends_with("report-20260102-0330.json"), "{path:?}");
+    assert_eq!(remove_old_reports(&folder.join("report-20260102-0330.json"), 2).expect("removed"), 2);
+    for (name, kept) in [("20991231", false), ("20980101", false), ("20260101", true), ("20260102", true)] {
+        assert_eq!(folder.join(format!("report-{name}-0330.json")).exists(), kept, "{name}");
+    }
+}
