@@ -506,7 +506,7 @@ saving a baseline as root clears only the baseline's change, not the whitelist's
 | `PERS-PAM-INCLUDE` | High | `include`, `substack` or `@include` in a PAM file leads outside `/etc/pam.d` (an absolute path, or a `..`); the file is read like any PAM file |
 | `PERS-PAM-JUMP` | Critical/High | `pam_permit` with `[success=N …]` (Critical), or any `pam_succeed_if` in auth that is `sufficient` or jumps (Critical for a condition that always holds, `uid >= 0`, otherwise High): the jump lands on Debian's `required pam_permit.so` |
 | `PERS-PAM-UNOWNED` | Medium | A PAM module a PAM file loads that no installed package lists with its checksum |
-| `PERS-SHELLRC` | Critical/High | Suspicious shell start files |
+| `PERS-SHELLRC` | Critical/High | Suspicious shell start files, also an alias or a shell function that takes the place of `sudo`, `su`, `ssh` or `passwd` |
 | `PERS-SESSION-SCRIPT` | Critical–Low | Network (NetworkManager) and sleep scripts: suspicious commands, or not installed by a package |
 | `PERS-POLKIT` | Critical–Low | polkit rules that no package installed (above all ones that allow actions without a password), polkit files in home folders |
 | `PERS-POLKIT-PERMS` / `PERS-SESSION-PERMS` | High | A polkit file or a session script that others than its owner can change: anyone could add their own rules or commands |

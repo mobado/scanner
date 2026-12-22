@@ -84,3 +84,47 @@ fn an_older_baseline_does_not_report_the_shell_files_as_new() {
         .collect();
     assert!(high.is_empty(), "{high:?}");
 }
+
+/// What the persistence scan says about one shell file of anna's: (severity, reasons) of PERS-SHELLRC.
+fn shellrc_of(text: &str) -> Vec<(scanner::Severity, String)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let put = |abs: &str, content: &str| {
+        let p = root.join(abs.trim_start_matches('/'));
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, content).expect("write");
+    };
+    put("/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    put("/home/anna/.bashrc", text);
+    let opts =
+        scanner::ScanOptions { modules: vec![scanner::ModuleId::Persistence], ..scanner::ScanOptions::default() };
+    let report = scanner::run_scan(&scanner::SysRoot::new(root), &scanner::config::Config::default(), &opts, &|_| {});
+    report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "PERS-SHELLRC")
+        .map(|f| (f.severity, f.description.clone() + &f.evidence))
+        .collect()
+}
+
+#[test]
+fn a_shell_function_that_takes_the_place_of_sudo_su_ssh_or_passwd_is_found_as_an_alias_is() {
+    for text in [
+        "alias sudo='/usr/local/bin/helper'\n",
+        "sudo() { /usr/local/bin/helper \"$@\"; }\n",
+        "sudo () {\n  /usr/local/bin/helper \"$@\"\n}\n",
+        "function sudo {\n  /usr/local/bin/helper \"$@\"\n}\n",
+        "function su() { /usr/local/bin/helper; }\n",
+        "export X=1; ssh() { command ssh \"$@\"; }\n",
+        "passwd(){ /usr/local/bin/helper; }\n",
+    ] {
+        let found = shellrc_of(text);
+        assert!(found.iter().any(|(severity, _)| *severity >= scanner::Severity::High), "{text:?}: {found:?}");
+    }
+    // other functions, and a mere mention, are nothing
+    for text in
+        ["sudo_reminder() { echo hi; }\n", "mysudo() { :; }\n", "echo 'sudo() is a function'\n", "# sudo() {}\n"]
+    {
+        assert!(shellrc_of(text).is_empty(), "{text:?}: {:?}", shellrc_of(text));
+    }
+}

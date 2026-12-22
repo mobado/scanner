@@ -361,6 +361,46 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
 
 // ---------------------------------------------------------------- shell files
 
+/// Commands that ask for a password: an alias or a shell function of the same name runs instead of
+/// them, and sees the password typed.
+const REPLACED_COMMANDS: [&str; 4] = ["sudo", "su", "ssh", "passwd"];
+
+/// The commands of [`REPLACED_COMMANDS`] that a line of a shell file defines a function for:
+/// `sudo() {`, `sudo () {`, `function sudo {`, `function su() {`, also after a `;`, and every name
+/// of zsh's `function a b {`.
+fn replacing_functions(line: &str) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    for part in line.split(';') {
+        let part = part.trim();
+        let (names, keyword) = match part.strip_prefix("function") {
+            Some(rest) if rest.starts_with(char::is_whitespace) => (rest.trim_start(), true),
+            _ => (part, false),
+        };
+        // the names end at `(` or `{`, or at the end of the line after `function`
+        let end = names.find(['(', '{']).unwrap_or(names.len());
+        let (head, rest) = names.split_at(end);
+        let defines = rest.starts_with("()")
+            || rest.starts_with("( )")
+            || (keyword && (rest.starts_with('{') || rest.is_empty()));
+        if !defines {
+            continue;
+        }
+        let listed: Vec<&str> = head.split_whitespace().collect();
+        // without `function`, only one name stands before `()`
+        if !keyword && listed.len() != 1 {
+            continue;
+        }
+        for name in listed {
+            if let Some(known) = REPLACED_COMMANDS.iter().find(|n| **n == name) {
+                if !out.contains(known) {
+                    out.push(*known);
+                }
+            }
+        }
+    }
+    out
+}
+
 pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     let mut files: Vec<String> = crate::modules::common::SYSTEM_SHELL_FILES.map(String::from).to_vec();
     for n in ctx.sys.dir_names("/etc/profile.d") {
@@ -384,12 +424,17 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
             let words = split_quoted(line);
             if words.first().map(|w| w == "alias").unwrap_or(false) {
                 let target = words.get(1).map(|s| s.as_str()).unwrap_or("");
-                if ["sudo=", "su=", "ssh=", "passwd="].iter().any(|p| target.starts_with(p)) {
-                    found.push(CmdIssue {
-                        severity: Severity::High,
-                        reason: format!("alias that replaces {}", target.split('=').next().unwrap_or("")),
-                    });
+                if let Some(name) =
+                    REPLACED_COMMANDS.iter().find(|n| target.strip_prefix(**n).is_some_and(|r| r.starts_with('=')))
+                {
+                    found.push(CmdIssue { severity: Severity::High, reason: format!("alias that replaces {name}") });
                 }
+            }
+            for name in replacing_functions(line) {
+                found.push(CmdIssue {
+                    severity: Severity::High,
+                    reason: format!("shell function that replaces {name}"),
+                });
             }
             if path == "/etc/environment" && line.contains("LD_PRELOAD") {
                 found.push(CmdIssue { severity: Severity::Critical, reason: "LD_PRELOAD in /etc/environment".into() });
