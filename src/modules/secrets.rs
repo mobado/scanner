@@ -15,16 +15,6 @@ use std::os::unix::fs::MetadataExt;
 
 // ---------------------------------------------------------------- open password stores
 
-const PROFILE_MARKS: [&str; 8] = [
-    "/.mozilla/",
-    "/.config/mozilla/",
-    "/google-chrome",
-    "/chromium/",
-    "/BraveSoftware/",
-    "/microsoft-edge",
-    "/vivaldi",
-    "/.thunderbird/",
-];
 const BROWSER_SECRETS: [&str; 7] =
     ["Cookies", "Login Data", "Web Data", "logins.json", "key4.db", "cookies.sqlite", "signons.sqlite"];
 
@@ -67,7 +57,7 @@ pub fn secret_store(path: &str) -> Option<&'static str> {
     }
     // SQLite keeps changes in a "-journal" or "-wal" file next to the database
     let name = name.trim_end_matches("-journal").trim_end_matches("-wal");
-    (BROWSER_SECRETS.contains(&name) && PROFILE_MARKS.iter().any(|m| path.contains(m)))
+    (BROWSER_SECRETS.contains(&name) && crate::modules::browsers::in_browser_profile(path))
         .then_some("browser passwords or cookies")
 }
 

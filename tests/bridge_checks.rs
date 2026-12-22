@@ -70,6 +70,23 @@ fn only_the_browser_should_open_its_saved_passwords() {
     assert!(secret_store("/home/anna/.config/chromium/Default/Cookies-journal").is_some());
     assert_eq!(secret_store("/home/anna/.local/share/keyrings/login.keyring"), Some("password wallet"));
     assert_eq!(secret_store("/home/anna/project/Cookies"), None);
+    // every browser of the one table: Opera was missing from the list of profile folders
+    for path in [
+        "/home/anna/.config/opera/Default/Login Data",
+        "/home/anna/.config/opera/Cookies",
+        "/home/anna/.config/google-chrome-beta/Default/Cookies",
+        "/home/anna/.var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser/Default/Login Data",
+        "/home/anna/.thunderbird/abc.default/logins.json",
+        "/home/anna/.config/google-chrome-unstable/Default/Cookies",
+        "/home/anna/.var/app/org.mozilla.firefox/.mozilla/firefox/x.default/key4.db",
+    ] {
+        assert!(secret_store(path).is_some(), "{path}");
+    }
+    for browser in scanner::modules::browsers::BROWSER_HOMES {
+        let path = format!("/home/anna/{}/Default/Cookies", browser.profiles);
+        assert!(secret_store(&path).is_some(), "{path}");
+    }
+    assert_eq!(secret_store("/home/anna/.config/operation/Cookies"), None);
     let cfg = Config::default();
     assert_eq!(judge_reader(&cfg, "browser passwords or cookies", "/usr/lib/firefox-esr/firefox-esr"), None);
     assert_eq!(judge_reader(&cfg, "browser passwords or cookies", "/tmp/firefox"), Some(Severity::Critical));

@@ -371,7 +371,7 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 fn record_native_hosts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let mut folders: Vec<String> = crate::modules::browsers::NATIVE_SYSTEM.iter().map(|d| d.to_string()).collect();
     for (_, _, home) in homes {
-        folders.extend(crate::modules::browsers::NATIVE_HOME.iter().map(|d| format!("{home}/{d}")));
+        folders.extend(crate::modules::browsers::native_home().map(|d| format!("{home}/{d}")));
     }
     for folder in folders {
         for path in files_below(ctx, &folder, 1).into_iter().filter(|p| p.ends_with(".json")) {

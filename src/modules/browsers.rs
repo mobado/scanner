@@ -11,22 +11,66 @@ use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
 use serde_json::Value;
 
-const CHROMIUM_ROOTS: [&str; 11] = [
-    ".config/google-chrome",
-    ".config/google-chrome-beta",
-    ".config/chromium",
-    ".config/BraveSoftware/Brave-Browser",
-    ".config/microsoft-edge",
-    ".config/vivaldi",
-    ".config/opera",
-    ".var/app/org.chromium.Chromium/config/chromium",
-    ".var/app/com.google.Chrome/config/google-chrome",
-    ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser",
-    ".var/app/com.microsoft.Edge/config/microsoft-edge",
+/// The kind of a browser's profile folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Engine {
+    Chromium,
+    Firefox,
+    /// Only its saved passwords and cookies are looked after (Thunderbird; Chrome's unstable
+    /// channel, whose add-ons were never recorded in a baseline).
+    PasswordsOnly,
+}
+
+/// One browser's folder in a home: what holds its profiles, and where its native messaging hosts are
+/// (only those already recorded in the baseline: a new folder there would be called new).
+pub struct BrowserHome {
+    pub engine: Engine,
+    /// Below the home folder.
+    pub profiles: &'static str,
+    pub native: Option<&'static str>,
+}
+
+const fn home(engine: Engine, profiles: &'static str, native: Option<&'static str>) -> BrowserHome {
+    BrowserHome { engine, profiles, native }
+}
+
+/// The browsers' folders in a home: the one list that the add-on, setting, password-store and
+/// native-messaging checks all read.
+pub const BROWSER_HOMES: [BrowserHome; 16] = [
+    home(Engine::Chromium, ".config/google-chrome", Some(".config/google-chrome/NativeMessagingHosts")),
+    home(Engine::Chromium, ".config/google-chrome-beta", None),
+    home(Engine::Chromium, ".config/chromium", Some(".config/chromium/NativeMessagingHosts")),
+    home(
+        Engine::Chromium,
+        ".config/BraveSoftware/Brave-Browser",
+        Some(".config/BraveSoftware/Brave-Browser/NativeMessagingHosts"),
+    ),
+    home(Engine::Chromium, ".config/microsoft-edge", Some(".config/microsoft-edge/NativeMessagingHosts")),
+    home(Engine::Chromium, ".config/vivaldi", Some(".config/vivaldi/NativeMessagingHosts")),
+    home(Engine::Chromium, ".config/opera", None),
+    home(Engine::Chromium, ".var/app/org.chromium.Chromium/config/chromium", None),
+    home(Engine::Chromium, ".var/app/com.google.Chrome/config/google-chrome", None),
+    home(Engine::Chromium, ".var/app/com.brave.Browser/config/BraveSoftware/Brave-Browser", None),
+    home(Engine::Chromium, ".var/app/com.microsoft.Edge/config/microsoft-edge", None),
+    home(Engine::Firefox, ".mozilla/firefox", Some(".mozilla/native-messaging-hosts")),
+    home(Engine::Firefox, ".config/mozilla/firefox", None),
+    home(Engine::Firefox, ".var/app/org.mozilla.firefox/.mozilla/firefox", None),
+    home(Engine::PasswordsOnly, ".thunderbird", None),
+    home(Engine::PasswordsOnly, ".config/google-chrome-unstable", None),
 ];
 
-const FIREFOX_ROOTS: [&str; 3] =
-    [".mozilla/firefox", ".config/mozilla/firefox", ".var/app/org.mozilla.firefox/.mozilla/firefox"];
+/// The profile folders of one kind of browser.
+fn roots(engine: Engine) -> impl Iterator<Item = &'static str> {
+    BROWSER_HOMES.iter().filter(move |b| b.engine == engine).map(|b| b.profiles)
+}
+
+/// Is `path` inside a browser's profile folder (of any of `BROWSER_HOMES`)?
+pub fn in_browser_profile(path: &str) -> bool {
+    BROWSER_HOMES.iter().any(|b| {
+        path.match_indices(b.profiles)
+            .any(|(at, _)| path[..at].ends_with('/') && path[at + b.profiles.len()..].starts_with('/'))
+    })
+}
 
 /// Permissions that let an add-on read or change everything.
 const BROAD: [&str; 7] = ["<all_urls>", "*://*/*", "http://*/*", "https://*/*", "nativeMessaging", "debugger", "proxy"];
@@ -335,14 +379,10 @@ pub fn chromium_settings(data: &Value) -> Vec<(Severity, String)> {
 
 // ---------------------------------------------------------------- native messaging
 
-pub(crate) const NATIVE_HOME: [&str; 6] = [
-    ".mozilla/native-messaging-hosts",
-    ".config/google-chrome/NativeMessagingHosts",
-    ".config/chromium/NativeMessagingHosts",
-    ".config/BraveSoftware/Brave-Browser/NativeMessagingHosts",
-    ".config/microsoft-edge/NativeMessagingHosts",
-    ".config/vivaldi/NativeMessagingHosts",
-];
+/// The native messaging hosts' folders in a home (see `BROWSER_HOMES`).
+pub(crate) fn native_home() -> impl Iterator<Item = &'static str> {
+    BROWSER_HOMES.iter().filter_map(|b| b.native)
+}
 pub(crate) const NATIVE_SYSTEM: [&str; 6] = [
     "/etc/opt/chrome/native-messaging-hosts",
     "/etc/chromium/native-messaging-hosts",
@@ -361,7 +401,7 @@ fn check_native_messaging(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) 
         );
     }
     for home in homes {
-        for dir in NATIVE_HOME {
+        for dir in native_home() {
             files.extend(
                 ctx.sys
                     .dir_names(format!("{home}/{dir}"))
@@ -468,7 +508,7 @@ fn report_settings(col: &mut Collector, place: &str, found: Vec<(Severity, Strin
 }
 
 fn check_chromium(ctx: &ScanCtx, col: &mut Collector, home: &str) {
-    for root in CHROMIUM_ROOTS {
+    for root in roots(Engine::Chromium) {
         let root = format!("{home}/{root}");
         let mut profiles: Vec<String> = ctx
             .sys
@@ -514,7 +554,7 @@ fn check_chromium(ctx: &ScanCtx, col: &mut Collector, home: &str) {
 }
 
 fn check_firefox(ctx: &ScanCtx, col: &mut Collector, home: &str) {
-    for root in FIREFOX_ROOTS {
+    for root in roots(Engine::Firefox) {
         let root = format!("{home}/{root}");
         for name in ctx.sys.dir_names(&root) {
             let profile = format!("{root}/{name}");
