@@ -210,6 +210,7 @@ impl ScannerApp {
             });
             r.finalize();
         }
+        self.report_changed();
         self.selected = None;
         self.status = format!("{what}. Saved in {} – later scans and the nightly timer use it too.", saved.display());
     }

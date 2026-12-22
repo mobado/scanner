@@ -94,6 +94,7 @@ impl ScannerApp {
                     scanner::display::line(&path.display().to_string())
                 );
                 self.report = Some(report);
+                self.report_changed();
                 self.selected = None;
                 self.tab = Tab::Findings;
                 true
@@ -274,6 +275,7 @@ impl ScannerApp {
                         self.status.push_str(&format!(" A baseline was saved automatically ({p})."));
                     }
                     self.report = Some(*r);
+                    self.report_changed();
                     self.selected = None;
                     if let Some(path) = self.lab_report.take() {
                         let text = self.lab_hide.take();

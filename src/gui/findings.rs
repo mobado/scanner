@@ -2,6 +2,104 @@
 
 use super::*;
 
+/// The height of a finding's row in the list, and of the line that folds its related findings.
+const ROW_HEIGHT: f32 = 50.0;
+const FOLD_HEIGHT: f32 = 22.0;
+
+/// What the list shows, from the filter: worked out when the report or the filter changes, not
+/// every frame (see `ScannerApp::listing`).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(super) struct ListFilter {
+    pub(super) shown: [bool; 5],
+    pub(super) module: String,
+    /// Lower case.
+    pub(super) search: String,
+    pub(super) only_changes: bool,
+}
+
+/// A line of the list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Row {
+    /// A finding, indented when it is listed under a linked finding.
+    Finding { index: usize, under: bool },
+    /// The line that folds or unfolds the findings under a linked finding.
+    Fold { index: usize, count: usize, open: bool },
+}
+
+impl Row {
+    fn height(self) -> f32 {
+        match self {
+            Row::Finding { .. } => ROW_HEIGHT,
+            Row::Fold { .. } => FOLD_HEIGHT,
+        }
+    }
+}
+
+/// The findings the filter lets through, and the lines of the list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Listing {
+    pub(super) visible: Vec<usize>,
+    /// The findings not listed under another one.
+    pub(super) top: Vec<usize>,
+    pub(super) rows: Vec<Row>,
+}
+
+/// Each finding's title, evidence and rule in lower case, for the search: made once per report.
+pub(super) fn search_texts(r: &Report) -> Vec<String> {
+    r.findings.iter().map(|f| format!("{}\n{}\n{}", f.title, f.evidence, f.rule).to_lowercase()).collect()
+}
+
+/// The list for a filter, in time proportional to the number of findings. Findings that a linked
+/// finding builds on are listed under it, folded, as long as that finding is shown itself.
+pub(super) fn arrange(
+    r: &Report,
+    texts: &[String],
+    filter: &ListFilter,
+    unfolded: &std::collections::HashSet<String>,
+) -> Listing {
+    let visible: Vec<usize> = r
+        .findings
+        .iter()
+        .enumerate()
+        .filter(|(i, f)| {
+            let idx = Severity::ALL_DESC.iter().position(|s| *s == f.severity).unwrap_or(4);
+            filter.shown[idx]
+                && (filter.module == "all" || f.module == filter.module)
+                && (!filter.only_changes || r.baseline_compared.is_none() || f.module == scanner::baseline::MODULE)
+                && (filter.search.is_empty() || texts.get(*i).is_some_and(|t| t.contains(&filter.search)))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    // the first shown linked finding of each title
+    let mut linked: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for &i in &visible {
+        let f = &r.findings[i];
+        if f.rule == scanner::modules::correlate::SAME_PROGRAM {
+            linked.entry(f.title.as_str()).or_insert(i);
+        }
+    }
+    let parent_of = |i: usize| r.findings[i].part_of.as_deref().and_then(|t| linked.get(t).copied());
+    let mut under: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    let mut top = Vec::new();
+    for &i in &visible {
+        match parent_of(i) {
+            Some(p) => under.entry(p).or_default().push(i),
+            None => top.push(i),
+        }
+    }
+    let mut rows = Vec::with_capacity(visible.len() + under.len());
+    for &i in &top {
+        rows.push(Row::Finding { index: i, under: false });
+        let Some(children) = under.get(&i) else { continue };
+        let open = unfolded.contains(&r.findings[i].title);
+        rows.push(Row::Fold { index: i, count: children.len(), open });
+        if open {
+            rows.extend(children.iter().map(|&j| Row::Finding { index: j, under: true }));
+        }
+    }
+    Listing { visible, top, rows }
+}
+
 /// One compact, clickable row in the finding list.
 pub(super) fn list_row(ui: &mut egui::Ui, f: &Finding, selected: bool) -> egui::Response {
     let w = ui.available_width();
@@ -282,6 +380,36 @@ impl ScannerApp {
         }
     }
 
+    /// The list for the report and filter as they are: worked out again only when one of them
+    /// changed (the report's version, the filter, or what is unfolded).
+    pub(super) fn listing(&mut self) -> std::rc::Rc<Listing> {
+        let filter = ListFilter {
+            shown: self.show_sev,
+            module: self.module_filter.clone(),
+            search: self.search.to_lowercase(),
+            only_changes: self.only_changes,
+        };
+        let key = (self.report_version, filter, self.unfolded_version);
+        if let Some((cached, listing)) = &self.list_cache {
+            if *cached == key {
+                return listing.clone();
+            }
+        }
+        let Some(r) = &self.report else { return Default::default() };
+        if self.search_cache.as_ref().is_none_or(|(version, _)| *version != self.report_version) {
+            self.search_cache = Some((self.report_version, search_texts(r)));
+        }
+        let texts = self.search_cache.as_ref().map(|(_, t)| t.as_slice()).unwrap_or_default();
+        let listing = std::rc::Rc::new(arrange(r, texts, &key.1, &self.unfolded));
+        self.list_cache = Some((key, listing.clone()));
+        listing
+    }
+
+    /// The report was replaced or changed: the list is worked out again.
+    pub(super) fn report_changed(&mut self) {
+        self.report_version += 1;
+    }
+
     pub(super) fn findings_view(&mut self, ui: &mut egui::Ui) {
         let Some(r) = &self.report else {
             ui.label("No scan yet.");
@@ -322,23 +450,9 @@ impl ScannerApp {
             }
         });
         ui.add_space(6.0);
-        let q = self.search.to_lowercase();
-        let visible: Vec<usize> = r
-            .findings
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| {
-                let idx = Severity::ALL_DESC.iter().position(|s| *s == f.severity).unwrap_or(4);
-                self.show_sev[idx]
-                    && (self.module_filter == "all" || f.module == self.module_filter)
-                    && (!self.only_changes || r.baseline_compared.is_none() || f.module == scanner::baseline::MODULE)
-                    && (q.is_empty()
-                        || f.title.to_lowercase().contains(&q)
-                        || f.evidence.to_lowercase().contains(&q)
-                        || f.rule.to_lowercase().contains(&q))
-            })
-            .map(|(i, _)| i)
-            .collect();
+        let listing = self.listing();
+        let Some(r) = &self.report else { return };
+        let Listing { visible, top, rows } = &*listing;
         if visible.is_empty() {
             ui.add_space(20.0);
             ui.label(
@@ -351,19 +465,6 @@ impl ScannerApp {
             );
             return;
         }
-        // findings that a linked finding builds on are listed under it, folded, as long as that
-        // finding is shown itself
-        let parent_of: Vec<Option<usize>> = r
-            .findings
-            .iter()
-            .map(|f| {
-                let title = f.part_of.as_ref()?;
-                visible.iter().copied().find(|&i| {
-                    r.findings[i].rule == scanner::modules::correlate::SAME_PROGRAM && &r.findings[i].title == title
-                })
-            })
-            .collect();
-        let top: Vec<usize> = visible.iter().copied().filter(|&i| parent_of[i].is_none()).collect();
         let selected = match self.selected {
             Some(s) if visible.contains(&s) => s,
             _ => top.first().copied().unwrap_or(visible[0]),
@@ -377,37 +478,62 @@ impl ScannerApp {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(egui::vec2(list_w, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                 ui.set_min_height(height);
-                egui::ScrollArea::vertical().id_salt("finding-list").auto_shrink([false, false]).show(ui, |ui| {
-                    for &i in &top {
-                        if list_row(ui, &r.findings[i], i == selected).clicked() {
-                            new_sel = Some(i);
-                        }
-                        let under: Vec<usize> = visible.iter().copied().filter(|&j| parent_of[j] == Some(i)).collect();
-                        if under.is_empty() {
-                            continue;
-                        }
-                        let title = &r.findings[i].title;
-                        let open = self.unfolded.contains(title);
-                        let label =
-                            format!("{}  {}", if open { "⏷" } else { "⏵" }, scanner::report::related(under.len()));
-                        ui.horizontal(|ui| {
-                            ui.add_space(14.0);
-                            if ui.add(egui::Button::new(RichText::new(label).color(MUTED)).frame(false)).clicked() {
-                                fold = Some(title.clone());
-                            }
-                        });
-                        if open {
-                            for j in under {
-                                ui.horizontal(|ui| {
-                                    ui.add_space(18.0);
-                                    if list_row(ui, &r.findings[j], j == selected).clicked() {
-                                        new_sel = Some(j);
+                // only the rows in view are drawn: a list of many thousand findings costs no more
+                // per frame than one screenful
+                egui::ScrollArea::vertical().id_salt("finding-list").auto_shrink([false, false]).show_viewport(
+                    ui,
+                    |ui, viewport| {
+                        let total: f32 = rows.iter().map(|row| row.height()).sum();
+                        let origin = ui.max_rect().min;
+                        let width = ui.available_width();
+                        ui.set_height(total);
+                        let mut y = 0.0;
+                        for &row in rows.iter() {
+                            let h = row.height();
+                            if y + h >= viewport.min.y && y <= viewport.max.y {
+                                let indent = match row {
+                                    Row::Finding { under: true, .. } => 18.0,
+                                    Row::Finding { under: false, .. } => 0.0,
+                                    Row::Fold { .. } => 14.0,
+                                };
+                                let rect = egui::Rect::from_min_size(
+                                    origin + egui::vec2(indent, y),
+                                    egui::vec2((width - indent).max(10.0), h),
+                                );
+                                match row {
+                                    Row::Finding { index, .. } => {
+                                        let clicked = ui
+                                            .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                                                list_row(ui, &r.findings[index], index == selected).clicked()
+                                            })
+                                            .inner;
+                                        if clicked {
+                                            new_sel = Some(index);
+                                        }
                                     }
-                                });
+                                    Row::Fold { index, count, open } => {
+                                        let label = format!(
+                                            "{}  {}",
+                                            if open { "⏷" } else { "⏵" },
+                                            scanner::report::related(count)
+                                        );
+                                        let button = egui::Button::new(RichText::new(label).color(MUTED)).frame(false);
+                                        let place = egui::UiBuilder::new()
+                                            .max_rect(rect)
+                                            .layout(egui::Layout::left_to_right(egui::Align::Center));
+                                        if ui.scope_builder(place, |ui| ui.add(button).clicked()).inner {
+                                            fold = Some(r.findings[index].title.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            y += h;
+                            if y > viewport.max.y {
+                                break;
                             }
                         }
-                    }
-                });
+                    },
+                );
             });
             ui.add_space(6.0);
             let w = ui.available_width();
@@ -433,6 +559,7 @@ impl ScannerApp {
             if !self.unfolded.remove(&title) {
                 self.unfolded.insert(title);
             }
+            self.unfolded_version += 1;
         }
         match action {
             // a whole rule is hidden only after the user confirmed it
@@ -446,6 +573,136 @@ impl ScannerApp {
             }
             Some(a) => self.apply_hide(a),
             None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::time::Instant;
+
+    /// The list as the window worked it out every frame before (L4): kept here to show that the
+    /// new way gives the same list, and to measure the two.
+    fn every_frame(r: &Report, filter: &ListFilter, unfolded: &HashSet<String>) -> Listing {
+        let q = &filter.search;
+        let visible: Vec<usize> = r
+            .findings
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| {
+                let idx = Severity::ALL_DESC.iter().position(|s| *s == f.severity).unwrap_or(4);
+                filter.shown[idx]
+                    && (filter.module == "all" || f.module == filter.module)
+                    && (!filter.only_changes || r.baseline_compared.is_none() || f.module == scanner::baseline::MODULE)
+                    && (q.is_empty()
+                        || f.title.to_lowercase().contains(q)
+                        || f.evidence.to_lowercase().contains(q)
+                        || f.rule.to_lowercase().contains(q))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let parent_of: Vec<Option<usize>> = r
+            .findings
+            .iter()
+            .map(|f| {
+                let title = f.part_of.as_ref()?;
+                visible.iter().copied().find(|&i| {
+                    r.findings[i].rule == scanner::modules::correlate::SAME_PROGRAM && &r.findings[i].title == title
+                })
+            })
+            .collect();
+        let top: Vec<usize> = visible.iter().copied().filter(|&i| parent_of[i].is_none()).collect();
+        let mut rows = Vec::new();
+        for &i in &top {
+            rows.push(Row::Finding { index: i, under: false });
+            let under: Vec<usize> = visible.iter().copied().filter(|&j| parent_of[j] == Some(i)).collect();
+            if under.is_empty() {
+                continue;
+            }
+            let open = unfolded.contains(&r.findings[i].title);
+            rows.push(Row::Fold { index: i, count: under.len(), open });
+            if open {
+                rows.extend(under.iter().map(|&j| Row::Finding { index: j, under: true }));
+            }
+        }
+        Listing { visible, top, rows }
+    }
+
+    fn report(n: usize) -> Report {
+        let mut r = Report::default();
+        for i in 0..n {
+            let mut f = if i % 10 == 0 {
+                Finding::new(
+                    Severity::High,
+                    "correlate",
+                    scanner::modules::correlate::SAME_PROGRAM,
+                    format!("program {}", i / 10),
+                )
+            } else {
+                let mut f = Finding::new(Severity::Medium, "persistence", "PERS-CRON-CMD", format!("job {i}"));
+                f.part_of = Some(format!("program {}", i / 10));
+                f
+            };
+            f.evidence = format!("/etc/cron.d/job{i} {}", "x".repeat(2000));
+            r.findings.push(f);
+        }
+        r
+    }
+
+    #[test]
+    fn the_list_is_the_same_as_before_and_worked_out_in_linear_time() {
+        let r = report(20_000);
+        let unfolded: HashSet<String> = ["program 3".to_string(), "program 1999".to_string()].into();
+        let texts = search_texts(&r);
+        for search in ["", "job1", "program 7", "nothing"] {
+            let filter =
+                ListFilter { shown: [true; 5], module: "all".into(), search: search.into(), only_changes: false };
+            assert_eq!(arrange(&r, &texts, &filter, &unfolded), every_frame(&r, &filter, &unfolded), "{search}");
+        }
+        let filter = ListFilter { shown: [true; 5], module: "all".into(), search: "job1".into(), only_changes: false };
+        let began = Instant::now();
+        let old = every_frame(&r, &filter, &unfolded);
+        let before = began.elapsed();
+        let began = Instant::now();
+        let new = arrange(&r, &texts, &filter, &unfolded);
+        let after = began.elapsed();
+        assert_eq!(old, new);
+        // measured (debug build, 20000 findings of 2 KB): printed with --nocapture
+        println!("L4: every frame before {before:?}; once per change of report or filter now {after:?}");
+        assert!(after * 5 < before, "before {before:?}, after {after:?}");
+    }
+
+    #[test]
+    fn a_long_list_is_drawn_without_working_it_out_or_drawing_every_row_each_frame() {
+        let ctx = egui::Context::default();
+        let mut app = ScannerApp::new(&ctx, Config::default(), None, None, None, false);
+        // no scan of this computer: the made-up report is the one shown
+        app.first_scan_pending = false;
+        app.report = Some(report(20_000));
+        app.report_changed();
+        app.tab = Tab::Findings;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1360.0, 860.0));
+        let frame = |app: &mut ScannerApp| {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let began = Instant::now();
+            let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+            output.textures_delta.clear();
+            began.elapsed()
+        };
+        // the first frame works the list out; the next ones only draw what is in view
+        let first = frame(&mut app);
+        let later: Vec<_> = (0..10).map(|_| frame(&mut app)).collect();
+        let slowest = later.iter().max().copied().unwrap_or_default();
+        println!("L4: 20000 findings drawn: first frame {first:?}, the slowest of the next ten {slowest:?}");
+        assert!(slowest < std::time::Duration::from_millis(250), "{slowest:?}");
+        if let Some(path) = std::env::var_os("SCANNER_L4_PICTURE") {
+            let saved = crate::offscreen::save_picture(&ctx, [1360, 860], BG, std::path::Path::new(&path), |ui| {
+                app.draw(ui);
+                true
+            });
+            println!("picture: {saved:?}");
         }
     }
 }

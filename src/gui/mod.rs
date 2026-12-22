@@ -118,6 +118,14 @@ pub struct ScannerApp {
     close_now: bool,
     /// The findings (by title) whose related findings are unfolded in the list.
     unfolded: std::collections::HashSet<String>,
+    /// Changed with `unfolded`, so that the list is worked out again.
+    unfolded_version: u64,
+    /// Changed with the report (see `report_changed`).
+    report_version: u64,
+    /// The list for the report and the filter it was worked out for (see `listing`).
+    list_cache: Option<((u64, findings::ListFilter, u64), std::rc::Rc<findings::Listing>)>,
+    /// Each finding's text in lower case for the search, for the report version it was made for.
+    search_cache: Option<(u64, Vec<String>)>,
     /// The nightly scan's result, as everyone may know it.
     nightly: Option<nightly::Summary>,
     /// The first scan waits until the window has been on screen for [`FIRST_SCAN_DELAY`]. A scan as
@@ -194,6 +202,10 @@ impl ScannerApp {
             lab_report_after_change: None,
             close_now: false,
             unfolded: Default::default(),
+            unfolded_version: 0,
+            report_version: 0,
+            list_cache: None,
+            search_cache: None,
             nightly: nightly::read_summary(Path::new(nightly::SUMMARY_PATH)),
             first_scan_pending: false,
             first_frame: None,
