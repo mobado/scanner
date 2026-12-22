@@ -383,3 +383,17 @@ fn the_top_modules_do_not_depend_on_each_other_in_a_circle() {
         assert!(search.groups.iter().any(|g| g.contains(a) && g.contains(b)), "{a} and {b} no longer form a cycle");
     }
 }
+
+#[test]
+fn the_documents_do_not_count_the_test_files() {
+    // a count goes stale with the next test file (it said 88 when there were 111): `ls tests` counts
+    for doc in ["docs/architecture.md", "docs/module-map.md", "README.md"] {
+        let text = fs::read_to_string(doc).expect("document");
+        let words: Vec<&str> = text.split_whitespace().collect();
+        for pair in words.windows(3) {
+            let counted =
+                pair[0].chars().all(|c| c.is_ascii_digit()) && pair[1] == "test" && pair[2].starts_with("file");
+            assert!(!counted, "{doc} counts the test files: {}", pair.join(" "));
+        }
+    }
+}

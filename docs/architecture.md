@@ -118,7 +118,7 @@ src/
 ├── html.rs             self-contained HTML report
 ├── scan.rs             orchestration (run_scan, run_scan_auto)
 └── sandbox.rs          safe self-test in a temporary directory
-tests/                  88 test files, each named for what it checks; they use made-up /proc and systemd files in
+tests/                  one file per subject, each named for what it checks; they use made-up /proc and systemd files in
                         temporary folders (tempfile). The whole list: `ls tests`. integration_test.rs is the first
                         and general one
 packaging/              systemd service + timer, example whitelist, deb/ (control files, man page,
