@@ -563,6 +563,25 @@ fn check_launchers(ctx: &ScanCtx, col: &mut Collector, home: &str) {
 }
 
 /// System-wide browser policies that install add-ons or set a proxy.
+/// The extensions an `ExtensionSettings` policy installs (`force_installed` or `normal_installed`):
+/// "id force_installed from URL" each, credentials taken out of the address.
+fn installed_extensions(settings: &serde_json::Value) -> Vec<String> {
+    let Some(map) = settings.as_object() else { return Vec::new() };
+    map.iter()
+        .filter_map(|(id, entry)| {
+            let mode = entry.get("installation_mode")?.as_str()?;
+            if !matches!(mode, "force_installed" | "normal_installed") {
+                return None;
+            }
+            let from = ["update_url", "install_url"].iter().find_map(|k| entry.get(*k).and_then(|v| v.as_str()));
+            Some(match from {
+                Some(url) => format!("{id} {mode} from {}", crate::modules::common::without_credentials(url)),
+                None => format!("{id} {mode}"),
+            })
+        })
+        .collect()
+}
+
 fn check_policies(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = Vec::new();
     for dir in [
@@ -592,6 +611,24 @@ fn check_policies(ctx: &ScanCtx, col: &mut Collector) {
                     format!("{key}: {}", clip(&crate::modules::common::without_credentials(&v.to_string()), 300)),
                 ));
             }
+        }
+        // ExtensionSettings (Chromium at the top, Firefox under "policies"): the extensions it
+        // installs, by id, with where they come from
+        for key in ["/ExtensionSettings", "/policies/ExtensionSettings"] {
+            if let Some(installed) = data.pointer(key).map(installed_extensions).filter(|l| !l.is_empty()) {
+                found.push((
+                    Severity::Medium,
+                    format!("{}: {}", key.rsplit('/').next().unwrap_or(key), clip(&installed.join(", "), 300)),
+                ));
+            }
+        }
+        // Firefox trusts a certificate given here as a root: whoever has its key can read and change
+        // every site the browser opens
+        if let Some(v) = data.pointer("/policies/Certificates/Install") {
+            found.push((
+                Severity::High,
+                format!("Certificates/Install (root certificates the browser trusts): {}", clip(&v.to_string(), 300)),
+            ));
         }
         for key in ["/policies/Extensions/Install", "/policies/Proxy"] {
             if let Some(v) = data.pointer(key) {

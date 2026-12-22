@@ -476,7 +476,7 @@ saving a baseline as root clears only the baseline's change, not the whitelist's
 | `FS-SCRIPT-SUSPICIOUS` | Critical/High | A script in the download folder or `~/.local/bin` with a command typical of a break-in |
 | `FS-HOME-HIDDEN-PROGRAM` | Medium | A compiled program with a hidden name, or loose in `.cache`, `.config` or `.local/share` |
 | `FS-BROWSER-ADDON` | High/Medium | A Firefox or Chrome/Chromium/Brave/Edge/Vivaldi/Opera add-on that did not come from the store (unsigned, from a file or folder, forced) |
-| `FS-BROWSER-SETTING` | High–Low | Proxy, remote control, unsigned add-ons allowed, unfamiliar search engine or DNS server, dangerous start options in launchers, browser policies |
+| `FS-BROWSER-SETTING` | High–Low | Proxy, remote control, unsigned add-ons allowed, unfamiliar search engine or DNS server, dangerous start options in launchers, browser policies (forced extensions, also through `ExtensionSettings`, and proxies: Medium; root certificates that Firefox's `Certificates/Install` adds: High) |
 | `FS-BROWSER-NATIVE` | Critical–Low | A native messaging host (a program browser add-ons can start) in an odd place, from no package, or your own; Critical when it is a script with a break-in command. The host descriptions are also recorded in the baseline |
 | `FS-SECRET-PERMS` | High–Low | Files in home folders that other users can read: private keys (`~/.ssh`, `~/.gnupg`) High; `.aws/credentials`, `.kube/config`, `gh`, Docker, `.netrc`, npm and PyPI tokens and `.env` files Medium; Low when the files are open but a closed folder keeps others out |
 
