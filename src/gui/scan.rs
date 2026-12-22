@@ -36,6 +36,19 @@ pub(super) fn admin_request(opts: &ScanOptions, root: &str) -> Result<scanner::h
     })
 }
 
+/// What the window says after a scan as administrator when it has another whitelist loaded: the
+/// helper reads only the system whitelist, never a file the window names.
+pub(super) fn admin_whitelist_note(loaded: &str) -> Option<String> {
+    let loaded = loaded.trim();
+    (!loaded.is_empty() && Path::new(loaded) != Path::new(scanner::config::SYSTEM_WHITELIST)).then(|| {
+        format!(
+            "The scan as administrator used the system whitelist {}, not the whitelist loaded in this window ({}).",
+            scanner::config::SYSTEM_WHITELIST,
+            scanner::display::line(loaded)
+        )
+    })
+}
+
 /// Set by the offline lab's helper test (see `ScannerApp::lab_report`).
 pub(super) const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
 /// Set by the offline lab's helper test (see `ScannerApp::lab_hide`).
@@ -169,6 +182,7 @@ impl ScannerApp {
             ),
             None => (None, None),
         };
+        self.admin_whitelist = ask_helper.as_ref().and_then(|_| admin_whitelist_note(&self.cfg_path));
         let cfg = self.cfg.clone();
         let (tx, rx) = channel();
         let progress = self.progress.clone();
@@ -245,7 +259,10 @@ impl ScannerApp {
                         // asked once; the button asks again
                         self.as_admin = false;
                     }
-                    self.sudo_note = note;
+                    // a scan as administrator ran with the system whitelist: say so when the
+                    // window has another one loaded
+                    let whitelist = self.admin_whitelist.take().filter(|_| note.is_none() && r.running_as_root);
+                    self.sudo_note = note.or(whitelist);
                     self.status = format!(
                         "Scan done in {:.1} s: {} findings ({} critical, {} high).",
                         r.duration_ms as f64 / 1000.0,
@@ -356,5 +373,16 @@ mod tests {
         );
         let other_root = admin_request(&options(None), "/mnt/disk").expect_err("refused");
         assert!(other_root.contains("/mnt/disk"), "{other_root}");
+    }
+
+    #[test]
+    fn a_whitelist_loaded_in_the_window_is_said_not_to_be_the_administrator_scans() {
+        let note = admin_whitelist_note("/home/anna/my-whitelist.toml").expect("told");
+        assert!(
+            note.contains("/etc/scanner/whitelist.toml") && note.contains("/home/anna/my-whitelist.toml"),
+            "{note}"
+        );
+        assert_eq!(admin_whitelist_note("/etc/scanner/whitelist.toml"), None);
+        assert_eq!(admin_whitelist_note("  "), None);
     }
 }

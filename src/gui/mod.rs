@@ -92,6 +92,8 @@ pub struct ScannerApp {
     sudo_note: Option<String>,
     /// Why the last scan was not started (a baseline that others can change).
     scan_warning: Option<String>,
+    /// Said after a scan as administrator: it used the system whitelist, not the one loaded here.
+    admin_whitelist: Option<String>,
     /// Index of the finding shown in the detail panel.
     selected: Option<usize>,
     /// "Hide every ... finding", waiting for the user to confirm.
@@ -182,6 +184,7 @@ impl ScannerApp {
             shot: shot.map(|path| Shot { path, frames: 0, requested: false, done: Arc::new(AtomicBool::new(false)) }),
             sudo_note,
             scan_warning: None,
+            admin_whitelist: None,
             selected: None,
             rule_confirm: None,
             ack_confirm: None,

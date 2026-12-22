@@ -25,7 +25,7 @@ impl ScannerApp {
                     let b = egui::Button::new(RichText::new("🔑  Scan as administrator").strong().color(Color32::WHITE)).fill(ACCENT);
                     if ui
                         .add_enabled(!self.busy(), b)
-                        .on_hover_text("The desktop asks for the administrator password; the scan then runs as root in a small helper, and this window stays yours.")
+                        .on_hover_text("The desktop asks for the administrator password; the scan then runs as root in a small helper, and this window stays yours. The helper uses the system whitelist, /etc/scanner/whitelist.toml.")
                         .clicked()
                     {
                         self.as_admin = true;
