@@ -363,3 +363,28 @@ pub const CONSOLE_SETUP_COMMANDS: [&str; 7] = ["setfont", "loadkeys", "kbd_mode"
 
 /// Where git keeps the hooks it copies into a new repository.
 pub const GIT_HOOK_TEMPLATES: &str = "/usr/share/git-core/templates/hooks";
+
+// ------------------------------------------------------------
+// PAM (PERS-PAM-BYPASS): services that let someone in without a password by design.
+
+/// Services whose PAM file lets the login through without a password on purpose: the automatic
+/// login and the login screen's own session. They are passed over only while their file is the one
+/// their package installed, checked against its checksum; the name alone is not enough.
+pub const PAM_PASSWORDLESS_BY_DESIGN: [&str; 7] = [
+    "sddm-autologin",
+    "sddm-greeter",
+    "gdm-autologin",
+    "gdm-launch-environment",
+    "lightdm-autologin",
+    "lightdm-greeter",
+    "lxdm-autologin",
+];
+
+/// Services where `pam_rootok` is there to let root become someone else without a password: the
+/// caller is a user, and only root passes. Anywhere else the line lets in whoever logs in through a
+/// program that runs as root (sshd, login, a display manager).
+pub const PAM_ROOTOK_QUIET: [&str; 6] = ["su", "su-l", "runuser", "runuser-l", "chsh", "chfn"];
+
+/// Services where `pam_rootok` lets in only a caller that already is root (tried with sudo: it
+/// let no one in), so the line weighs High there, not Critical.
+pub const PAM_ROOTOK_HIGH: [&str; 2] = ["sudo", "sudo-i"];

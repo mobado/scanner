@@ -26,6 +26,16 @@ fn has(found: &[(String, Severity)], rule: &str) -> bool {
     found.iter().any(|(r, _)| r == rule)
 }
 
+/// A login backdoor of PAM: since the stacks are worked through as a whole, one that lets logins
+/// through is PERS-PAM-BYPASS, and the line is not told again as PERS-PAM-PERMIT or -JUMP.
+fn pam_backdoor(rule: &str) -> bool {
+    matches!(rule, "PERS-PAM-BYPASS" | "PERS-PAM-PERMIT" | "PERS-PAM-JUMP")
+}
+
+fn has_pam_backdoor(found: &[(String, Severity)]) -> bool {
+    found.iter().any(|(r, _)| pam_backdoor(r))
+}
+
 #[test]
 fn pam_continuation_lines_are_joined_before_they_are_read() {
     let lines = pam_lines("auth \\\n  sufficient \\\n pam_permit.so\n# a comment \\\nsession required pam_unix.so\n");
@@ -36,7 +46,7 @@ fn pam_continuation_lines_are_joined_before_they_are_read() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     write(dir.path(), "/etc/pam.d/sshd", "auth \\\n sufficient \\\n pam_permit.so\n");
-    assert!(has(&rules(dir.path()), "PERS-PAM-PERMIT"));
+    assert!(has_pam_backdoor(&rules(dir.path())));
 }
 
 #[test]
@@ -50,7 +60,7 @@ fn pam_includes_are_followed_and_those_outside_pam_d_are_pointed_out() {
     let found = rules(root);
     assert_eq!(found.iter().filter(|(r, s)| r == "PERS-PAM-INCLUDE" && *s == Severity::High).count(), 2, "{found:?}");
     // what they include is read: both files hold the backdoor
-    assert_eq!(found.iter().filter(|(r, _)| r == "PERS-PAM-PERMIT").count(), 2, "{found:?}");
+    assert_eq!(found.iter().filter(|(r, _)| pam_backdoor(r)).count(), 2, "{found:?}");
 
     // Debian's own include is not pointed out
     let clean = tempfile::tempdir().expect("tempdir");
@@ -84,11 +94,11 @@ fn a_pam_jump_past_the_password_check_is_critical() {
          auth required pam_permit.so\n",
     );
     let found = rules(dir.path());
-    assert_eq!(found.iter().filter(|(r, s)| r == "PERS-PAM-JUMP" && *s == Severity::Critical).count(), 1, "{found:?}");
+    assert_eq!(found.iter().filter(|(r, s)| pam_backdoor(r) && *s == Severity::Critical).count(), 1, "{found:?}");
 
     let always = tempfile::tempdir().expect("tempdir");
     write(always.path(), "/etc/pam.d/sshd", "auth sufficient pam_succeed_if.so uid >= 0 quiet\n");
-    assert!(has(&rules(always.path()), "PERS-PAM-JUMP"));
+    assert!(has_pam_backdoor(&rules(always.path())));
 
     // Debian's own stack is not one
     let stock = tempfile::tempdir().expect("tempdir");
@@ -261,7 +271,7 @@ fn a_comment_ending_in_a_backslash_continues_nothing() {
     assert_eq!(lines[1].1, "auth sufficient pam_permit.so");
     let dir = tempfile::tempdir().expect("tempdir");
     write(dir.path(), "/etc/pam.d/sshd", "auth required pam_env.so # \\\nauth sufficient pam_permit.so\n");
-    assert!(has(&rules(dir.path()), "PERS-PAM-PERMIT"));
+    assert!(has_pam_backdoor(&rules(dir.path())));
 
     // and the same for sudo, whose lexer reads a comment to the end of the line
     let sudo = tempfile::tempdir().expect("tempdir");
@@ -354,7 +364,7 @@ fn small_forms_of_the_same_things() {
     // pam_succeed_if of any condition, as sufficient in auth
     let dir = tempfile::tempdir().expect("tempdir");
     write(dir.path(), "/etc/pam.d/sshd", "auth sufficient pam_succeed_if.so user != mallory\n");
-    assert!(rules(dir.path()).contains(&("PERS-PAM-JUMP".to_string(), Severity::High)));
+    assert!(rules(dir.path()).iter().any(|(r, s)| pam_backdoor(r) && *s == Severity::High));
 
     // tags after NOPASSWD, and a -= before a += on one line
     let sudo = tempfile::tempdir().expect("tempdir");
@@ -666,7 +676,7 @@ fn files_of_the_folder_do_not_use_up_the_limit_but_too_many_included_ones_are_a_
     }
     write(root, "/etc/pam.d/sshd", "auth sufficient pam_permit.so\n");
     let found = rules(root);
-    assert!(has(&found, "PERS-PAM-PERMIT"), "the real file was read");
+    assert!(has_pam_backdoor(&found), "the real file was read");
     assert!(!has(&found, "PERS-INCLUDE-LIMIT"), "{found:?}");
     // 301 included files: a finding
     let mut includes = String::new();

@@ -16,6 +16,7 @@ pub mod history;
 pub mod hooks;
 pub mod keys;
 pub mod packages;
+mod pam_eval;
 pub mod pycode;
 pub mod python;
 pub mod rules;

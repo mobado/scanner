@@ -134,12 +134,14 @@ fn pam_jump(control: &str) -> u32 {
 /// A condition that holds for every account, given to `pam_succeed_if` (`uid >= 0`). There are
 /// many ways to write one, so the check does not depend on this: any `pam_succeed_if` that lets an
 /// auth line through or jumps is pointed out; this only makes it Critical.
-fn always_true(args: &[String]) -> bool {
+pub(super) fn always_true(args: &[String]) -> bool {
     let text: String = args.iter().flat_map(|a| a.chars()).filter(|c| !c.is_whitespace()).collect();
     text.contains("uid>=0") || text.contains("gid>=0")
 }
 
 pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
+    // the stacks as a whole first: a line that a PERS-PAM-BYPASS finding names is not told again below
+    let bypassing = super::pam_eval::check(ctx, col);
     let mut files: Vec<String> =
         super::listed(ctx, col, "/etc/pam.d").into_iter().map(|n| format!("/etc/pam.d/{n}")).collect();
     files.push("/etc/pam.conf".into());
@@ -207,7 +209,8 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
             let ctl = control.to_lowercase();
             let lets_through = ctl == "sufficient" || ctl.contains("success=done") || ctl.contains("default=done");
             let jump = pam_jump(&ctl);
-            if modname == "pam_permit" && (ty == "auth" || ty == "account") && lets_through {
+            let told = bypassing.contains(&format!("{path}:{lineno}"));
+            if modname == "pam_permit" && (ty == "auth" || ty == "account") && lets_through && !told {
                 col.push(
                     Finding::new(Severity::Critical, MODULE, "PERS-PAM-PERMIT", format!("pam_permit.so lets logins through in {path}"))
                         .evidence(ev.clone())
@@ -217,7 +220,9 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
                 );
             }
             let succeed_if = modname == "pam_succeed_if" && ty == "auth" && (lets_through || jump > 0);
-            if (matches!(ty.as_str(), "auth" | "account") && modname == "pam_permit" && jump > 0) || succeed_if {
+            if ((matches!(ty.as_str(), "auth" | "account") && modname == "pam_permit" && jump > 0) || succeed_if)
+                && !told
+            {
                 // pam_succeed_if can be given a condition that is always true in more ways than
                 // can be listed, so every one that lets auth through or jumps is pointed out
                 let severity = if succeed_if && !always_true(&args) { Severity::High } else { Severity::Critical };
