@@ -657,17 +657,6 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 
 // ---------------------------------------------------------------- dpkg, pip, npm
 
-/// "https://user:token@host/x" -> "https://host/x"
-fn hide_credentials(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            format!("{scheme}://{}{path}", authority.rsplit('@').next().unwrap_or(authority))
-        }
-        None => url.to_string(),
-    }
-}
-
 /// Settings in a pip or npm configuration that change where packages come from or what runs. Tokens
 /// and passwords are never returned.
 pub fn package_settings(text: &str, npm: bool) -> Vec<(Severity, String)> {
@@ -699,16 +688,17 @@ pub fn package_settings(text: &str, npm: bool) -> Vec<(Severity, String)> {
         let urls = value.split_whitespace().filter(|v| v.contains("://"));
         if !npm && ["index-url", "extra-index-url", "find-links"].contains(&key.as_str()) {
             out.extend(
-                urls.filter(|u| !usual(u)).map(|u| (Severity::Medium, format!("{key} = {}", hide_credentials(u)))),
+                urls.filter(|u| !usual(u))
+                    .map(|u| (Severity::Medium, format!("{key} = {}", crate::modules::common::without_credentials(u)))),
             );
         } else if !npm && key == "trusted-host" {
             out.push((Severity::Medium, format!("trusted-host = {value} (no certificate check)")));
         } else if npm && key == "registry" && !usual(value) {
-            out.push((Severity::Medium, format!("registry = {}", hide_credentials(value))));
+            out.push((Severity::Medium, format!("registry = {}", crate::modules::common::without_credentials(value))));
         } else if npm && key.ends_with(":registry") && !usual(value) {
-            out.push((Severity::Low, format!("{key} = {}", hide_credentials(value))));
+            out.push((Severity::Low, format!("{key} = {}", crate::modules::common::without_credentials(value))));
         } else if npm && ["script-shell", "onload-script", "init-module"].contains(&key.as_str()) {
-            out.push((Severity::High, format!("{key} = {}", hide_credentials(value))));
+            out.push((Severity::High, format!("{key} = {}", crate::modules::common::without_credentials(value))));
         } else if npm && key == "strict-ssl" && value == "false" {
             out.push((Severity::Medium, "strict-ssl = false (no certificate check)".into()));
         }

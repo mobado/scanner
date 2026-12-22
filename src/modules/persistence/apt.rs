@@ -152,10 +152,11 @@ pub fn parse_deb822(path: &str, text: &str) -> Vec<AptSource> {
     out
 }
 
-/// "http://user:pw@host:80/debian" -> "host"
+/// "http://user:pw@host:80/debian" -> "host". The server is named before the first `/`, `?` or
+/// `#`: an `@` after it is not the end of credentials.
 pub fn host_of(uri: &str) -> Option<String> {
     let (_, rest) = uri.split_once("://")?;
-    let authority = rest.split('/').next()?;
+    let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority.rsplit('@').next()?;
     let host = match host.strip_prefix('[') {
         Some(v6) => v6.split(']').next()?,
@@ -412,14 +413,6 @@ pub fn judge_apt_setting(key: &str, value: &str) -> Option<(Severity, &'static s
     }
 }
 
-/// "http://user:secret@proxy:3128" -> "http://proxy:3128"
-fn without_password(value: &str) -> String {
-    match value.split_once("://") {
-        Some((scheme, rest)) => format!("{scheme}://{}", rest.rsplit('@').next().unwrap_or(rest)),
-        None => value.to_string(),
-    }
-}
-
 /// "/etc/apt/sources.list:3 http://host" without the ":3".
 fn without_line_number(line: &str) -> String {
     let (origin, rest) = line.split_once(' ').unwrap_or((line, ""));
@@ -435,8 +428,9 @@ fn check_settings(col: &mut Collector, files: &[(String, String)]) {
         let found: Vec<(Severity, String)> = apt_settings(text)
             .into_iter()
             .filter_map(|(key, value)| {
-                judge_apt_setting(&key, &value)
-                    .map(|(s, why)| (s, format!("{key} \"{}\"  ← {why}", without_password(&value))))
+                judge_apt_setting(&key, &value).map(|(s, why)| {
+                    (s, format!("{key} \"{}\"  ← {why}", crate::modules::common::without_credentials(&value)))
+                })
             })
             .collect();
         let Some(severity) = found.iter().map(|f| f.0).max() else { continue };

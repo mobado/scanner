@@ -70,16 +70,6 @@ pub(super) fn setting_finding(
     );
 }
 
-/// "http://user:secret@host" -> "http://host"
-fn without_password(value: &str) -> String {
-    match value.rsplit_once('@') {
-        Some((before, after)) => {
-            format!("{}{after}", before.split_once("://").map(|(s, _)| format!("{s}://")).unwrap_or_default())
-        }
-        None => value.to_string(),
-    }
-}
-
 // ---------------------------------------------------------------- D-Bus services and portals
 
 /// Service names whose owner receives passwords, files or the screen.
@@ -292,7 +282,7 @@ fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
             let lines = entries
                 .iter()
                 .filter(|(_, v)| !v.is_empty())
-                .map(|(k, v)| format!("{k}={}", without_password(v)))
+                .map(|(k, v)| format!("{k}={}", crate::modules::common::without_credentials(v)))
                 .collect();
             setting_finding(col, Severity::Medium, "PERS-DESKTOP-PROXY", format!("KDE sends traffic through a proxy: {proxy}"), &proxy, lines, "Programs that follow the desktop's settings send their traffic through this server. VPNs and company networks do that; malware does it to read traffic.");
         }
@@ -320,7 +310,11 @@ fn judge_gnome(ctx: &ScanCtx, col: &mut Collector, path: &str, settings: &BTreeM
         let lines = settings
             .iter()
             .filter(|(k, _)| k.starts_with("/system/proxy/") && !k.ends_with("password") && !k.ends_with("user"))
-            .filter_map(|(k, v)| v.text().filter(|v| !v.is_empty()).map(|v| format!("{k} = {}", without_password(v))))
+            .filter_map(|(k, v)| {
+                v.text()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| format!("{k} = {}", crate::modules::common::without_credentials(v)))
+            })
             .collect();
         setting_finding(col, Severity::Medium, "PERS-DESKTOP-PROXY", format!("GNOME settings send traffic through a proxy: {path}"), path, lines, "Programs that follow the desktop's settings send their traffic through this server. VPNs and company networks do that; malware does it to read traffic.");
     }

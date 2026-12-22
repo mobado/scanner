@@ -178,14 +178,6 @@ pub fn firefox_addons(data: &Value) -> Vec<AddOn> {
     out
 }
 
-/// "http://user:secret@host/x" -> "http://host/x"
-fn without_password(value: &str) -> String {
-    match (value.find("://"), value.rfind('@')) {
-        (Some(a), Some(b)) if b > a => format!("{}{}", &value[..a + 3], &value[b + 1..]),
-        _ => value.to_string(),
-    }
-}
-
 /// Settings in `prefs.js` or `user.js` that redirect or open up Firefox: (severity, description).
 pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
     let mut map = std::collections::BTreeMap::new();
@@ -204,7 +196,7 @@ pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
                 .iter()
                 .filter_map(|p| {
                     let host = get(&format!("network.proxy.{p}"));
-                    (!host.is_empty()).then(|| format!("{p} {}", without_password(host)))
+                    (!host.is_empty()).then(|| format!("{p} {}", crate::modules::common::without_credentials(host)))
                 })
                 .collect();
             if !hosts.is_empty() {
@@ -216,7 +208,7 @@ pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
                 Severity::Medium,
                 format!(
                     "a proxy script decides where traffic goes: {}",
-                    without_password(get("network.proxy.autoconfig_url"))
+                    crate::modules::common::without_credentials(get("network.proxy.autoconfig_url"))
                 ),
             ));
         }
@@ -229,12 +221,21 @@ pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
     {
         out.push((
             Severity::Medium,
-            format!("name lookups go to an unfamiliar server: {}", without_password(get("network.trr.uri"))),
+            format!(
+                "name lookups go to an unfamiliar server: {}",
+                crate::modules::common::without_credentials(get("network.trr.uri"))
+            ),
         ));
     }
     let home_page = get("browser.startup.homepage");
     if home_page.starts_with("http://") {
-        out.push((Severity::Low, format!("the home page is an unencrypted address: {}", without_password(home_page))));
+        out.push((
+            Severity::Low,
+            format!(
+                "the home page is an unencrypted address: {}",
+                crate::modules::common::without_credentials(home_page)
+            ),
+        ));
     }
     if get("xpinstall.signatures.required") == "false" {
         out.push((Severity::Medium, "unsigned add-ons are allowed (xpinstall.signatures.required = false)".into()));
@@ -296,7 +297,10 @@ pub fn chromium_settings(data: &Value) -> Vec<(Severity, String)> {
     if engine.starts_with("http") && !on_site(engine, &SEARCH_ENGINES) {
         out.push((
             Severity::Medium,
-            format!("searches go to an unfamiliar search engine: {}", without_password(engine)),
+            format!(
+                "searches go to an unfamiliar search engine: {}",
+                crate::modules::common::without_credentials(engine)
+            ),
         ));
     }
     if data.pointer("/session/restore_on_startup").and_then(Value::as_i64) == Some(4) {
@@ -306,7 +310,7 @@ pub fn chromium_settings(data: &Value) -> Vec<(Severity, String)> {
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .map(without_password)
+            .map(crate::modules::common::without_credentials)
             .collect();
         let odd: Vec<&String> = pages.iter().filter(|p| p.starts_with("http://")).collect();
         if !odd.is_empty() {
@@ -321,7 +325,10 @@ pub fn chromium_settings(data: &Value) -> Vec<(Severity, String)> {
     }
     let dns = data.pointer("/dns_over_https/templates").and_then(Value::as_str).unwrap_or("");
     if dns.starts_with("http") && !is_known_dns(dns) {
-        out.push((Severity::Medium, format!("name lookups go to an unfamiliar server: {}", without_password(dns))));
+        out.push((
+            Severity::Medium,
+            format!("name lookups go to an unfamiliar server: {}", crate::modules::common::without_credentials(dns)),
+        ));
     }
     out
 }
@@ -494,7 +501,10 @@ fn check_chromium(ctx: &ScanCtx, col: &mut Collector, home: &str) {
                         .or_else(|| data.pointer("/proxy/pac_url"))
                         .and_then(Value::as_str)
                         .unwrap_or("?");
-                    settings.push((Severity::Medium, format!("proxy ({mode}): {}", without_password(target))));
+                    settings.push((
+                        Severity::Medium,
+                        format!("proxy ({mode}): {}", crate::modules::common::without_credentials(target)),
+                    ));
                 }
             }
             report_addons(col, &profile, addons);
@@ -577,14 +587,21 @@ fn check_policies(ctx: &ScanCtx, col: &mut Collector) {
         let mut found = Vec::new();
         for key in ["ExtensionInstallForcelist", "ProxySettings", "ProxyMode", "ProxyServer"] {
             if let Some(v) = data.get(key) {
-                found.push((Severity::Medium, format!("{key}: {}", clip(&without_password(&v.to_string()), 300))));
+                found.push((
+                    Severity::Medium,
+                    format!("{key}: {}", clip(&crate::modules::common::without_credentials(&v.to_string()), 300)),
+                ));
             }
         }
         for key in ["/policies/Extensions/Install", "/policies/Proxy"] {
             if let Some(v) = data.pointer(key) {
                 found.push((
                     Severity::Medium,
-                    format!("{}: {}", &key[10..], clip(&without_password(&v.to_string()), 300)),
+                    format!(
+                        "{}: {}",
+                        &key[10..],
+                        clip(&crate::modules::common::without_credentials(&v.to_string()), 300)
+                    ),
                 ));
             }
         }
