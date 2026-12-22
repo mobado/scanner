@@ -15,6 +15,71 @@
 //! * the result of a lookup is checked to be under the root, so a folder moved away during the
 //!   lookup cannot take the scanner outside it.
 
+/// Debian's multiarch name of the architecture the scanner is built for: the folder of its libraries
+/// and PAM modules under `/usr/lib` (`x86_64-linux-gnu` on amd64). A literal, for `concat!`.
+#[cfg(target_arch = "x86_64")]
+#[macro_export]
+macro_rules! multiarch {
+    () => {
+        "x86_64-linux-gnu"
+    };
+}
+#[cfg(target_arch = "aarch64")]
+#[macro_export]
+macro_rules! multiarch {
+    () => {
+        "aarch64-linux-gnu"
+    };
+}
+#[cfg(target_arch = "x86")]
+#[macro_export]
+macro_rules! multiarch {
+    () => {
+        "i386-linux-gnu"
+    };
+}
+#[cfg(target_arch = "arm")]
+#[macro_export]
+macro_rules! multiarch {
+    () => {
+        "arm-linux-gnueabihf"
+    };
+}
+#[cfg(target_arch = "riscv64")]
+#[macro_export]
+macro_rules! multiarch {
+    () => {
+        "riscv64-linux-gnu"
+    };
+}
+#[cfg(target_arch = "powerpc64")]
+#[macro_export]
+macro_rules! multiarch {
+    () => {
+        "powerpc64le-linux-gnu"
+    };
+}
+#[cfg(target_arch = "s390x")]
+#[macro_export]
+macro_rules! multiarch {
+    () => {
+        "s390x-linux-gnu"
+    };
+}
+#[cfg(not(any(
+    target_arch = "x86_64",
+    target_arch = "aarch64",
+    target_arch = "x86",
+    target_arch = "arm",
+    target_arch = "riscv64",
+    target_arch = "powerpc64",
+    target_arch = "s390x"
+)))]
+compile_error!("add Debian's multiarch name of this architecture to src/sys/mod.rs");
+
+/// See [`multiarch!`].
+pub const MULTIARCH: &str = crate::multiarch!();
+
 mod access;
 pub mod dpkg_index;
 pub mod mounttable;

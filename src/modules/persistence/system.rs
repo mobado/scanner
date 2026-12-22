@@ -51,8 +51,12 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
     Some((ty, tokens[1].clone(), tokens[2].clone(), tokens[3..].to_vec()))
 }
 
-pub const PAM_DIRS: [&str; 4] =
-    ["/usr/lib/x86_64-linux-gnu/security", "/lib/x86_64-linux-gnu/security", "/usr/lib/security", "/lib/security"];
+pub const PAM_DIRS: [&str; 4] = [
+    concat!("/usr/lib/", crate::multiarch!(), "/security"),
+    concat!("/lib/", crate::multiarch!(), "/security"),
+    "/usr/lib/security",
+    "/lib/security",
+];
 
 /// A PAM file's lines as PAM reads them. Everything from the first `#` on is a comment, whatever
 /// comes before it, and it is cut away *before* the end of the line is looked at: a `\` after a `#`

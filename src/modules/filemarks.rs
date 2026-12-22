@@ -299,7 +299,7 @@ const LOCK_DIRS: [&str; 7] = [
     "/usr/bin",
     "/usr/sbin",
     "/usr/lib/systemd",
-    "/usr/lib/x86_64-linux-gnu/security",
+    concat!("/usr/lib/", crate::multiarch!(), "/security"),
     "/root",
     "/var/spool/cron",
 ];
@@ -732,7 +732,7 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
     }
     let is_file = |p: &str| ctx.sys.symlink_metadata(p).map(|m| m.is_file()).unwrap_or(false);
     let mut paths: Vec<String> = SYSTEM_PROGRAMS.iter().map(|p| p.to_string()).filter(|p| is_file(p)).collect();
-    let pam_dir = "/usr/lib/x86_64-linux-gnu/security";
+    let pam_dir = concat!("/usr/lib/", crate::multiarch!(), "/security");
     paths.extend(
         ctx.sys
             .dir_names(pam_dir)
@@ -741,7 +741,7 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
             .filter(|p| p.ends_with(".so") && is_file(p)),
     );
     // the libraries every login goes through
-    let lib_dir = "/usr/lib/x86_64-linux-gnu";
+    let lib_dir = concat!("/usr/lib/", crate::multiarch!());
     let core = |n: &String| {
         ["libpam.so", "libpam_misc.so", "libpamc.so", "libc.so.6", "ld-linux"].iter().any(|p| n.starts_with(p))
     };

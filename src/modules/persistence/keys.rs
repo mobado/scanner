@@ -87,11 +87,16 @@ fn full_path(ctx: &ScanCtx, target: &str, home: &str) -> String {
     if target.starts_with('/') {
         return target;
     }
-    ["/usr/lib/x86_64-linux-gnu/pkcs11", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu/pkcs11", "/usr/bin"]
-        .iter()
-        .map(|d| format!("{d}/{target}"))
-        .find(|p| ctx.sys.exists(p))
-        .unwrap_or(target)
+    [
+        concat!("/usr/lib/", crate::multiarch!(), "/pkcs11"),
+        concat!("/usr/lib/", crate::multiarch!()),
+        "/usr/lib/aarch64-linux-gnu/pkcs11",
+        "/usr/bin",
+    ]
+    .iter()
+    .map(|d| format!("{d}/{target}"))
+    .find(|p| ctx.sys.exists(p))
+    .unwrap_or(target)
 }
 
 /// How worrying a named program or library is: (severity, reason). `None` for packaged ones.

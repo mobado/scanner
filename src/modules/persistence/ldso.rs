@@ -3,8 +3,14 @@
 use super::*;
 
 /// The folders the loader searches without being told to.
-pub(crate) const LIBRARY_DEFAULTS: [&str; 6] =
-    ["/lib", "/usr/lib", "/lib64", "/usr/lib64", "/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu"];
+pub(crate) const LIBRARY_DEFAULTS: [&str; 6] = [
+    "/lib",
+    "/usr/lib",
+    "/lib64",
+    "/usr/lib64",
+    concat!("/lib/", crate::multiarch!()),
+    concat!("/usr/lib/", crate::multiarch!()),
+];
 
 /// Why a folder of libraries (or programs) is a danger: a temporary or home folder, or one that an
 /// ordinary user can change: the folder itself, or any folder above it, since whoever can write
