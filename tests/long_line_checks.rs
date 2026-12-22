@@ -165,3 +165,41 @@ fn many_secret_values_in_json_are_hidden_in_proportion() {
     assert!(!hidden.contains("one") && !hidden.contains("two"), "{hidden}");
     assert!(hidden.contains("\"user\":\"anna\"") && hidden.ends_with("\"}"), "{hidden}");
 }
+
+/// A shell history of `size` bytes of different suspicious commands.
+fn suspicious_history(size: usize) -> String {
+    let mut text = String::new();
+    let mut n = 0;
+    while text.len() < size {
+        text.push_str(&format!("chattr +i /tmp/f{n}\n"));
+        n += 1;
+    }
+    text
+}
+
+/// The PERS-HISTORY finding of a scan of a made-up computer whose root has this history.
+fn history_finding(history: &str) -> scanner::finding::Finding {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("etc")).expect("etc");
+    std::fs::create_dir_all(root.join("root")).expect("root");
+    std::fs::write(root.join("etc/passwd"), "root:x:0:0::/root:/bin/bash\n").expect("passwd");
+    std::fs::write(root.join("root/.bash_history"), history).expect("history");
+    let opts =
+        scanner::ScanOptions { modules: vec![scanner::ModuleId::Persistence], ..scanner::ScanOptions::default() };
+    let report = scanner::run_scan(&scanner::SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    report.findings.into_iter().find(|f| f.rule == "PERS-HISTORY").expect("a history finding")
+}
+
+#[test]
+fn a_history_of_many_different_suspicious_commands_is_read_in_proportion() {
+    grows_in_proportion("chattr +i /tmp/fN, all different", 512, &suspicious_history, &|history| {
+        history_finding(history);
+    });
+    // every one is counted, and the finding says how many it does not list
+    let found = history_finding(&suspicious_history(256 * 1024));
+    let count: usize = found.title.split_whitespace().next().and_then(|n| n.parse().ok()).expect("a count");
+    assert!(count > 10_000, "{}", found.title);
+    assert!(found.subjects.len() < 2000, "{} subjects", found.subjects.len());
+    assert!(found.subjects.iter().any(|s| s.contains("more not listed")), "{:?}", found.subjects.last());
+}

@@ -11,6 +11,9 @@ const FILES: [&str; 4] = [".bash_history", ".zsh_history", ".sh_history", ".loca
 /// Only the end of a very large history is read.
 const HISTORY_READ: u64 = 4 * 1024 * 1024;
 const SHOWN: usize = 15;
+/// The most commands of one history that a finding lists (worst first, newest first among equals);
+/// it counts them all and says how many it does not list.
+const LISTED: usize = 500;
 
 /// The command part of a history line (zsh writes ": time:0;command", fish "- cmd: command").
 fn command_of(line: &str) -> Option<&str> {
@@ -115,26 +118,47 @@ pub fn check_histories(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32
             // the newest commands are at the end
             let Ok(bytes) = ctx.sys.read_tail(&path, HISTORY_READ) else { continue };
             let text = String::from_utf8_lossy(&bytes);
-            let mut hits: Vec<(Severity, String)> = Vec::new();
-            for line in text.lines() {
+            // (severity, line number, what is shown): the worst and newest are kept
+            let mut hits: Vec<(Severity, usize, String)> = Vec::new();
+            // what was seen already, by a digest with a key of this run's own (so that no history can
+            // be written to make two lines look the same); looked up, not searched, so that the time
+            // is in proportion to the number of lines
+            let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+            let keyed = std::collections::hash_map::RandomState::new();
+            let mut worst: Option<Severity> = None;
+            let mut total = 0usize;
+            let best_first = |hits: &mut Vec<(Severity, usize, String)>| {
+                hits.sort_by_key(|(severity, n, _)| (std::cmp::Reverse(*severity), std::cmp::Reverse(*n)));
+            };
+            for (n, line) in text.lines().enumerate() {
                 let Some(command) = command_of(line) else { continue };
                 let Some((severity, why)) = judge_command(ctx, command) else { continue };
                 // what somebody typed may hold a token or a password: it is not copied into a report that the window,
                 // which runs as the user, receives and may save
                 let shown =
                     format!("{}  ← {why}", clip_id(&crate::modules::secrets::hide_command_secrets(command), 200));
-                if !hits.iter().any(|(_, l)| *l == shown) {
-                    hits.push((severity, shown));
+                if !seen.insert(std::hash::BuildHasher::hash_one(&keyed, &shown)) {
+                    continue;
+                }
+                total += 1;
+                worst = worst.max(Some(severity));
+                hits.push((severity, n, shown));
+                // kept to the ones that will be listed, now and then, so that memory stays small
+                if hits.len() >= 2 * LISTED {
+                    best_first(&mut hits);
+                    hits.truncate(LISTED);
                 }
             }
-            let Some(worst) = hits.iter().map(|(s, _)| *s).max() else { continue };
-            let total = hits.len();
-            // all of them, including those the evidence leaves out
-            let about: Vec<String> = hits.iter().map(|(_, line)| format!("{path}: {line}")).collect();
+            let Some(worst) = worst else { continue };
             // worst first, newest first among equals
-            hits.reverse();
-            hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-            let lines: Vec<String> = hits.into_iter().take(SHOWN).map(|(_, l)| l).collect();
+            best_first(&mut hits);
+            hits.truncate(LISTED);
+            // all that are listed, including those the evidence leaves out, and how many more there are
+            let mut about: Vec<String> = hits.iter().map(|(_, _, line)| format!("{path}: {line}")).collect();
+            if total > hits.len() {
+                about.push(format!("{path}: … and {} more not listed", total - hits.len()));
+            }
+            let lines: Vec<String> = hits.into_iter().take(SHOWN).map(|(_, _, l)| l).collect();
             col.push(
                 Finding::new(worst, MODULE, "PERS-HISTORY", format!("{total} suspicious command(s) in {user}'s shell history: {path}"))
                     .path(&path)
