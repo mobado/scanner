@@ -28,7 +28,8 @@ the setup is missing or out of date.
 The setup asks for your password, creates `scanlab` if it is missing (its own group and `kvm`,
 never `sudo`), makes `/opt/scanner-lab` yours (0755; an older one is taken over), gives
 `scanlab` your MalwareBazaar key if you say yes (or lets you paste one), records `scanlab`'s
-login files, installs the git hooks described under "Kept up to date", and adds one rule,
+login files, takes away the git hooks that older versions of it installed (only those marked
+`# scanner-lab`; it installs none), and adds one rule,
 `/etc/sudoers.d/scanner-lab` (checked with `visudo` first): your account may act as `scanlab`
 without a password. Run it again after an update of these scripts.
 
@@ -71,12 +72,12 @@ cannot change it. It is **never part of the scanner's `.deb`**.
 * The test machine is prepared again when the checksum in `made-from` changes, and when
   `made-from` is **older than 14 days**; then the Debian image is fetched again as well.
 * Every `series`, `again` and `update` does this first, so nothing has to be remembered.
-* `setup-scanlab.sh` installs git hooks (`post-commit`, `post-merge`, `post-checkout`, marked
-  `# scanner-lab`) that start `as-scanlab.sh update` in the background (`nohup`; the log is
-  `target/scanlab-update.log`). A hook of yours that is there already is left alone, and the
-  setup says so. `setup-scanlab.sh remove` takes our hooks away, and nothing else.
-* `scripts/build-deb.sh` starts the same update after a build, but only if `/opt/scanner-lab`
-  exists and is yours, and never in CI.
+* There are no git hooks: a hook runs on every commit, merge and checkout, which is more than
+  the lab needs. `setup-scanlab.sh` (and `setup-scanlab.sh remove`) takes away the hooks that
+  older versions installed (`post-commit`, `post-merge`, `post-checkout`, marked
+  `# scanner-lab`), and never a hook of yours. Update by hand with `as-scanlab.sh update`.
+* `scripts/build-deb.sh` starts `as-scanlab.sh update` in the background after a build, but
+  only if `/opt/scanner-lab` exists and is yours, and never in CI.
 
 ## What the lab is doing now
 

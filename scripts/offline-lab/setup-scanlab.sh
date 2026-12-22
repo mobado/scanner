@@ -7,13 +7,13 @@
 #     scanlab can read but not change, and as-scanlab.sh keeps them up to date,
 #   * lets your account act as scanlab without a password, so that as-scanlab.sh also works
 #     when a program of yours (such as the builder in Craft Anything) runs it,
-#   * installs git hooks (post-commit, post-merge, post-checkout) that update the lab in the
-#     background after each change; a hook of yours that is there already is left alone,
+#   * takes away the git hooks that older versions of this setup installed (marked
+#     "# scanner-lab"); it installs none, and a hook of yours is never touched,
 #   * records scanlab's login files, to see later that nothing was added to them,
 #   * gives scanlab a MalwareBazaar key.
 #
 #   sh scripts/offline-lab/setup-scanlab.sh
-#   sh scripts/offline-lab/setup-scanlab.sh remove     takes the permission and our hooks back
+#   sh scripts/offline-lab/setup-scanlab.sh remove     takes the permission back
 #
 # What the rule allows: every program running as you can then do anything scanlab can, and
 # nothing more. scanlab has less than you (no sudo, none of your files), but it holds the lab's
@@ -39,8 +39,9 @@ as_lab() { "$SUDO" -u scanlab -H "$@"; }
 # shellcheck source=lab-common.sh
 . "$here/lab-common.sh"
 
-# The hooks start the update in the background: nothing waits for it, and what it says goes to
-# target/scanlab-update.log.
+# Older versions of this setup installed these git hooks. A hook runs whatever is in it on every
+# commit, merge and checkout, so this setup installs none any more and only takes ours away: a
+# hook of ours is the one with a line "# scanner-lab"; any other hook is the owner's and is left.
 hook_names="post-commit post-merge post-checkout"
 hooks_folder() {
     folder=$(git -C "$app" rev-parse --git-path hooks 2>/dev/null) || return 1
@@ -51,17 +52,22 @@ hooks_folder() {
     printf '%s\n' "$folder"
 }
 
+remove_old_hooks() {
+    folder=$(hooks_folder) || return 0
+    for hook in $hook_names; do
+        # a link is never ours: what it points at is left alone
+        if [ -f "$folder/$hook" ] && [ ! -L "$folder/$hook" ] && grep -q '^# scanner-lab$' "$folder/$hook"; then
+            rm -f "$folder/$hook"
+            echo "» Took away the old git hook $hook of this setup"
+        fi
+    done
+}
+
 if [ "${1:-}" = remove ]; then
     "$SUDO" rm -f "$rule"
-    if folder=$(hooks_folder); then
-        for hook in $hook_names; do
-            if [ -f "$folder/$hook" ] && grep -q '^# scanner-lab$' "$folder/$hook"; then
-                rm -f "$folder/$hook"
-            fi
-        done
-    fi
+    remove_old_hooks
     "$SUDO" -k
-    echo "Removed: acting as scanlab asks for your password again, and the git hooks of this setup are gone."
+    echo "Removed: acting as scanlab asks for your password again."
     exit 0
 fi
 [ $# = 0 ] || fail "the only word it takes is: remove"
@@ -100,30 +106,8 @@ echo "» Added $rule: $user may act as scanlab without a password"
 # the copy of the lab that older versions of this setup left in scanlab's home
 as_lab rm -rf "$lab_home/lab-code"
 
-if folder=$(hooks_folder); then
-    mkdir -p "$folder"
-    for hook in $hook_names; do
-        if [ -e "$folder/$hook" ] && ! grep -q '^# scanner-lab$' "$folder/$hook"; then
-            echo "» The git hook $hook is yours and was left alone: it does not update the lab (sh scripts/offline-lab/as-scanlab.sh update does)"
-            continue
-        fi
-        cat >"$folder/$hook" <<'END'
-#!/bin/sh
-# scanner-lab
-# Keeps the offline lab up to date after a change, in the background (see scripts/offline-lab).
-# What it does is written to target/scanlab-update.log. Take it out with setup-scanlab.sh remove.
-top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-[ -f "$top/scripts/offline-lab/as-scanlab.sh" ] || exit 0
-mkdir -p "$top/target"
-nohup sh "$top/scripts/offline-lab/as-scanlab.sh" update >>"$top/target/scanlab-update.log" 2>&1 </dev/null &
-exit 0
-END
-        chmod 0755 "$folder/$hook"
-    done
-    echo "» The lab now updates itself after commits, merges and checkouts (target/scanlab-update.log)"
-else
-    echo "» This folder is not a git repository: no hooks. Update the lab with: sh scripts/offline-lab/as-scanlab.sh update"
-fi
+remove_old_hooks
+echo "» No git hooks: bring the lab up to date with: sh scripts/offline-lab/as-scanlab.sh update"
 
 if ! as_lab test -s "$lab_home/.config/malwarebazaar.key"; then
     key=$HOME/.config/malwarebazaar.key

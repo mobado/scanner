@@ -249,9 +249,15 @@ class Scripts(unittest.TestCase):
 
 
 class Setup(Scripts):
-    def test_it_makes_the_folder_yours_adds_one_checked_rule_and_hooks_and_leaves_your_own_hook(self):
-        own = self.app / ".git" / "hooks" / "post-merge"
+    def test_it_makes_the_folder_yours_adds_one_checked_rule_and_installs_no_hooks(self):
+        hooks = self.app / ".git" / "hooks"
+        hooks.mkdir(parents=True, exist_ok=True)
+        own = hooks / "post-merge"
         own.write_text("#!/bin/sh\necho mine\n")
+        # hooks an older setup left: marked as ours, so they are taken away
+        for name in ["post-commit", "post-checkout"]:
+            (hooks / name).write_text("#!/bin/sh\n# scanner-lab\necho old\n")
+        before = sorted(p.name for p in hooks.iterdir())
         (self.root / "labhome" / "lab-code").mkdir()
         done, asked = self.run_script("setup-scanlab.sh", answer="y\n")
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -264,13 +270,12 @@ class Setup(Scripts):
         self.assertEqual([l for l in rule.read_text().splitlines() if not l.startswith("#")], [f"{self.user} ALL=(scanlab) NOPASSWD: ALL"])
         self.assertLess(asked.index("visudo -cf"), asked.index("install -m 0440 -o root -g root"))
         self.assertIn(f"rm -rf {self.root / 'labhome' / 'lab-code'}\n", asked)
-        # the hooks: ours are marked and run; yours is left alone, and setup says so
-        for name in ["post-commit", "post-checkout"]:
-            hook = self.app / ".git" / "hooks" / name
-            self.assertEqual(hook.read_text().splitlines()[1], "# scanner-lab")
-            self.assertTrue(os.access(hook, os.X_OK))
+        # the hooks: our old ones are gone, yours is left alone, and nothing new is installed
+        self.assertFalse((hooks / "post-commit").exists())
+        self.assertFalse((hooks / "post-checkout").exists())
         self.assertEqual(own.read_text(), "#!/bin/sh\necho mine\n")
-        self.assertIn("post-merge is yours and was left alone", done.stdout)
+        self.assertEqual(sorted(p.name for p in hooks.iterdir()), sorted(set(before) - {"post-commit", "post-checkout"}))
+        self.assertNotIn("# scanner-lab", "".join(p.read_text(errors="replace") for p in hooks.iterdir() if p.is_file()))
         # the key, and the record of scanlab's login files in the folder scanlab cannot write
         key = self.root / "labhome" / ".config" / "malwarebazaar.key"
         self.assertEqual((key.read_text(), key.stat().st_mode & 0o777), ("secret\n", 0o600))
@@ -281,11 +286,13 @@ class Setup(Scripts):
         # again: nothing breaks
         done, _ = self.run_script("setup-scanlab.sh", answer="y\n")
         self.assertEqual(done.returncode, 0, done.stderr)
-        # and taken back: the rule and our hooks, not yours
+        self.assertFalse((hooks / "post-commit").exists())
+        # and taken back: the rule and any old hook of ours, not yours
+        (hooks / "post-commit").write_text("#!/bin/sh\n# scanner-lab\necho old\n")
         done, _ = self.run_script("setup-scanlab.sh", "remove")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertFalse(rule.exists())
-        self.assertFalse((self.app / ".git" / "hooks" / "post-commit").exists())
+        self.assertFalse((hooks / "post-commit").exists())
         self.assertTrue(own.exists())
 
     def test_without_a_yes_the_key_is_typed_in_instead(self):
@@ -390,7 +397,7 @@ class Update(Scripts):
         self.assertGreater(waited, 1.0)
         self.assertIn("waiting", done.stderr)
 
-    def test_it_starts_by_itself_after_a_commit_and_after_a_build_but_only_where_it_is_set_up(self):
+    def test_it_starts_by_itself_after_a_build_but_only_where_it_is_set_up_and_never_after_a_commit(self):
         log = self.app / "target" / "scanlab-update.log"
         # not set up: a build starts nothing, in CI too
         done, _ = self.run_script("after-build.sh")
@@ -411,11 +418,12 @@ class Update(Scripts):
         self.assertEqual(done.returncode, 0)
         self.assertTrue(self.wait_for(log, "The lab is up to date"), log.read_text() if log.exists() else "no log")
         log.unlink()
-        # and a commit does the same through the hook
+        # a commit starts nothing: the setup installs no git hooks
         (self.app / "file.txt").write_text("x")
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "x")
-        self.assertTrue(self.wait_for(log, "The lab is up to date"), log.read_text() if log.exists() else "no log")
+        time.sleep(1.5)
+        self.assertFalse(log.exists())
 
 
 class Looking(Scripts):
