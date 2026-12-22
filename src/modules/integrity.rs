@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, SystemTime};
 
-pub const MODULE: &str = "integrity";
+pub const MODULE: &str = crate::names::INTEGRITY;
 
 /// Size of one record in wtmp/btmp (struct utmp on x86_64 and arm64).
 const UTMP_RECORD: usize = 384;

@@ -3,7 +3,6 @@
 //! Each tool is looked up in the system folders. If it is missing, a note is added and the scan
 //! continues. The tools run with a timeout, and their output is turned into [`Finding`]s.
 
-use crate::config::Config;
 use crate::display::clip;
 use crate::error::ScanError;
 use crate::finding::{Finding, Severity};
@@ -422,7 +421,8 @@ fn run(
 /// Run a tool if it is installed and add its findings to `col`.
 /// Returns whether the tool was run (false: it is missing, had no folder for its report, or could
 /// not be started).
-pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
+/// `timeout_secs` is how long it may run (`external_tool_timeout_secs`).
+pub fn run_tool(tool: Tool, timeout_secs: u64, col: &mut dyn Notes) -> bool {
     let Some(bin) = find_binary(tool.binary()) else {
         col.note(format!("{} is missing – skipped (install with: apt install {})", tool.binary(), tool.binary()));
         return false;
@@ -465,7 +465,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
             report_file.to_str().unwrap_or_default(),
         ]);
     }
-    let out = match run_capture(&bin, &args, cfg.external_tool_timeout_secs) {
+    let out = match run_capture(&bin, &args, timeout_secs) {
         Ok(o) => o,
         Err(e) => {
             col.note(e.to_string());
@@ -473,7 +473,7 @@ pub fn run_tool(tool: Tool, cfg: &Config, col: &mut dyn Notes) -> bool {
         }
     };
     if out.timed_out {
-        col.note(format!("{} was stopped after {} s", tool.binary(), cfg.external_tool_timeout_secs));
+        col.note(format!("{} was stopped after {} s", tool.binary(), timeout_secs));
     }
     // debsums ends with 0 (all well) or 2 (it found changed files); anything else, a stop, or cut
     // output means it did not look at everything: a gap, and the tool is not counted as run (what it

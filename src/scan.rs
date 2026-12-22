@@ -13,98 +13,12 @@ use crate::modules::{
 use crate::procinfo;
 use crate::report::Report;
 use crate::sys::{self, SysRoot};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
-pub enum ModuleId {
-    NetProc,
-    ProcAudit,
-    FsPerms,
-    Persistence,
-    DesktopSession,
-    Updates,
-    AuthLogs,
-    Kernel,
-    Services,
-    Integrity,
-}
-
-impl ModuleId {
-    pub const ALL: [ModuleId; 10] = [
-        ModuleId::NetProc,
-        ModuleId::ProcAudit,
-        ModuleId::FsPerms,
-        ModuleId::Persistence,
-        ModuleId::DesktopSession,
-        ModuleId::Kernel,
-        ModuleId::Services,
-        ModuleId::AuthLogs,
-        ModuleId::Integrity,
-        ModuleId::Updates,
-    ];
-    /// The modules a baseline needs (the updates check reports nothing about changes).
-    pub const CORE: [ModuleId; 5] =
-        [ModuleId::NetProc, ModuleId::ProcAudit, ModuleId::FsPerms, ModuleId::Persistence, ModuleId::DesktopSession];
-
-    pub fn id(&self) -> &'static str {
-        match self {
-            ModuleId::NetProc => "net_proc",
-            ModuleId::ProcAudit => "proc_audit",
-            ModuleId::FsPerms => "fs_perms",
-            ModuleId::Persistence => "persistence",
-            ModuleId::DesktopSession => "desktop_session",
-            ModuleId::Updates => "updates",
-            ModuleId::AuthLogs => "auth_logs",
-            ModuleId::Kernel => "kernel",
-            ModuleId::Services => "services",
-            ModuleId::Integrity => "integrity",
-        }
-    }
-
-    pub fn label(&self) -> &'static str {
-        match self {
-            ModuleId::NetProc => "Network and hidden processes",
-            ModuleId::ProcAudit => "Processes and run paths",
-            ModuleId::FsPerms => "File permissions and SUID/SGID",
-            ModuleId::Persistence => "Persistence (systemd, cron, SSH, PAM)",
-            ModuleId::DesktopSession => "Desktop session (autostart, KDE, GNOME, XFCE)",
-            ModuleId::Updates => "Pending updates",
-            ModuleId::AuthLogs => "Login attempts",
-            ModuleId::Kernel => "Kernel and modules",
-            ModuleId::Services => "Web files and containers",
-            ModuleId::Integrity => "Logs and clock",
-        }
-    }
-
-    pub fn describe(&self) -> &'static str {
-        match self {
-            ModuleId::NetProc => "Reverse/bind shells, unknown ports, hidden PIDs, disguised names",
-            ModuleId::ProcAudit => "Programs from /tmp or /dev/shm, deleted binaries, LD_PRELOAD",
-            ModuleId::FsPerms => "Walks local file systems (takes the longest)",
-            ModuleId::Persistence => "Services, scheduled jobs, keys and login",
-            ModuleId::DesktopSession => "What starts with the desktop, keyboard readers; little of it on servers",
-            ModuleId::Updates => "Security updates and reboot needed (apt simulation, installs nothing)",
-            ModuleId::AuthLogs => "Wrong passwords, unknown users, break-ins in the system logs",
-            ModuleId::Kernel => "Hidden or unknown modules, dangerous kernel settings",
-            ModuleId::Services => "Web shells, privileged containers, Docker access",
-            ModuleId::Integrity => "Cleared or damaged logs, journal check, clock",
-        }
-    }
-}
-
-impl std::str::FromStr for ModuleId {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        ModuleId::ALL
-            .iter()
-            .find(|m| m.id().eq_ignore_ascii_case(s.trim()))
-            .copied()
-            .ok_or_else(|| format!("unknown module '{s}' (net_proc, proc_audit, fs_perms, persistence, desktop_session, updates, auth_logs, kernel, services, integrity)"))
-    }
-}
+/// The detection modules (they are defined with them, in `modules`).
+pub use crate::modules::ModuleId;
 
 #[derive(Debug, Clone)]
 pub struct ScanOptions {
@@ -849,10 +763,10 @@ fn run_module(
 
 /// The outcome of a module that was stopped at its time limit: it ran, and what it saw is in the
 /// report, but not what it had not looked at by then.
-pub const STOPPED: &str = "stopped";
+pub const STOPPED: &str = crate::names::STOPPED;
 
 /// The outcome of a module that was not run, or did not end: nothing of it is in the report.
-pub const NOT_CHECKED: &str = "not checked";
+pub const NOT_CHECKED: &str = crate::names::NOT_CHECKED;
 
 /// The status of a module that was not checked, and why.
 fn not_checked(m: ModuleId, why: &str) -> crate::report::ModuleStatus {
@@ -1250,7 +1164,7 @@ fn run_tools(
         if sys.is_live() {
             for t in &opts.tools {
                 progress(&format!("Running external tool {} …", t.binary()));
-                if external_tools::run_tool(*t, cfg, col) {
+                if external_tools::run_tool(*t, cfg.external_tool_timeout_secs, col) {
                     tools_run.push(t.binary().to_string());
                 }
             }

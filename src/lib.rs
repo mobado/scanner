@@ -13,6 +13,7 @@
 pub mod apt_history;
 pub mod autobaseline;
 pub mod baseline;
+pub mod baseline_terms;
 pub mod cgroup;
 mod claims;
 pub mod clock;
@@ -34,6 +35,7 @@ pub mod html;
 pub mod mapped;
 pub mod modules;
 pub mod mounts;
+pub mod names;
 pub mod night;
 pub mod nightly;
 pub mod notes;

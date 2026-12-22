@@ -37,6 +37,8 @@ src/
 ├── notes.rs            the trait the lower layers write notes, gaps and findings to
 ├── cutshort.rs         searches that stopped at their limit, kept for the running scan
 ├── deadline.rs         the running module's time limit, asked by every long loop
+├── names.rs            names and paths several layers share (module names, status words, files)
+├── baseline_terms.rs   rule ids and protecting units and packages that the baseline and pkgverify share
 ├── apt_history.rs      what apt and aptitude did and when (their logs)
 ├── content.rs          what a file holds, read once, with the reason when it could not be
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)

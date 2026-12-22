@@ -924,7 +924,7 @@ impl Default for Config {
                 "brokepkg",
             ]),
             web_roots: s(&["/var/www", "/srv/www", "/srv/http", "/usr/share/nginx/html"]),
-            format_version: crate::config_check::FORMAT_VERSION,
+            format_version: super::FORMAT_VERSION,
             journal_verify_secs: 90,
             module_time_limit_secs: 600,
             wallet_watch_secs: 15,

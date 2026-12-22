@@ -70,7 +70,7 @@ impl Watched {
         Watched {
             whitelist: PathBuf::from(crate::config::SYSTEM_WHITELIST),
             whitelist_copy: PathBuf::from("/var/lib/scanner/whitelist-last-night.toml"),
-            baseline: PathBuf::from(crate::autobaseline::DEFAULT_PATH),
+            baseline: PathBuf::from(crate::names::AUTOMATIC_BASELINE),
             baseline_record: PathBuf::from("/var/lib/scanner/baseline-last-night.sha256"),
             guard: root_only,
         }

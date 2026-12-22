@@ -21,7 +21,7 @@ pub mod xdg;
 use super::persistence::home_dirs;
 use super::{Collector, ScanCtx};
 
-pub const MODULE: &str = "desktop_session";
+pub const MODULE: &str = crate::names::DESKTOP_SESSION;
 
 const LOGIN_SCREENS: [(&str, &str); 6] = [
     ("/usr/bin/sddm", "sddm"),

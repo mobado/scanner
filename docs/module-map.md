@@ -61,6 +61,13 @@ files listed above them (`CORE` in the test: `procinfo`, `external_tools`, `pkgv
 modules: a mode is asked about through `src/perms.rs` (`executable`, `others_write`,
 `group_or_others_write`, `sticky`, `octal`...), so every check means the same by it.
 
+The same test looks for cycles between all top modules of `src` (`config`, `modules`, `scan`,
+`report`...): there is none, except the ones `ALLOWED_CYCLES` in the test names with a reason
+(`config` and `config_update`, which are one thing in two files). Names that several layers share
+(module names, status words, the automatic baseline's path, root's alarm program) are in
+`src/names.rs`, and the rule ids and protecting units and packages that the baseline and
+`pkgverify` share in `src/baseline_terms.rs`, so that the core never names what is built on it.
+
 Text helpers (`clip`, `shq`) and the access-list reader live in the core; `modules::common` and
 `modules::persistence::python` re-export them under their old names.
 

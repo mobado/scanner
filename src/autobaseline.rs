@@ -4,13 +4,13 @@
 //! else is reported as `CFG-BASELINE-CHANGED`.
 
 use crate::baseline::Baseline;
+use crate::modules::ModuleId;
 use crate::report::Report;
-use crate::scan::ModuleId;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Path of the automatic baseline (readable by root only; the folder has mode 0700).
-pub const DEFAULT_PATH: &str = "/var/lib/scanner/baseline.json";
+pub const DEFAULT_PATH: &str = crate::names::AUTOMATIC_BASELINE;
 
 pub fn default_path() -> PathBuf {
     PathBuf::from(DEFAULT_PATH)

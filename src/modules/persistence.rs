@@ -127,7 +127,7 @@ pub(crate) fn home_dirs(ctx: &ScanCtx, accounts: &[Account]) -> Vec<(String, u32
 /// of one scan must not make them look new or removed in the next.
 fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
     // the last one is run as root by the nightly service, if it exists
-    for path in ["/var/lib/dpkg/diversions", "/etc/modules", crate::nightly::ALERT_PROGRAM] {
+    for path in ["/var/lib/dpkg/diversions", "/etc/modules", crate::names::ALERT_PROGRAM] {
         record(ctx, col, path);
     }
     for dir in [

@@ -19,7 +19,7 @@ use std::path::Path;
 mod compare;
 pub use compare::*;
 
-pub const MODULE: &str = "baseline";
+pub const MODULE: &str = crate::names::BASELINE;
 pub const FORMAT_VERSION: u32 = 1;
 
 /// The largest baseline read. One of a large desktop with every package file is tens of MB; a
@@ -567,7 +567,7 @@ pub fn backup_path(path: &Path) -> std::path::PathBuf {
 pub fn untrusted(path: &Path) -> Option<String> {
     let full = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let why = crate::trust::follow(&full).err()?;
-    let own = Path::new(crate::autobaseline::DEFAULT_PATH).parent().unwrap_or(Path::new("/var/lib/scanner"));
+    let own = Path::new(crate::names::AUTOMATIC_BASELINE).parent().unwrap_or(Path::new("/var/lib/scanner"));
     let quoted = |p: &Path| crate::modules::common::shq(&p.display().to_string());
     let advice = if full.starts_with(own) {
         format!("Check it, then give it back to root: sudo chown root:root {0} && sudo chmod 0600 {0}", quoted(&full))

@@ -30,7 +30,7 @@ pub fn untrusted(path: &Path) -> Option<String> {
     } else {
         format!(
             "To use it as root, check what it says, then install it: sudo install -m 0644 {} {SYSTEM_WHITELIST}",
-            crate::modules::common::shq(&full.display().to_string())
+            crate::verify::shq(&full.display().to_string())
         )
     };
     Some(format!(

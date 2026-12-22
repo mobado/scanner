@@ -219,8 +219,7 @@ impl Verify {
 /// and the word `sudo` inside `visudo` or in a path under `/etc/sudoers.d` does not matter.
 fn needs_root(command: &str) -> bool {
     let command = command.trim_start();
-    crate::finding::ROOT_COMMANDS.iter().any(|p| command.starts_with(p))
-        && command.split_whitespace().next() != Some("sudo")
+    ROOT_COMMANDS.iter().any(|p| command.starts_with(p)) && command.split_whitespace().next() != Some("sudo")
 }
 
 impl Verify {
@@ -641,6 +640,34 @@ pub fn shq(s: &str) -> String {
     out.push('\'');
     out
 }
+
+/// Commands that only work, or only show everything, as root.
+pub(crate) const ROOT_COMMANDS: [&str; 24] = [
+    "ss -w",
+    "lynis",
+    "sshd ",
+    "visudo",
+    "passwd ",
+    "dmesg",
+    "debsums",
+    "unhide",
+    "cat /proc/",
+    "ls -l /proc/",
+    "sha256sum /proc/",
+    "cp /proc/",
+    "find /proc/",
+    "ss -tulp",
+    "ss -tunap",
+    "crontab -l -u",
+    "cat /var/spool",
+    "cat /root",
+    "ssh-keygen -lf /root",
+    "stat /root",
+    "grep suggestion /var/log/lynis-report.dat",
+    "grep -c warning /var/log/lynis",
+    "cat /var/log/lynis",
+    "ls -l /var/spool/cron",
+];
 
 #[cfg(test)]
 mod tests {

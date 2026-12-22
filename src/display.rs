@@ -113,6 +113,12 @@ pub fn clip_id(s: &str, max: usize) -> String {
         s.to_string()
     } else {
         // a fingerprint of a text is of what may be shown of it, never of a secret in it
-        format!("{} ({})", clip(s, max), crate::finding::fingerprint(&crate::redact::text(s)))
+        format!("{} ({})", clip(s, max), fingerprint(&crate::redact::text(s)))
     }
+}
+
+/// A short fingerprint of a text.
+pub fn fingerprint(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }

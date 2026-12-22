@@ -9,9 +9,8 @@
 
 use crate::config::Config;
 
-/// The format of the whitelist file. Fields are only ever added (with a default), so an older file
-/// loads in a newer scanner unchanged; a file that says it is newer than this is refused.
-pub const FORMAT_VERSION: u32 = 1;
+/// The format of the whitelist file (defined with it, in `config`).
+pub use crate::config::FORMAT_VERSION;
 
 impl Config {
     /// Why this whitelist may not do what its writer meant: entries that match nothing, and numbers

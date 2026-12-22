@@ -266,7 +266,7 @@ impl Report {
     /// Keep only what differs from the baseline (`--baseline-diff`).
     pub fn keep_only_changes(&mut self) {
         let before = self.findings.len();
-        self.findings.retain(|f| f.module == crate::baseline::MODULE);
+        self.findings.retain(|f| f.module == crate::names::BASELINE);
         let others = before - self.findings.len();
         let against = self.baseline_compared.clone().unwrap_or_default();
         self.notes.insert(
@@ -326,7 +326,7 @@ impl Report {
     pub fn cut_by_time(&self) -> Vec<&str> {
         self.module_status
             .iter()
-            .filter(|s| s.outcome == crate::scan::STOPPED || s.outcome == crate::scan::NOT_CHECKED)
+            .filter(|s| s.outcome == crate::names::STOPPED || s.outcome == crate::names::NOT_CHECKED)
             .map(|s| s.module.as_str())
             .collect()
     }
@@ -502,7 +502,7 @@ impl Report {
         if !limited.is_empty() {
             let _ = writeln!(o, " Limited:   {} – some things were not looked at (see the notes)", limited.join(", "));
         }
-        let (stopped, unchecked) = (with(crate::scan::STOPPED), with(crate::scan::NOT_CHECKED));
+        let (stopped, unchecked) = (with(crate::names::STOPPED), with(crate::names::NOT_CHECKED));
         if !stopped.is_empty() {
             let _ = writeln!(
                 o,

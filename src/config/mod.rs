@@ -13,7 +13,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    /// The format of this file (see [`crate::config_check::FORMAT_VERSION`]). Missing means the
+    /// The format of this file (see [`FORMAT_VERSION`]). Missing means the
     /// first; a file of a newer format than the scanner knows is not used.
     pub format_version: u32,
     /// Add default entries that newer versions bring (see `config_update`). Set to false to use
@@ -402,7 +402,7 @@ impl Config {
     /// The key a desktop finding had before titles got a [label], so hidden findings stay hidden.
     fn unlabelled_key(f: &crate::finding::Finding) -> Option<String> {
         let rest = f.title.strip_prefix('[')?.split_once("] ")?.1;
-        (f.module == crate::modules::desktop_session::MODULE).then(|| format!("{}|{rest}", f.rule))
+        (f.module == crate::names::DESKTOP_SESSION).then(|| format!("{}|{rest}", f.rule))
     }
 
     /// A preload path as it is loaded: under `/app/` (a Flatpak's own, read-only folder) `..` is
@@ -513,6 +513,11 @@ impl Config {
         })
     }
 }
+
+/// The format of the whitelist file. Fields are only ever added (with a default), so an older file
+/// loads in a newer scanner unchanged; a file that says it is newer than this is refused (see
+/// `config_check`).
+pub const FORMAT_VERSION: u32 = 1;
 
 /// The time limit of a module may be set from one minute to half an hour.
 pub const MODULE_TIME_RANGE: (u64, u64) = (60, 1800);

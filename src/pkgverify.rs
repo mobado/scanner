@@ -12,7 +12,7 @@
 //! still reported, with the reason.
 
 use crate::apt_history::{explained_by_apt, removed_by_apt, written_during_apt, written_while_removing};
-use crate::baseline::{
+use crate::baseline_terms::{
     protecting_package, FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REMOVED, PACKAGE_REPLACED,
     PROTECTING_UNITS, UNIT_DISABLED, UNIT_ENABLED,
 };
@@ -542,7 +542,7 @@ fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemT
         } else {
             ""
         };
-        let mut finding = Finding::new(Severity::Medium, crate::baseline::MODULE, PACKAGE_CHANGED, format!("{count} package(s) changed since the baseline without apt installing them from a source"))
+        let mut finding = Finding::new(Severity::Medium, crate::names::BASELINE, PACKAGE_CHANGED, format!("{count} package(s) changed since the baseline without apt installing them from a source"))
             .about(about)
             .evidence(open.join("\n"))
             .description(format!("{itself}apt's history does not show that apt installed these versions from a software source after the baseline, or dpkg's files for them were written again afterwards. Installing a .deb file or using dpkg does this, so does very old history that has been removed. Check each one; when they are yours, save a new baseline. A very long list can mean that the system was moved to a new disk or restored from a backup, which makes all of dpkg's files look rewritten: after such a move, check a few and save a new baseline."));
@@ -658,7 +658,7 @@ fn explain_removed_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created:
     findings.push(
         Finding::new(
             Severity::Info,
-            crate::baseline::MODULE,
+            crate::names::BASELINE,
             PACKAGE_REMOVED,
             format!("{} package(s) were removed with apt since the baseline", ordinary.len()),
         )
@@ -870,7 +870,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     if !watched.is_empty() {
         watched.sort();
         kept.push(
-            Finding::new(Severity::Info, crate::baseline::MODULE, "BASE-PERSIST-WATCHED", format!("{} file(s) are watched from now on", watched.len()))
+            Finding::new(Severity::Info, crate::names::BASELINE, "BASE-PERSIST-WATCHED", format!("{} file(s) are watched from now on", watched.len()))
                 .about(&watched)
                 .evidence(format!("not in the baseline, unchanged since before it was made, from no package:\n{}", watched.join("\n")))
                 .description("An older version of the scanner made the baseline and did not record these kinds of files. They are added to it after a clean scan as root, and changes are reported from then on.")

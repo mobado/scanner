@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 
 /// How the baseline list marks a Debian package that the sources no longer carry.
-pub const RETIRED: &str = " (retired by Debian)";
+pub const RETIRED: &str = crate::names::RETIRED;
 
 /// Packages whose replacement by a "newer" local build would matter most.
 const CORE: [&str; 17] = [

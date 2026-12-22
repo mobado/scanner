@@ -175,11 +175,8 @@ const SUBJECT_CHARS: usize = 400;
 /// More subjects than this are summarised in one, which changes when any of the others does.
 const SUBJECTS: usize = 2000;
 
-/// A short fingerprint of a text.
-pub fn fingerprint(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(text.as_bytes()).iter().take(16).map(|b| format!("{b:02x}")).collect()
-}
+/// A short fingerprint of a text (it lives with the other text helpers).
+pub use crate::display::fingerprint;
 
 /// An AppImage's mount folder in /tmp gets a new name at every start; use a stable one.
 fn steady(subject: &str) -> String {
@@ -398,34 +395,6 @@ impl Finding {
         self
     }
 }
-
-/// Commands that only work, or only show everything, as root.
-pub(crate) const ROOT_COMMANDS: [&str; 24] = [
-    "ss -w",
-    "lynis",
-    "sshd ",
-    "visudo",
-    "passwd ",
-    "dmesg",
-    "debsums",
-    "unhide",
-    "cat /proc/",
-    "ls -l /proc/",
-    "sha256sum /proc/",
-    "cp /proc/",
-    "find /proc/",
-    "ss -tulp",
-    "ss -tunap",
-    "crontab -l -u",
-    "cat /var/spool",
-    "cat /root",
-    "ssh-keygen -lf /root",
-    "stat /root",
-    "grep suggestion /var/log/lynis-report.dat",
-    "grep -c warning /var/log/lynis",
-    "cat /var/log/lynis",
-    "ls -l /var/spool/cron",
-];
 
 /// Sort: most severe first, then by module and title for a stable order.
 pub fn sort_findings(findings: &mut [Finding]) {

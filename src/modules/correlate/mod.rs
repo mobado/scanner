@@ -33,7 +33,7 @@ pub use starts::*;
 
 pub const MODULE: &str = "correlation";
 /// Rule id: several findings point to the same program.
-pub const SAME_PROGRAM: &str = "CORR-SAME-PROGRAM";
+pub const SAME_PROGRAM: &str = crate::names::SAME_PROGRAM;
 /// Rule id: something automatically starts a program of no package, and no other finding covers it.
 pub const STARTS_UNOWNED: &str = "PERS-STARTS-UNOWNED";
 /// Rule id: a program of no package runs from the download folder and connects to the internet.

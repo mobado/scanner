@@ -428,7 +428,7 @@ pub fn latest_report(folder: &Path) -> Result<(PathBuf, Report), String> {
 /// Root's own alarm: a program an administrator puts here runs after a nightly run that found High
 /// or Critical findings, or left no result. Unlike the desktop notification, nothing a user's
 /// programs do can stop it.
-pub const ALERT_PROGRAM: &str = "/etc/scanner/alert";
+pub const ALERT_PROGRAM: &str = crate::names::ALERT_PROGRAM;
 
 /// How long the alert program may run (systemd gives the post-run step 90 seconds).
 const ALERT_SECONDS: u64 = 60;

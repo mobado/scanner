@@ -5,7 +5,9 @@
 use std::fs;
 
 /// The lowest layer: files, paths, modes, text and trust. None of it knows what a module is.
-const LOWEST: [&str; 16] = [
+const LOWEST: [&str; 18] = [
+    "src/names.rs",
+    "src/baseline_terms.rs",
     "src/clock.rs",
     "src/redact.rs",
     "src/display.rs",
@@ -285,4 +287,99 @@ fn the_files_of_the_core_do_not_depend_on_each_other_in_a_circle() {
         visit(module, &uses, &mut Vec::new(), &mut done, &mut circles);
     }
     assert!(circles.is_empty(), "the core depends on itself in circles:\n{}", circles.join("\n"));
+}
+
+/// Cycles between the top modules of `src` that are meant to stay, each with why: the two names
+/// and the reason.
+const ALLOWED_CYCLES: [(&str, &str, &str); 1] = [(
+    "config",
+    "config_update",
+    "one thing in two files: loading a whitelist applies the defaults a newer version recorded \
+     (`config_update::merge`), and `config_update` reads, merges and writes that `Config`",
+)];
+
+#[test]
+fn the_top_modules_do_not_depend_on_each_other_in_a_circle() {
+    use std::collections::{BTreeMap, BTreeSet};
+    // every file of src, by the top module it belongs to (`src/modules/x/y.rs` is `modules`)
+    let mut files = Vec::new();
+    rust_files(std::path::Path::new("src"), &mut files);
+    let mut uses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for path in &files {
+        let name = path.to_string_lossy().replace('\\', "/");
+        if name == "src/main.rs" || name == "src/lib.rs" {
+            continue;
+        }
+        uses.entry(module_of(&name)).or_default().extend(named(&name));
+    }
+    let tops: BTreeSet<String> = uses.keys().cloned().collect();
+    for (module, named) in &mut uses {
+        named.retain(|n| n != module && tops.contains(n));
+    }
+    // the strongly connected groups (Tarjan): a group of more than one module is a cycle
+    struct Search<'a> {
+        uses: &'a BTreeMap<String, BTreeSet<String>>,
+        index: BTreeMap<&'a str, usize>,
+        low: BTreeMap<&'a str, usize>,
+        stack: Vec<&'a str>,
+        groups: Vec<BTreeSet<&'a str>>,
+    }
+    impl<'a> Search<'a> {
+        fn visit(&mut self, v: &'a str) {
+            let n = self.index.len();
+            self.index.insert(v, n);
+            self.low.insert(v, n);
+            self.stack.push(v);
+            for w in &self.uses[v] {
+                let w = w.as_str();
+                if !self.index.contains_key(w) {
+                    self.visit(w);
+                    let low = self.low[v].min(self.low[w]);
+                    self.low.insert(v, low);
+                } else if self.stack.contains(&w) {
+                    let low = self.low[v].min(self.index[w]);
+                    self.low.insert(v, low);
+                }
+            }
+            if self.low[v] == self.index[v] {
+                let mut group = BTreeSet::new();
+                while let Some(w) = self.stack.pop() {
+                    group.insert(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                if group.len() > 1 {
+                    self.groups.push(group);
+                }
+            }
+        }
+    }
+    let mut search =
+        Search { uses: &uses, index: BTreeMap::new(), low: BTreeMap::new(), stack: Vec::new(), groups: Vec::new() };
+    for module in uses.keys() {
+        if !search.index.contains_key(module.as_str()) {
+            search.visit(module);
+        }
+    }
+    let allowed: Vec<BTreeSet<&str>> = ALLOWED_CYCLES.iter().map(|(a, b, _)| BTreeSet::from([*a, *b])).collect();
+    let wrong: Vec<String> = search
+        .groups
+        .iter()
+        .filter(|group| !allowed.contains(group))
+        .map(|group| {
+            group
+                .iter()
+                .map(|m| {
+                    format!("{m} -> {:?}", uses[*m].iter().filter(|n| group.contains(n.as_str())).collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+                .join("; ")
+        })
+        .collect();
+    assert!(wrong.is_empty(), "top modules that depend on each other in a circle:\n{}", wrong.join("\n"));
+    // and every cycle that is allowed still exists, or its entry is to be taken away
+    for (a, b, _) in ALLOWED_CYCLES {
+        assert!(search.groups.iter().any(|g| g.contains(a) && g.contains(b)), "{a} and {b} no longer form a cycle");
+    }
 }
