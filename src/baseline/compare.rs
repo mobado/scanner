@@ -1104,13 +1104,22 @@ fn compare_accounts(old: &[AccountEntry], new: &[AccountEntry], src: &str, out: 
                 &a.name,
             ));
         }
-        if a.uid != 0 && a.uid < 1000 && o.password == Some(false) && a.password == Some(true) {
+        // root and the service accounts (below 1000) are High: root is locked on many Debian
+        // installs, and a service account never needs a password; an ordinary account is Medium
+        if o.password == Some(false) && a.password == Some(true) {
+            let ordinary = a.uid >= 1000;
             out.push(finding(
-                Severity::High,
+                if ordinary { Severity::Medium } else { Severity::High },
                 "BASE-ACCOUNT-PASSWORD",
-                format!("System account got a password: {}", a.name),
+                format!("Account got a password: {}", a.name),
                 describe_account(a),
-                "A service account that was locked can now log in with a password.",
+                if a.uid == 0 {
+                    "root was locked and can now log in with a password: whoever knows it is root, also over the network where root logins are allowed."
+                } else if ordinary {
+                    "The account was locked (or had no password) and can now log in with a password. Make sure you set it."
+                } else {
+                    "A service account that was locked can now log in with a password."
+                },
                 &a.name,
             ));
         }

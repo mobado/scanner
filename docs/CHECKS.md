@@ -683,7 +683,7 @@ than Medium. `auth.log` has no such fields, and its findings say that they may b
 | `BASE-SUID-CHANGED` | Critical/Medium | A SUID/SGID file changed. Not reported when verified as an apt upgrade; Medium if it matches its package but apt did not touch it; Critical if it differs or no package owns it |
 | `BASE-SUID-PERMS` / `-REMOVED` | High/Low | Changed permissions / file gone |
 | `BASE-LISTEN-NEW` | High/Medium | A new listening port. Random ports are ignored only for a program the baseline knows by its full path (older baselines know names, which are then believed for programs under `/usr`) |
-| `BASE-ACCOUNT-NEW` / `-UID` / `-SHELL` / `-GROUP` / `-PASSWORD` / `-REMOVED` | Critical–Low | New accounts, changed user id or shell, new powerful group, a locked system account got a password |
+| `BASE-ACCOUNT-NEW` / `-UID` / `-SHELL` / `-GROUP` / `-PASSWORD` / `-REMOVED` | Critical–Low | New accounts, changed user id or shell, new powerful group, a locked account got a password (root and service accounts High, ordinary accounts Medium) |
 | `BASE-PERSIST-NEW` / `-CHANGED` / `-REMOVED` | High–Low | A persistence file appeared / changed / disappeared |
 | `BASE-PERSIST-WATCHED` | Info | Files of a kind the older scanner did not record, from no package and unchanged since before the baseline was made: listed once, then watched |
 | `BASE-SSH-KEY-NEW` | **Critical** | A new key in an `authorized_keys` file |

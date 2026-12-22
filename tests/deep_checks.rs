@@ -351,3 +351,35 @@ fn changes_only_keeps_the_differences() {
     assert_eq!(report.summary.total, report.findings.len());
     assert!(report.notes[0].starts_with("Changes only"));
 }
+
+#[test]
+fn an_account_that_gets_a_password_is_a_change_whatever_its_user_id() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    write(
+        &root,
+        "/etc/passwd",
+        "root:x:0:0::/root:/bin/bash\nbackup:x:34:34::/var/backups:/usr/sbin/nologin\nanna:x:1000:1000::/home/anna:/bin/bash\n",
+    );
+    write(&root, "/etc/shadow", "root:*:20000::::::\nbackup:*:20000::::::\nanna:!:20000::::::\n");
+    let first = scan(&root, &[ModuleId::Persistence]);
+    let file = dir.path().join("baseline.json");
+    Baseline::from_report(&first).save(&file).expect("save");
+    write(
+        &root,
+        "/etc/shadow",
+        "root:$y$j9T$a$b:20001::::::\nbackup:$y$j9T$a$b:20001::::::\nanna:$y$j9T$a$b:20001::::::\n",
+    );
+    let opts =
+        ScanOptions { modules: vec![ModuleId::Persistence], baseline_compare: Some(file), ..ScanOptions::default() };
+    let report = run_scan(&SysRoot::new(&root), &Config::default(), &opts, &|_| {});
+    let got: Vec<(Severity, &str)> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "BASE-ACCOUNT-PASSWORD")
+        .map(|f| (f.severity, f.title.as_str()))
+        .collect();
+    assert!(got.contains(&(Severity::High, "Account got a password: root")), "{got:?}");
+    assert!(got.contains(&(Severity::High, "Account got a password: backup")), "{got:?}");
+    assert!(got.contains(&(Severity::Medium, "Account got a password: anna")), "{got:?}");
+}
