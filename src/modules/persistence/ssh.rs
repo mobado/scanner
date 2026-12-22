@@ -27,6 +27,11 @@ pub struct SshdSetting {
 }
 
 /// Read sshd_config, following Include in the right order. sshd uses the first value of each setting.
+/// How many lines of a key file that cannot be read are kept one by one (in the baseline and the
+/// finding), and how many keys a finding lists: the file is the user's, and as large as is read.
+const UNREADABLE_KEPT: usize = 1000;
+const SHOWN_KEYS: usize = 200;
+
 pub fn read_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<SshdSetting> {
     let mut out = Vec::new();
     let mut state = IncludeState::default();
@@ -978,25 +983,26 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                 check_key_file_perms(ctx, col, &path, *uid);
             }
             let mut inventory = Vec::new();
+            // the lines that cannot be read: (line number, text, digest), the first UNREADABLE_KEPT
+            // of them; the others are counted and kept as one digest
+            let mut unreadable: Vec<(usize, String, String)> = Vec::new();
+            let mut rest: Vec<&str> = Vec::new();
             for (lineno, line) in text.lines().enumerate() {
                 let Some(k) = parse_authorized_key(line) else {
                     let written = line.trim();
                     if !written.is_empty() && !written.starts_with('#') {
                         // sshd may accept what cannot be read here: it must not vanish unsaid, and a new
                         // such line shows against the baseline like a new key
-                        let print = crate::finding::fingerprint(written);
-                        col.inventory
-                            .ssh_keys
-                            .get_or_insert_with(Vec::new)
-                            .push(format!("{path} unreadable-line {print}"));
-                        col.push(
-                            Finding::new(Severity::Medium, MODULE, "PERS-SSH-UNREADABLE", format!("A line in {user}'s key file that cannot be read"))
-                                .path(&path)
-.evidence(format!("{path}:{} ({user})\n{}", lineno + 1, clip(written, 400)))
-                                .about([format!("{path} content {print}")])
-                                .description("The line is not a comment, and it is not a key the scanner can read. sshd may still accept it as a key, so look at it.")
-                                .verify(Verify::cmd("ssh-keygen -lf").arg(&path)),
-                        );
+                        if unreadable.len() < UNREADABLE_KEPT {
+                            let print = crate::finding::fingerprint(written);
+                            col.inventory
+                                .ssh_keys
+                                .get_or_insert_with(Vec::new)
+                                .push(format!("{path} unreadable-line {print}"));
+                            unreadable.push((lineno + 1, clip(written, 400), print));
+                        } else {
+                            rest.push(written);
+                        }
                     }
                     continue;
                 };
@@ -1112,13 +1118,48 @@ pub fn check_authorized_keys(ctx: &ScanCtx, col: &mut Collector, homes: &[(Strin
                     );
                 }
             }
+            if !rest.is_empty() {
+                col.inventory.ssh_keys.get_or_insert_with(Vec::new).push(format!(
+                    "{path} unreadable-rest {} {}",
+                    rest.len(),
+                    crate::finding::fingerprint(&rest.join("\n"))
+                ));
+            }
+            if let Some((first, _, _)) = unreadable.first() {
+                let total = unreadable.len() + rest.len();
+                let listed: Vec<String> =
+                    unreadable.iter().take(20).map(|(n, text, _)| format!("{path}:{n}: {text}")).collect();
+                let more = if total > listed.len() {
+                    format!("\n… and {} more", total - listed.len())
+                } else {
+                    String::new()
+                };
+                let mut about: Vec<String> =
+                    unreadable.iter().map(|(_, _, print)| format!("{path} content {print}")).collect();
+                if !rest.is_empty() {
+                    about.push(format!("{path}: {} more lines that cannot be read", rest.len()));
+                }
+                col.push(
+                    Finding::new(Severity::Medium, MODULE, "PERS-SSH-UNREADABLE", format!("{total} line(s) in {user}'s key file that cannot be read (first: line {first})"))
+                        .path(&path)
+                        .evidence(format!("{path} ({user})\n{}{more}", listed.join("\n")))
+                        .about(about)
+                        .description("The lines are not comments, and not keys the scanner can read. sshd may still accept one as a key, so look at them.")
+                        .verify(Verify::cmd("ssh-keygen -lf").arg(&path)),
+                );
+            }
             if !inventory.is_empty() && ctx.cfg.allowed_ssh_key_comments.is_empty() {
+                let mut about: Vec<String> =
+                    inventory.iter().take(SHOWN_KEYS).map(|key| format!("{path}: {key}")).collect();
+                if inventory.len() > SHOWN_KEYS {
+                    about.push(format!("{path}: … and {} more keys not listed", inventory.len() - SHOWN_KEYS));
+                }
                 col.push(
                     Finding::new(if *uid == 0 { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SSH-KEYS", format!("{} SSH key(s) allow login as {user}", inventory.len()))
                         .path(&path)
-.evidence(format!("{path}\n{}", inventory.join("\n")))
+.evidence(format!("{path}\n{}", clip(&inventory.join("\n"), 4000)))
                         // each key, with its comment and options
-                        .about(inventory.iter().map(|key| format!("{path}: {key}")))
+                        .about(about)
                         .description("Overview of keys that can log in. Fill allowed_ssh_key_comments with known comments and only unknown keys will be reported.")
                         .verify(Verify::cmd("ssh-keygen -lf").arg(&path)),
                 );

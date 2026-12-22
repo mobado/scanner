@@ -31,6 +31,10 @@ pub fn parse_cron_line(line: &str, has_user: bool) -> Option<(String, Option<Str
     Some((sched, user, cmd))
 }
 
+/// How much of a cron line a finding shows, and how many of a file's jobs it lists.
+const SHOWN_LINE: usize = 300;
+const SHOWN_ENTRIES: usize = 200;
+
 /// `/etc/anacrontab`: `period delay job-id command` lines run as root by anacron, with the same
 /// variables as a crontab.
 pub(crate) fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
@@ -262,21 +266,29 @@ pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")))
             && !(named.contains(&path) && owned_named.as_ref().is_some_and(|owned| !owned.contains(&path)));
         let mut entries = Vec::new();
+        let mut more = 0usize;
         for line in text.lines() {
             cron_variable_finding(ctx.cfg, col, &path, line, !system);
             let Some((sched, user, cmd)) = parse_cron_line(line, has_user) else { continue };
-            entries.push(line.trim().to_string());
+            // a line is shown up to SHOWN_LINE bytes, and at most SHOWN_ENTRIES of them are listed:
+            // the file is the user's, and can be as large as the scanner reads
+            let shown = clip(line.trim(), SHOWN_LINE);
+            if entries.len() < SHOWN_ENTRIES {
+                entries.push(shown.clone());
+            } else {
+                more += 1;
+            }
             let issues = if system { analyze_command(&cmd, ctx.cfg) } else { analyze_user_command(&cmd, ctx.cfg) };
             let who = user.clone().unwrap_or_else(|| fname.clone());
             if let Some(f) = issue_finding(
                 "PERS-CRON-CMD",
                 format!("Suspicious cron job in {path}"),
                 &issues,
-                format!("{path}: {}\n(runs as {who}, schedule {sched})", line.trim()),
+                format!("{path}: {shown}\n(runs as {who}, schedule {})", clip(&sched, SHOWN_LINE)),
                 "The cron job looks like it starts a backdoor or a downloaded script.",
             ) {
                 col.push(
-                    f.about([format!("{path}: {}", line.trim())])
+                    f.about([format!("{path}: {shown}")])
                         .verify(Verify::cmd("cat").arg(&path))
                         .verify(Verify::cmd("crontab -l -u").arg(&who)),
                 );
@@ -289,8 +301,8 @@ pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                         format!("Cron job that runs at every boot ({path})"),
                     )
                     .path(&path)
-                    .evidence(format!("{path}: {}", line.trim()))
-                    .about([format!("{path}: {}", line.trim())])
+                    .evidence(format!("{path}: {shown}"))
+                    .about([format!("{path}: {shown}")])
                     .description(
                         "@reboot jobs start automatically at every reboot and are an easy way to keep a foothold.",
                     )
@@ -298,7 +310,10 @@ pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
                 );
             }
         }
-        let about: Vec<String> = entries.iter().map(|e| format!("{path}: {e}")).collect();
+        let mut about: Vec<String> = entries.iter().map(|e| format!("{path}: {e}")).collect();
+        if more > 0 {
+            about.push(format!("{path}: … and {more} more jobs not listed"));
+        }
         if !system && !entries.is_empty() && !allowed {
             col.push(
                 // root's jobs change what runs as root; a user's own jobs are worth a look. What a
