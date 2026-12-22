@@ -297,8 +297,10 @@ fn real_main(cli: Cli) -> Result<u8> {
             bail!("--acknowledge-watch is for root: run it with sudo");
         }
         // one change at a time: the same lock the window's helper takes
-        let _lock = scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR))
-            .map_err(anyhow::Error::msg)?;
+        let _lock = scanner::whitelist_file::lock_whitelist_in(std::path::Path::new(
+            scanner::whitelist_file::WHITELIST_LOCK_DIR,
+        ))
+        .map_err(anyhow::Error::msg)?;
         // what is approved is shown first, then asked; only what was shown is acknowledged
         let watched = scanner::watch::Watched::system();
         let stdin = std::io::stdin();
@@ -330,8 +332,10 @@ fn real_main(cli: Cli) -> Result<u8> {
         // as root, one change at a time, as the helper does: the same lock
         let _lock = if scanner::sys::is_root() {
             Some(
-                scanner::helper::lock_whitelist_in(std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR))
-                    .map_err(anyhow::Error::msg)?,
+                scanner::whitelist_file::lock_whitelist_in(std::path::Path::new(
+                    scanner::whitelist_file::WHITELIST_LOCK_DIR,
+                ))
+                .map_err(anyhow::Error::msg)?,
             )
         } else {
             None
@@ -524,7 +528,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     let mut night = scanner::night::NightWatch::start(
         nightly_on_this_system,
         &watched,
-        std::path::Path::new(scanner::helper::WHITELIST_LOCK_DIR),
+        std::path::Path::new(scanner::whitelist_file::WHITELIST_LOCK_DIR),
         std::time::Duration::from_secs(10),
     );
     // the nightly run does not stop for a whitelist it cannot read (that would silence it): it runs
@@ -621,8 +625,8 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         // root has saved the automatic baseline itself: that is looking at the baseline, not at the
         // whitelist (a changed whitelist is acknowledged on its own)
         if scanner::sys::is_root() && path.as_path() == std::path::Path::new(scanner::autobaseline::DEFAULT_PATH) {
-            let _lock = match scanner::helper::lock_whitelist_in(std::path::Path::new(
-                scanner::helper::WHITELIST_LOCK_DIR,
+            let _lock = match scanner::whitelist_file::lock_whitelist_in(std::path::Path::new(
+                scanner::whitelist_file::WHITELIST_LOCK_DIR,
             )) {
                 Ok(lock) => Some(lock),
                 Err(why) => {

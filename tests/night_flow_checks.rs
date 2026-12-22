@@ -3,10 +3,11 @@
 //! temporary folder.
 
 use scanner::config::Config;
-use scanner::helper::{handle, lock_whitelist_waiting, watched_for, Mode, Places, Request};
+use scanner::helper::{handle, watched_for, Mode, Places, Request};
 use scanner::night::NightWatch;
 use scanner::report::Report;
 use scanner::watch::Watched;
+use scanner::whitelist_file::lock_whitelist_waiting;
 use scanner::SysRoot;
 use std::fs;
 use std::path::Path;

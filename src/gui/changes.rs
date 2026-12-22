@@ -351,8 +351,10 @@ impl ScannerApp {
                 let what = "The change is acknowledged: the nightly scan compares with it from tonight on".to_string();
                 let Some(sha256) = sha256 else { return };
                 if self.is_root {
-                    let held = scanner::helper::lock_whitelist_in(Path::new(scanner::helper::WHITELIST_LOCK_DIR))
-                        .map_err(|e| e.to_string());
+                    let held = scanner::whitelist_file::lock_whitelist_in(Path::new(
+                        scanner::whitelist_file::WHITELIST_LOCK_DIR,
+                    ))
+                    .map_err(|e| e.to_string());
                     let done = held.and_then(|_lock| {
                         scanner::watch::acknowledge_shown(&scanner::watch::Watched::system(), &rule, &sha256)
                     });

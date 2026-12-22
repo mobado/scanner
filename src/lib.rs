@@ -54,6 +54,7 @@ pub mod sys;
 pub mod trust;
 pub mod verify;
 pub mod watch;
+pub mod whitelist_file;
 
 pub use config::Config;
 pub use error::ScanError;

@@ -28,7 +28,8 @@ const LOWEST: [&str; 16] = [
 /// history, the dpkg records and what a check is handed. These are what the modules are built on,
 /// so they do not name a module (a cycle such as sys -> dpkg_index -> debianfs -> sys is the way
 /// that goes wrong).
-const CORE: [&str; 16] = [
+const CORE: [&str; 17] = [
+    "src/whitelist_file.rs",
     "src/claims.rs",
     "src/cgroup.rs",
     "src/getent.rs",

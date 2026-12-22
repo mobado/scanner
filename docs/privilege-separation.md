@@ -195,7 +195,8 @@ know) is not recognized. `tests/redaction_checks.rs` shows the forms.
 ## Where it is in the code
 
 `src/helper/mod.rs` (requests, checks, the changes), `helper/sandbox.rs`, `helper/serve.rs` (the
-helper's side), `helper/window.rs` (the window's side), `helper/lock.rs`; `src/night.rs` and
+helper's side), `helper/window.rs` (the window's side); `src/whitelist_file.rs` (the lock of
+whitelist changes, a change of the file, saving it whole); `src/night.rs` and
 `src/watch.rs` (the nightly watch); `src/elevate.rs` (the terminal's sudo);
 `packaging/deb/` (wrappers, policy). Tests: `tests/helper_checks.rs`, `tests/helper_sandbox_checks.rs`,
 `tests/night_flow_checks.rs`, `tests/watch_helper_and_guard_checks.rs`.

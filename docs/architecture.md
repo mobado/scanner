@@ -100,7 +100,8 @@ src/
 ├── trust.rs            only root may be able to change sudo, what runs as root and its whitelist
 ├── verify.rs           the check-it-yourself commands: built from parts, every value from the system quoted as one word
 ├── helper/             the root helper the window starts with pkexec: one checked request, one reply
-│                       requests and changes in mod.rs, then sandbox.rs, serve.rs, window.rs and lock.rs
+│                       requests and changes in mod.rs, then sandbox.rs, serve.rs and window.rs
+├── whitelist_file.rs   the system whitelist as a file: the lock of changes, a change of it, saving it whole
 ├── night.rs            the nightly run's watch over the whitelist and the baseline, in its order
 ├── saving.rs           root writes only where root alone can; elsewhere as the person
 ├── baseline/           baseline in JSON: reading, checking and saving it (mod.rs), and the

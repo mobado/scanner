@@ -119,7 +119,7 @@ fn a_tree_of_5000_levels_is_cut_noted_and_cheap() {
     assert_eq!(finding.severity, Severity::Medium);
 }
 
-use scanner::helper::{lock_whitelist_in, lock_whitelist_waiting};
+use scanner::whitelist_file::{lock_whitelist_in, lock_whitelist_waiting};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
 #[test]

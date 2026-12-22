@@ -64,7 +64,7 @@ impl<'a> NightWatch<'a> {
     }
 
     fn take_lock(&mut self) -> Option<std::fs::File> {
-        match crate::helper::lock_whitelist_waiting(&self.lock_dir, self.wait) {
+        match crate::whitelist_file::lock_whitelist_waiting(&self.lock_dir, self.wait) {
             Ok(lock) => Some(lock),
             Err(why) => {
                 self.notes.push(format!("the whitelist lock was not taken, so a change made through the window at this moment may be reported as a change by someone else: {why}"));

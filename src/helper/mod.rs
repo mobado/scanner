@@ -327,7 +327,7 @@ impl Places {
             baselines: PathBuf::from("/var/lib/scanner"),
             reports: PathBuf::from(crate::nightly::REPORT_DIR),
             last_scan: PathBuf::from("/var/lib/scanner/last-scan.json"),
-            lock_dir: PathBuf::from(WHITELIST_LOCK_DIR),
+            lock_dir: PathBuf::from(crate::whitelist_file::WHITELIST_LOCK_DIR),
             journal: true,
         }
     }
@@ -935,29 +935,10 @@ pub fn check_trust(places: &Places, name: &str) -> Result<(), String> {
     }
 }
 
-/// Make one change to a whitelist file that the caller writes itself (the window's own, or root's when
-/// the window runs as root), and give `cfg` what the file then says. The change is made to the file as
-/// it is on disk now, so that what was edited by hand since `cfg` was loaded stays; `cfg` is what the
-/// change starts from only where there is no file yet. When the file cannot be read or saved, `cfg`
-/// is left as it was: what was not saved hides nothing.
+/// Make `change` to the whitelist at `path` (see [`crate::whitelist_file::change_file`]): the
+/// window's own whitelist, or root's when the window runs as root.
 pub fn change_file(change: &Request, path: &std::path::Path, cfg: &mut Config, header: &str) -> Result<(), String> {
-    // the file as it is: comments, layout and keys the scanner does not know are kept
-    let existing = match std::fs::read_to_string(path) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    let mut new = match existing {
-        Some(_) => crate::config::load_whitelist(path).map_err(|e| e.to_string())?,
-        None => cfg.clone(),
-    };
-    apply(change, &mut new);
-    let text = crate::config_update::edited_whitelist(existing.as_deref(), &new, header).map_err(|e| e.to_string())?;
-    // a personal whitelist is written as the user, also when the window runs as root
-    crate::saving::save(path, text.as_bytes()).map_err(|e| e.to_string())?;
-    crate::config_update::write_record(path).map_err(|e| e.to_string())?;
-    *cfg = new;
-    Ok(())
+    crate::whitelist_file::change_file(path, cfg, header, |new| apply(change, new))
 }
 
 /// Make the one change a request names to `cfg` (also used by the window for a personal whitelist).
@@ -1028,83 +1009,21 @@ fn load_whitelist(places: &Places) -> Result<Config, String> {
     crate::config::load_whitelist(&places.whitelist).map_err(|e| e.to_string())
 }
 
-/// The folder of the whitelist, created if needed, but only where root alone can change every
-/// folder on the path: checked before anything is created.
-fn whitelist_folder(places: &Places) -> Result<&Path, String> {
-    let path = &places.whitelist;
-    let folder = path.parent().ok_or("the whitelist has no folder")?;
-    let refuse = |uid: u32| format!("{} was not written: user id {uid} can change the folder it is in", path.display());
-    if let Some(user) = crate::saving::writer(path).map_err(|e| e.to_string())? {
-        return Err(refuse(user.uid));
-    }
-    std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
-    // and again now that it exists
-    if let Some(user) = crate::saving::writer(path).map_err(|e| e.to_string())? {
-        return Err(refuse(user.uid));
-    }
-    Ok(folder)
-}
-
 /// Write `data` to `path` whole (see [`crate::saving::atomic_write`]), with exactly this mode.
 fn replace_file(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
     crate::saving::atomic_write(path, data, crate::saving::FileMode::Exactly(mode))
 }
 
-/// Flush a folder's entries to disk.
-fn sync_folder(folder: &Path) -> std::io::Result<()> {
-    crate::saving::sync_folder(folder)
+/// Write the whole system whitelist of these places (see [`crate::whitelist_file::save_whitelist`]).
+pub fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
+    crate::whitelist_file::save_whitelist(&places.whitelist, cfg)
 }
 
-/// Write the whole whitelist, as one transaction as far as a file system allows:
-///
-/// 1. the new whitelist is written next to it (`.toml.new`) and flushed;
-/// 2. the record of offered defaults is replaced (it only grows, so an old whitelist with a newer
-///    record is offered nothing it already had; the opposite would offer removed defaults again);
-/// 3. the old whitelist is copied to `.bak` the same way;
-/// 4. the new whitelist is renamed over the old one and the folder flushed.
-///
-/// A failure before step 4 leaves the whitelist as it was, and says so; only step 4 changes it.
-/// Refused when others could change the folder.
-///
-/// The whitelist, its `.bak` and its record are written with mode 0644, on purpose: the window runs
-/// as the person and reads the file itself, so a file only root can read stops it from working
-/// (this happened, and was fixed in 0.40.45). It is no secret (the default entries are public in the
-/// source, approvals hold fingerprints), and what protects it is that only root can change it: a
-/// password every time, the check against root's own reports, and the nightly watch. Do not make it
-/// 0600.
-pub fn save_whitelist(places: &Places, cfg: &Config) -> Result<PathBuf, String> {
-    let unchanged = |why: String| format!("the whitelist was not changed: {why}");
-    let path = &places.whitelist;
-    // the file as it is: comments, layout and keys the scanner does not know are kept
-    let existing = std::fs::read_to_string(path).ok();
-    let header = "# Whitelist for scanner (Debian 13 \"Trixie\"). Changed one entry at a time by the window's\n# administrator helper; edit it freely as root in a terminal.\n";
-    let text = crate::config_update::edited_whitelist(existing.as_deref(), cfg, header)
-        .map_err(|e| unchanged(e.to_string()))?;
-    let folder = whitelist_folder(places).map_err(unchanged)?;
-    let new = path.with_extension("toml.new");
-    let written = crate::saving::write_new_file(&new, text.as_bytes(), 0o644);
-    let fail = |why: String| {
-        let _ = std::fs::remove_file(&new);
-        unchanged(why)
-    };
-    written.map_err(|e| fail(format!("{}: {e}", new.display())))?;
-    // the record of offered defaults, as the window and --update-config maintain it
-    let record = crate::config_update::record_path(path);
-    let offered = crate::config_update::record_text().map_err(|e| fail(e.to_string()))?;
-    replace_file(&record, offered.as_bytes(), 0o644).map_err(|e| fail(format!("{}: {e}", record.display())))?;
-    if let Ok(old) = std::fs::read(path) {
-        let backup = path.with_extension("toml.bak");
-        replace_file(&backup, &old, 0o644).map_err(|e| fail(format!("{}: {e}", backup.display())))?;
-    }
-    std::fs::rename(&new, path).map_err(|e| fail(format!("{}: {e}", path.display())))?;
-    // renamed: the whitelist has changed, whatever flushing the folder says
-    if let Err(e) = sync_folder(folder) {
-        return Err(format!(
-            "the whitelist was changed, but {} could not be flushed to disk ({e}): after a power cut it may be the old one again",
-            folder.display()
-        ));
-    }
-    Ok(path.clone())
+/// Take the lock of whitelist changes, once the whitelist's own folder is seen to be one that only
+/// root can change.
+fn lock_whitelist(places: &Places) -> Result<std::fs::File, String> {
+    crate::whitelist_file::whitelist_folder(&places.whitelist)?;
+    crate::whitelist_file::lock_whitelist_in(&places.lock_dir)
 }
 
 /// The caller's user id from pkexec (`PKEXEC_UID`): pkexec's own variable, the only one the helper
@@ -1131,11 +1050,9 @@ pub fn hides_something_serious(change: &Request, before: &Config) -> bool {
     }
 }
 
-mod lock;
 mod sandbox;
 mod serve;
 mod window;
-pub use lock::*;
 pub use sandbox::*;
 pub use serve::*;
 pub use window::*;
