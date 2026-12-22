@@ -589,10 +589,16 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
                 Verify::cmd("grep -rn -i").arg(&s.key).arg("/etc/ssh")
             })
     };
-    // sshd uses the first occurrence: report only the effective one (or Match blocks)
+    // sshd uses the first occurrence: report only the effective one (or Match blocks). Each
+    // Subsystem name is a setting of its own (sshd keeps the first line per name, and names are
+    // compared exactly), so `Subsystem support /bin/bash` after Debian's `sftp` line counts too.
     let mut seen_keys = HashSet::new();
     for s in &settings {
-        if !s.in_match && !seen_keys.insert(s.key.clone()) {
+        let key = match s.key.as_str() {
+            "subsystem" => format!("subsystem {}", s.value.split_whitespace().next().unwrap_or("")),
+            _ => s.key.clone(),
+        };
+        if !s.in_match && !seen_keys.insert(key) {
             continue;
         }
         let v = s.value.to_lowercase();

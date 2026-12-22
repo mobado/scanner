@@ -587,3 +587,19 @@ fn the_files_read_for_odd_names_are_capped_in_size_and_in_all() {
         report.notes
     );
 }
+
+#[test]
+fn every_subsystem_is_judged_and_not_only_the_first() {
+    let subsystems = |config: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/ssh/sshd_config", config);
+        persistence_scan(dir.path()).findings.into_iter().filter(|f| f.rule == "PERS-SSHD-SUBSYSTEM").count()
+    };
+    // Debian's own line gives nothing
+    assert_eq!(subsystems("Subsystem\tsftp\t/usr/lib/openssh/sftp-server\n"), 0);
+    // a second subsystem with a name of its own is a setting of its own, read by sshd
+    assert_eq!(subsystems("Subsystem sftp /usr/lib/openssh/sftp-server\nSubsystem support /bin/bash -i\n"), 1);
+    // the same name twice: sshd keeps the first, as for any keyword
+    assert_eq!(subsystems("Subsystem sftp /usr/lib/openssh/sftp-server\nSubsystem sftp /bin/bash -i\n"), 0);
+    assert_eq!(subsystems("Subsystem sftp /bin/bash -i\nSubsystem sftp /usr/lib/openssh/sftp-server\n"), 1);
+}
