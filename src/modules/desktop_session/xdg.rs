@@ -39,17 +39,62 @@ const HOME_SESSION: [&str; 8] = [
     ".xprofile",
 ];
 
-const DM_KEYS: [&str; 9] = [
+/// The settings of LightDM, SDDM and GDM whose value is a command the login screen runs.
+const DM_KEYS: [&str; 16] = [
+    // LightDM
     "greeter-setup-script",
     "session-setup-script",
     "session-cleanup-script",
     "display-setup-script",
     "display-stopped-script",
+    "xserver-command",
+    "session-wrapper",
+    "greeter-wrapper",
+    // SDDM
     "DisplayCommand",
     "DisplayStopCommand",
     "SessionCommand",
     "EnterCommand",
+    "ServerPath",
+    "CompositorCommand",
+    "HaltCommand",
+    "RebootCommand",
 ];
+
+/// greetd's sections whose `command` it starts: the login screen, and the session it logs in to by
+/// itself.
+const GREETD_SECTIONS: [&str; 2] = ["default_session", "initial_session"];
+
+/// The commands a display manager's file names: (line number, line, command). greetd's TOML file
+/// has them as `command = "..."` in [`GREETD_SECTIONS`]; the others as `key=value`.
+fn dm_commands(path: &str, text: &str) -> Vec<(usize, String, String)> {
+    let mut out = Vec::new();
+    let mut section = String::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let (key, value) = (key.trim(), value.trim());
+        let command = if path.starts_with("/etc/greetd/") {
+            if key != "command" || !GREETD_SECTIONS.contains(&section.as_str()) {
+                continue;
+            }
+            let quoted = |q: char| value.strip_prefix(q).and_then(|v| v.rfind(q).map(|end| &v[..end]));
+            quoted('"').or_else(|| quoted('\'')).unwrap_or(value)
+        } else if DM_KEYS.contains(&key) {
+            value
+        } else {
+            continue;
+        };
+        if !command.is_empty() {
+            out.push((i + 1, line.to_string(), command.to_string()));
+        }
+    }
+    out
+}
 
 const SYSTEM_PREFIXES: [&str; 6] = ["/usr/", "/bin/", "/sbin/", "/opt/", "/snap/", "/var/lib/flatpak/"];
 
@@ -90,22 +135,32 @@ fn check_session_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
 
 fn check_display_manager(ctx: &ScanCtx, col: &mut Collector) {
     let mut files: Vec<String> =
-        ["/etc/lightdm/lightdm.conf", "/etc/sddm.conf", "/etc/gdm3/daemon.conf"].map(String::from).to_vec();
-    for dir in ["/etc/lightdm/lightdm.conf.d", "/etc/sddm.conf.d"] {
+        ["/etc/lightdm/lightdm.conf", "/etc/sddm.conf", "/etc/gdm3/daemon.conf", "/etc/greetd/config.toml"]
+            .map(String::from)
+            .to_vec();
+    // the packages' own folders too, as the display managers read them (as `session::check_autologin`
+    // does); only the files in /etc are recorded
+    for dir in [
+        "/usr/lib/sddm/sddm.conf.d",
+        "/etc/sddm.conf.d",
+        "/usr/share/lightdm/lightdm.conf.d",
+        "/etc/lightdm/lightdm.conf.d",
+    ] {
         files.extend(ctx.sys.dir_names(dir).into_iter().map(|n| format!("{dir}/{n}")));
     }
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        record(ctx, col, &path);
-        for (i, line) in text.lines().enumerate() {
-            let Some((key, value)) = line.trim().split_once('=') else { continue };
-            let (key, value) = (key.trim(), value.trim());
-            if !DM_KEYS.contains(&key) || value.is_empty() {
-                continue;
-            }
+        if path.starts_with("/etc/") {
+            record(ctx, col, &path);
+        }
+        for (lineno, line, value) in dm_commands(&path, &text) {
+            let (i, value) = (lineno - 1, value.as_str());
             let issues: Vec<CmdIssue> = analyze_command(value, ctx.cfg);
             let program = value.split_whitespace().next().unwrap_or("");
-            let usual = ["/usr/", "/etc/X11/", "/etc/sddm/"].iter().any(|d| program.starts_with(d));
+            // a bare name (`X`, `kwin_wayland`) is looked up where the display manager finds it
+            let installed = !program.contains('/')
+                && ["/usr/bin", "/usr/sbin", "/bin", "/sbin"].iter().any(|d| ctx.sys.exists(format!("{d}/{program}")));
+            let usual = installed || ["/usr/", "/etc/X11/", "/etc/sddm/"].iter().any(|d| program.starts_with(d));
             let severity = match max_severity(&issues) {
                 Some(s) if s >= Severity::High => s,
                 _ if !usual => Severity::Medium,

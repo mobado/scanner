@@ -282,3 +282,63 @@ fn appimages_busy_programs_and_downloads_that_run() {
     assert!(of(&report, "PROC-TMP-EXE").is_empty());
     assert!(has(&of(&report, "PROC-HOME-EXE"), "Downloads/game", Severity::Medium));
 }
+
+/// The PERS-DM-SCRIPT findings of a desktop scan with these files, on a computer with a desktop and
+/// the programs Debian's display managers start.
+fn login_screen_findings(files: &[(&str, &str)]) -> Vec<(Severity, String)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+    write(root, "/usr/share/xsessions/plasma.desktop", "[Desktop Entry]\nExec=startplasma-x11\n");
+    for name in ["X", "kwin_wayland", "weston", "agreety", "systemctl"] {
+        program(root, &format!("/usr/bin/{name}"), "x");
+    }
+    program(root, "/usr/sbin/lightdm-session", "x");
+    for (path, text) in files {
+        write(root, path, text);
+    }
+    scan(root, &[ModuleId::DesktopSession])
+        .findings
+        .iter()
+        .filter(|f| f.rule == "PERS-DM-SCRIPT")
+        .map(|f| (f.severity, f.evidence.clone()))
+        .collect()
+}
+
+#[test]
+fn the_programs_a_login_screen_starts_are_judged() {
+    // what Debian and KDE write gives nothing
+    let usual = login_screen_findings(&[
+        ("/etc/sddm.conf.d/kde_settings.conf", "[Wayland]\nCompositorCommand=kwin_wayland --drm --no-lockscreen --no-global-shortcuts --locale1\n[X11]\nServerPath=/usr/bin/X\n[General]\nHaltCommand=/usr/bin/systemctl poweroff\nRebootCommand=/usr/bin/systemctl reboot\n"),
+        ("/etc/lightdm/lightdm.conf", "[Seat:*]\nxserver-command=X -core\nsession-wrapper=lightdm-session\n"),
+        ("/etc/greetd/config.toml", "[terminal]\nvt = 7\n\n[default_session]\ncommand = \"agreety --cmd /bin/sh\"\nuser = \"_greetd\"\n"),
+    ]);
+    assert_eq!(usual, []);
+    // and a program of no package's place, in each of them, is found
+    for (path, text) in [
+        ("/etc/sddm.conf", "[X11]\nServerPath=/opt/x/Xorg\n"),
+        ("/etc/sddm.conf", "[Wayland]\nCompositorCommand=/var/tmp/c\n"),
+        ("/etc/sddm.conf", "[General]\nHaltCommand=/opt/x/halt\n"),
+        ("/etc/sddm.conf", "[General]\nRebootCommand=/opt/x/reboot\n"),
+        ("/etc/lightdm/lightdm.conf", "[Seat:*]\nxserver-command=/opt/x/X\n"),
+        ("/etc/lightdm/lightdm.conf", "[Seat:*]\nsession-wrapper=/opt/x/wrap\n"),
+        ("/etc/lightdm/lightdm.conf", "[Seat:*]\ngreeter-wrapper=/opt/x/wrap\n"),
+        ("/etc/greetd/config.toml", "[default_session]\ncommand = \"/opt/x/greeter\"\nuser = \"_greetd\"\n"),
+        ("/etc/greetd/config.toml", "[initial_session]\ncommand = '/opt/x/session'\nuser = \"anna\"\n"),
+    ] {
+        let found = login_screen_findings(&[(path, text)]);
+        assert!(found.iter().any(|(s, _)| *s >= Severity::Medium), "{path}: {text:?}: {found:?}");
+    }
+    // a command elsewhere in greetd's file is not one of the login screen
+    assert_eq!(login_screen_findings(&[("/etc/greetd/config.toml", "[other]\ncommand = \"/opt/x/y\"\n")]), []);
+    // the packages' own folders are read as well: Debian's LightDM file there gives nothing
+    assert_eq!(
+        login_screen_findings(&[(
+            "/usr/share/lightdm/lightdm.conf.d/01_debian.conf",
+            "[Seat:*]\ngreeter-session=lightdm-greeter\nsession-wrapper=/etc/X11/Xsession\n"
+        )]),
+        []
+    );
+    let found = login_screen_findings(&[("/usr/lib/sddm/sddm.conf.d/x.conf", "[X11]\nServerPath=/opt/x/X\n")]);
+    assert!(!found.is_empty());
+}
