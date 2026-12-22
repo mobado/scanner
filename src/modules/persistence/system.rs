@@ -564,6 +564,53 @@ fn sudo_include(line: &str) -> Option<(bool, String)> {
 /// Variables that make a program run as root load code of the caller's choice.
 const SUDO_CODE_VARIABLES: [&str; 8] = ["LD_", "BASH_ENV", "PYTHON", "PERL", "RUBY", "NODE_OPTIONS", "IFS", "ENV"];
 
+/// The commands of a rule's list (after `NOPASSWD:`) that run without a password: each item of the
+/// comma list on its own, with its tags and its user to run as (`(root)`) taken away, up to a
+/// `PASSWD:` tag, after which the password is asked again.
+fn without_password(list: &str) -> impl Iterator<Item = &str> {
+    let mut asked = false;
+    list.split(',').filter_map(move |item| {
+        let mut item = item.trim();
+        loop {
+            if let Some(after) = item.strip_prefix('(').and_then(|r| r.split_once(')')).map(|(_, a)| a.trim()) {
+                item = after;
+                continue;
+            }
+            match item.split_once(':') {
+                Some((tag, after)) if !tag.is_empty() && tag.chars().all(|c| c.is_ascii_uppercase() || c == '_') => {
+                    let tag = tag.trim();
+                    if tag == "PASSWD" {
+                        asked = true;
+                    } else if tag == "NOPASSWD" {
+                        asked = false;
+                    }
+                    item = after.trim();
+                }
+                _ => break,
+            }
+        }
+        (!asked && !item.is_empty()).then_some(item)
+    })
+}
+
+/// Programs that run whatever they are given: as good as `ALL` in a sudo rule.
+const SUDO_AS_GOOD_AS_ALL: [&str; 22] = [
+    "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox", "env", "su", "sudo", "python",
+    "perl", "ruby", "php", "node", "nodejs", "lua", "tclsh",
+];
+
+/// Does this command of a sudo rule give root: `ALL`, a shell or an interpreter (any version of it,
+/// `python3.13`, `perl5.40`)?
+fn gives_root(command: &str) -> bool {
+    let program = command.split_whitespace().next().unwrap_or("");
+    if program == "ALL" {
+        return true;
+    }
+    let name = program.rsplit('/').next().unwrap_or(program);
+    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    SUDO_AS_GOOD_AS_ALL.contains(&bare)
+}
+
 /// What a `Defaults` or rule line of a sudoers file gives away: (rule id, severity, what it does).
 fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
     let mut out = Vec::new();
@@ -571,18 +618,11 @@ fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
     if let Some(at) = t.find("NOPASSWD") {
         // sudo accepts spaces before the colon (`NOPASSWD : ALL`) and more tags after it
         // (`NOPASSWD:SETENV: ALL`): take the tags away before comparing with ALL
-        let mut rest = t[at + "NOPASSWD".len()..].trim_start();
-        rest = rest.strip_prefix(':').unwrap_or(rest).trim();
-        while let Some((tag, after)) = rest.split_once(':') {
-            let tag = tag.trim();
-            if tag.is_empty() || !tag.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
-                break;
-            }
-            rest = after.trim();
-        }
+        let rest = t[at + "NOPASSWD".len()..].trim_start();
+        let rest = rest.strip_prefix(':').unwrap_or(rest).trim();
         out.push((
             "PERS-SUDO-NOPASSWD",
-            if rest == "ALL" { Severity::Medium } else { Severity::Low },
+            if without_password(rest).any(gives_root) { Severity::Medium } else { Severity::Low },
             "runs commands as root without a password",
         ));
     }
@@ -601,17 +641,31 @@ fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
             "keeps the caller's whole environment (!env_reset) in commands run as root",
         ));
     }
-    // each setting of the line on its own: `env_keep -= "X", env_keep += "LD_PRELOAD"` is two
+    // each setting of the line on its own: `env_keep -= "X", env_keep += "LD_PRELOAD"` is two; a
+    // wildcard (`*`, `LD*`, `PY*`) keeps every variable it matches
     if is_defaults
         && t.split(',').any(|part| {
             (part.contains("env_keep") || part.contains("env_check"))
                 && !part.contains("-=")
-                && part
-                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .any(|w| SUDO_CODE_VARIABLES.iter().any(|v| w.starts_with(v)))
+                && part.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '*')).any(|w| {
+                    match w.split_once('*') {
+                        Some((before, _)) => {
+                            SUDO_CODE_VARIABLES.iter().any(|v| v.starts_with(before) || before.starts_with(v))
+                        }
+                        None => SUDO_CODE_VARIABLES.iter().any(|v| w.starts_with(v)),
+                    }
+                })
         })
     {
         out.push(("PERS-SUDO-ENV", Severity::High, "keeps a variable that loads code into commands run as root"));
+    }
+    // `Defaults setenv`: as SETENV on every rule of those it names
+    if is_defaults && t.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "setenv") {
+        out.push((
+            "PERS-SUDO-ENV",
+            Severity::High,
+            "lets the user set the environment of commands run as root (Defaults setenv)",
+        ));
     }
     if !is_defaults && t.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "SETENV:" || w == "SETENV") {
         out.push((

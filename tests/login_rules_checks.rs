@@ -1014,3 +1014,55 @@ fn a_rule_that_sets_the_command_another_rule_runs_is_judged() {
         udev[0].severity
     );
 }
+
+/// What one sudoers line alone gives: the rule ids with their severities.
+fn sudo_line(line: &str) -> Vec<(String, Severity)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", &format!("{line}\n"));
+    rules(dir.path()).into_iter().filter(|(r, _)| r.starts_with("PERS-SUDO")).collect()
+}
+
+#[test]
+fn sudo_lines_that_give_root_or_the_environment_are_judged_as_such() {
+    // wildcards in env_keep and env_check, and setenv for everyone it names
+    for line in [
+        "Defaults env_keep += \"*\"",
+        "Defaults env_keep += \"LD*\"",
+        "Defaults env_check += \"PY*\"",
+        "Defaults setenv",
+        "Defaults:anna setenv",
+    ] {
+        let found = sudo_line(line);
+        assert!(found.iter().any(|(r, _)| r == "PERS-SUDO-ENV"), "{line}: {found:?}");
+    }
+    // every command of a NOPASSWD list on its own, and a shell or an interpreter is as good as ALL
+    for line in [
+        "anna ALL=(ALL) NOPASSWD: ALL, /usr/bin/true",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/true, ALL",
+        "anna ALL=(ALL) NOPASSWD: /bin/bash",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/python3 /opt/x.py",
+        "anna ALL=(root) NOPASSWD:SETENV: /usr/bin/zsh",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/apt, /usr/bin/perl",
+    ] {
+        let found = sudo_line(line);
+        assert!(found.contains(&("PERS-SUDO-NOPASSWD".to_string(), Severity::Medium)), "{line}: {found:?}");
+    }
+}
+
+#[test]
+fn ordinary_sudo_lines_are_not_raised() {
+    for (line, expected) in [
+        ("Defaults env_reset", vec![]),
+        ("Defaults env_keep += \"LANG LC_* COLORS DISPLAY\"", vec![]),
+        ("Defaults env_keep -= \"*\"", vec![]),
+        ("Defaults secure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin\"", vec![]),
+        ("Defaults !setenv", vec![]),
+        ("%sudo ALL=(ALL:ALL) ALL", vec![]),
+        ("anna ALL=(ALL) NOPASSWD: /usr/bin/apt update, /usr/bin/systemctl restart nginx", vec![Severity::Low]),
+        ("anna ALL=(ALL) NOPASSWD: /usr/sbin/reboot", vec![Severity::Low]),
+    ] {
+        let found = sudo_line(line);
+        let levels: Vec<Severity> = found.iter().map(|(_, s)| *s).collect();
+        assert_eq!(levels, expected, "{line}: {found:?}");
+    }
+}
