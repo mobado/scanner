@@ -339,3 +339,35 @@ fn lynis_counts_as_run_only_with_exit_0() {
     assert!(!tool_completed(Tool::Lynis, &out(None, false)));
     assert!(tool_completed(Tool::Debsums, &out(Some(2), false)));
 }
+
+/// Is a new random (high) port of a program that listened at baseline time reported? The program
+/// listens on `before` (address in hex, port) when the baseline is made, and on `after` now.
+fn new_random_port(exe: &str, package: &str, before: (&str, u16), after: (&str, u16)) -> bool {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let name = exe.rsplit('/').next().unwrap_or("p");
+    dpkg_with(root, package, exe, name);
+    program(root, exe, name);
+    listener(root, 70, exe, before.0, before.1, 8001);
+    let mut first = scan(root, &[ModuleId::NetProc], None);
+    first.generated_at = "2026-01-01 00:00:00 +0000".into();
+    let base = dir.path().join("baseline.json");
+    Baseline::from_report(&first).save(&base).expect("save");
+    listener(root, 70, exe, after.0, after.1, 8002);
+    let report = scan(root, &[ModuleId::NetProc], Some(&base));
+    report.findings.iter().any(|f| f.rule == "BASE-LISTEN-NEW")
+}
+
+#[test]
+fn a_random_port_is_known_only_for_a_program_that_runs_no_code_of_anyones_choosing_and_no_wider() {
+    // KDE Connect picks a random port at every start: not new
+    assert!(!new_random_port("/usr/bin/kdeconnectd", "kdeconnect", ("00000000", 40000), ("00000000", 45000)));
+    // python3 runs whatever it is given: its program file says nothing about what listens
+    assert!(new_random_port("/usr/bin/python3.13", "python3.13-minimal", ("0100007F", 40000), ("0100007F", 45000)));
+    assert!(new_random_port("/usr/bin/python3.13", "python3.13-minimal", ("00000000", 40000), ("00000000", 45000)));
+    // a program of no list: a new random port as reachable as before is not new ...
+    assert!(!new_random_port("/usr/bin/mydaemon", "mydaemon", ("00000000", 40000), ("00000000", 45000)));
+    assert!(!new_random_port("/usr/bin/mydaemon", "mydaemon", ("00000000", 40000), ("0100007F", 45000)));
+    // ... but one that listened only on this computer and now listens on the network is
+    assert!(new_random_port("/usr/bin/mydaemon", "mydaemon", ("0100007F", 40000), ("00000000", 45000)));
+}

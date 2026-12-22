@@ -611,22 +611,23 @@ impl Comparing<'_> {
         if both("net_proc") {
             // Programs such as KDE Connect, Tailscale or the NFS client pick a random (ephemeral)
             // port at every start. A random port of a program that already listened when the baseline
-            // was made is not new; any other new port is reported, grouped per program. Programs are
-            // identified by their full path, since anyone can name a program after another one.
-            let known: BTreeSet<(&str, &str)> = base
-                .listeners
-                .iter()
-                .filter(|l| !l.exe.is_empty())
-                .map(|l| (l.proto.as_str(), l.exe.as_str()))
-                .collect();
+            // was made is not new, as long as it is no more reachable than the program's ports were
+            // then; any other new port is reported, grouped per program. Programs are identified by
+            // their full path, since anyone can name a program after another one, and an interpreter
+            // (python3, node, a shell) is never known this way: what it runs is not its program file.
+            // Each (protocol, program) is kept with whether one of its ports was reachable from the
+            // network then (or said nothing, in older baselines).
+            let mut known: BTreeMap<(&str, &str), bool> = BTreeMap::new();
             // sockets without a readable path, and all entries of older baselines, only have a name:
             // the name is trusted for installed programs (and where there is no path now either)
-            let named: BTreeSet<(&str, &str)> = base
-                .listeners
-                .iter()
-                .filter(|l| l.exe.is_empty())
-                .map(|l| (l.proto.as_str(), l.process.as_str()))
-                .collect();
+            let mut named: BTreeMap<(&str, &str), bool> = BTreeMap::new();
+            for l in &base.listeners {
+                let wide = l.reach != "local";
+                let (map, who) =
+                    if l.exe.is_empty() { (&mut named, l.process.as_str()) } else { (&mut known, l.exe.as_str()) };
+                let entry = map.entry((l.proto.as_str(), who)).or_insert(false);
+                *entry |= wide;
+            }
             let mut fresh: BTreeMap<(String, String), Vec<ListenerKey>> = BTreeMap::new();
             for l in listener_keys(inv) {
                 // the same port and program as at baseline time, and no more reachable than then
@@ -634,10 +635,12 @@ impl Comparing<'_> {
                     continue;
                 }
                 let installed = l.exe.is_empty() || crate::exceptions::is_under_usr(&l.exe);
-                if l.port >= 32768
-                    && (known.contains(&(l.proto.as_str(), l.exe.as_str()))
-                        || (installed && named.contains(&(l.proto.as_str(), l.process.as_str()))))
-                {
+                let name = if l.exe.is_empty() { l.process.as_str() } else { crate::procinfo::basename(&l.exe) };
+                let no_wider = |wide: &bool| *wide || l.reach != "reachable";
+                let before = known
+                    .get(&(l.proto.as_str(), l.exe.as_str()))
+                    .or_else(|| installed.then(|| named.get(&(l.proto.as_str(), l.process.as_str()))).flatten());
+                if l.port >= 32768 && !crate::procinfo::runs_any_code(name) && before.is_some_and(no_wider) {
                     continue;
                 }
                 fresh.entry((l.process.clone(), l.exe.clone())).or_default().push(l);
