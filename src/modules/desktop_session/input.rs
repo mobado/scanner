@@ -54,6 +54,7 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
         let foreign = unexcused.as_ref().map(foreign_note).unwrap_or_else(|| p.mount_note());
         col.push(
             Finding::new(severity, super::MODULE, "PROC-INPUT-READER", format!("Program reads the keyboard or mouse directly: {name}"))
+                .pid(p.pid)
                 .evidence(format!(
                     "PID {} UID {} exe={}\ncmdline=\"{}\"\n{}{foreign}",
                     p.pid,
@@ -138,9 +139,9 @@ pub(super) fn report_sessions(ctx: &ScanCtx, col: &mut Collector, sessions: &[Se
 pub(super) fn weigh_for_x11(ctx: &ScanCtx, findings: &mut [Finding]) {
     const RULES: [&str; 3] = ["PROC-INPUT-READER", "DESK-INPUT-INJECT", "PERS-X11-OPEN"];
     for f in findings.iter_mut().filter(|f| RULES.contains(&f.rule.as_str())) {
-        let process =
-            f.evidence.strip_prefix("PID ").and_then(|rest| rest.split_whitespace().next()?.parse::<u32>().ok());
-        let exe = process
+        // the process as the finding carries it, never as its evidence text reads
+        let exe = f
+            .pid
             .and_then(|pid| ctx.processes.iter().find(|p| p.pid == pid))
             .and_then(|p| p.exe_path().map(str::to_string));
         let packaged = exe.is_some_and(|exe| owned_paths(ctx.sys, std::slice::from_ref(&exe)).contains(&exe));

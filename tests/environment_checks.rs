@@ -237,5 +237,10 @@ fn keyboard_readers_and_session_type() {
     let readers = of(&report, "PROC-INPUT-READER");
     assert_eq!(readers.len(), 2, "{readers:?}");
     assert!(readers.iter().all(|(s, _)| *s == Severity::High));
+    // the process is carried as a value, not read back out of the evidence (where a name can shape it)
+    let mut pids: Vec<Option<u32>> =
+        report.findings.iter().filter(|f| f.rule == "PROC-INPUT-READER").map(|f| f.pid).collect();
+    pids.sort();
+    assert_eq!(pids, [Some(11), Some(12)]);
     assert!(report.notes.iter().any(|n| n.contains("X11") && n.contains("XFCE")), "{:?}", report.notes);
 }

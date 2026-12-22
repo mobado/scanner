@@ -271,11 +271,12 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         if let Some(package) = guest_agent(ctx, p) {
-            finding(col, Severity::Info, "DESK-INPUT-INJECT", format!("A virtual machine's guest agent can type and click for you: {name}"),
+            let made = finding(col, Severity::Info, "DESK-INPUT-INJECT", format!("A virtual machine's guest agent can type and click for you: {name}"),
                 format!("PID {} UID {} exe={exe}\ncmdline=\"{}\"\n{exe} is exactly what package {package} ships", p.pid, p.uid, clip(&p.cmdline_str(), 300)),
                 "This helper lets the computer that runs a virtual machine share its mouse, clipboard and screen size with it, and that includes typing and clicking. Virtual machine programs such as virt-manager, GNOME Boxes, VMware and VirtualBox expect it. If this computer is not a virtual machine, remove the package.",
-                Verify::cmd("dpkg --verify").arg(package.split(':').next().unwrap_or("")))
-                .subjects = vec![p.subject(ctx)];
+                Verify::cmd("dpkg --verify").arg(package.split(':').next().unwrap_or("")));
+            made.pid = Some(p.pid);
+            made.subjects = vec![p.subject(ctx)];
             continue;
         }
         // an expected user of the virtual keyboard that runs foreign code is no longer excused; the
@@ -291,10 +292,13 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
             Severity::Low
         };
         let foreign = unexcused.as_ref().map(foreign_note).unwrap_or_else(|| p.mount_note());
-        finding(col, severity, "DESK-INPUT-INJECT", format!("A program can type and click for you: {name}"),
+        let made = finding(col, severity, "DESK-INPUT-INJECT", format!("A program can type and click for you: {name}"),
             format!("PID {} UID {} exe={}\ncmdline=\"{}\"{}{foreign}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300), if uinput { "\nholds /dev/uinput (a virtual keyboard)" } else { "" }),
-            "It can send key presses and mouse clicks, also under Wayland. Automation and remote-control tools do this; a program you do not know could run commands as you. A tool written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.",Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep uinput")))
-            .subjects = std::iter::once(p.subject(ctx)).chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject(ctx)))).collect();
+            "It can send key presses and mouse clicks, also under Wayland. Automation and remote-control tools do this; a program you do not know could run commands as you. A tool written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.",Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep uinput")));
+        made.pid = Some(p.pid);
+        made.subjects = std::iter::once(p.subject(ctx))
+            .chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject(ctx))))
+            .collect();
     }
     let people: Vec<String> = ctx
         .sys
