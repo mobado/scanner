@@ -204,7 +204,10 @@ reports any change to the system whitelist (`CFG-WHITELIST-CHANGED`):
   processes, and programs it started ask `deadline::passed()`. debsums and Lynis run beside the
   modules with their own limits. One that does not end a minute after its limit is given up by a
   watchdog (`scan::Watch`), which writes the report of what was done (that module and the ones
-  after it `not checked`) before the process ends. All modules together fit in the helper's
+  after it `not checked`) before the process ends. The reading of the processes before the
+  modules and the steps after them (`scan::Step`) have the same limit and watchdog: one that is
+  stopped or hangs is a failed step. The whole scan fits in the helper's 38 minutes and the
+  nightly run's 110 minutes. All modules together fit in the helper's
   35 minutes and the nightly run's 100 minutes. A stopped or unchecked module makes the scan
   incomplete (the alarm), no baseline is saved or updated from it, and nothing it would have seen
   is reported as gone since the baseline.

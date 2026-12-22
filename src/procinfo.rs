@@ -633,8 +633,14 @@ pub fn own_exe(sys: &SysRoot) -> Option<String> {
 }
 
 /// All visible processes (not threads).
+/// Stops at the running step's time limit (`deadline`): the processes not read by then are left out,
+/// and the scan says so.
 pub fn snapshot(sys: &SysRoot) -> Vec<ProcInfo> {
-    list_pids(sys).into_iter().filter_map(|pid| read_proc(sys, pid)).collect()
+    list_pids(sys)
+        .into_iter()
+        .take_while(|_| !crate::deadline::passed())
+        .filter_map(|pid| read_proc(sys, pid))
+        .collect()
 }
 
 /// An account from /etc/passwd: (name, uid, gid, home, shell).

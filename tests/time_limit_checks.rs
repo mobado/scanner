@@ -262,3 +262,98 @@ fn a_hung_command_line_scan_writes_its_report_and_summary_and_ends() {
     assert!(scanner::nightly::read_summary(&summary).expect("summary").incomplete);
     assert!(!mark.exists(), "the run wrote its result, so it is not left as unfinished");
 }
+
+/// A scan whose step `step` stalls the way `stall` says, with the watchdog handing its report over.
+fn stalled_step(root: &Path, step: scanner::scan::Step, stall: Stall) -> Report {
+    let (sent, got) = mpsc::channel();
+    let opts = ScanOptions {
+        modules: vec![ModuleId::FsPerms, ModuleId::Kernel],
+        time: TimeLimits {
+            test_times: times(1, 1),
+            test_step_stalls: vec![(step, stall)],
+            on_hang: Some(OnHang {
+                write: Arc::new(move |report: Report| {
+                    let _ = sent.send(report);
+                }),
+                end_process: false,
+            }),
+            ..Default::default()
+        },
+        ..ScanOptions::default()
+    };
+    let root = root.to_path_buf();
+    // the scan's own thread does not come back when the step never ends; when it does end, the
+    // report is sent as the watchdog's would be
+    let (done_sent, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        let report = run_scan(&SysRoot::new(&root), &Config::default(), &opts, &|_| {});
+        let _ = done_sent.send(report);
+    });
+    match stall {
+        Stall::Never => got.recv_timeout(Duration::from_secs(30)).expect("the watchdog wrote no report"),
+        Stall::Lines => done.recv_timeout(Duration::from_secs(30)).expect("the scan did not end"),
+    }
+}
+
+#[test]
+fn a_hang_before_the_modules_gives_an_incomplete_report_and_no_baseline() {
+    use scanner::scan::Step;
+    let dir = tempfile::tempdir().expect("tempdir");
+    system(dir.path());
+    let report = stalled_step(dir.path(), Step::Processes, Stall::Never);
+    assert_eq!(outcome(&report, ModuleId::FsPerms), NOT_CHECKED, "{:?}", report.module_status);
+    assert_eq!(outcome(&report, ModuleId::Kernel), NOT_CHECKED);
+    assert!(report.modules.is_empty());
+    assert!(report.failed_steps.iter().any(|s| s.contains("reading of the processes")), "{:?}", report.failed_steps);
+    assert!(report.incomplete().is_some());
+    assert!(scanner::scan::no_baseline_after_failed_steps(&report).is_some());
+    let base = Baseline::from_report(&report);
+    assert!(scanner::autobaseline::may_take_in(&report, &base).is_err());
+}
+
+#[test]
+fn a_hang_after_the_modules_keeps_what_they_found_and_saves_no_baseline() {
+    use scanner::scan::Step;
+    let dir = tempfile::tempdir().expect("tempdir");
+    system(dir.path());
+    let report = stalled_step(dir.path(), Step::Comparison, Stall::Never);
+    // the modules ended, and what they found is in the report
+    assert_ne!(outcome(&report, ModuleId::FsPerms), NOT_CHECKED, "{:?}", report.module_status);
+    assert_ne!(outcome(&report, ModuleId::Kernel), NOT_CHECKED);
+    assert_eq!(report.modules, ["fs_perms", "kernel"]);
+    assert!(
+        report.failed_steps.iter().any(|s| s.contains("comparison with the baseline")),
+        "{:?}",
+        report.failed_steps
+    );
+    assert!(report.incomplete().is_some());
+    assert!(scanner::scan::no_baseline_after_failed_steps(&report).is_some());
+}
+
+#[test]
+fn a_step_that_loops_is_stopped_at_its_limit_and_the_scan_ends_incomplete() {
+    use scanner::scan::Step;
+    let dir = tempfile::tempdir().expect("tempdir");
+    system(dir.path());
+    let started = Instant::now();
+    let report = stalled_step(dir.path(), Step::Linking, Stall::Lines);
+    assert!(started.elapsed() < Duration::from_secs(20));
+    assert!(
+        report.failed_steps.iter().any(|s| s.contains("linking of findings (stopped")),
+        "{:?}",
+        report.failed_steps
+    );
+    assert!(report.incomplete().is_some());
+    assert_eq!(report.modules, ["fs_perms", "kernel"]);
+}
+
+#[test]
+fn the_whole_scan_fits_in_the_helper_and_the_nightly_service() {
+    use scanner::helper::{HELPER_LIMIT, MODULE_TIME, SCAN_TIME};
+    use scanner::scan::NIGHTLY_SCAN_TIME;
+    // the last step that hangs is given up a minute after the scan's time, with time left to write
+    let margin = Duration::from_secs(60);
+    assert!(MODULE_TIME < SCAN_TIME && SCAN_TIME + GRACE + margin <= HELPER_LIMIT);
+    assert!(NIGHTLY_MODULE_TIME < NIGHTLY_SCAN_TIME);
+    assert!(NIGHTLY_SCAN_TIME + GRACE + Duration::from_secs(5 * 60) <= Duration::from_secs(2 * 3600));
+}

@@ -385,3 +385,86 @@ pub fn hide_known(s: &mut String, values: &[(String, String)]) {
         }
     }
 }
+
+/// The most secrets with spaces one process may add to [`Known`], and all processes together. Each
+/// is searched for in every text of the report, so their number is what that costs; normally a
+/// computer has none or a few.
+pub const SPACED_PER_PROCESS: usize = 16;
+pub const SPACED_IN_ALL: usize = 64;
+
+/// The secrets with spaces of all processes ([`spaced_arguments`]), to hide in the report. When a
+/// process has more than [`SPACED_PER_PROCESS`] of them, or all together more than
+/// [`SPACED_IN_ALL`], they are not searched for one by one: everything after a secret's option is
+/// hidden to the end of its line instead ([`Known::is_wide`]). More is hidden then, never less.
+#[derive(Debug, Clone, Default)]
+pub struct Known {
+    values: Vec<(String, String)>,
+    wide: bool,
+}
+
+impl Known {
+    /// From the command lines of the processes.
+    pub fn of<'a>(command_lines: impl IntoIterator<Item = &'a [String]>) -> Known {
+        let mut values: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
+        let mut wide = false;
+        for args in command_lines {
+            let mut found = spaced_arguments(args);
+            found.sort();
+            found.dedup();
+            if found.len() > SPACED_PER_PROCESS {
+                wide = true;
+                break;
+            }
+            values.extend(found);
+            if values.len() > SPACED_IN_ALL {
+                wide = true;
+                break;
+            }
+        }
+        if wide {
+            return Known { values: Vec::new(), wide };
+        }
+        Known { values: values.into_iter().collect(), wide }
+    }
+
+    /// Too many to search for one by one: everything after a secret's option is hidden.
+    pub fn is_wide(&self) -> bool {
+        self.wide
+    }
+
+    /// Hide them in `s` (as [`hide_known`] does, or, when wide, everything after a secret's option
+    /// to the end of its line).
+    pub fn hide(&self, s: &mut String) {
+        if self.wide {
+            let new: String = s.split_inclusive('\n').map(hide_after_secret_option).collect();
+            if new != *s {
+                *s = new;
+            }
+        } else {
+            hide_known(s, &self.values);
+        }
+    }
+}
+
+/// The line with everything after its first secret option hidden, to the end of the line: a secret
+/// value of `--password=`, of `--password ` and the like, of `-p`, `-a`, `-u` and `--user`, and of
+/// mysql's `-pVALUE`, however many words it has.
+fn hide_after_secret_option(line: &str) -> String {
+    let body = line.trim_end_matches(['\n', '\r']);
+    let spans = split(body);
+    for (i, &(start, end)) in spans.iter().enumerate() {
+        let word = &body[start..end];
+        let value_from = match word.split_once('=') {
+            Some((name, value)) if secret_value(name, value) && !value.is_empty() => Some(start + name.len() + 1),
+            _ if word.starts_with('-') && (secret_name(word) || ["-p", "-a", "-u", "--user"].contains(&word)) => {
+                spans.get(i + 1).map(|&(next, _)| next)
+            }
+            _ if word.len() > 2 && word.starts_with("-p") && !word.starts_with("--") => Some(start + 2),
+            _ => None,
+        };
+        if let Some(from) = value_from.filter(|from| *from < body.len() && !body[*from..].starts_with(HIDDEN)) {
+            return format!("{}{}{}", &body[..from], marker(&body[from..]), &line[body.len()..]);
+        }
+    }
+    line.to_string()
+}

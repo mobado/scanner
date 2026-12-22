@@ -92,6 +92,10 @@ const TIME_FOR_MODULES: Duration = Duration::from_secs(5 * 60);
 /// [`crate::scan::GRACE`] more, which still ends within the helper's time.
 pub const MODULE_TIME: Duration = Duration::from_secs(HELPER_LIMIT.as_secs() - 5 * 60);
 
+/// The most the whole scan through the helper may take, the steps after the modules included: a
+/// step that hangs is given up [`crate::scan::GRACE`] later, still within the helper's time.
+pub const SCAN_TIME: Duration = Duration::from_secs(HELPER_LIMIT.as_secs() - 2 * 60);
+
 /// The most seconds one tool may run in a scan of the helper with this many tools, so that all of
 /// them together fit in the helper's time (but at least a minute each).
 pub fn tool_time_cap(tools: usize) -> u64 {
@@ -555,6 +559,7 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 // all the modules within the helper's time, with time left for the rest
                 time: crate::scan::TimeLimits {
                     all_modules: Some(MODULE_TIME),
+                    whole_scan: Some(SCAN_TIME),
                     on_hang: SERVING.load(std::sync::atomic::Ordering::SeqCst).then(hung_scan_reply),
                     ..Default::default()
                 },

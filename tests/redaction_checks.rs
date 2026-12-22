@@ -205,7 +205,7 @@ fn a_secret_in_a_command_to_verify_is_hidden_and_the_command_still_reads_as_buil
         .verify(Verify::cmd("grep -F --").arg("DB_PWD=Zq9secret app").fixed("/etc/crontab"))
         .verify(Verify::cmd("grep -E").arg(" (install|upgrade) tool:").fixed("/var/log/dpkg.log"));
     let untouched = f.verify[1].as_str().to_string();
-    f.hide_secrets(&[]);
+    f.hide_secrets(&scanner::redact::Known::default());
     assert!(!f.evidence.contains("Zq9secret"), "{}", f.evidence);
     let line = &f.verify[0];
     assert!(!line.as_str().contains("Zq9secret"), "{}", line.as_str());
@@ -216,4 +216,28 @@ fn a_secret_in_a_command_to_verify_is_hidden_and_the_command_still_reads_as_buil
     assert_eq!(words.len(), 5);
     // a command without a secret is as it was
     assert_eq!(f.verify[1].as_str(), untouched);
+}
+
+#[test]
+fn a_process_with_very_many_secrets_with_spaces_costs_little_and_shows_none() {
+    use scanner::redact::{Known, SPACED_PER_PROCESS};
+    let mut args = vec!["/usr/bin/tool".to_string()];
+    for n in 0..5000 {
+        args.push("--password".into());
+        args.push(format!("open sesame {n}"));
+    }
+    let known = Known::of([args.as_slice()]);
+    assert!(known.is_wide(), "more than {SPACED_PER_PROCESS} must not be searched for one by one");
+    let mut text = format!("{} and more", args.join(" "));
+    let began = std::time::Instant::now();
+    known.hide(&mut text);
+    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    assert!(!text.contains("sesame"), "{}", &text[..200.min(text.len())]);
+    // and a few are hidden one by one, as before, without touching the rest
+    let few = vec!["/usr/bin/tool".to_string(), "--password".into(), "open sesame".into()];
+    let known = Known::of([few.as_slice()]);
+    assert!(!known.is_wide());
+    let mut quoted = "/usr/bin/tool --password open sesame, mkdir -p /x".to_string();
+    known.hide(&mut quoted);
+    assert!(!quoted.contains("sesame") && quoted.ends_with(", mkdir -p /x"), "{quoted}");
 }

@@ -597,6 +597,7 @@ fn on_hang(
 fn time_limits(cli: &Cli, on_hang: scanner::scan::OnHang) -> scanner::scan::TimeLimits {
     let mut time = scanner::scan::TimeLimits {
         all_modules: cli.nightly_mark.is_some().then_some(scanner::scan::NIGHTLY_MODULE_TIME),
+        whole_scan: cli.nightly_mark.is_some().then_some(scanner::scan::NIGHTLY_SCAN_TIME),
         on_hang: Some(on_hang),
         ..Default::default()
     };
@@ -729,10 +730,11 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
 
     if let Some(path) = &cli.baseline_save {
-        let cut = report.cut_by_time();
+        let cut: Vec<&str> =
+            report.cut_by_time().into_iter().chain(report.failed_steps.iter().map(String::as_str)).collect();
         if !cut.is_empty() {
             bail!(
-                "the baseline {} was not saved: {} did not finish within the time limit, and a baseline from this scan would count what they did not see as known (raise module_time_limit_secs in the whitelist, or scan again)",
+                "the baseline {} was not saved: {} did not finish, and a baseline from this scan would count what was not seen as known (scan again, or raise module_time_limit_secs in the whitelist)",
                 path.display(),
                 cut.join(", ")
             );

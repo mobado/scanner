@@ -374,10 +374,10 @@ impl Finding {
     /// Hide the secret values in what the finding shows (see [`crate::redact`]): its title, evidence,
     /// description, subjects and the values in its commands to verify it, which stay commands that
     /// read as they were built. `spaced` are the secrets with spaces of the processes' command lines
-    /// ([`crate::redact::spaced_arguments`]).
-    pub fn hide_secrets(&mut self, spaced: &[(String, String)]) {
+    /// ([`crate::redact::Known`]).
+    pub fn hide_secrets(&mut self, spaced: &crate::redact::Known) {
         let hide = |text: &mut String| {
-            crate::redact::hide_known(text, spaced);
+            spaced.hide(text);
             crate::redact::hide(text);
         };
         hide(&mut self.title);
