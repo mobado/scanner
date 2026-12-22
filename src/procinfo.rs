@@ -57,6 +57,112 @@ pub struct ProcInfo {
     /// environment) is left out, so that two are not mixed, and what belongs to the process stays.
     #[serde(default)]
     pub program_changing: bool,
+    /// The command line was longer than could be kept: what it was in all. `cmdline` then holds
+    /// its beginning, with secrets hidden, and a last argument that says what was cut.
+    #[serde(default)]
+    pub cmdline_cut: Option<CmdlineCut>,
+    /// The secrets with spaces of the whole command line, when it was cut (see
+    /// [`ProcInfo::spaced_secrets`]); never written anywhere.
+    #[serde(skip)]
+    pub spaced_cut: Vec<(String, String)>,
+}
+
+/// What a command line that was cut held in all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CmdlineCut {
+    pub arguments: usize,
+    pub bytes: usize,
+    /// The digest of the whole command line, secrets hidden: two cut ones stay apart.
+    pub digest: String,
+}
+
+/// The most of a process's command line that is kept: thousands of processes with megabytes of
+/// arguments each must not fill the memory of the nightly service.
+pub const CMDLINE_BYTES: usize = 64 * 1024;
+pub const CMDLINE_ARGS: usize = 1000;
+/// The most the command lines of all processes may keep together; after that, each keeps
+/// [`CMDLINE_AFTER_BUDGET`] bytes.
+pub const CMDLINE_TOTAL: usize = 32 * 1024 * 1024;
+pub const CMDLINE_AFTER_BUDGET: usize = 1024;
+
+/// Cut the command line of `info` to `max_bytes` and `max_args`, with a last argument that says
+/// how much there was and gives the digest of the whole. The first cut hides the secrets of the
+/// whole command line before anything is cut: a secret cut in two would no longer be recognised,
+/// and one past the cut would no longer be known (see [`crate::redact::Known`]).
+pub fn limit_cmdline(info: &mut ProcInfo, max_bytes: usize, max_args: usize) {
+    let bytes: usize = info.cmdline.iter().map(|a| a.len() + 1).sum();
+    if bytes <= max_bytes && info.cmdline.len() <= max_args {
+        return;
+    }
+    let mut args = std::mem::take(&mut info.cmdline);
+    if info.cmdline_cut.is_some() {
+        // cut again (by the budget): the last argument is the note, made anew below
+        args.pop();
+    } else {
+        let pairs = crate::redact::spaced_arguments(&args);
+        let mut whole = args.join(" ");
+        crate::redact::hide_known(&mut whole, &pairs);
+        crate::redact::hide(&mut whole);
+        info.cmdline_cut =
+            Some(CmdlineCut { arguments: args.len(), bytes, digest: crate::display::fingerprint(&whole) });
+        hide_spaced(&mut args, &pairs);
+        info.spaced_cut = pairs;
+    }
+    let mut kept = Vec::new();
+    let mut used = 0;
+    for mut arg in args.into_iter().take(max_args) {
+        if used + arg.len() + 1 > max_bytes {
+            let mut end = max_bytes.saturating_sub(used + 1);
+            while !arg.is_char_boundary(end) {
+                end -= 1;
+            }
+            arg.truncate(end);
+            // a hidden value cut in two would no longer read as hidden: the cut goes before it
+            if let Some(at) = arg.rfind("<hidden").filter(|at| !arg[*at..].contains('>')) {
+                arg.truncate(at);
+            }
+            if !arg.is_empty() {
+                kept.push(arg);
+            }
+            break;
+        }
+        used += arg.len() + 1;
+        kept.push(arg);
+    }
+    if let Some(cut) = &info.cmdline_cut {
+        kept.push(format!("… [cut: {} arguments, {} bytes in all, sha256 {}]", cut.arguments, cut.bytes, cut.digest));
+    }
+    info.cmdline = kept;
+}
+
+/// Hide in the arguments themselves the secrets with spaces that [`crate::redact::spaced_arguments`]
+/// found: `--password` followed by the value, `name=value` and mysql's `-pvalue`. Looked up, so the
+/// time is in proportion to the number of arguments.
+fn hide_spaced(args: &mut [String], pairs: &[(String, String)]) {
+    if pairs.is_empty() {
+        return;
+    }
+    let known: std::collections::HashSet<(&str, &str)> = pairs.iter().map(|(b, v)| (b.as_str(), v.as_str())).collect();
+    let hidden = |value: &str| {
+        let mut text = value.to_string();
+        crate::redact::hide_known(&mut text, &[(String::new(), value.to_string())]);
+        text
+    };
+    for i in 1..args.len() {
+        let before = format!("{} ", args[i - 1]);
+        if known.contains(&(before.as_str(), args[i].as_str())) {
+            args[i] = hidden(&args[i]);
+            continue;
+        }
+        let split = args[i].split_once('=').map(|(name, value)| (format!("{name}="), value.to_string()));
+        let mysql = args[i].strip_prefix("-p").map(|value| ("-p".to_string(), value.to_string()));
+        for (name, value) in split.into_iter().chain(mysql) {
+            if known.contains(&(name.as_str(), value.as_str())) {
+                args[i] = format!("{name}{}", hidden(&value));
+                break;
+            }
+        }
+    }
 }
 
 impl ProcInfo {
@@ -65,6 +171,16 @@ impl ProcInfo {
             return true;
         }
         (self.pid == 2 || self.ppid == 2) && self.exe.is_none() && self.cmdline.is_empty()
+    }
+
+    /// The secrets with spaces of the whole command line, as [`crate::redact::spaced_arguments`]
+    /// finds them: of what was read before it was cut, when it was cut.
+    pub fn spaced_secrets(&self) -> Vec<(String, String)> {
+        if self.cmdline_cut.is_some() {
+            self.spaced_cut.clone()
+        } else {
+            crate::redact::spaced_arguments(&self.cmdline)
+        }
     }
 
     pub fn cmdline_str(&self) -> String {
@@ -562,6 +678,7 @@ fn read_once(sys: &SysRoot, pid: u32, between: &mut dyn FnMut()) -> Reading {
     if let Ok(raw) = sys.read_bytes(format!("{base}/cmdline")) {
         info.cmdline =
             raw.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        limit_cmdline(&mut info, CMDLINE_BYTES, CMDLINE_ARGS);
     }
     info.exe = sys.read_link(format!("{base}/exe"));
     info.mounts = info.exe.as_deref().and_then(|exe| mounts::examine(sys, pid, exe));
@@ -635,11 +752,22 @@ pub fn own_exe(sys: &SysRoot) -> Option<String> {
 /// All visible processes (not threads).
 /// Stops at the running step's time limit (`deadline`): the processes not read by then are left out,
 /// and the scan says so.
+///
+/// The command lines of all processes keep at most [`CMDLINE_TOTAL`] bytes together; once that is
+/// used, each further one is cut to [`CMDLINE_AFTER_BUDGET`] bytes.
 pub fn snapshot(sys: &SysRoot) -> Vec<ProcInfo> {
+    let mut used = 0usize;
     list_pids(sys)
         .into_iter()
         .take_while(|_| !crate::deadline::passed())
         .filter_map(|pid| read_proc(sys, pid))
+        .map(|mut p| {
+            if used >= CMDLINE_TOTAL {
+                limit_cmdline(&mut p, CMDLINE_AFTER_BUDGET, CMDLINE_ARGS);
+            }
+            used = used.saturating_add(p.cmdline.iter().map(|a| a.len() + 1).sum());
+            p
+        })
         .collect()
 }
 

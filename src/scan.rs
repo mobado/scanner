@@ -612,7 +612,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
     crate::cutshort::take_cut_short();
     external_tools::forget_changeable();
     header.processes_read_at = processes_read_at.clone();
-    header.spaced = crate::redact::Known::of(processes.iter().map(|p| p.cmdline.as_slice()));
+    header.spaced = crate::redact::Known::of_secrets(processes.iter().map(|p| p.spaced_secrets()));
     if let Some(watch) = &watch {
         watch.header(&header);
     }

@@ -411,10 +411,15 @@ pub struct Known {
 impl Known {
     /// From the command lines of the processes.
     pub fn of<'a>(command_lines: impl IntoIterator<Item = &'a [String]>) -> Known {
+        Known::of_secrets(command_lines.into_iter().map(spaced_arguments))
+    }
+
+    /// From what [`spaced_arguments`] found in each command line (for a command line that was cut,
+    /// what it found before the cut: `ProcInfo::spaced_secrets`).
+    pub fn of_secrets(each: impl IntoIterator<Item = Vec<(String, String)>>) -> Known {
         let mut values: std::collections::BTreeSet<(String, String)> = std::collections::BTreeSet::new();
         let mut wide = false;
-        for args in command_lines {
-            let mut found = spaced_arguments(args);
+        for mut found in each {
             found.sort();
             found.dedup();
             if found.len() > SPACED_PER_PROCESS {

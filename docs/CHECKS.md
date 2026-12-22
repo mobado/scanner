@@ -415,6 +415,7 @@ saving a baseline as root clears only the baseline's change, not the whitelist's
 | `PROC-MEMFD` | Critical | A fileless process running from a memfd |
 | `PROC-ANON-EXEC` | High | A program that never generates code (sshd, cron, systemd, bash and a few more; not browsers, Java, Python, Node or anything with a JIT) has memory that is writable and executable at once and belongs to no file: injected shell code |
 | `PROC-PROGRAM-CHANGING` | Medium | A process ran another program at each of five readings (the same id and start time, another program file): it is kept with its user, parent and sockets, and its program is not checked, rather than dropped from the scan. A program that runs another once when it starts is read again and is no finding |
+| `PROC-CMDLINE-CUT` | Low | Command lines longer than 64 KiB or 1,000 arguments (and all of them past 32 MiB together, then 1 KiB each): one finding names the processes with their length and the digest of the whole (secrets hidden first); the report and the checks have their beginning only |
 | `PROC-LD-PRELOAD` | Medium–Critical | A process with `LD_PRELOAD` set (Firefox's sandbox, Flatpak etc. are whitelisted) |
 | `PROC-MALWARE-NAME` | Critical | A known malware name (miners …) |
 | `PROC-SHM-CWD` | Medium | A process works in `/dev/shm` |

@@ -71,6 +71,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         audit_place(ctx, col, p);
     }
     check_writable_programs(ctx, col, &writable);
+    cut_command_lines(ctx, col);
     super::procwatch::check_tracing(ctx, col);
     super::procwatch::check_mounts(ctx, col);
     super::procwatch::check_app_spawns(ctx, col);
@@ -134,6 +135,55 @@ fn one_for_each_program(col: &mut Collector, from: usize) {
             others.join(", ")
         ));
     }
+}
+
+/// The processes whose command lines were too long to keep whole (see `procinfo::limit_cmdline`):
+/// one finding names them all.
+fn cut_command_lines(ctx: &ScanCtx, col: &mut Collector) {
+    let cut: Vec<&ProcInfo> = ctx.processes.iter().filter(|p| p.cmdline_cut.is_some()).collect();
+    let Some(first) = cut.first() else { return };
+    let lines: Vec<String> = cut
+        .iter()
+        .take(20)
+        .filter_map(|p| {
+            let c = p.cmdline_cut.as_ref()?;
+            Some(format!(
+                "PID {} {} (user {}): {} arguments, {} bytes, sha256 {}",
+                p.pid,
+                p.display_name(),
+                crate::procinfo::user_name(&ctx.accounts, p.uid),
+                c.arguments,
+                c.bytes,
+                c.digest
+            ))
+        })
+        .collect();
+    let more = if cut.len() > lines.len() {
+        format!(
+            "
+… and {} more",
+            cut.len() - lines.len()
+        )
+    } else {
+        String::new()
+    };
+    col.push(
+        Finding::new(
+            Severity::Low,
+            MODULE,
+            "PROC-CMDLINE-CUT",
+            format!("{} process(es) have command lines too long to keep whole", cut.len()),
+        )
+        .evidence(format!("{}{more}", lines.join("\n")))
+        .about(cut.iter().map(|p| format!("{} has a very long command line", p.subject(ctx))))
+        .description(format!(
+            "A command line is kept up to {} KiB and {} arguments (and all of them together up to {} MiB); these were longer, so only their beginning, with secrets hidden, is in the report and in the checks. Some programs (Java with a long class path, build tools) have long command lines; a program can also pad its command line to push what it does out of sight.",
+            crate::procinfo::CMDLINE_BYTES / 1024,
+            crate::procinfo::CMDLINE_ARGS,
+            crate::procinfo::CMDLINE_TOTAL / (1024 * 1024)
+        ))
+        .verify(Verify::cmd("wc -c").arg(format!("/proc/{}/cmdline", first.pid))),
+    );
 }
 
 /// A process that ran another program at every reading (see `ProcInfo::program_changing`).

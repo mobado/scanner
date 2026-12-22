@@ -125,6 +125,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("PROC-NAMESPACE", Severity::High),
     ("PROC-FAKE-PROGRAM", Severity::High),
     ("PROC-PROGRAM-CHANGING", Severity::Medium),
+    ("PROC-CMDLINE-CUT", Severity::Low),
     ("FS-SUID-UNKNOWN", Severity::Medium),
     ("FS-SUID-NONROOT", Severity::High),
     ("FS-SUID-TEMP", Severity::Critical),
