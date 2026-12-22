@@ -230,6 +230,18 @@ pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
         files.push((format!("/var/spool/cron/crontabs/{n}"), false, false));
     }
 
+    // a built-in name in /etc/cron.d is known only when a package owns the file as it is, as the
+    // scripts of cron.daily and the others are below; a name a person added to their whitelist
+    // counts by itself
+    let builtin = crate::config::Config::default().allowed_cron_files;
+    let named: Vec<String> = files
+        .iter()
+        .filter(|(path, _, system)| *system && path.starts_with("/etc/cron.d/"))
+        .filter(|(path, _, _)| builtin.iter().any(|b| path.rsplit('/').next() == Some(b.as_str())))
+        .map(|(path, _, _)| path.clone())
+        .collect();
+    let owned_named = (!named.is_empty() && ctx.sys.exists("/var/lib/dpkg/status"))
+        .then(|| crate::pkgverify::owned_paths(ctx.sys, &named));
     for (path, has_user, system) in files {
         let text = match ctx.sys.read_string(&path) {
             Ok(t) => t,
@@ -247,7 +259,8 @@ pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             .cfg
             .allowed_cron_files
             .iter()
-            .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")));
+            .any(|a| (system && *a == fname) || (!system && *a == format!("crontabs/{fname}")))
+            && !(named.contains(&path) && owned_named.as_ref().is_some_and(|owned| !owned.contains(&path)));
         let mut entries = Vec::new();
         for line in text.lines() {
             cron_variable_finding(ctx.cfg, col, &path, line, !system);

@@ -1066,3 +1066,44 @@ fn ordinary_sudo_lines_are_not_raised() {
         assert_eq!(levels, expected, "{line}: {found:?}");
     }
 }
+
+/// A system where the package `sysstat` owns `/etc/cron.d/sysstat` with this content.
+fn sysstat_owned(root: &Path, content: &str) {
+    use md5::{Digest, Md5};
+    write(
+        root,
+        "/var/lib/dpkg/status",
+        "Package: sysstat\nStatus: install ok installed\nVersion: 1\nArchitecture: amd64\n\n",
+    );
+    write(root, "/var/lib/dpkg/info/sysstat.list", "/etc/cron.d/sysstat\n");
+    let sum: String = Md5::digest(content.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    write(root, "/var/lib/dpkg/info/sysstat.md5sums", &format!("{sum}  etc/cron.d/sysstat\n"));
+}
+
+#[test]
+fn a_file_in_cron_d_is_known_by_its_name_only_when_its_package_owns_it_as_it_is() {
+    const PACKAGES: &str = "5-55/10 * * * * root command -v debian-sa1 > /dev/null && debian-sa1 1 1\n";
+    // the package's own file
+    let dir = tempfile::tempdir().expect("tempdir");
+    sysstat_owned(dir.path(), PACKAGES);
+    write(dir.path(), "/etc/cron.d/sysstat", PACKAGES);
+    let found = rules(dir.path());
+    assert!(!has(&found, "PERS-CRON-UNKNOWN"), "{found:?}");
+
+    // a stranger's file under the same name, with nothing suspicious in it
+    let dir = tempfile::tempdir().expect("tempdir");
+    sysstat_owned(dir.path(), PACKAGES);
+    write(dir.path(), "/etc/cron.d/sysstat", "*/5 * * * * root /usr/local/bin/helper\n");
+    let found = rules(dir.path());
+    assert!(has(&found, "PERS-CRON-UNKNOWN"), "{found:?}");
+
+    // a name a person put in their own whitelist still counts
+    let dir = tempfile::tempdir().expect("tempdir");
+    sysstat_owned(dir.path(), PACKAGES);
+    write(dir.path(), "/etc/cron.d/backup", "0 2 * * * root /usr/local/bin/backup\n");
+    let mut cfg = Config::default();
+    cfg.allowed_cron_files.push("backup".into());
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let report = run_scan(&SysRoot::new(dir.path()), &cfg, &opts, &|_| {});
+    assert!(!report.has_rule("PERS-CRON-UNKNOWN"), "{:?}", report.findings);
+}
