@@ -357,3 +357,29 @@ fn the_whole_scan_fits_in_the_helper_and_the_nightly_service() {
     assert!(NIGHTLY_MODULE_TIME < NIGHTLY_SCAN_TIME);
     assert!(NIGHTLY_SCAN_TIME + GRACE + Duration::from_secs(5 * 60) <= Duration::from_secs(2 * 3600));
 }
+
+#[test]
+fn a_socket_list_cut_short_by_the_time_makes_the_report_incomplete() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let lines: String = (0..50)
+        .map(|n| format!("   {n}: 00000000:{:04X} 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 {} 2 0 0\n", 30_000 + n, 9_000 + n))
+        .collect();
+    write(root, "/proc/net/udp", &format!("header\n{lines}"));
+    let opts = ScanOptions {
+        modules: vec![ModuleId::NetProc],
+        // no time at all: the loop over the sockets stops before the first one
+        time: TimeLimits { test_times: Some((Duration::ZERO, Duration::from_secs(1))), ..Default::default() },
+        ..ScanOptions::default()
+    };
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    let status = report.module_status.iter().find(|s| s.module == "net_proc").expect("net_proc ran");
+    assert!(
+        status.gaps.iter().any(|g| g.contains("the time for this check ran out after 0 of 50 sockets")),
+        "{:?}",
+        status.gaps
+    );
+    let why = report.incomplete().expect("the scan is incomplete");
+    assert!(why.contains("net_proc"), "{why}");
+    assert!(report.to_text(false).contains("Scan incomplete"), "the verdict must not say all is well");
+}

@@ -4,7 +4,7 @@
 //! lines stay apart, and a cut is a finding of its own. The processes are made up in a folder.
 
 use scanner::config::Config;
-use scanner::procinfo::{snapshot, CMDLINE_ARGS, CMDLINE_BYTES};
+use scanner::procinfo::snapshot;
 use scanner::{run_scan, ModuleId, ScanOptions, SysRoot};
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -31,6 +31,12 @@ fn process(root: &Path, pid: u32, args: &[String]) {
     fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("fd");
     symlink("/usr/bin/app", root.join(format!("proc/{pid}/exe"))).expect("exe");
 }
+
+/// The limits as documented (docs/CHECKS.md, PROC-CMDLINE-CUT): written out here, so that a change
+/// of the constants in the code shows as a failing test.
+const CMDLINE_BYTES: usize = 64 * 1024;
+const CMDLINE_ARGS: usize = 1000;
+const CMDLINE_TOTAL: usize = 32 * 1024 * 1024;
 
 fn kept_bytes(args: &[String]) -> usize {
     args.iter().map(|a| a.len() + 1).sum()
@@ -91,6 +97,9 @@ fn long_command_lines_are_cut_after_their_secrets_are_hidden_and_stay_apart() {
     for pid in ["400", "401", "402", "403"] {
         assert!(found[0].evidence.contains(&format!("PID {pid} ")), "{}", found[0].evidence);
     }
+    // and it says that what was cut was not judged
+    assert!(found[0].evidence.contains("The rest of each command line was not judged."), "{}", found[0].evidence);
+    assert!(found[0].description.contains("not judged by any check"), "{}", found[0].description);
     let json = serde_json::to_string(&report).expect("json");
     assert!(!json.contains("TOPSEC") && !json.contains("FARSEC"), "a secret is in the report");
 }
@@ -106,7 +115,7 @@ fn all_processes_together_keep_no_more_than_the_budget() {
     let procs = snapshot(&SysRoot::new(root));
     assert_eq!(procs.len(), 700);
     let all: usize = procs.iter().map(|p| kept_bytes(&p.cmdline)).sum();
-    assert!(all <= scanner::procinfo::CMDLINE_TOTAL + 700 * 2048, "{all} bytes kept");
+    assert!(all <= CMDLINE_TOTAL + 700 * 2048, "{all} bytes kept");
     // each still tells which process it is, and they stay apart
     let lines: std::collections::BTreeSet<String> = procs.iter().map(|p| p.cmdline_str()).collect();
     assert_eq!(lines.len(), 700);

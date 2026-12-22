@@ -174,10 +174,10 @@ fn cut_command_lines(ctx: &ScanCtx, col: &mut Collector) {
             "PROC-CMDLINE-CUT",
             format!("{} process(es) have command lines too long to keep whole", cut.len()),
         )
-        .evidence(format!("{}{more}", lines.join("\n")))
+        .evidence(format!("{}{more}\nThe rest of each command line was not judged.", lines.join("\n")))
         .about(cut.iter().map(|p| format!("{} has a very long command line", p.subject(ctx))))
         .description(format!(
-            "A command line is kept up to {} KiB and {} arguments (and all of them together up to {} MiB); these were longer, so only their beginning, with secrets hidden, is in the report and in the checks. Some programs (Java with a long class path, build tools) have long command lines; a program can also pad its command line to push what it does out of sight.",
+            "A command line is kept up to {} KiB and {} arguments (and all of them together up to {} MiB); these were longer, so only their beginning, with secrets hidden, is in the report and in the checks: the rest of each of these command lines was not judged by any check. Some programs (Java with a long class path, build tools) have long command lines; a program can also pad its command line to push what it does out of sight.",
             crate::procinfo::CMDLINE_BYTES / 1024,
             crate::procinfo::CMDLINE_ARGS,
             crate::procinfo::CMDLINE_TOTAL / (1024 * 1024)
