@@ -261,7 +261,14 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 88] = [
+pub const NEWLY_TRACKED: [(&str, &str); 95] = [
+    ("/.bash_aliases", "0.40.59"),
+    ("/.zlogin", "0.40.59"),
+    ("/.zlogout", "0.40.59"),
+    ("/.config/fish/config.fish", "0.40.59"),
+    ("/etc/zsh/zlogin", "0.40.59"),
+    ("/etc/zsh/zlogout", "0.40.59"),
+    ("/etc/fish/config.fish", "0.40.59"),
     ("/usr/lib/systemd/system/", "0.23.0"),
     ("/usr/lib/systemd/user/", "0.23.0"),
     ("/usr/local/lib/systemd/user/", "0.19.0"),

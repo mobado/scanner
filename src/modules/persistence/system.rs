@@ -362,24 +362,12 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
 // ---------------------------------------------------------------- shell files
 
 pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
-    let mut files: Vec<String> = [
-        "/etc/profile",
-        "/etc/bash.bashrc",
-        "/etc/environment",
-        "/etc/zsh/zshrc",
-        "/etc/zsh/zprofile",
-        "/etc/zsh/zshenv",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let mut files: Vec<String> = crate::modules::common::SYSTEM_SHELL_FILES.map(String::from).to_vec();
     for n in ctx.sys.dir_names("/etc/profile.d") {
         files.push(format!("/etc/profile.d/{n}"));
     }
     for (_, _, home) in homes {
-        for f in
-            [".bashrc", ".profile", ".bash_profile", ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".zshenv"]
-        {
+        for f in crate::modules::common::HOME_SHELL_FILES {
             files.push(format!("{home}/{f}"));
         }
     }

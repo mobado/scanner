@@ -659,3 +659,39 @@ pub fn recent_lines(lines: Vec<&str>, days: u32, live: bool) -> Vec<&str> {
         reference.checked_sub(SignedDuration::from_hours(24 * i64::from(days.max(1)))).unwrap_or(DateTime::MIN);
     lines.into_iter().filter(|l| log_line_time(l, reference).map(|t| t >= oldest).unwrap_or(true)).collect()
 }
+
+/// The shell startup files of the system: what every login, shell or zsh session reads. One list
+/// for the analysis of their lines, the environment they set and what starts on its own.
+pub const SYSTEM_SHELL_FILES: [&str; 9] = [
+    "/etc/profile",
+    "/etc/bash.bashrc",
+    "/etc/zsh/zshrc",
+    "/etc/zsh/zprofile",
+    "/etc/zsh/zshenv",
+    "/etc/zsh/zlogin",
+    "/etc/zsh/zlogout",
+    "/etc/fish/config.fish",
+    "/etc/environment",
+];
+
+/// The shell startup files in a home folder (relative to it): bash's (Debian's `.bashrc` also reads
+/// `.bash_aliases`), zsh's and fish's.
+pub const HOME_SHELL_FILES: [&str; 12] = [
+    ".bashrc",
+    ".bash_aliases",
+    ".profile",
+    ".bash_profile",
+    ".bash_login",
+    ".bash_logout",
+    ".zshrc",
+    ".zprofile",
+    ".zshenv",
+    ".zlogin",
+    ".zlogout",
+    ".config/fish/config.fish",
+];
+
+/// Is `file` a shell startup file of a home folder (see [`HOME_SHELL_FILES`])?
+pub fn is_home_shell_file(file: &str) -> bool {
+    HOME_SHELL_FILES.iter().any(|f| file.strip_suffix(f).is_some_and(|before| before.ends_with('/')))
+}

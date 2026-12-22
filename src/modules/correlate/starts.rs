@@ -29,19 +29,7 @@ const SCRIPT_PLACES: [&str; 21] = [
 ];
 
 /// Scripts in a home folder that run at login or when a shell starts.
-const OWN_SCRIPTS: [&str; 11] = [
-    ".bashrc",
-    ".profile",
-    ".bash_profile",
-    ".bash_login",
-    ".bash_logout",
-    ".zshrc",
-    ".zprofile",
-    ".zshenv",
-    ".xinitrc",
-    ".xsession",
-    ".xprofile",
-];
+const OWN_SCRIPTS: [&str; 3] = [".xinitrc", ".xsession", ".xprofile"];
 
 /// Does the file start things without anyone asking? A menu entry, or the list of programs that
 /// open files and links, starts something only when a user chooses it.
@@ -109,6 +97,9 @@ pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
         lines().filter_map(|l| Some((l.to_string(), parse_cron_line(l, system)?.2))).collect()
     } else if SCRIPT_PLACES.iter().any(|place| file.starts_with(place))
         || OWN_SCRIPTS.contains(&name)
+        || crate::modules::common::is_home_shell_file(file)
+        // (not /etc/environment: it holds settings, not commands)
+        || crate::modules::common::SYSTEM_SHELL_FILES.iter().any(|f| *f == file && !f.ends_with("/environment"))
         || ["/.config/plasma-workspace/", "/.config/autostart-scripts/"].iter().any(|d| file.contains(d))
     {
         // an alias runs nothing until someone types it

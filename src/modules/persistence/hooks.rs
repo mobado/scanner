@@ -308,17 +308,13 @@ pub fn assignment(line: &str) -> Option<(&str, &str)> {
 /// Files that set the environment of every program: `environment.d`, `/etc/environment` and shell
 /// startup files. Variables there that load code are persistence.
 fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
-    let mut files: Vec<String> =
-        ["/etc/environment", "/etc/profile", "/etc/bash.bashrc", "/etc/zsh/zshenv"].map(String::from).to_vec();
+    let mut files: Vec<String> = crate::modules::common::SYSTEM_SHELL_FILES.map(String::from).to_vec();
     let mut folders = vec!["/etc/environment.d".to_string(), "/usr/local/lib/environment.d".to_string()];
     files.extend(files_below(ctx, "/etc/profile.d", 1));
     for (_, _, home) in homes {
         folders.push(format!("{home}/.config/environment.d"));
-        files.extend(
-            [".pam_environment", ".profile", ".bashrc", ".bash_profile", ".zshenv", ".zshrc"]
-                .iter()
-                .map(|f| format!("{home}/{f}")),
-        );
+        files.push(format!("{home}/.pam_environment"));
+        files.extend(crate::modules::common::HOME_SHELL_FILES.iter().map(|f| format!("{home}/{f}")));
     }
     for folder in folders {
         for path in files_below(ctx, &folder, 1) {
