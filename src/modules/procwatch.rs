@@ -70,6 +70,9 @@ pub fn judge_trace(tracee: &str, tracee_exe: &str, tracer_exe: &str) -> Option<S
 
 pub(crate) fn check_tracing(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes {
+        if crate::deadline::passed() {
+            break;
+        }
         let Some(status) = p.read_file(ctx.sys, "status") else { continue };
         let tracer_pid: u32 = status_field(&status, "TracerPid").and_then(|v| v.parse().ok()).unwrap_or(0);
         if tracer_pid == 0 {
@@ -131,6 +134,9 @@ pub fn judge_spawn(app: &str, tool: &str, command: &str) -> Option<Severity> {
 pub(crate) fn check_app_spawns(ctx: &ScanCtx, col: &mut Collector) {
     let by_pid: std::collections::HashMap<u32, &ProcInfo> = ctx.processes.iter().map(|p| (p.pid, p)).collect();
     for p in ctx.processes {
+        if crate::deadline::passed() {
+            break;
+        }
         let tool = p.display_name();
         // look a few levels up: viewer -> shell -> curl
         let mut parent = by_pid.get(&p.ppid);

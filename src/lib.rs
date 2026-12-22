@@ -22,6 +22,7 @@ pub mod config_update;
 pub mod content;
 pub mod context;
 pub mod cutshort;
+pub mod deadline;
 pub mod display;
 pub mod error;
 pub mod exceptions;

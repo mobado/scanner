@@ -155,6 +155,9 @@ fn describe(p: &ProcInfo) -> String {
 
 fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
+        if crate::deadline::passed() {
+            break;
+        }
         let exe = p.exe_path().unwrap_or("");
         let system = crate::exceptions::comes_from(
             exe,

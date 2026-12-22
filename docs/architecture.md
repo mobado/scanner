@@ -36,6 +36,7 @@ src/
 ├── claims.rs           a process's subject, what it was told to run, and code that is not its own
 ├── notes.rs            the trait the lower layers write notes, gaps and findings to
 ├── cutshort.rs         searches that stopped at their limit, kept for the running scan
+├── deadline.rs         the running module's time limit, asked by every long loop
 ├── apt_history.rs      what apt and aptitude did and when (their logs)
 ├── content.rs          what a file holds, read once, with the reason when it could not be
 ├── mounts.rs           are a process's paths the files they name? (mount namespaces, Flatpak)

@@ -350,6 +350,9 @@ fn run(
         .stderr(Stdio::piped())
         // its own process group, so that everything it starts can be stopped with it
         .process_group(0);
+    if crate::deadline::passed() {
+        return Err(ScanError::Tool { tool, msg: "not started: the time of the module was up".into() });
+    }
     let (mut child, run) =
         offspring::start(&mut command).map_err(|e| ScanError::Tool { tool: tool.clone(), msg: e.to_string() })?;
 
@@ -362,7 +365,8 @@ fn run(
         match child.try_wait() {
             Ok(Some(st)) => break st.code(),
             Ok(None) => {
-                if start.elapsed() > Duration::from_secs(timeout_secs) {
+                // also when the time of the module that started it is up (see `deadline`)
+                if start.elapsed() > Duration::from_secs(timeout_secs) || crate::deadline::passed() {
                     run.stop();
                     // a process stuck in the kernel cannot be waited for
                     let until = Instant::now() + GRACE;

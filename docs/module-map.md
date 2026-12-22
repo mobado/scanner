@@ -198,7 +198,16 @@ reports any change to the system whitelist (`CFG-WHITELIST-CHANGED`):
   `allowed_ssh_key_comments`, `allowed_out_of_tree_modules`, `trusted_apt_hosts`,
   `trusted_resolvers`;
 * `fs_exclude_paths`, `cpu_heavy_programs`, `tunnel_programs`, `remote_desktop_programs`;
-* `log_days` and `external_tool_timeout_secs` (how far back and how long the scanner looks).
+* `log_days` and `external_tool_timeout_secs` (how far back and how long the scanner looks);
+* `module_time_limit_secs` (how long one module may run: 600 by default, kept between 60 and 1,800).
+  A module stops at its limit (status `stopped`): folder walks, loops over files, lines and
+  processes, and programs it started ask `deadline::passed()`. debsums and Lynis run beside the
+  modules with their own limits. One that does not end a minute after its limit is given up by a
+  watchdog (`scan::Watch`), which writes the report of what was done (that module and the ones
+  after it `not checked`) before the process ends. All modules together fit in the helper's
+  35 minutes and the nightly run's 100 minutes. A stopped or unchecked module makes the scan
+  incomplete (the alarm), no baseline is saved or updated from it, and nothing it would have seen
+  is reported as gone since the baseline.
 
 ## Severity across similar rules
 

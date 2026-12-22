@@ -50,6 +50,13 @@ pub fn auto_save_to(report: &Report, path: &std::path::Path) -> AutoBaseline {
 /// The core modules that ran but did not look at everything (`limited`), or failed: a baseline made
 /// from such a scan would count what they did not see as known. With the reason, naming them.
 fn not_everything_seen(report: &Report) -> Option<String> {
+    let cut = report.cut_by_time();
+    if !cut.is_empty() {
+        return Some(format!(
+            "No baseline saved, completed or updated automatically, because {} did not finish within the time limit: what they did not see would count as known or as gone the next night.",
+            cut.join(", ")
+        ));
+    }
     let names: Vec<String> = report
         .module_status
         .iter()
@@ -144,6 +151,13 @@ const APT_TRUST: &str = "/etc/apt/";
 /// "upgrades" that apt installs and that match dpkg's checksums. Until the user has checked
 /// (and saved a new baseline as root), the upgrades are verified in each report but not recorded.
 pub fn may_take_in(report: &Report, base: &Baseline) -> Result<(), String> {
+    let cut = report.cut_by_time();
+    if !cut.is_empty() {
+        return Err(format!(
+            "{} did not finish within the time limit, so this scan did not see everything",
+            cut.join(", ")
+        ));
+    }
     if report.summary.critical > 0 || report.summary.high > 0 {
         return Err(format!(
             "this scan found {} critical and {} high finding(s), and a baseline must not take in anything while the system may be compromised",

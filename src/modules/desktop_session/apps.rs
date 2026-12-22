@@ -19,6 +19,9 @@ type Homes = [(String, u32, String)];
 pub(super) fn check_remote_screens(ctx: &ScanCtx, col: &mut Collector) {
     let mut seen = std::collections::BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
+        if crate::deadline::passed() {
+            break;
+        }
         let Some(name) = p.candidate_names().into_iter().find(|n| ctx.cfg.remote_desktop_programs.contains(n)) else {
             continue;
         };

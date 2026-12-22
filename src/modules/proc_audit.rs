@@ -53,6 +53,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut writable: BTreeMap<&str, Vec<&ProcInfo>> = BTreeMap::new();
 
     for p in ctx.processes {
+        if crate::deadline::passed() {
+            break;
+        }
         if p.is_kernel_thread() || p.state == 'Z' || crate::procinfo::is_own_process(ctx.sys, p) {
             continue;
         }

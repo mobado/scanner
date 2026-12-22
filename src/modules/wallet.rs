@@ -311,6 +311,11 @@ pub fn listen_with(
     // the channel closes early if the listener could not start
     let mut heard_anything = false;
     while let Some(left) = end.checked_duration_since(Instant::now()) {
+        // the module's time may end first (see `deadline`)
+        if crate::deadline::passed() {
+            break;
+        }
+        let left = crate::deadline::left().map_or(left, |module| left.min(module));
         let line = match receive.recv_timeout(left) {
             Ok(Heard::Line(line)) => line,
             Ok(Heard::Over(what)) => {

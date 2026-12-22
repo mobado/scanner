@@ -78,6 +78,8 @@ impl Config {
         range("login_fail_threshold", self.login_fail_threshold as u64, 1, 100_000, &mut out);
         range("external_tool_timeout_secs", self.external_tool_timeout_secs, 1, 86_400, &mut out);
         range("journal_verify_secs", self.journal_verify_secs, 0, 3600, &mut out);
+        let (low, high) = crate::config::MODULE_TIME_RANGE;
+        range("module_time_limit_secs", self.module_time_limit_secs, low, high, &mut out);
         range("wallet_watch_secs", self.wallet_watch_secs, 0, 600, &mut out);
         if self.format_version == 0 {
             out.push("format_version = 0 is no version of the whitelist format".into());

@@ -84,6 +84,8 @@ pub struct Config {
     pub web_roots: Vec<String>,
     /// Time limit in seconds for verifying the journal in a full scan (0 = never).
     pub journal_verify_secs: u64,
+    /// Time limit in seconds for one module of a scan ([`MODULE_TIME_RANGE`]; 600 = ten minutes).
+    pub module_time_limit_secs: u64,
     /// Seconds a full scan watches for programs asking the password wallet (0 = never).
     pub wallet_watch_secs: u64,
     /// How many days back the log checks look (28 = four weeks).
@@ -324,6 +326,13 @@ impl Config {
         self.allowed_capability_files.iter().any(|p| glob_match(p, path))
     }
 
+    /// How long one module of a scan may take: `module_time_limit_secs`, kept within
+    /// [`MODULE_TIME_RANGE`] (neither none nor without end).
+    pub fn module_time_limit(&self) -> std::time::Duration {
+        let (low, high) = MODULE_TIME_RANGE;
+        std::time::Duration::from_secs(self.module_time_limit_secs.clamp(low, high))
+    }
+
     /// Is the path skipped by the file system walk? Supports '*' like `is_suid_allowed`.
     pub fn is_fs_excluded(&self, path: &str) -> bool {
         self.fs_exclude_paths.iter().any(|x| {
@@ -504,6 +513,9 @@ impl Config {
         })
     }
 }
+
+/// The time limit of a module may be set from one minute to half an hour.
+pub const MODULE_TIME_RANGE: (u64, u64) = (60, 1800);
 
 /// Simple glob: '*' matches any characters except '/'.
 pub fn glob_match(pattern: &str, text: &str) -> bool {

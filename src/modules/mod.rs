@@ -123,7 +123,7 @@ pub struct Inventory {
 }
 
 /// Collects the findings and notes of the modules.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Collector {
     pub findings: Vec<Finding>,
     /// What was skipped or could not be read.

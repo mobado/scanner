@@ -87,6 +87,11 @@ pub const HELPER_LIMIT: Duration = Duration::from_secs(40 * 60);
 /// What of the helper's time is kept for the modules; the tools share the rest.
 const TIME_FOR_MODULES: Duration = Duration::from_secs(5 * 60);
 
+/// The most all modules of a scan through the helper may take: the helper's time, less five minutes
+/// for the steps after the modules and the reply. A module that hangs is given
+/// [`crate::scan::GRACE`] more, which still ends within the helper's time.
+pub const MODULE_TIME: Duration = Duration::from_secs(HELPER_LIMIT.as_secs() - 5 * 60);
+
 /// The most seconds one tool may run in a scan of the helper with this many tools, so that all of
 /// them together fit in the helper's time (but at least a minute each).
 pub fn tool_time_cap(tools: usize) -> u64 {
@@ -547,6 +552,12 @@ fn perform(request: &Request, places: &Places) -> Reply {
                 baseline_compare: compare,
                 baseline_sha256: None,
                 min_severity: Severity::Info,
+                // all the modules within the helper's time, with time left for the rest
+                time: crate::scan::TimeLimits {
+                    all_modules: Some(MODULE_TIME),
+                    on_hang: SERVING.load(std::sync::atomic::Ordering::SeqCst).then(hung_scan_reply),
+                    ..Default::default()
+                },
             };
             // never saves the automatic baseline; only the nightly scan does
             let report = crate::scan::run_scan_auto(&places.root, &cfg, &opts, crate::scan::Upkeep::Off, &|_| {});
@@ -1030,6 +1041,31 @@ fn lock_whitelist(places: &Places) -> Result<std::fs::File, String> {
 /// reads, and only for the log.
 fn caller() -> Option<u32> {
     std::env::var("PKEXEC_UID").ok().filter(|v| (1..=10).contains(&v.len())).and_then(|v| v.parse().ok())
+}
+
+/// Set when this process is the helper answering the window (not a test calling [`handle`]): only
+/// then does a scan whose module hangs answer by itself and end the process.
+static SERVING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// When a module of the helper's scan hangs: the reply is the report of what was done (incomplete,
+/// so the window says so), written before the process ends. Not if the helper's own clock has
+/// already answered.
+fn hung_scan_reply() -> crate::scan::OnHang {
+    crate::scan::OnHang {
+        write: std::sync::Arc::new(|report| {
+            if !serve::claim_the_reply(&ANSWERED) {
+                return;
+            }
+            journal("a module of the scan did not end after its time limit: answered with the report of what was done");
+            let reply = Reply { ok: true, report: Some(Box::new(report)), ..Reply::default() };
+            let text = serde_json::to_string(&reply)
+                .unwrap_or_else(|_| r#"{"ok":false,"error":"the reply could not be written"}"#.into());
+            let mut out = std::io::stdout();
+            let _ = writeln!(out, "{text}");
+            let _ = out.flush();
+        }),
+        end_process: true,
+    }
 }
 
 /// Set when the helper has begun to write its reply.

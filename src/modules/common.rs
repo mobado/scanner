@@ -42,6 +42,10 @@ impl<I: Iterator> Iterator for Capped<I> {
     type Item = I::Item;
 
     fn next(&mut self) -> Option<I::Item> {
+        // the module's time is up (see `deadline`)
+        if crate::deadline::passed() {
+            return None;
+        }
         if self.left == 0 {
             // look one item further, once, to know whether anything was left out
             if let Some(what) = self.what.take() {
@@ -371,6 +375,10 @@ pub const ANALYZED_LINE: usize = 1024 * 1024;
 /// [`ANALYZED_LINE`] is analyzed in its first [`ANALYZED_LINE`] bytes, and the rest is noted as not
 /// looked at.
 pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
+    // the module's time is up: the lines that are left are not analyzed (see `deadline`)
+    if crate::deadline::passed() {
+        return Vec::new();
+    }
     let cmd = if cmd.len() > ANALYZED_LINE {
         let mut end = ANALYZED_LINE;
         while !cmd.is_char_boundary(end) {

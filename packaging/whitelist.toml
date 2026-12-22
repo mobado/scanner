@@ -8,6 +8,9 @@ add_new_defaults = true
 log_days = 28
 # Full scan: time limit in seconds for verifying the system journal (0 = never).
 journal_verify_secs = 90
+# Time limit for one module of a scan, in seconds (60 to 1800). A module that takes longer is
+# stopped and the report says it is incomplete.
+module_time_limit_secs = 600
 # Full scan: seconds to listen for programs asking the password wallet (0 = never).
 wallet_watch_secs = 15
 login_fail_threshold = 10

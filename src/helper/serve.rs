@@ -33,6 +33,7 @@ pub fn serve_stdio(mode: Mode, described: Option<&str>) -> u8 {
         // the clock starts before the request is read: a window that never sends it, or never
         // closes the pipe, must not leave a root process waiting for ever
         watchdog(&ANSWERED);
+        SERVING.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut bytes = Vec::new();
         match std::io::stdin().take(MOST_REQUEST as u64 + 1).read_to_end(&mut bytes) {
             Ok(_) => match parse_request(&bytes) {

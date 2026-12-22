@@ -321,6 +321,10 @@ impl Iterator for Walk<'_> {
             return self.begin(start);
         }
         loop {
+            // the module's time is up: the rest of the walk is left (see `deadline`)
+            if crate::deadline::passed() {
+                return None;
+            }
             if let Some(next) = self.next_folder.take() {
                 if let Err(e) = self.open(next) {
                     return Some(Err(e));

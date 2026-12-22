@@ -132,6 +132,9 @@ fn check_browser_modules(ctx: &ScanCtx, col: &mut Collector) {
     let mut found: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     let mut hashes: BTreeMap<(String, u64, (u32, u32)), String> = BTreeMap::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
+        if crate::deadline::passed() {
+            break;
+        }
         let Some(module) = browser_module_of(p, &ctx.accounts) else { continue };
         let Some(maps) = p.read_file(ctx.sys, "maps") else { continue };
         for m in executable_mappings(&maps) {
@@ -216,6 +219,9 @@ fn own_browser_install(ctx: &ScanCtx, p: &ProcInfo, exe: &str) -> bool {
 
 fn check_open_stores(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
+        if crate::deadline::passed() {
+            break;
+        }
         let mut open: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
         for (_, target) in p.fd_links(ctx.sys) {
             if let Some(store) = secret_store(&target) {
@@ -468,6 +474,9 @@ fn check_environments(ctx: &ScanCtx, col: &mut Collector) {
     let mut misplaced = false;
     // the scanner only inherited these from whoever started it
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && !crate::procinfo::is_own_process(ctx.sys, p)) {
+        if crate::deadline::passed() {
+            break;
+        }
         let Some(env) = p.read_file_bytes(ctx.sys, "environ") else { continue };
         let who = |p: &ProcInfo| format!("{} (PID {})", p.display_name(), p.pid);
         for entry in env.split(|b| *b == 0) {

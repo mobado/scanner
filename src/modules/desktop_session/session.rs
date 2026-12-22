@@ -168,6 +168,9 @@ fn check_sessions(ctx: &ScanCtx, col: &mut Collector) {
 
 fn check_x_servers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     for p in ctx.processes.iter().filter(|p| ["Xwayland", "Xorg", "X"].contains(&p.display_name().as_str())) {
+        if crate::deadline::passed() {
+            break;
+        }
         let args = &p.cmdline;
         let open_network = args.windows(2).any(|w| w[0] == "-listen" && w[1] == "tcp");
         let no_check = args.iter().any(|a| a == "-ac");
@@ -247,6 +250,9 @@ pub fn open_input_rules(text: &str) -> Vec<String> {
 
 fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
+        if crate::deadline::passed() {
+            break;
+        }
         let name = p.display_name();
         let exe = p.exe_path().unwrap_or("");
         let system =

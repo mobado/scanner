@@ -137,6 +137,9 @@ fn holders_by_file(programs: &mut [BpfProgram], json: &str, processes: &[ProcInf
 fn programs_from_proc(ctx: &ScanCtx) -> Vec<BpfProgram> {
     let mut found: BTreeMap<u64, BpfProgram> = BTreeMap::new();
     for p in ctx.processes {
+        if crate::deadline::passed() {
+            break;
+        }
         for (fd, link) in p.fd_links(ctx.sys) {
             if link != "anon_inode:bpf-prog" {
                 continue;

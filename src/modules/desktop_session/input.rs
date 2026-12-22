@@ -15,6 +15,9 @@ const KEYLOGGERS: [&str; 6] = ["logkeys", "xspy", "lkl", "uberkey", "xkbcat", "x
 /// Report programs that read the keyboard directly.
 pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
+        if crate::deadline::passed() {
+            break;
+        }
         let name = p.display_name();
         let exe = p.exe_path().unwrap_or("");
         let system =

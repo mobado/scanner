@@ -122,6 +122,9 @@ fn check_docker(ctx: &ScanCtx, col: &mut Collector) {
         }
     }
     for p in ctx.processes.iter().filter(|p| p.display_name() == "podman") {
+        if crate::deadline::passed() {
+            break;
+        }
         let words = &p.cmdline;
         if words.iter().any(|w| w == "service") && words.iter().any(|w| w.starts_with("tcp:")) {
             col.push(
@@ -160,6 +163,9 @@ fn check_containers(ctx: &ScanCtx, col: &mut Collector) {
     let mut privileged = Vec::new();
     let mut with_socket = Vec::new();
     for p in ctx.processes {
+        if crate::deadline::passed() {
+            break;
+        }
         if p.is_kernel_thread() {
             continue;
         }

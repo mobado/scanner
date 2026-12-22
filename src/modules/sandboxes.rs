@@ -236,6 +236,9 @@ fn is_odd_place(ctx: &ScanCtx, exe: &str) -> bool {
 
 pub(crate) fn check_io_uring(ctx: &ScanCtx, col: &mut Collector) {
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread()) {
+        if crate::deadline::passed() {
+            break;
+        }
         let exe = p.exe_path().unwrap_or("");
         let installed = crate::exceptions::comes_from(
             exe,
@@ -298,6 +301,9 @@ pub(crate) fn check_namespaces(ctx: &ScanCtx, col: &mut Collector) {
     // processes listed only quietly: those started by the user's systemd
     let mut services: BTreeSet<u32> = BTreeSet::new();
     for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.pid != 1) {
+        if crate::deadline::passed() {
+            break;
+        }
         let differing: Vec<(&str, String)> = host
             .iter()
             .filter_map(|(kind, base)| space(&p.pid.to_string(), kind).filter(|v| v != base).map(|v| (*kind, v)))

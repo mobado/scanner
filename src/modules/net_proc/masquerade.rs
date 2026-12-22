@@ -26,6 +26,9 @@ fn resolve_argv0(ctx: &ScanCtx, argv0: &str) -> Option<String> {
 pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
     let cfg = ctx.cfg;
     for p in ctx.processes {
+        if crate::deadline::passed() {
+            break;
+        }
         if p.state == 'Z' || crate::procinfo::is_own_process(ctx.sys, p) {
             continue;
         }

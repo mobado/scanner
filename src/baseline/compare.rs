@@ -939,6 +939,45 @@ pub fn compare_with(
     (out, notes)
 }
 
+/// [`compare_with`] for a scan in which the modules `partial` were stopped at their time limit: what
+/// they saw that is new or changed is reported, but nothing they would have seen is reported as gone
+/// (they may simply not have got to it). The note says what was left out.
+pub fn compare_partial(
+    base: &Baseline,
+    inv: &Inventory,
+    modules_now: &[String],
+    partial: &[String],
+    trusted: &dyn Fn(&str, &str) -> bool,
+) -> (Vec<Finding>, Vec<String>) {
+    let (found, mut notes) = compare_with(base, inv, modules_now, trusted);
+    let mut left_out = 0;
+    let found: Vec<Finding> = found
+        .into_iter()
+        .filter(|f| {
+            let keep = gone_from(f).is_none_or(|m| !partial.iter().any(|p| p == m));
+            left_out += usize::from(!keep);
+            keep
+        })
+        .collect();
+    if left_out > 0 {
+        notes.push(format!(
+            "{left_out} thing(s) that the baseline holds and this scan did not see were NOT reported as removed: {} stopped at its time limit before it could have seen them all",
+            partial.join(", ")
+        ));
+    }
+    (found, notes)
+}
+
+/// The module whose inventory a "gone since the baseline" finding comes from, if `f` is one.
+fn gone_from(f: &Finding) -> Option<&'static str> {
+    match f.rule.as_str() {
+        "BASE-SUID-REMOVED" => Some("fs_perms"),
+        "BASE-PERSIST-REMOVED" if f.path.as_deref().is_some_and(is_desktop_path) => Some("desktop_session"),
+        "BASE-PERSIST-REMOVED" | UNIT_DISABLED | PACKAGE_REMOVED | "BASE-ACCOUNT-REMOVED" => Some("persistence"),
+        _ => None,
+    }
+}
+
 /// A graphical desktop on a machine that had none, or a new program that shares the screen with
 /// others.
 fn compare_desktop(old: Option<&[String]>, new: Option<&[String]>, src: &str, out: &mut Vec<Finding>) {

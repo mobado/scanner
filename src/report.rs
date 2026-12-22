@@ -309,6 +309,10 @@ impl Report {
         if !failed.is_empty() {
             why.push(format!("the checks of {} failed", failed.join(", ")));
         }
+        let short = self.cut_by_time();
+        if !short.is_empty() {
+            why.push(format!("{} did not finish within the time limit", short.join(", ")));
+        }
         if self.baseline_unreadable {
             why.push("the baseline could not be read".to_string());
         }
@@ -316,6 +320,15 @@ impl Report {
             why.push(format!("{} failed", self.failed_steps.join(", ")));
         }
         (!why.is_empty()).then(|| why.join("; "))
+    }
+
+    /// The modules that were stopped at their time limit or not checked for lack of time.
+    pub fn cut_by_time(&self) -> Vec<&str> {
+        self.module_status
+            .iter()
+            .filter(|s| s.outcome == crate::scan::STOPPED || s.outcome == crate::scan::NOT_CHECKED)
+            .map(|s| s.module.as_str())
+            .collect()
     }
 
     /// 0 = nothing serious, 1 = at least one High, 2 = at least one Critical, 3 = nothing serious
@@ -443,7 +456,7 @@ impl Report {
                 level: VerdictLevel::Incomplete,
                 headline: "Scan incomplete – this is not a clean result".to_string(),
                 detail: format!(
-                    "{why}. What was looked at showed nothing serious, but the rest was not looked at. Run the scan again, and read the notes for why it failed.{updates}{not_root}"
+                    "{why}. What was looked at showed nothing serious, but the rest was not looked at. Run the scan again, and read the notes for why.{updates}{not_root}"
                 ),
             };
         }
@@ -488,6 +501,17 @@ impl Report {
         }
         if !limited.is_empty() {
             let _ = writeln!(o, " Limited:   {} – some things were not looked at (see the notes)", limited.join(", "));
+        }
+        let (stopped, unchecked) = (with(crate::scan::STOPPED), with(crate::scan::NOT_CHECKED));
+        if !stopped.is_empty() {
+            let _ = writeln!(
+                o,
+                " STOPPED:   {} – stopped at the time limit, what they had not looked at is missing",
+                stopped.join(", ")
+            );
+        }
+        if !unchecked.is_empty() {
+            let _ = writeln!(o, " NOT CHECKED: {} – they did not run or did not end in time", unchecked.join(", "));
         }
         if let Some(at) = &self.processes_read_at {
             let _ = writeln!(o, " Processes: read at {at}");
