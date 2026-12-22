@@ -336,8 +336,16 @@ impl ScannerApp {
                         .strong(),
                 );
             }
+            // what is not shown here cannot be acknowledged here
+            let cut = ask.evidence.contains(scanner::watch::NOT_ALL_SHOWN);
+            if cut {
+                ui.label(
+                    RichText::new("The change has more entries than this window can show, so it cannot be acknowledged here. As root, run: sudo scanner --acknowledge-watch – it lists every entry before it asks.")
+                        .strong(),
+                );
+            }
             ui.horizontal(|ui| {
-                if ui.add_enabled(ask.sha256.is_some(), egui::Button::new("Acknowledge")).clicked() {
+                if ui.add_enabled(ask.sha256.is_some() && !cut, egui::Button::new("Acknowledge")).clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Cancel").clicked() {

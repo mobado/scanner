@@ -369,7 +369,18 @@ fn parse(text: &str) -> Config {
     toml::from_str(text).unwrap_or_default()
 }
 
-fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool) -> Finding {
+/// The most of the list of changes a finding shows (it goes into every report and the window).
+const SHOWN_CHANGES: usize = 4000;
+
+/// What a finding says when its list of changes is longer than it shows.
+pub const NOT_ALL_SHOWN: &str = "NOT ALL SHOWN:";
+
+/// The lines of a change of the whitelist, every one of them.
+fn whitelist_change_lines(
+    w: &Watched,
+    before: &str,
+    now: Option<&str>,
+) -> (Vec<String>, crate::config::WhitelistChanges) {
     let changes = crate::config::whitelist_changes(&parse(before), &now.map(parse).unwrap_or_default());
     let mut lines = Vec::new();
     match now {
@@ -384,8 +395,44 @@ fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool)
     if let Some(at) = std::fs::metadata(&w.whitelist).and_then(|m| m.modified()).ok().map(crate::clock::stamp) {
         lines.insert(0, format!("{} was last changed at {at}", w.whitelist.display()));
     }
+    (lines, changes)
+}
+
+/// The lines, when they all fit in [`SHOWN_CHANGES`]; otherwise (`Err`) as many as fit and a last
+/// line that says how many more there are.
+fn shown_lines(lines: &[String]) -> Result<String, String> {
+    let all = lines.join("\n");
+    if all.len() <= SHOWN_CHANGES {
+        return Ok(all);
+    }
+    let mut shown = String::new();
+    let mut count = 0;
+    for line in lines {
+        if shown.len() + line.len() + 1 > SHOWN_CHANGES - 300 {
+            break;
+        }
+        shown.push_str(line);
+        shown.push('\n');
+        count += 1;
+    }
+    shown.push_str(&format!(
+        "{NOT_ALL_SHOWN} {} more change(s) are not shown here. They cannot be acknowledged in the window: as root, `sudo scanner --acknowledge-watch` lists every one before it asks.",
+        lines.len() - count
+    ));
+    Err(shown)
+}
+
+/// The whole list of what changed in the whitelist since the nightly run's copy, as `check` sees it.
+fn whitelist_changes_now(w: &Watched) -> Option<Vec<String>> {
+    let before = read(&w.whitelist_copy)?;
+    let now = read(&w.whitelist);
+    (now.as_deref().unwrap_or("") != before).then(|| whitelist_change_lines(w, &before, now.as_deref()).0)
+}
+
+fn whitelist_finding(w: &Watched, before: &str, now: Option<&str>, during: bool) -> Finding {
+    let (lines, changes) = whitelist_change_lines(w, before, now);
     let broad = changes.hidden_now.iter().any(|e| !breadth(e).is_empty());
-    let evidence = crate::modules::common::clip(&lines.join("\n"), 4000);
+    let evidence = shown_lines(&lines).unwrap_or_else(|cut| cut);
     let when = if during { "while the nightly scan ran" } else { "since the last nightly scan" };
     Finding::new(Severity::High, MODULE, WHITELIST_CHANGED, format!("The whitelist changed {when}: {} newly hidden{}", changes.hidden_now.len(), if broad { ", some of it for every future finding" } else { "" }))
         .sha256(text_digest(now.unwrap_or("")))
@@ -503,7 +550,12 @@ pub fn acknowledge_asked(
             } else {
                 (BASELINE_CHANGED, "the automatic baseline")
             };
-            let text = format!("{what}: {}\n  {}", f.title, f.evidence.lines().collect::<Vec<_>>().join("\n  "));
+            // every change, not only as many as the finding shows
+            let lines: Vec<String> = match (rule, whitelist_changes_now(w)) {
+                (WHITELIST_CHANGED, Some(all)) => all,
+                _ => f.evidence.lines().map(str::to_string).collect(),
+            };
+            let text = format!("{what}: {}\n  {}", f.title, lines.join("\n  "));
             f.sha256.map(|sha| (rule, sha, text))
         })
         .collect();
@@ -538,7 +590,7 @@ pub fn acknowledge_asked(
         return Ok(Acknowledged::Declined);
     }
     for (rule, sha, _) in &shown {
-        acknowledge_shown(w, rule, sha)?;
+        acknowledge_file(w, rule, sha)?;
     }
     say(out, "Acknowledged. The nightly scan compares with the whitelist and the baseline as they were shown, from tonight on.")?;
     Ok(Acknowledged::Done)
@@ -570,7 +622,19 @@ pub fn acknowledge(w: &Watched) -> io::Result<()> {
 /// the one that was shown, nothing is written and the answer says to scan again. Only that file's
 /// reference moves forward (from the same reading): the other one is judged next night as before.
 /// The caller holds the whitelist lock.
+///
+/// This is what the window asks for, and it shows the finding: a change whose list is longer than a
+/// finding shows is refused here, as it would approve what was not shown. The terminal
+/// (`acknowledge_asked`) lists every change first.
 pub fn acknowledge_shown(w: &Watched, rule: &str, sha256: &str) -> Result<(), String> {
+    if rule == WHITELIST_CHANGED && whitelist_changes_now(w).is_some_and(|lines| shown_lines(&lines).is_err()) {
+        return Err("the change has more entries than the window can show, so it cannot be acknowledged there: as root, run `sudo scanner --acknowledge-watch`, which lists every one before it asks".into());
+    }
+    acknowledge_file(w, rule, sha256)
+}
+
+/// [`acknowledge_shown`] for a change that was shown in full.
+fn acknowledge_file(w: &Watched, rule: &str, sha256: &str) -> Result<(), String> {
     if let Some(why) = w.unsafe_references() {
         return Err(format!("not written, because {why} (reported as {UNSAFE})"));
     }

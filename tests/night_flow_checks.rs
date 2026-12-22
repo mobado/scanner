@@ -179,3 +179,38 @@ fn a_night_whose_scan_hangs_still_reports_what_the_watch_found_and_tells_it_agai
     let next = NightWatch::start(true, &w, &places.lock_dir, SHORT);
     assert!(next.changed.iter().any(|f| f.rule == "CFG-WHITELIST-CHANGED"));
 }
+
+/// A whitelist changed by hand with more newly hidden entries than the finding can show, the one
+/// that matters last.
+fn many_changes(places: &Places) -> Vec<String> {
+    let mut entries: Vec<String> = (0..400).map(|n| format!("/opt/harmless-tool-number-{n:04}")).collect();
+    entries.push("/usr/local/bin/the-one-that-matters".into());
+    let list = entries.iter().map(|e| format!("\"{e}\"")).collect::<Vec<_>>().join(", ");
+    fs::write(&places.whitelist, format!("fs_exclude_paths = [{list}]\n")).expect("by hand");
+    entries
+}
+
+#[test]
+fn a_change_too_long_to_show_cannot_be_acknowledged_unseen() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (places, w) = after_a_first_night(dir.path());
+    let entries = many_changes(&places);
+    let (found, _) = scanner::watch::check(&w);
+    let change = found.iter().find(|f| f.rule == "CFG-WHITELIST-CHANGED").expect("the change is found");
+    let sha = change.sha256.clone().expect("bound to the file shown");
+    // the window shows the finding: what it does not show cannot be acknowledged there
+    if !change.evidence.contains("the-one-that-matters") {
+        let refused = scanner::watch::acknowledge_shown(&w, "CFG-WHITELIST-CHANGED", &sha);
+        let why = refused.expect_err("acknowledged changes that were not shown");
+        assert!(why.contains("--acknowledge-watch"), "{why}");
+        assert!(change.evidence.contains("not shown"), "the finding does not say that it is cut");
+    }
+    // the terminal shows every change before it asks
+    let mut out = Vec::new();
+    let done = scanner::watch::acknowledge_asked(&w, &mut "y\n".as_bytes(), &mut out, true, false).expect("asked");
+    let said = String::from_utf8(out).expect("text");
+    for entry in &entries {
+        assert!(said.contains(entry.as_str()), "{entry} was not shown before it was acknowledged");
+    }
+    assert!(matches!(done, scanner::watch::Acknowledged::Done), "{said}");
+}
