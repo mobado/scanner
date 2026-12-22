@@ -1419,13 +1419,16 @@ fn compare_baseline(
     }
 }
 
-/// Two identical findings (same rule, title and evidence) become one, with the subjects of both.
-fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
+/// Two identical findings (same rule, title and evidence) become one, with the subjects of both and
+/// the higher severity of the two.
+pub fn merge_duplicates(findings: Vec<Finding>) -> Vec<Finding> {
     let mut first: HashMap<(String, String, String), usize> = HashMap::new();
     let mut once: Vec<Finding> = Vec::new();
     for f in findings {
         match first.get(&(f.rule.clone(), f.title.clone(), f.evidence.clone())) {
             Some(&at) => {
+                // the more serious of the two, whichever came first
+                once[at].severity = once[at].severity.max(f.severity);
                 once[at].add_subjects(&f.subjects);
                 once[at].make_visible();
             }
