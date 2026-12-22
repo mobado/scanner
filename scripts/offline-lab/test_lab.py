@@ -213,6 +213,17 @@ class Fetching(unittest.TestCase):
         self.assertEqual(ran, [("9", False), ("6", False), ("8", False)])
         self.assertIn("3 of 3 wanted samples ran (3 downloaded).", printed)
 
+    def test_the_helper_test_makes_the_lab_mark_the_window_asks_for_before_it_starts_the_window(self):
+        here = pathlib.Path(lab.__file__).parent
+        script = (here / "guest-detonate.sh").read_text()
+        window = (here.parent.parent / "src" / "gui" / "scan.rs").read_text()
+        self.assertIn('pub(super) const LAB_MARK: &str = "/etc/scanner-lab-machine";', window)
+        made = script.index("install -o root -g root -m 0644 /dev/null /etc/scanner-lab-machine")
+        self.assertLess(made, script.index("--setenv=SCANNER_LAB_REPORT="))
+        self.assertLess(made, script.index("SCANNER_LAB_REPORT=/home/bo/"))
+        # only in the helper test: the samples never run on a machine with the mark
+        self.assertGreater(made, script.index('if [ -n "${HELPER_TEST:-}" ]; then'))
+
     def test_the_machine_tells_what_kind_of_program_a_file_is(self):
         script = (pathlib.Path(lab.__file__).parent / "guest-detonate.sh").read_text()
         functions = script[script.index("part() {"):script.index("scan() {")]

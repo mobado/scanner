@@ -249,6 +249,9 @@ It uses the machines of the desktop false-alarm test. In them `anna` is an admin
 `sudo`) and `bo` is not; both get a new random password when the machine is made, kept inside
 it for root alone. For each desktop, without a network:
 
+0. The machine makes the lab's mark, `/etc/scanner-lab-machine` (root's, mode 0644). The window
+   reads `SCANNER_LAB_HIDE` and `SCANNER_LAB_REPORT` only where that mark is, so the published
+   package cannot be steered by them on anyone's computer, and the lab still tests that package.
 1. `anna` logs in through the display manager. Once her session has started, the window starts
    in it as she would start it.
 2. The window asks for an administrator scan, and the desktop's own polkit dialog appears.

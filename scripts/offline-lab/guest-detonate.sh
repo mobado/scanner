@@ -201,6 +201,9 @@ if [ -n "${HELPER_TEST:-}" ]; then
     # what helps to tell why a check failed, in fixed words only
     note() { echo "LAB: helper note $1 $2"; }
     echo "LAB: helper test on $DESKTOP"
+    # the window reads the lab's variables (SCANNER_LAB_REPORT, SCANNER_LAB_HIDE) only where this
+    # mark of root's is (src/gui/scan.rs, LAB_MARK): only this machine makes it, no package does
+    install -o root -g root -m 0644 /dev/null /etc/scanner-lab-machine
     session_started || true
     # the session's display, from the desktop's own program (anna's, as the kernel shows it)
     shell=$(pgrep -u anna -x "$marker" | head -n 1)

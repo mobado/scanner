@@ -49,6 +49,28 @@ pub(super) fn admin_whitelist_note(loaded: &str) -> Option<String> {
     })
 }
 
+/// The mark of a lab machine: a file that only the offline lab's machine makes, as root
+/// (guest-detonate.sh, before its helper test). No package installs it. Without it the lab's
+/// variables below are not read, so the published window cannot be steered by them; with it the
+/// lab still tests the real package.
+pub(super) const LAB_MARK: &str = "/etc/scanner-lab-machine";
+
+/// Is `path` a lab mark: a regular file (not a link) of root's that only root can change? A user
+/// cannot make one; whoever can is root already.
+pub(super) fn lab_mark_valid(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.uid() == 0 && m.mode() & 0o022 == 0)
+}
+
+/// A lab variable, only when the mark is there.
+pub(super) fn lab_variable(mark: &Path, name: &str) -> Option<std::ffi::OsString> {
+    if lab_mark_valid(mark) {
+        std::env::var_os(name)
+    } else {
+        None
+    }
+}
+
 /// Set by the offline lab's helper test (see `ScannerApp::lab_report`).
 pub(super) const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
 /// Set by the offline lab's helper test (see `ScannerApp::lab_hide`).
@@ -375,6 +397,29 @@ mod tests {
         );
         let other_root = admin_request(&options(None), "/mnt/disk").expect_err("refused");
         assert!(other_root.contains("/mnt/disk"), "{other_root}");
+    }
+
+    #[test]
+    fn the_lab_variables_count_only_on_a_machine_with_roots_lab_mark() {
+        // a file of root's that only root can change counts; this one is root's on every system
+        assert!(lab_mark_valid(Path::new("/etc/passwd")));
+        let dir = std::env::temp_dir().join(format!("lab-mark-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        // the user's own file, a link to root's file, and no file: not the lab
+        let own = dir.join("mark");
+        std::fs::write(&own, "").expect("write");
+        let link = dir.join("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("/etc/passwd", &link).expect("link");
+        if !scanner::sys::is_root() {
+            assert!(!lab_mark_valid(&own));
+        }
+        assert!(!lab_mark_valid(&link));
+        assert!(!lab_mark_valid(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
+        // without the mark the variables are not read
+        assert_eq!(lab_variable(Path::new("/nonexistent/lab-mark"), "PATH"), None);
+        assert!(lab_variable(Path::new("/etc/passwd"), "PATH").is_some());
     }
 
     #[test]

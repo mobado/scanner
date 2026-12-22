@@ -103,7 +103,8 @@ pub struct ScannerApp {
     /// The administrator helper at work: the desktop's password dialog, then the request. It runs
     /// in its own thread, so the window keeps drawing (a scan as administrator can take minutes).
     helper_job: Option<HelperJob>,
-    /// For the offline lab's helper test (`SCANNER_LAB_REPORT`): after the first scan, the report is
+    /// For the offline lab's helper test (`SCANNER_LAB_REPORT`, read only on a machine with the lab's
+    /// mark, `LAB_MARK`): after the first scan, the report is
     /// written here as JSON and the window's note about root next to it (`FILE.note`), then the
     /// window closes. Written as the user who runs the window.
     lab_report: Option<PathBuf>,
@@ -197,8 +198,11 @@ impl ScannerApp {
             rule_confirm: None,
             ack_confirm: None,
             helper_job: None,
-            lab_report: std::env::var_os(LAB_REPORT_ENV).map(PathBuf::from),
-            lab_hide: std::env::var(LAB_HIDE_ENV).ok().filter(|text| !text.is_empty()),
+            // only on the lab's machine (see LAB_MARK)
+            lab_report: lab_variable(Path::new(LAB_MARK), LAB_REPORT_ENV).map(PathBuf::from),
+            lab_hide: lab_variable(Path::new(LAB_MARK), LAB_HIDE_ENV)
+                .and_then(|text| text.into_string().ok())
+                .filter(|text| !text.is_empty()),
             lab_report_after_change: None,
             close_now: false,
             unfolded: Default::default(),
