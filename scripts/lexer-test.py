@@ -10,6 +10,11 @@ scanner assumes (checked in tests/login_rules_checks.rs) and what to expect here
 * PAM: `auth optional pam_permit.so # \\` and a following `auth required pam_deny.so` are two lines
   (result 7, authentication failure, not 0); `auth \\` + `required pam_deny.so` is one line (7);
   `[success=1 ...]` on pam_permit jumps over pam_deny (0, success).
+* PAM, the four backdoors PERS-PAM-BYPASS finds (tests/pam_bypass_checks.rs), with a wrong password:
+  each lets the login through (0), while Debian's own common-auth does not (7). pam_deny stands in
+  for pam_unix with a wrong password: both return PAM_AUTH_ERR, so the control reads the same
+  answer, and nothing is written to the system's log of failed logins. These run as the user who
+  runs the script, since pam_shells and pam_localuser look at the account.
 
 Nothing here changes the computer: visudo -c -f only parses a file of ours, and libpam is given a
 service file from a private folder (pam_start_confdir) with only pam_permit and pam_deny in it.
@@ -79,14 +84,14 @@ pam.pam_strerror.restype = ctypes.c_char_p
 pam.pam_strerror.argtypes = [ctypes.c_void_p, ctypes.c_int]
 
 
-def pam_run(name, text):
+def pam_run(name, text, user=b"nobody"):
     confdir = os.path.join(work, "pam.d")
     os.makedirs(confdir, exist_ok=True)
     with open(os.path.join(confdir, name), "w") as f:
         f.write(text)
     handle = ctypes.c_void_p()
     conv = Conv(None, None)
-    rc = pam.pam_start_confdir(name.encode(), b"nobody", ctypes.byref(conv), confdir.encode(), ctypes.byref(handle))
+    rc = pam.pam_start_confdir(name.encode(), user, ctypes.byref(conv), confdir.encode(), ctypes.byref(handle))
     if rc != 0:
         return f"pam_start failed {rc}"
     rc = pam.pam_authenticate(handle, 0)
@@ -112,3 +117,22 @@ pam_cases = {
 }
 for name, text in pam_cases.items():
     print(f"-- {name}: {pam_run(name, text)}")
+
+import pwd
+
+me = pwd.getpwuid(os.getuid()).pw_name.encode()
+# pam_deny in the first line of each stands in for pam_unix given a wrong password (PAM_AUTH_ERR)
+DEBIAN = "auth [success=1 default=ignore] pam_deny.so\nauth requisite pam_deny.so\nauth required pam_permit.so\n"
+bypass_cases = {
+    "debian_common_auth_wrong_password": DEBIAN,
+    # 1: a failed password jumps over pam_deny
+    "bypass_failure_jumps_over_deny": DEBIAN.replace("default=ignore", "default=1"),
+    # 2: pam_deny is gone
+    "bypass_deny_removed": DEBIAN.replace("auth requisite pam_deny.so\n", ""),
+    # 3 and 4: a module every account passes, sufficient, first
+    "bypass_sufficient_shells": "auth sufficient pam_shells.so\n" + DEBIAN,
+    "bypass_sufficient_localuser": "auth sufficient pam_localuser.so\n" + DEBIAN,
+}
+print("\n== PAM backdoors (wrong password; expect 7 for Debian's stack, 0 for each backdoor)")
+for name, text in bypass_cases.items():
+    print(f"-- {name}: {pam_run(name, text, me)}")
