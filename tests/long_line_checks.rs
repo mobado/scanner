@@ -151,3 +151,17 @@ fn combined_patterns_are_analyzed_and_hidden_in_proportion() {
         });
     }
 }
+
+#[test]
+fn many_secret_values_in_json_are_hidden_in_proportion() {
+    grows_in_proportion("{\"password\":\"x\"} repeated", 1024, &repeated("{\"password\":\"x\"}"), &|line| {
+        scanner::redact::text(line);
+    });
+    grows_in_proportion("{\\\"token\\\":\\\"x\\\"} repeated", 1024, &repeated("{\\\"token\\\":\\\"x\\\"}"), &|line| {
+        scanner::redact::text(line);
+    });
+    // every value is hidden, and what lies between them is kept
+    let hidden = scanner::redact::text("{\"password\":\"one\",\"user\":\"anna\",\"token\":\"two\"}");
+    assert!(!hidden.contains("one") && !hidden.contains("two"), "{hidden}");
+    assert!(hidden.contains("\"user\":\"anna\"") && hidden.ends_with("\"}"), "{hidden}");
+}

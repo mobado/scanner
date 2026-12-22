@@ -116,32 +116,38 @@ fn header_name(name: &str) -> bool {
         || name.starts_with("x-") && ["key", "token", "auth", "secret"].iter().any(|part| name.contains(part))
 }
 
-/// The values of secret keys in JSON (`"password": "x"`, also with escaped quotes).
+/// The values of secret keys in JSON (`"password": "x"`, also with escaped quotes). The output is
+/// built in one pass over the line: what lies between the hidden values is copied once, instead of
+/// the rest of the line being moved at every value (which took time by the square of its length).
 fn json(line: &str) -> String {
-    let mut out = line.to_string();
+    let mut out = String::with_capacity(line.len());
+    // the part of the line before `copied` is in `out` already
+    let mut copied = 0;
     let mut from = 0;
-    while let Some(colon) = out[from..].find(':').map(|at| from + at) {
+    while let Some(colon) = line[from..].find(':').map(|at| from + at) {
         from = colon + 1;
-        let before = out[..colon].trim_end();
+        let before = line[..colon].trim_end();
         let Some(quote) = ["\\\"", "\""].into_iter().find(|q| before.ends_with(q)) else { continue };
         let inner = &before[..before.len() - quote.len()];
         let Some(open) = inner.rfind(quote) else { continue };
         if !secret_name(&inner[open + quote.len()..]) && &inner[open + quote.len()..] != "auth" {
             continue;
         }
-        let after = &out[colon + 1..];
+        let after = &line[colon + 1..];
         let value = after.trim_start();
         if !value.starts_with(quote) {
             continue;
         }
         let start = colon + 1 + (after.len() - value.len()) + quote.len();
-        let end = closing(&out[start..], quote).map_or(out.trim_end().len(), |n| start + n);
-        if end > start && !out[start..].starts_with(HIDDEN) {
-            let hidden = marker(&out[start..end]);
-            out.replace_range(start..end, &hidden);
-            from = start + hidden.len();
+        let end = closing(&line[start..], quote).map_or(line.trim_end().len().max(start), |n| start + n);
+        if end > start && !line[start..].starts_with(HIDDEN) {
+            out.push_str(&line[copied..start]);
+            out.push_str(&marker(&line[start..end]));
+            copied = end;
+            from = end;
         }
     }
+    out.push_str(&line[copied..]);
     out
 }
 

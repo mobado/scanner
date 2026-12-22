@@ -62,7 +62,15 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let of_no_package = correlate::of_no_package(ctx, &programs.into_iter().collect::<Vec<_>>());
 
     let mut cmdlines = sockets::Cmdlines::default();
-    for s in &sockets {
+    for (done, s) in sockets.iter().enumerate() {
+        // the module's time is up: the sockets that are left are not looked at (see `deadline`)
+        if crate::deadline::passed() {
+            col.gap(format!(
+                "Incomplete: the time for this check ran out after {done} of {} sockets; the rest were not looked at",
+                sockets.len()
+            ));
+            break;
+        }
         let pids = owners.get(&s.inode).cloned().unwrap_or_default();
         let first = pids.first().and_then(|p| by_pid.get(p)).copied();
         connections.push(Connection {

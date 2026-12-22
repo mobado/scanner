@@ -293,6 +293,16 @@ pub fn connection_cmdline(p: &ProcInfo) -> String {
     if text.len() <= CONNECTION_CMDLINE {
         return text;
     }
+    // hiding secrets in megabytes of arguments takes time: when the module's time is up, only the
+    // program's name is kept (its arguments could hold a secret that has not been hidden, so no
+    // digest of them either: one could help to guess a weak password)
+    if crate::deadline::passed() {
+        return format!(
+            "{} … [arguments not shown: the time for this check ran out; {} bytes in all]",
+            p.display_name(),
+            text.len()
+        );
+    }
     crate::redact::hide_known(&mut text, &crate::redact::spaced_arguments(&p.cmdline));
     crate::redact::hide(&mut text);
     if text.len() <= CONNECTION_CMDLINE {
@@ -311,4 +321,35 @@ pub fn connection_cmdline(p: &ProcInfo) -> String {
     }
     text.push_str(&format!(" … [cut: {all} bytes in all, sha256 {digest}]"));
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn long_process(secret: &str) -> ProcInfo {
+        ProcInfo {
+            pid: 7,
+            cmdline: vec!["/usr/bin/app".into(), "x".repeat(64 * 1024), format!("--password={secret}")],
+            ..ProcInfo::default()
+        }
+    }
+
+    #[test]
+    fn when_the_time_is_up_a_long_command_line_is_not_read_and_shows_no_secret() {
+        crate::deadline::set(Some(std::time::Instant::now()));
+        let text = connection_cmdline(&long_process("TOPSECRETVALUE"));
+        crate::deadline::set(None);
+        assert!(!text.contains("TOPSECRET") && !text.contains("xxxx"), "{text}");
+        assert!(text.contains("time for this check ran out"), "{text}");
+        // a short one is kept as it is: there is nothing to hide or cut
+        crate::deadline::set(Some(std::time::Instant::now()));
+        let short =
+            connection_cmdline(&ProcInfo { cmdline: vec!["/usr/bin/app".into(), "-v".into()], ..ProcInfo::default() });
+        crate::deadline::set(None);
+        assert_eq!(short, "/usr/bin/app -v");
+        // with time left, the long one is hidden and cut as before
+        let text = connection_cmdline(&long_process("TOPSECRETVALUE"));
+        assert!(!text.contains("TOPSECRET") && text.contains("[cut: "), "{text}");
+    }
 }
