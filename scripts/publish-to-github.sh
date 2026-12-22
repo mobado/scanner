@@ -23,29 +23,55 @@ if ! gh auth status >/dev/null 2>&1; then
 fi
 gh auth setup-git
 
-# If something was added on github.com (e.g. a README or licence), merge it in first.
+version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+here=$(git rev-parse HEAD)
+
+# A tag of this version on another commit: that version is something else than what is here.
+if tagged=$(git rev-parse -q --verify "refs/tags/$version^{commit}"); then
+    if [ "$tagged" != "$here" ]; then
+        echo "The tag $version is already on another commit ($tagged), not on this one ($here)."
+        echo "A tag reaches every computer as soon as GitHub builds it. Nothing was pushed."
+        exit 1
+    fi
+fi
+
+# If something was added on github.com (e.g. a README or licence), show it and merge it in only
+# after a yes.
 git fetch origin
 if git rev-parse --verify -q origin/main >/dev/null && ! git merge-base --is-ancestor origin/main HEAD; then
-    echo "GitHub has changes that are not here yet – merging them in …"
+    echo "GitHub has changes that are not here yet:"
+    git log --no-decorate --format='  %h %an, %ad: %s' --date=short HEAD..origin/main
+    git diff --stat HEAD...origin/main
+    printf 'Merge them in before pushing? [y/N] '
+    read -r answer || answer=
+    case "$answer" in
+        y | Y | yes | Yes) ;;
+        *)
+            echo "Not merged. Nothing was pushed."
+            exit 1
+            ;;
+    esac
     if ! git merge --no-edit --allow-unrelated-histories origin/main; then
         git merge --abort || true
         echo "The changes on GitHub conflict with the local ones. Nothing was pushed."
         exit 1
     fi
+    here=$(git rev-parse HEAD)
 fi
 
 # A new version only when what is installed changed (CI checks the same and would fail).
 python3 -I scripts/check-version-bump.py
 
-version="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
-if ! git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
-    git tag -a "$version" -m "scanner ${version#v}"
-fi
-
 if ! git push -u origin main; then
     echo "If GitHub refused to change .github/workflows, run this once and try again:"
     echo "    gh auth refresh -h github.com -s workflow"
     exit 1
+fi
+
+# The tag only now, on what GitHub got: a tag made before a refused push would be sent later for
+# code that GitHub never had.
+if ! git rev-parse -q --verify "refs/tags/$version" >/dev/null; then
+    git tag -a "$version" -m "scanner ${version#v}" "$here"
 fi
 
 # The version tag is sent by name ("git push --follow-tags" silently leaves out tags that
