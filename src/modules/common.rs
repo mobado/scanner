@@ -191,6 +191,16 @@ struct Segment {
 }
 
 fn segments(line: &str) -> Vec<Segment> {
+    shell_words(line, true)
+}
+
+/// The one reader of words for [`segments`] and [`split_quoted`]: a quote (`"` or `'`) holds spaces
+/// and is taken away, and nothing else is special (no backslash, no substitution). With
+/// `operators`, the line is also split into commands at `;`, `&&`, `||`, `&` and `|`; without, all
+/// its words are one command. (`substitution::commands` reads a line as the shell does, backslashes
+/// and substitutions included, and `redact::split` keeps the quotes and where each word stands: they
+/// answer other questions, and read some lines differently on purpose.)
+fn shell_words(line: &str, operators: bool) -> Vec<Segment> {
     let mut out = Vec::new();
     let mut words: Vec<String> = Vec::new();
     let mut cur = String::new();
@@ -208,7 +218,7 @@ fn segments(line: &str) -> Vec<Segment> {
             Some(_) => cur.push(c),
             None if c == '"' || c == '\'' => quote = Some(c),
             None if c.is_whitespace() => end_word(&mut words, &mut cur),
-            None if c == '|' || c == ';' || c == '&' => {
+            None if operators && (c == '|' || c == ';' || c == '&') => {
                 end_word(&mut words, &mut cur);
                 // `||`, `&&` and `|&` are one operator
                 let pipe = c == '|' && chars.peek() != Some(&'|');
@@ -607,28 +617,9 @@ pub fn base64_decode(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Split a line into words, respecting quotes ("a b" is one word).
+/// Split a line into words, respecting quotes ("a b" is one word), as [`shell_words`] reads them.
 pub fn split_quoted(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    for c in line.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => cur.push(c),
-            None if c == '"' || c == '\'' => quote = Some(c),
-            None if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    out.push(std::mem::take(&mut cur));
-                }
-            }
-            None => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
+    shell_words(line, false).into_iter().flat_map(|segment| segment.words).collect()
 }
 
 /// The time of a log line: ISO ("2026-11-25T10:00:00+01:00", journal or rsyslog) or the old syslog
