@@ -204,10 +204,9 @@ def connection_lines(after, before):
             what = f"to {ip} port {remote} ({scope} address)"
         else:
             continue
+        # the machine has no network: a new connection is the sample's whatever program makes it
+        # (one run as root may well use the system's own python3 or curl)
         exe = c.get("exe") if isinstance(c.get("exe"), str) else ""
-        # what the system's own programs do is not what is looked for
-        if (path_class(exe) or "").startswith("system folder"):
-            continue
         command = c.get("cmdline")
         if command in ("", "[]"):
             shape = "empty"
@@ -281,46 +280,71 @@ def console_lines(log):
         out.append("  files made or changed on the disk while it ran: " + (", ".join(f"{n} in {k}" for k, n in sorted(made.items())) or "none"))
     listing = lambda counts: ", ".join(f"{n} in {folder}" for folder, n in sorted(counts.items()))
     if left_out:
-        out.append("  files under apt and dpkg folders left out as the machine's own work (the sample ran as the ordinary user and none of its processes became root): " + listing(left_out))
+        out.append("  files under apt and dpkg folders left out as the machine's own work (the sample ran as the ordinary user and no root process was new): " + listing(left_out))
     if kept:
         out.append("  files under apt and dpkg folders kept in the list above (the sample may have had root): " + listing(kept))
     if left is not None:
         out.append("  processes of the sample's user left after the run: " + (", ".join(f"{n} from {k}" for k, n in sorted(left.items())) or "none"))
+    out += cut_lines(text)
     return out
 
 
 # Folders only root can write to, that the machine's own timers (apt's daily jobs) change while a
 # sample runs. Such a file is left out of "what the sample made" only when the sample cannot have
-# made it: it started as the ordinary user, the list of processes after the run is there, and none
-# of its descendants is root. Otherwise (it ran as root, a process of it became root, or the list
-# is missing) every one of these files is kept and counted, because the lab must not be blind in
-# exactly the case that matters: a sample with root that changes a package script, swaps a .deb or
-# touches a timer stamp. The summary says which folders were left out, and how many files.
+# made it: it started as the ordinary user, the lists of processes from before its start and after
+# the run are both there and whole, and no root process is new (see sample_had_root). Otherwise
+# every one of these files is kept and counted, because the lab must not be blind in exactly the
+# case that matters: a sample with root that changes a package script, swaps a .deb or touches a
+# timer stamp. The summary says which folders were left out, and how many files.
 ROOT_ONLY_BACKGROUND = ("/var/backups/", "/var/lib/apt/", "/var/lib/dpkg/", "/var/cache/apt/", "/var/lib/systemd/timers/")
 
 
+def section(text, label):
+    """The lines of a LAB: section of the machine's log, or None when it is not there."""
+    found = re.search(rf"^LAB: {label}:\n(.*?)(?=^» |^LAB: |\Z)", text, re.S | re.M)
+    return found.group(1).splitlines() if found else None
+
+
+def triples(lines):
+    """(user, pid, ppid) of the lines of a process list; the user only as a plain name."""
+    out = []
+    for line in lines:
+        fields = line.split()
+        if len(fields) >= 3 and re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", fields[0]) and fields[1].isdigit() and fields[2].isdigit():
+            out.append((fields[0], int(fields[1]), int(fields[2])))
+    return out
+
+
 def sample_had_root(text):
-    """Could the sample have had root? True unless it started as the ordinary user and the process
-    list after the run shows no root process below any process of that user."""
+    """Could the sample have had root? True unless it started as the ordinary user and no root
+    process in the full list after the run is new since the list of before its start. A new root
+    process counts whatever its parent is: one that escaped its parent has process 1 as parent.
+    Not counted: the lab's own listing (children of the lab shell) and kernel threads (children of
+    process 2). Without both lists, or with a cut one, anything could have had root."""
     started = re.search(r"^LAB: starting [0-9a-f]{64} as (anna|root)\b", text, re.M)
-    after = re.search(r"^LAB: processes and sockets after \d+ s:\n(.*?)(?=^» |^LAB: |\Z)", text, re.S | re.M)
-    if not started or started.group(1) != "anna" or not after:
+    shell = re.search(r"^LAB: lab shell (\d{1,9})$", text, re.M)
+    before, after = section(text, "processes before"), section(text, "all processes after")
+    if not started or started.group(1) != "anna" or not shell or before is None or after is None:
         return True
-    rows = {}
-    for line in after.group(1).splitlines():
-        fields = line.split(None, 3)
-        if len(fields) == 4 and fields[1].isdigit() and fields[2].isdigit():
-            rows[int(fields[1])] = (fields[0], int(fields[2]))
-    for pid, (user, _) in rows.items():
-        if user == "anna":
-            continue
-        up, seen = rows.get(pid, (None, 0))[1], set()
-        while up in rows and up not in seen:
-            if rows[up][0] == "anna":
-                return True
-            seen.add(up)
-            up = rows[up][1]
-    return False
+    if re.search(r"^LAB: cut: all processes ", text, re.M):
+        return True
+    known = {pid for _, pid, _ in triples(before)}
+    lab = int(shell.group(1))
+    return any(user == "root" and pid not in known and ppid not in (lab, 2) and pid != 2 for user, pid, ppid in triples(after))
+
+
+# the lists of the machine's log that are cut at a number of lines: (name in the log, words)
+CUT_LISTS = [("files", "files made or changed"), ("processes", "processes"), ("sockets", "sockets"), ("all processes", "all processes")]
+
+
+def cut_lines(text):
+    """A line for each list the machine cut, with the two numbers it gave."""
+    out = []
+    for name, words in CUT_LISTS:
+        found = re.search(rf"^LAB: cut: {name} (\d{{1,6}}) of (\d{{1,9}})$", text, re.M)
+        if found:
+            out.append(f"  the list of {words} was cut at {int(found.group(1))} of {int(found.group(2))} lines: counts from it are too low")
+    return out
 
 
 def activity(text):

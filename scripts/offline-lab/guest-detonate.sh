@@ -517,6 +517,11 @@ else
     done
     # what the sample makes counts from here: the copy the lab put in the download folder does not
     touch /root/lab-started
+    # every process before the start, so that a root process that is new afterwards is seen,
+    # whatever its parent (summarize.py, sample_had_root); the lab's own listing is a child of this shell
+    echo "LAB: lab shell $$"
+    echo "LAB: processes before:"
+    ps -eo user=,pid=,ppid=
     for file in "$downloads"/*; do
         [ -f "$file" ] && wanted "$file" || continue
         echo "LAB: starting $(sha256sum "$file" | cut -c1-64) as $RUN_AS"
@@ -531,10 +536,26 @@ head -c 2000 /root/lab-errors | tr -c '[:print:]\n' '?'
 echo "LAB: crashes the kernel saw:"
 dmesg | grep -E "segfault|traps:|Out of memory" | tail -n 5
 echo "LAB: files made or changed since the start:"
-find / -xdev -cnewer /root/lab-started \( -type f -o -type l \) ! -path '/var/log/*' ! -path '/var/lib/systemd/*' ! -path /root/lab-errors 2>/dev/null | head -n 60 | tr -c '[:print:]\n' '?'
+# each list is cut to what a person reads, and the log says when it was (with the whole count)
+listed() { # name shown file
+    total=$(wc -l < "$3")
+    [ "$total" -gt "$2" ] && echo "LAB: cut: $1 $2 of $total"
+    rm -f "$3"
+}
+find / -xdev -cnewer /root/lab-started \( -type f -o -type l \) ! -path '/var/log/*' ! -path '/var/lib/systemd/*' ! -path /root/lab-errors 2>/dev/null > /run/lab-files
+head -n 60 /run/lab-files | tr -c '[:print:]\n' '?'
+listed files 60 /run/lab-files
 echo "LAB: processes and sockets after $WAIT s:"
-ps -eo user,pid,ppid,cmd --forest | tail -n 40
-ss -tunap | head -n 60
+ps -eo user,pid,ppid,cmd --forest > /run/lab-processes
+tail -n 40 /run/lab-processes
+listed processes 40 /run/lab-processes
+ss -tunap > /run/lab-sockets
+head -n 60 /run/lab-sockets
+listed sockets 60 /run/lab-sockets
+echo "LAB: all processes after:"
+ps -eo user=,pid=,ppid= > /run/lab-all
+head -n 5000 /run/lab-all
+listed "all processes" 5000 /run/lab-all
 
 scan --output /root/after-report.json --baseline-compare /root/before.json
 echo "LAB: scan after the sample ended with $?"
