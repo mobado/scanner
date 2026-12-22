@@ -251,3 +251,28 @@ fn a_process_with_very_many_secrets_with_spaces_costs_little_and_shows_none() {
     known.hide(&mut quoted);
     assert!(!quoted.contains("sesame") && quoted.ends_with(", mkdir -p /x"), "{quoted}");
 }
+
+#[test]
+fn eight_forms_that_came_out_in_the_clear_are_hidden() {
+    for (line, secret) in [
+        ("Environment=API_TOKEN=tok3nVALUE99", "tok3nVALUE99"),
+        ("docker run --env=MYSQL_ROOT_PASSWORD=r00tPASS77 mysql", "r00tPASS77"),
+        ("mount -o username=bob,password=m0untPASS55 //srv/share /mnt", "m0untPASS55"),
+        ("curl https://host/api?user=1&token=urlT0KEN33", "urlT0KEN33"),
+        ("prog --set=db.password=setPASS11", "setPASS11"),
+        ("psql 'host=h;password=semiPASS22'", "semiPASS22"),
+        ("7z x -psevenPASS44 a.7z", "sevenPASS44"),
+        ("smbclient -U user%smbPASS66 //srv/share", "smbPASS66"),
+    ] {
+        let shown = scanner::redact::text(line);
+        assert!(!shown.contains(secret), "{line:?} -> {shown:?}");
+    }
+    // what is no secret stays: names and other values around the secrets
+    let shown = scanner::redact::text("mount -o username=bob,password=x1y2z3w4 //srv/share /mnt");
+    assert!(shown.contains("username=bob") && shown.ends_with("//srv/share /mnt"), "{shown}");
+    let shown = scanner::redact::text("curl https://host/api?user=1&token=urlT0KEN33&page=2");
+    assert!(shown.contains("user=1") && shown.contains("page=2"), "{shown}");
+    for plain in ["7z x a.7z", "smbclient -L //srv", "mount -o ro,noexec /dev/sdb1 /mnt", "prog --set=db.host=h"] {
+        assert_eq!(scanner::redact::text(plain), plain);
+    }
+}

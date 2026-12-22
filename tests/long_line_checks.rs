@@ -203,3 +203,13 @@ fn a_history_of_many_different_suspicious_commands_is_read_in_proportion() {
     assert!(found.subjects.len() < 2000, "{} subjects", found.subjects.len());
     assert!(found.subjects.iter().any(|s| s.contains("more not listed")), "{:?}", found.subjects.last());
 }
+
+#[test]
+fn words_of_many_name_value_pairs_are_hidden_in_proportion() {
+    for pattern in ["a=b,password=x&", "A=B=C=", "x;y=1;token=z?", "--set=db.password=q "] {
+        let pattern: &'static str = pattern;
+        grows_in_proportion(pattern, 512, &repeated(pattern), &|line| {
+            scanner::redact::text(line);
+        });
+    }
+}

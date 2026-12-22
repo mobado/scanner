@@ -40,6 +40,10 @@ const HEADERS: [&str; 5] = ["authorization", "proxy-authorization", "api-key", "
 const SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
 const MYSQL: [&str; 7] =
     ["mysql", "mysqldump", "mysqladmin", "mysqlimport", "mariadb", "mariadb-dump", "mariadb-admin"];
+/// 7-Zip: `-pPASSWORD`, the password right after the flag.
+const SEVEN_ZIP: [&str; 4] = ["7z", "7za", "7zr", "7zz"];
+/// Samba's programs: `-U user%password`, `-Uuser%password`, `--user=user%password`.
+const SAMBA: [&str; 5] = ["smbclient", "rpcclient", "smbcacls", "smbget", "smbtree"];
 
 /// The key of the digits after `<hidden>`, for this thread (the scan's `machine-id`); `None` shows no
 /// digits.
@@ -230,6 +234,48 @@ fn unquoted(word: &str) -> (usize, usize) {
     (start, end)
 }
 
+/// The values of secret names in a word of several `name=value` pairs, with the credentials of an
+/// address in it, put in their hidden form; `None` when no pair has a secret name. The pairs are
+/// split at `,`, `&`, `;` and `?` (`username=bob,password=x`, `?user=1&token=x`, `host=h;password=x`),
+/// and the name is read again after each `=` (`Environment=API_TOKEN=x`, `--env=DB_PASSWORD=x`,
+/// `--set=db.password=x`). One pass over the word.
+fn hidden_pairs(core: &str) -> Option<String> {
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    loop {
+        let end = core[start..].find([',', '&', ';', '?']).map_or(core.len(), |at| start + at);
+        let part = &core[start..end];
+        let mut name_from = 0;
+        for (eq, _) in part.match_indices('=') {
+            let value = &part[eq + 1..];
+            if !value.is_empty() && !value.starts_with(HIDDEN) && secret_value(&part[name_from..eq], value) {
+                ranges.push((start + eq + 1, end));
+                break;
+            }
+            name_from = eq + 1;
+        }
+        if end == core.len() {
+            break;
+        }
+        start = end + 1;
+    }
+    if ranges.is_empty() {
+        return None;
+    }
+    if let Some((a, b)) = url(core).filter(|&(_, b)| ranges.first().is_some_and(|&(first, _)| b <= first)) {
+        ranges.insert(0, (a, b));
+    }
+    let mut out = String::with_capacity(core.len());
+    let mut copied = 0;
+    for (a, b) in ranges {
+        out.push_str(&core[copied..a]);
+        out.push_str(&marker(&core[a..b]));
+        copied = b;
+    }
+    out.push_str(&core[copied..]);
+    Some(out)
+}
+
 fn words(line: &str, depth: usize) -> String {
     let mut out = String::with_capacity(line.len());
     let mut copied = 0;
@@ -239,6 +285,8 @@ fn words(line: &str, depth: usize) -> String {
     let mut next_may_be_file = false;
     // `docker login`: its `-p` is a password
     let mut login = false;
+    // Samba's `-U`: the next word is `user%password`
+    let mut samba_user = false;
     let mut after_header = false;
     let mut program = "";
     let spans = split(line);
@@ -251,7 +299,11 @@ fn words(line: &str, depth: usize) -> String {
         let secret =
             |a: usize, b: usize| (b > a && !word[a..].starts_with(HIDDEN)).then(|| (a, b, marker(&word[a..b])));
         let lower = core.to_ascii_lowercase();
-        if std::mem::take(&mut after_header) {
+        if std::mem::take(&mut samba_user) {
+            if let Some(at) = core.find('%') {
+                change = secret(from + at + 1, to);
+            }
+        } else if std::mem::take(&mut after_header) {
             if SCHEMES.contains(&lower.as_str()) {
                 next_is_secret = true;
             } else {
@@ -267,11 +319,14 @@ fn words(line: &str, depth: usize) -> String {
         } else if let Some((name, value)) = core.split_once('=') {
             let at = from + name.len() + 1;
             let (a, b) = unquoted(value);
-            let user = ["-u", "--user"].contains(&name) && value.contains(':');
+            let user = ["-u", "--user"].contains(&name) && value.contains(':')
+                || SAMBA.contains(&program) && name == "--user" && value.contains('%');
             if (secret_value(name, value) || user) && !value.is_empty() {
                 change = secret(at + a, at + b);
             } else if a > 0 && value.contains(char::is_whitespace) && depth < 3 {
                 change = Some((at + a, at + b, words(&value[a..b], depth + 1)));
+            } else if let Some(new) = hidden_pairs(core) {
+                change = Some((from, to, new));
             } else {
                 change = url(core).map(|(a, b)| (from + a, from + b, marker(&core[a..b])));
             }
@@ -295,8 +350,12 @@ fn words(line: &str, depth: usize) -> String {
             if let Some(u) = core[1..letters].find('u').map(|u| u + 2).filter(|&u| core[u..].contains(':')) {
                 change = secret(from + u, to);
             }
-        } else if MYSQL.contains(&program) && core.starts_with("-p") {
+        } else if (MYSQL.contains(&program) || SEVEN_ZIP.contains(&program)) && core.starts_with("-p") {
             change = secret(from + 2, to);
+        } else if SAMBA.contains(&program) && core == "-U" {
+            samba_user = true;
+        } else if SAMBA.contains(&program) && core.starts_with("-U") && core.contains('%') {
+            change = core.find('%').and_then(|at| secret(from + at + 1, to));
         } else if program == "sshpass" {
             if core == "-p" {
                 next_is_secret = true;
@@ -318,8 +377,14 @@ fn words(line: &str, depth: usize) -> String {
             next_may_be_file = key_name(&lower);
         }
         let name = program_name(core.trim_end_matches(';'));
-        if let Some(known) =
-            MYSQL.iter().chain(&["sshpass", "curl"]).chain(&PASSWORD_A).chain(&LOGIN_P).find(|k| **k == name)
+        if let Some(known) = MYSQL
+            .iter()
+            .chain(&["sshpass", "curl"])
+            .chain(&PASSWORD_A)
+            .chain(&LOGIN_P)
+            .chain(&SEVEN_ZIP)
+            .chain(&SAMBA)
+            .find(|k| **k == name)
         {
             program = known;
             login = false;
