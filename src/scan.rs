@@ -449,9 +449,6 @@ fn steps_after_modules(
 
     progress("Adding context to the findings …");
     timed(Step::Context, col, &mut failed_steps, &mut |col| crate::context::add(sys, ctx.processes, col));
-    // names from the system may contain characters that fool a terminal or the reader
-    col.findings.iter_mut().for_each(Finding::make_visible);
-    col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
     (compared, failed_steps)
 }
 
@@ -1086,6 +1083,10 @@ fn finish(
     if header.spaced.is_wide() {
         col.note(format!("A process had more than {} secrets with spaces in its command line (or all together more than {}): they are not hidden one by one, and everything after a secret's option is hidden to the end of its line instead.", crate::redact::SPACED_PER_PROCESS, crate::redact::SPACED_IN_ALL));
     }
+    // names from the system may contain characters that fool a terminal or the reader: made
+    // visible here, where every report passes, that of a scan the watchdog ended too
+    col.findings.iter_mut().for_each(Finding::make_visible);
+    col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
     // no secret value goes into the report: everything has been judged on the original text by now
     hide_secrets(&mut col, &mut module_status, &header.spaced);
     let Compared {
@@ -1416,5 +1417,30 @@ mod tests {
         assert!(note.contains("read at 2026-12-06 10:00:00 +0100, 12 min 34 s before this scan ended"), "{note}");
         // a scan this long is slow; a minute is where the picture is called old
         assert_eq!(STALE_PROCESSES, std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn the_report_of_a_scan_that_hung_has_hidden_characters_made_visible_too() {
+        let cfg = Config::default();
+        let mut col = Collector::default();
+        let trick = "evil\u{202e}txt.exe \u{1b}[2J";
+        col.push(
+            Finding::new(crate::finding::Severity::High, "persistence", "PERS-CRON-CMD", format!("a job {trick}"))
+                .evidence(format!("/etc/cron.d/{trick}")),
+        );
+        col.note(format!("a note {trick}"));
+        let report = hung_report(
+            &cfg,
+            &Header::bare(&cfg),
+            &[ModuleId::Persistence, ModuleId::Kernel],
+            Phase::Module(ModuleId::Kernel),
+            col,
+            Vec::new(),
+            vec!["persistence".into()],
+        );
+        let finding = report.findings.iter().find(|f| f.rule == "PERS-CRON-CMD").expect("the finding is kept");
+        for text in [&finding.title, &finding.evidence].into_iter().chain(&report.notes) {
+            assert!(!text.contains('\u{202e}') && !text.contains('\u{1b}'), "{text:?}");
+        }
     }
 }
