@@ -18,6 +18,24 @@ pub(super) fn helper_scan(opts: &ScanOptions) -> Option<scanner::helper::Request
     })
 }
 
+/// The helper's request for a scan as administrator, or why the helper cannot run it (told in the
+/// window, so that a scan without root is never taken for one as administrator).
+pub(super) fn admin_request(opts: &ScanOptions, root: &str) -> Result<scanner::helper::Request, String> {
+    if root != "/" {
+        return Err(format!(
+            "the administrator helper scans only this computer, not the folder {}",
+            scanner::display::line(root)
+        ));
+    }
+    helper_scan(opts).ok_or_else(|| {
+        let path = opts.baseline_compare.as_deref().map(|p| p.display().to_string()).unwrap_or_default();
+        format!(
+            "the administrator helper compares only with a baseline in /var/lib/scanner (the automatic one, or one saved as /var/lib/scanner/saved/NAME.json), and {} is not one",
+            scanner::display::line(&path)
+        )
+    })
+}
+
 /// Set by the offline lab's helper test (see `ScannerApp::lab_report`).
 pub(super) const LAB_REPORT_ENV: &str = "SCANNER_LAB_REPORT";
 /// Set by the offline lab's helper test (see `ScannerApp::lab_hide`).
@@ -140,8 +158,17 @@ impl ScannerApp {
         }
         let root = if self.root_path.trim().is_empty() { "/".to_string() } else { self.root_path.trim().to_string() };
         // as administrator through the helper: only for this computer, and only with a baseline
-        // from /var/lib/scanner, by name
-        let ask_helper = (self.helper && self.as_admin && root == "/").then(|| helper_scan(&opts)).flatten();
+        // from /var/lib/scanner, by name; otherwise the window says why the scan is without root
+        let (ask_helper, refused) = match (self.helper && self.as_admin).then(|| admin_request(&opts, &root)) {
+            Some(Ok(request)) => (Some(request), None),
+            Some(Err(why)) => (
+                None,
+                Some(format!(
+                    "Not scanned as administrator: {why}. Scanned without root instead, which does not see everything."
+                )),
+            ),
+            None => (None, None),
+        };
         let cfg = self.cfg.clone();
         let (tx, rx) = channel();
         let progress = self.progress.clone();
@@ -152,7 +179,7 @@ impl ScannerApp {
             "Starting …"
         });
         std::thread::spawn(move || {
-            let mut note = None;
+            let mut note = refused;
             if let Some(request) = ask_helper {
                 if let Ok(mut p) = progress.lock() {
                     *p = "Scanning as administrator …".into();
@@ -306,5 +333,28 @@ impl ScannerApp {
             eprintln!("scanner: the lab report could not be written: {e}");
         }
         self.close_now = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(baseline: Option<&str>) -> ScanOptions {
+        ScanOptions { baseline_compare: baseline.map(PathBuf::from), ..ScanOptions::default() }
+    }
+
+    #[test]
+    fn a_scan_as_administrator_that_the_helper_cannot_run_says_why() {
+        assert!(admin_request(&options(None), "/").is_ok());
+        assert!(admin_request(&options(Some("/var/lib/scanner/baseline.json")), "/").is_ok());
+        assert!(admin_request(&options(Some("/var/lib/scanner/saved/before-update.json")), "/").is_ok());
+        let elsewhere = admin_request(&options(Some("/home/anna/baseline.json")), "/").expect_err("refused");
+        assert!(
+            elsewhere.contains("/var/lib/scanner") && elsewhere.contains("/home/anna/baseline.json"),
+            "{elsewhere}"
+        );
+        let other_root = admin_request(&options(None), "/mnt/disk").expect_err("refused");
+        assert!(other_root.contains("/mnt/disk"), "{other_root}");
     }
 }
