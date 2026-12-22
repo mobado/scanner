@@ -129,6 +129,10 @@ pub fn systemd_sees_in(text: &str, name: &str, hostname: &str, system: bool) -> 
     let mut early = String::new();
     let mut chars = unescaped.chars().peekable();
     while let Some(c) = chars.next() {
+        if early.len() >= FILLED_LIMIT {
+            note_filled_cut(unescaped.len());
+            break;
+        }
         if c == '%' {
             match chars.peek().copied() {
                 Some('%') => {
@@ -477,11 +481,27 @@ pub(crate) fn unescape_unit(name: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The longest text [`fill_specifiers`] and [`systemd_sees_in`] give: as much as a command is
+/// analyzed in ([`crate::modules::common::ANALYZED_LINE`]), and systemd reads no longer line.
+pub const FILLED_LIMIT: usize = crate::modules::common::ANALYZED_LINE;
+
+fn note_filled_cut(written: usize) {
+    crate::cutshort::note_later(format!(
+        "Incomplete: a systemd line of {written} bytes came to more than {} MiB with its specifiers (%n, %i, ...) filled in; only its first {} MiB was looked at",
+        FILLED_LIMIT / (1024 * 1024),
+        FILLED_LIMIT / (1024 * 1024)
+    ));
+}
+
 /// Fill in the specifiers of systemd (`%n`, `%N`, `%p`, `%P`, `%i`, `%I` (`%P` and `%I` are the unescaped forms), `%H`, `%h`, `%u`, `%U`,
 /// `%t`, `%S`, `%C`, `%L`, `%E`, `%%`) in `text` for the unit `name` (the full name, with its
 /// instance if it has one). The ones about the manager (`%h`, `%u`, `%U`, `%t`, `%S`, `%C`, `%L`,
 /// `%E`) are given for a system unit only: a user's unit has other values. A specifier that is
 /// not known or not given is left as it is, so that the caller sees that something is unfilled.
+///
+/// The text filled in stops at [`FILLED_LIMIT`] bytes (a note says so): `%n` is one byte per
+/// specifier in the file and the name of the unit in what systemd reads, so a short line could
+/// otherwise give a very long one.
 pub fn fill_specifiers(text: &str, name: &str, hostname: &str, system: bool) -> String {
     let (stem, _suffix) = name.rsplit_once('.').unwrap_or((name, ""));
     let (prefix, instance) = stem.split_once('@').unwrap_or((stem, ""));
@@ -489,6 +509,10 @@ pub fn fill_specifiers(text: &str, name: &str, hostname: &str, system: bool) -> 
     let mut out = String::new();
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
+        if out.len() >= FILLED_LIMIT {
+            note_filled_cut(text.len());
+            break;
+        }
         if c != '%' {
             out.push(c);
             continue;

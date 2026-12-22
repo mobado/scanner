@@ -63,28 +63,57 @@ pub(super) fn judge_settings(ctx: &ScanCtx, col: &mut Collector, path: &str, set
     }
 }
 
-/// The properties in an Xfce settings file, such as ("/lock/enabled", "false").
-pub fn xfconf_properties(text: &str) -> Vec<(String, String)> {
+/// The deepest nesting of properties that is read: Xfce's own files nest a few levels.
+pub const XFCONF_DEPTH: usize = 32;
+/// The most the properties of one file may come to, paths and values together.
+pub const XFCONF_OUTPUT: usize = 4 * 1024 * 1024;
+
+/// The properties in an Xfce settings file, such as ("/lock/enabled", "false"), and whether some
+/// were left out: those nested deeper than [`XFCONF_DEPTH`], and all after [`XFCONF_OUTPUT`] bytes.
+pub fn xfconf_properties(text: &str) -> (Vec<(String, String)>, bool) {
     let attribute = |line: &str, name: &str| {
         line.split_once(&format!(" {name}=\"")).and_then(|(_, rest)| rest.split('"').next()).map(str::to_string)
     };
-    let mut folder: Vec<String> = Vec::new();
+    // the path of the open properties, and where each level begins in it
+    let mut path = String::new();
+    let mut levels: Vec<usize> = Vec::new();
+    // open properties too deep to be read: only counted, so that their ends are matched
+    let mut too_deep = 0usize;
+    let mut cut = false;
+    let mut given = 0usize;
     let mut out = Vec::new();
     for line in text.lines().map(str::trim) {
         if line.starts_with("<property") {
-            let name = attribute(line, "name").unwrap_or_default();
-            let path = format!("{}/{name}", folder.iter().map(|f| format!("/{f}")).collect::<String>());
-            if let Some(value) = attribute(line, "value") {
-                out.push((path, value));
+            let open = !line.ends_with("/>");
+            if too_deep > 0 || levels.len() >= XFCONF_DEPTH {
+                cut = true;
+                too_deep += usize::from(open);
+                continue;
             }
-            if !line.ends_with("/>") {
-                folder.push(name);
+            let name = attribute(line, "name").unwrap_or_default();
+            let value = attribute(line, "value");
+            given = given.saturating_add(path.len() + 1 + name.len() + value.as_ref().map_or(0, String::len));
+            if given > XFCONF_OUTPUT {
+                cut = true;
+                break;
+            }
+            if let Some(value) = value {
+                out.push((format!("{path}/{name}"), value));
+            }
+            if open {
+                levels.push(path.len());
+                path.push('/');
+                path.push_str(&name);
             }
         } else if line.starts_with("</property") {
-            folder.pop();
+            if too_deep > 0 {
+                too_deep -= 1;
+            } else if let Some(at) = levels.pop() {
+                path.truncate(at);
+            }
         }
     }
-    out
+    (out, cut)
 }
 
 /// A user's own `autostart` file that disables the screen locker.
@@ -98,7 +127,14 @@ const LOCKERS: [(&str, &str); 4] = [
 fn check_locks(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let path = format!("{home}/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-screensaver.xml");
     if let Ok(text) = ctx.sys.read_string(&path) {
-        let off: Vec<String> = xfconf_properties(&text)
+        let (properties, cut) = xfconf_properties(&text);
+        if cut {
+            col.gap(format!(
+                "Incomplete: {path} nests properties deeper than {XFCONF_DEPTH} levels or holds more than {} MiB of them; those were not looked at",
+                XFCONF_OUTPUT / (1024 * 1024)
+            ));
+        }
+        let off: Vec<String> = properties
             .into_iter()
             .filter(|(key, value)| ["/lock/enabled", "/saver/enabled"].contains(&key.as_str()) && value == "false")
             .map(|(key, value)| format!("{key} = {value}"))

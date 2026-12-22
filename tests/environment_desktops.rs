@@ -311,7 +311,7 @@ fn every_desktops_screen_lock_that_is_off_is_said() {
     }
     assert!(one(&report, "PERS-SCREEN-LOCK", "org/mate/screensaver").title.starts_with("[mate]"));
     assert!(one(&report, "PERS-DESKTOP-COMMAND", "01-mate").title.starts_with("[mate] A MATE keyboard shortcut"));
-    assert_eq!(xfconf_properties("<property name=\"a\" type=\"empty\">\n<property name=\"b\" value=\"1\"/>\n</property>\n<property name=\"c\" value=\"2\"/>\n"), [("/a/b".to_string(), "1".to_string()), ("/c".to_string(), "2".to_string())]);
+    assert_eq!(xfconf_properties("<property name=\"a\" type=\"empty\">\n<property name=\"b\" value=\"1\"/>\n</property>\n<property name=\"c\" value=\"2\"/>\n"), (vec![("/a/b".to_string(), "1".to_string()), ("/c".to_string(), "2".to_string())], false));
 }
 
 /// A dconf database holding one list of strings under a key, in the GVDB format.

@@ -37,7 +37,9 @@ fn of<'a>(report: &'a Report, rule: &str) -> Vec<(Severity, &'a str)> {
 
 #[test]
 fn reads_a_real_dconf_database_and_survives_damage() {
-    let settings = read_database(DCONF).expect("database");
+    let database = read_database(DCONF).expect("database");
+    assert!(!database.cut);
+    let settings = database.settings;
     assert_eq!(settings.get("/system/proxy/mode"), Some(&Setting::Text("manual".into())));
     assert_eq!(settings.get("/org/gnome/desktop/remote-desktop/rdp/enable"), Some(&Setting::Flag(true)));
     assert_eq!(

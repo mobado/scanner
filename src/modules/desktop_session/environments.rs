@@ -351,7 +351,15 @@ fn check_gnome(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let database = format!("{home}/.config/dconf/user");
     if let Ok(bytes) = ctx.sys.read_bytes(&database) {
         match gvdb::read_database(&bytes) {
-            Some(settings) => {
+            Some(gvdb::Database { settings, cut }) => {
+                if cut {
+                    col.gap(format!(
+                        "Incomplete: {database} holds more than can be read (over {} settings, a key over {} bytes, or over {} MiB in all); the rest of it was not looked at",
+                        gvdb::LIMIT_ITEMS,
+                        gvdb::KEY_LIMIT,
+                        gvdb::OUTPUT_LIMIT / (1024 * 1024)
+                    ));
+                }
                 judge_gnome(ctx, col, &database, &settings);
                 desktops::judge_settings(ctx, col, &database, &settings);
                 addons::check_own(ctx, col, home, &database, &settings);

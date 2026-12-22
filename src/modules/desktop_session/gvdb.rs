@@ -24,7 +24,22 @@ impl Setting {
 
 const SIGNATURE: &[u8] = b"GVariant";
 const ITEM: usize = 24;
-const LIMIT: usize = 100_000;
+pub const LIMIT_ITEMS: usize = 100_000;
+const LIMIT: usize = LIMIT_ITEMS;
+/// The most a database may give, keys and values together. A key or value of an item may point at
+/// any part of the file, so a small hostile file could otherwise give many copies of itself.
+pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+/// The longest key that is read. dconf's keys are a few dozen bytes; a key is built from a chain of
+/// parents, each of which may name up to 64 KiB of the file.
+pub const KEY_LIMIT: usize = 4096;
+
+/// What a database holds, and whether something was left out because a limit was reached.
+#[derive(Debug, Default)]
+pub struct Database {
+    pub settings: BTreeMap<String, Setting>,
+    /// Items left out: too many, a key too long, or more than [`OUTPUT_LIMIT`] in all.
+    pub cut: bool,
+}
 
 fn u32_at(data: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(data.get(at..at.checked_add(4)?)?.try_into().ok()?))
@@ -78,8 +93,9 @@ fn decode(variant: &[u8]) -> Setting {
 }
 
 /// Every setting in a database, by its full path ("/org/gnome/.../key"). `None` when the file is
-/// not a (little-endian) GVDB file.
-pub fn read_database(data: &[u8]) -> Option<BTreeMap<String, Setting>> {
+/// not a (little-endian) GVDB file. At most [`LIMIT`] items, keys of [`KEY_LIMIT`] bytes and
+/// [`OUTPUT_LIMIT`] bytes in all are read; `cut` says that something was left out.
+pub fn read_database(data: &[u8]) -> Option<Database> {
     if !data.starts_with(SIGNATURE) {
         return None;
     }
@@ -89,33 +105,47 @@ pub fn read_database(data: &[u8]) -> Option<BTreeMap<String, Setting>> {
     let bloom = (u32_at(table, 0)? & 0x07ff_ffff) as usize;
     let buckets = u32_at(table, 4)? as usize;
     let first = 8usize.checked_add(bloom.checked_mul(4)?)?.checked_add(buckets.checked_mul(4)?)?;
-    let items: Vec<&[u8]> =
-        table.get(first..)?.as_chunks::<ITEM>().0.iter().take(LIMIT).map(|item| item.as_slice()).collect();
+    let chunks = table.get(first..)?.as_chunks::<ITEM>().0;
+    let mut out = Database { cut: chunks.len() > LIMIT, ..Database::default() };
+    let items: Vec<&[u8]> = chunks.iter().take(LIMIT).map(|item| item.as_slice()).collect();
     // an item holds only the last component of its key; its parents hold the rest
-    let part = |item: &[u8]| -> Option<String> {
+    let part = |item: &[u8]| -> Option<&[u8]> {
         let at = u32_at(item, 8)? as usize;
         let size = u16::from_le_bytes(item.get(12..14)?.try_into().ok()?) as usize;
-        Some(String::from_utf8_lossy(data.get(at..at.checked_add(size)?)?).into_owned())
+        data.get(at..at.checked_add(size)?)
     };
-    let mut out = BTreeMap::new();
-    for item in &items {
+    let mut given = 0usize;
+    'items: for item in &items {
         if item[14] != b'v' {
             continue;
         }
-        let mut key = String::new();
+        // the parts from the last to the first, measured before anything is copied
+        let mut parts: Vec<&[u8]> = Vec::new();
+        let mut length = 0usize;
         let mut current: Option<&[u8]> = Some(item);
         // a key has only a few levels; the limit stops loops in damaged files
         for _ in 0..64 {
             let Some(node) = current else { break };
-            key.insert_str(0, &part(node)?);
+            let piece = part(node)?;
+            length += piece.len();
+            if length > KEY_LIMIT {
+                out.cut = true;
+                continue 'items;
+            }
+            parts.push(piece);
             let parent = u32_at(node, 4)?;
             current = if parent == u32::MAX { None } else { items.get(parent as usize).copied() };
         }
         let from = u32_at(item, 16)? as usize;
         let to = u32_at(item, 20)? as usize;
-        if let Some(value) = data.get(from..to) {
-            out.insert(key, decode(value));
+        let Some(value) = data.get(from..to) else { continue };
+        given = given.saturating_add(length).saturating_add(value.len());
+        if given > OUTPUT_LIMIT {
+            out.cut = true;
+            break;
         }
+        let key: Vec<u8> = parts.iter().rev().flat_map(|p| p.iter().copied()).collect();
+        out.settings.insert(String::from_utf8_lossy(&key).into_owned(), decode(value));
     }
     Some(out)
 }
