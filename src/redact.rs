@@ -448,21 +448,54 @@ impl Known {
 
 /// The line with everything after its first secret option hidden, to the end of the line: a secret
 /// value of `--password=`, of `--password ` and the like, of `-p`, `-a`, `-u` and `--user`, and of
-/// mysql's `-pVALUE`, however many words it has.
+/// mysql's `-pVALUE`, however many words it has. Every word of the line is looked at, also inside
+/// quotes and after `name=` (`cmdline="tool --password a b"`), since a quoted command line is where
+/// such values are.
 fn hide_after_secret_option(line: &str) -> String {
     let body = line.trim_end_matches(['\n', '\r']);
-    let spans = split(body);
-    for (i, &(start, end)) in spans.iter().enumerate() {
-        let word = &body[start..end];
-        let value_from = match word.split_once('=') {
-            Some((name, value)) if secret_value(name, value) && !value.is_empty() => Some(start + name.len() + 1),
-            _ if word.starts_with('-') && (secret_name(word) || ["-p", "-a", "-u", "--user"].contains(&word)) => {
-                spans.get(i + 1).map(|&(next, _)| next)
+    // the words of the line as they stand, with where each starts
+    let words: Vec<(usize, &str)> =
+        body.split_whitespace().map(|w| (w.as_ptr() as usize - body.as_ptr() as usize, w)).collect();
+    for (i, &(start, word)) in words.iter().enumerate() {
+        // the word, and what follows each `name=` or quote in it
+        let mut candidates = vec![(start, word)];
+        let mut rest = (start, word);
+        loop {
+            let trimmed = rest.1.trim_start_matches(['"', '\'']);
+            let at = rest.0 + rest.1.len() - trimmed.len();
+            if trimmed.len() != rest.1.len() {
+                candidates.push((at, trimmed));
             }
-            _ if word.len() > 2 && word.starts_with("-p") && !word.starts_with("--") => Some(start + 2),
-            _ => None,
-        };
-        if let Some(from) = value_from.filter(|from| *from < body.len() && !body[*from..].starts_with(HIDDEN)) {
+            match trimmed.split_once('=') {
+                Some((name, value)) if !secret_value(name, value) && !value.is_empty() => {
+                    rest = (at + name.len() + 1, value);
+                    candidates.push(rest);
+                }
+                _ => break,
+            }
+        }
+        for (at, candidate) in candidates {
+            let candidate = candidate.trim_end_matches(['"', '\'']);
+            let value_from = match candidate.split_once('=') {
+                Some((name, value)) if secret_value(name, value) && !value.is_empty() => Some(at + name.len() + 1),
+                _ if candidate.starts_with('-')
+                    && (secret_name(candidate) || ["-p", "-a", "-u", "--user"].contains(&candidate)) =>
+                {
+                    words.get(i + 1).map(|&(next, _)| next)
+                }
+                _ if candidate.len() > 2 && candidate.starts_with("-p") && !candidate.starts_with("--") => Some(at + 2),
+                _ => None,
+            };
+            let Some(mut from) = value_from.filter(|from| *from < body.len()) else { continue };
+            // a value a module already hid stays as it is, and what follows it is hidden too: it may
+            // be the rest of the same value, or the next one
+            if body[from..].starts_with(HIDDEN) {
+                let marker_end = body[from..].find(char::is_whitespace).map_or(body.len(), |n| from + n);
+                from = marker_end + body[marker_end..].len() - body[marker_end..].trim_start().len();
+                if from >= body.len() {
+                    continue;
+                }
+            }
             return format!("{}{}{}", &body[..from], marker(&body[from..]), &line[body.len()..]);
         }
     }

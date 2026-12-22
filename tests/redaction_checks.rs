@@ -233,6 +233,16 @@ fn a_process_with_very_many_secrets_with_spaces_costs_little_and_shows_none() {
     known.hide(&mut text);
     assert!(began.elapsed() < std::time::Duration::from_secs(2));
     assert!(!text.contains("sesame"), "{}", &text[..200.min(text.len())]);
+    // also where a module already hid the first of them
+    let mut partly = format!("{} and more", args.join(" "));
+    scanner::redact::hide(&mut partly);
+    known.hide(&mut partly);
+    assert!(!partly.contains("sesame"), "{}", &partly[..200.min(partly.len())]);
+    // and where a finding quotes the command line after a name
+    let mut quoted = format!("PID 4000 exe=/dev/shm/tool\ncmdline=\"{}\"", args.join(" "));
+    scanner::redact::hide(&mut quoted);
+    known.hide(&mut quoted);
+    assert!(!quoted.contains("sesame"), "{}", &quoted[..200.min(quoted.len())]);
     // and a few are hidden one by one, as before, without touching the rest
     let few = vec!["/usr/bin/tool".to_string(), "--password".into(), "open sesame".into()];
     let known = Known::of([few.as_slice()]);
