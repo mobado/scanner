@@ -167,15 +167,19 @@ const PICKS_BY_NAME: [&str; 5] = ["getattr", "__import__", "import_module", "set
 /// native code", "picks what it uses while running", "builds text from character codes".
 pub fn dangers(source: &str) -> Vec<(usize, &'static str)> {
     let toks = tokens(source);
-    let mut found: Vec<(usize, &'static str)> = Vec::new();
+    let brackets = Brackets::of(&toks);
+    // each reason once per line
+    let mut found: std::collections::BTreeSet<(usize, &'static str)> = std::collections::BTreeSet::new();
     let mut add = |line: usize, why: &'static str| {
-        if !found.contains(&(line, why)) {
-            found.push((line, why));
-        }
+        found.insert((line, why));
     };
     let mut chr_calls = 0;
     let mut i = 0;
     while i < toks.len() {
+        // the module's time is up: the rest of the file is not looked at (the module says so)
+        if crate::deadline::passed() {
+            break;
+        }
         let Tok::Name(name) = &toks[i].tok else {
             i += 1;
             continue;
@@ -241,9 +245,8 @@ pub fn dangers(source: &str) -> Vec<(usize, &'static str)> {
             }
             if PICKS_BY_NAME.contains(&last) && called {
                 // `name(` then the arguments up to the matching `)`
-                let (args, _) = call_arguments(&toks, j + 1);
                 let pick = if last == "getattr" || last == "setattr" || last == "delattr" { 1 } else { 0 };
-                match args.get(pick) {
+                match brackets.argument(&toks, j, pick) {
                     // a plain string, named in clear
                     Some(arg) if arg.len() == 1 && matches!(arg[0].tok, Tok::Str(_)) => {
                         if let Tok::Str(text) = &arg[0].tok {
@@ -260,8 +263,7 @@ pub fn dangers(source: &str) -> Vec<(usize, &'static str)> {
         }
         i = j.max(i + 1);
     }
-    found.sort();
-    found
+    found.into_iter().collect()
 }
 
 /// What a name stands for, by the words of the tables above.
@@ -276,38 +278,57 @@ fn reason_for(word: &str) -> &'static str {
     }
 }
 
-/// The arguments of a call, from the token after its `(` to the matching `)`: each argument as its
-/// tokens (top level commas split them), and the index after the `)`.
-fn call_arguments(toks: &[Token], from: usize) -> (Vec<Vec<&Token>>, usize) {
-    let mut args: Vec<Vec<&Token>> = vec![Vec::new()];
-    let (mut depth, mut i) = (1usize, from);
-    while i < toks.len() {
-        match &toks[i].tok {
-            Tok::Op('(' | '[' | '{') => {
-                depth += 1;
-                if let Some(last) = args.last_mut() {
-                    last.push(&toks[i]);
+/// The brackets of a source, matched in one pass: for each opening one, its closing one (if any)
+/// and the commas directly inside it. A call's arguments are then looked up, not read again to the
+/// end of the file at each nested `getattr(` (which took time by the square of the file's length).
+struct Brackets {
+    close: std::collections::HashMap<usize, usize>,
+    commas: std::collections::HashMap<usize, Vec<usize>>,
+}
+
+impl Brackets {
+    fn of(toks: &[Token]) -> Brackets {
+        let mut open: Vec<usize> = Vec::new();
+        let mut close = std::collections::HashMap::new();
+        let mut commas: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+        for (i, t) in toks.iter().enumerate() {
+            match t.tok {
+                Tok::Op('(' | '[' | '{') => open.push(i),
+                Tok::Op(')' | ']' | '}') => {
+                    if let Some(o) = open.pop() {
+                        close.insert(o, i);
+                    }
                 }
-            }
-            Tok::Op(')' | ']' | '}') => {
-                depth -= 1;
-                if depth == 0 {
-                    return (args.into_iter().filter(|a| !a.is_empty()).collect(), i + 1);
+                Tok::Op(',') => {
+                    if let Some(&o) = open.last() {
+                        commas.entry(o).or_default().push(i);
+                    }
                 }
-                if let Some(last) = args.last_mut() {
-                    last.push(&toks[i]);
-                }
-            }
-            Tok::Op(',') if depth == 1 => args.push(Vec::new()),
-            _ => {
-                if let Some(last) = args.last_mut() {
-                    last.push(&toks[i]);
-                }
+                _ => {}
             }
         }
-        i += 1;
+        Brackets { close, commas }
     }
-    (args.into_iter().filter(|a| !a.is_empty()).collect(), i)
+
+    /// The `n`th argument (from 0) of the call whose `(` is at `open`, as its tokens; empty
+    /// arguments (`f(, x)`) are not counted. A call that is not closed runs to the end.
+    fn argument<'t>(&self, toks: &'t [Token], open: usize, n: usize) -> Option<&'t [Token]> {
+        let end = self.close.get(&open).copied().unwrap_or(toks.len());
+        let commas = self.commas.get(&open).map(Vec::as_slice).unwrap_or_default();
+        let mut from = open + 1;
+        commas
+            .iter()
+            .copied()
+            .chain(std::iter::once(end))
+            .map(|stop| {
+                let range = from..stop;
+                from = stop + 1;
+                range
+            })
+            .filter(|r| !r.is_empty())
+            .nth(n)
+            .map(|r| &toks[r])
+    }
 }
 
 /// Why a line of Python startup code is dangerous, if it is (the first reason; see [`dangers`]).

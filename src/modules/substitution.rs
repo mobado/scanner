@@ -46,6 +46,10 @@ fn analyze(line: &str, depth: usize, saved: &mut BTreeSet<String>) -> bool {
     // whether an earlier command of the pipeline puts downloaded content into the pipe
     let mut in_pipe = false;
     for cmd in commands(line) {
+        // the module's time is up: what is left of the line is not analyzed (the module says so)
+        if crate::deadline::passed() {
+            return false;
+        }
         for word in cmd.words.iter().chain(&cmd.input) {
             for body in &word.subs {
                 if analyze(body, depth + 1, saved) {
@@ -99,12 +103,23 @@ fn body_downloads(body: &str, depth: usize) -> bool {
 /// Does this word hold downloaded content?
 fn downloaded(word: &Word, saved: &BTreeSet<String>) -> bool {
     word.subs.iter().any(|body| body_downloads(body, 0))
-        || saved.iter().any(|name| {
-            word.text.contains(&format!("${{{name}}}"))
-                || word.text.match_indices(&format!("${name}")).any(|(at, m)| {
-                    !word.text[at + m.len()..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
-                })
-        })
+        || (!saved.is_empty() && variables_used(&word.text).any(|name| saved.contains(name)))
+}
+
+/// The variables a word uses, `$name` and `${name}`, in one pass over it (each name looked up in
+/// the saved ones, rather than each saved one searched for in the word). `${name:-x}` and the like
+/// are not counted, as before.
+fn variables_used(text: &str) -> impl Iterator<Item = &str> {
+    let is_name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = text.as_bytes();
+    text.match_indices('$').filter_map(move |(at, _)| {
+        let rest = &bytes[at + 1..];
+        let braced = rest.first() == Some(&b'{');
+        let from = at + 1 + usize::from(braced);
+        let len = bytes[from..].iter().take_while(|b| is_name(**b)).count();
+        let closed = !braced || bytes.get(from + len) == Some(&b'}');
+        (len > 0 && closed).then(|| &text[from..from + len])
+    })
 }
 
 /// How many words at the start are keywords and `NAME=value` settings.

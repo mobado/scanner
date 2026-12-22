@@ -153,8 +153,27 @@ fn closing(text: &str, quote: &str) -> Option<usize> {
     })
 }
 
+/// The places of the quotes `quote` in `line` that no backslash escapes, in order: what
+/// [`closing`] finds, for every place of the line at once (looked up instead of searched again
+/// from each opening quote, which took time by the square of the line's length).
+fn unescaped(line: &str, quote: u8) -> Vec<usize> {
+    let mut slashes = 0usize;
+    let mut out = Vec::new();
+    for (at, &b) in line.as_bytes().iter().enumerate() {
+        if b == quote && slashes.is_multiple_of(2) {
+            out.push(at);
+        }
+        slashes = if b == b'\\' { slashes + 1 } else { 0 };
+    }
+    out
+}
+
 /// The words of a line, as byte ranges. A quoted part belongs to its word.
 fn split(line: &str) -> Vec<(usize, usize)> {
+    let (doubles, singles) = (unescaped(line, b'"'), unescaped(line, b'\''));
+    // the first unescaped quote at or after `from` (an opening quote is never a backslash, so a run of
+    // them before the closing one starts after it, as `closing` counts them)
+    let next = |quotes: &[usize], from: usize| quotes.get(quotes.partition_point(|&q| q < from)).copied();
     let mut out = Vec::new();
     let mut chars = line.char_indices().peekable();
     while let Some(&(start, c)) = chars.peek() {
@@ -175,9 +194,9 @@ fn split(line: &str) -> Vec<(usize, usize)> {
                 && (matches!(previous, None | Some('=' | ':')) || line[start..].starts_with('-'));
             if opens {
                 let value_of_name = previous == Some('=');
-                match closing(&line[end..], if c == '"' { "\"" } else { "'" }) {
-                    Some(n) => {
-                        let stop = end + n + 1;
+                match next(if c == '"' { &doubles } else { &singles }, end) {
+                    Some(at) => {
+                        let stop = at + 1;
                         while chars.peek().is_some_and(|&(i, _)| i < stop) {
                             chars.next();
                         }
