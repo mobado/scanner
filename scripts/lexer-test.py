@@ -4,7 +4,9 @@ Run it with `python3 -I scripts/lexer-test.py` on a Debian computer with sudo an
 scanner assumes (checked in tests/login_rules_checks.rs) and what to expect here:
 
 * sudoers: a comment line ending in `\\` continues nothing (the next line is an error: line 2); a rule
-  ending in `\\` is continued; `NOPASSWD : ALL` and `NOPASSWD:SETENV: ALL` parse.
+  ending in `\\` is continued; `NOPASSWD : ALL` and `NOPASSWD:SETENV: ALL` parse; `#1000 ALL=...`
+  is a rule for user id 1000, not a comment: it parses, and a bad line after `#1000 ALL=(ALL) \\`
+  is read as the rule's command ("expected a fully-qualified path name", not "syntax error").
 * PAM: `auth optional pam_permit.so # \\` and a following `auth required pam_deny.so` are two lines
   (result 7, authentication failure, not 0); `auth \\` + `required pam_deny.so` is one line (7);
   `[success=1 ...]` on pam_permit jumps over pam_deny (0, success).
@@ -44,6 +46,9 @@ cases = {
     "defaults_scoped_authenticate": "Defaults:alice !authenticate\n",
     "include_directive": "#include /nonexistent/file\n",
     "hash_uid_rule": "#1000 ALL=(ALL) ALL\n",
+    "hash_uid_nopasswd": "#1000 ALL=(ALL) NOPASSWD: ALL\n",
+    # a rule, so the backslash continues it: the second line is read as the rule's command
+    "hash_uid_continued_bad": "#1000 ALL=(ALL) \\\n this is not valid !!!\n",
 }
 for name, text in cases.items():
     code, out = visudo(name, text)

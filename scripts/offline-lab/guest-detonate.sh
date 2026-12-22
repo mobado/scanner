@@ -105,7 +105,8 @@ session_started() {
 # The test of how sudo reads its rules (LEXER_TEST in the options): one file at a time in
 # /etc/sudoers.d, then `sudo -l -U anna` as root says what sudo made of it. The scanner's sudoers
 # check assumes these readings (a comment that ends in a backslash continues nothing, a rule that
-# ends in one is continued, tags after NOPASSWD, includes). Only fixed lines come out:
+# ends in one is continued, tags after NOPASSWD, includes, `#` and a digit is a user id and not a
+# comment). Only fixed lines come out:
 # "LAB: lexer check NAME passed|failed".
 if [ -n "${LEXER_TEST:-}" ]; then
     check() { if [ "$2" = yes ]; then echo "LAB: lexer check $1 passed"; else echo "LAB: lexer check $1 failed"; fi; }
@@ -177,6 +178,9 @@ END
 # anna ALL=(ALL) NOPASSWD: ALL
 END
     expect plain-comment-is-nothing no "NOPASSWD"
+    # `#` followed by a digit is anna's user id: a rule for her, not a comment
+    printf '#%s ALL=(ALL) NOPASSWD: ALL\n' "$(id -u anna)" | put "$rule"
+    expect uid-rule yes "NOPASSWD: ALL"
     echo "LAB: done"
     finish
     exit 0

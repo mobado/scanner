@@ -523,16 +523,28 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
     check_sudo(ctx, col);
 }
 
-/// The lines of a sudoers file with `\` continuations joined: (line number, text). A comment (a
-/// line that begins with `#` and is not an `#include` line) ends at the end of the line, as sudo's
-/// lexer reads it: a `\` at its end continues nothing, and the next line is a rule of its own.
-fn sudo_lines(text: &str) -> Vec<(usize, String)> {
+/// Is this line of a sudoers file a comment, as sudo's lexer reads it? A line that begins with `#`,
+/// except an `#include`/`#includedir` line and a rule for a user id (`#1000 ALL=...`: a `#` followed
+/// by a digit is a uid, not a comment). `# 1000 ...` and `#anna ...` are comments.
+fn sudo_comment(line: &str) -> bool {
+    let t = line.trim_start();
+    match t.strip_prefix('#') {
+        Some(rest) => !rest.starts_with(|c: char| c.is_ascii_digit()) && sudo_include(t).is_none(),
+        None => false,
+    }
+}
+
+/// The lines of a sudoers file with `\` continuations joined: (line number, text). A comment (see
+/// `sudo_comment`) ends at the end of the line, as sudo's lexer reads it: a `\` at its end continues
+/// nothing, and the next line is a rule of its own. `/etc/sudo.conf` has no rules for user ids:
+/// with `ids` false, every line that begins with `#` is a comment.
+fn sudo_lines(text: &str, ids: bool) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut pending: Option<(usize, String)> = None;
     for (i, raw) in text.lines().enumerate() {
         let (start, mut joined) = pending.take().unwrap_or((i + 1, String::new()));
         let part = raw.trim_end();
-        let comment = joined.is_empty() && part.trim_start().starts_with('#') && sudo_include(part).is_none();
+        let comment = joined.is_empty() && if ids { sudo_comment(part) } else { part.trim_start().starts_with('#') };
         if comment {
             out.push((start, part.to_string()));
         } else if let Some(before) = part.strip_suffix('\\') {
@@ -694,7 +706,7 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
         } else {
             record(ctx, col, &path);
         }
-        for (lineno, line) in sudo_lines(&text) {
+        for (lineno, line) in sudo_lines(&text, true) {
             if let Some((folder, name)) = sudo_include(&line) {
                 let base = path.rsplit_once('/').map(|(d, _)| d).unwrap_or("/etc");
                 let target = if name.starts_with('/') { name.clone() } else { format!("{base}/{name}") };
@@ -734,7 +746,7 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
                 }
                 continue;
             }
-            if line.trim_start().starts_with('#') || line.trim().is_empty() {
+            if sudo_comment(&line) || line.trim().is_empty() {
                 continue;
             }
             for (rule, severity, what) in sudo_line_issues(&line) {
@@ -773,7 +785,7 @@ fn check_sudo_conf(ctx: &ScanCtx, col: &mut Collector) {
     record(ctx, col, path);
     let system = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
     let mut named: Vec<(usize, String, String)> = Vec::new();
-    for (lineno, line) in sudo_lines(&text) {
+    for (lineno, line) in sudo_lines(&text, false) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (Some(kind), Some(file)) = (words.first(), words.get(2)) else { continue };
         if kind.starts_with('#') || !(*kind == "Plugin" || (*kind == "Path" && words.get(1) != Some(&"devsearch"))) {

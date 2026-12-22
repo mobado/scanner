@@ -873,7 +873,7 @@ class Lexers(Scripts):
     summary says only passed or failed per check."""
 
     CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-continued", "nopasswd-space", "nopasswd-tags",
-              "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing"]
+              "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule"]
 
     def lexer_fixture(self, failed=(), extra=b"", leave_out=()):
         folder = self.root / "lexer-fixture"

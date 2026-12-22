@@ -1107,3 +1107,32 @@ fn a_file_in_cron_d_is_known_by_its_name_only_when_its_package_owns_it_as_it_is(
     let report = run_scan(&SysRoot::new(dir.path()), &cfg, &opts, &|_| {});
     assert!(!report.has_rule("PERS-CRON-UNKNOWN"), "{:?}", report.findings);
 }
+
+#[test]
+fn a_rule_for_a_user_id_is_a_rule_and_not_a_comment() {
+    // sudo reads `#` followed by a digit as a user id (`#1000`), not as the start of a comment
+    let by_id = tempfile::tempdir().expect("tempdir");
+    write(by_id.path(), "/etc/sudoers.d/x", "#1000 ALL=(ALL) NOPASSWD: ALL\n");
+    let by_name = tempfile::tempdir().expect("tempdir");
+    write(by_name.path(), "/etc/sudoers.d/x", "anna ALL=(ALL) NOPASSWD: ALL\n");
+    let wanted = ("PERS-SUDO-NOPASSWD".to_string(), Severity::Medium);
+    assert!(rules(by_id.path()).contains(&wanted), "{:?}", rules(by_id.path()));
+    assert!(rules(by_name.path()).contains(&wanted));
+    // a rule for a user id ending in a backslash is continued, as any rule
+    let continued = tempfile::tempdir().expect("tempdir");
+    write(continued.path(), "/etc/sudoers.d/x", "#1000 ALL=(ALL) \\\n NOPASSWD: ALL\n");
+    assert!(rules(continued.path()).contains(&wanted));
+    // a comment, also one with a space before the name, gives nothing, and includes stay includes
+    for text in
+        ["# anna ALL=(ALL) NOPASSWD: ALL\n", "# 1000 ALL=(ALL) NOPASSWD: ALL\n", "#anna ALL=(ALL) NOPASSWD: ALL\n"]
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/sudoers.d/x", text);
+        assert!(!has(&rules(dir.path()), "PERS-SUDO-NOPASSWD"), "{text}");
+    }
+    let include = tempfile::tempdir().expect("tempdir");
+    write(include.path(), "/etc/sudoers", "#includedir /etc/sudoers.d\n#include /var/tmp/t\n");
+    write(include.path(), "/var/tmp/t", "#1000 ALL=(ALL) NOPASSWD: ALL\n");
+    let found = rules(include.path());
+    assert!(has(&found, "PERS-SUDO-INCLUDE") && found.contains(&wanted), "{found:?}");
+}
