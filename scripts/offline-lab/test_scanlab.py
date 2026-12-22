@@ -516,6 +516,23 @@ class Looking(Scripts):
         self.assertIn(".X?[2Jhidden", done.stderr)
         self.assertNotIn(" prepare ", asked)
 
+    def test_the_lock_and_runtime_folders_are_looked_at_too(self):
+        script = (HERE / "as-scanlab.sh").read_text()
+        default = re.search(r"^tmp_dirs=\$\{LAB_TMP_DIRS:-([^}]*)\}$", script, re.M)
+        self.assertIsNotNone(default)
+        self.assertEqual(default.group(1).split(), ["/tmp", "/var/tmp", "/dev/shm", "/run/lock", "/run/user"])
+        # a file of scanlab's in any of the folders is an alarm
+        self.set_up()
+        (self.root / "ps").write_text("0 0 1 /sbin/init\n")
+        lock = self.root / "runlock"
+        lock.mkdir()
+        mine = {"LAB_UID": str(os.getuid()), "LAB_TMP_DIRS": f"{self.root / 'tmpdirs'} {lock}"}
+        self.assertEqual(self.run_script("as-scanlab.sh", "update", env=mine)[0].returncode, 0)
+        (lock / "lab.lock").write_text("x")
+        done, _ = self.run_script("as-scanlab.sh", "update", env=mine)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn("lab.lock", done.stderr)
+
     def test_a_record_of_an_older_form_asks_for_setup_not_an_alarm(self):
         self.set_up()
         record = self.install / "scanlab-files.sha256"

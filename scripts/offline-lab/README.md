@@ -141,7 +141,7 @@ the test machine itself. It is also the plainest sign that something got out. Be
 every run and update `as-scanlab.sh` checks that
 
 * no process runs as `scanlab` (it starts none that outlive a command);
-* `scanlab` has no files in `/tmp`, `/var/tmp` or `/dev/shm` (the lab leaves none there);
+* `scanlab` has no files in `/tmp`, `/var/tmp`, `/dev/shm`, `/run/lock` or `/run/user` (the lab leaves none there);
 * `scanlab` is not lingering (`loginctl show-user scanlab -p Linger`, and systemd's folder);
 * `crontab -l` and `atq` as `scanlab` are empty (`at` is skipped when it is not installed);
 * these files and folders of `scanlab` are as they were at setup: `.bashrc`, `.profile`,

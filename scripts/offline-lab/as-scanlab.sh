@@ -23,8 +23,8 @@
 #
 # Run setup-scanlab.sh once first. Every run (and every update) goes like this, one at a time:
 #   1. look at scanlab: nothing may be running as it, no lingering, no cron or at jobs, no files of
-#      its in the temporary folders, no changed login files, and the test machine's images as
-#      they were built; if not, the script stops with ALARM (exit 3) and touches nothing;
+#      its in the temporary, lock or runtime folders (/run/lock, /run/user), no changed login
+#      files, and the test machine's images as they were built; if not, the script stops with ALARM (exit 3) and touches nothing;
 #   2. copy the lab and the .deb of the highest version in dist/ to /opt/scanner-lab (a folder
 #      that is yours: scanlab only reads it) and prepare the test machine when any of it changed
 #      or the machine is 14 days old;
@@ -40,7 +40,7 @@ install=${LAB_INSTALL:-/opt/scanner-lab}
 ps_command=${PS:-ps}
 loginctl_command=${LOGINCTL:-loginctl}
 linger_dir=${LINGER_DIR:-/var/lib/systemd/linger}
-tmp_dirs=${LAB_TMP_DIRS:-/tmp /var/tmp /dev/shm}
+tmp_dirs=${LAB_TMP_DIRS:-/tmp /var/tmp /dev/shm /run/lock /run/user}
 file_max=${LAB_FILE_MAX:-41943040}
 total_max=${LAB_TOTAL_MAX:-209715200}
 lab_user=scanlab
