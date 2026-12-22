@@ -261,7 +261,13 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 95] = [
+pub const NEWLY_TRACKED: [(&str, &str); 101] = [
+    ("/etc/tmpfiles.d/", "0.40.61"),
+    ("/run/tmpfiles.d/", "0.40.61"),
+    ("/usr/local/lib/tmpfiles.d/", "0.40.61"),
+    ("/etc/security/pam_env.conf", "0.40.61"),
+    ("/etc/nsswitch.conf", "0.40.61"),
+    ("/etc/bash_completion.d/", "0.40.61"),
     ("/.bash_aliases", "0.40.59"),
     ("/.zlogin", "0.40.59"),
     ("/.zlogout", "0.40.59"),

@@ -22,6 +22,7 @@ pub mod rules;
 pub mod ssh;
 pub mod startup;
 pub mod system;
+pub mod tmpfiles;
 pub mod udev_command;
 
 mod cron;
@@ -90,6 +91,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     editors::check_editors(ctx, col, &homes);
     packages::check_packages(ctx, col);
     record_system_files(ctx, col);
+    tmpfiles::check_tmpfiles(ctx, col);
     history::check_histories(ctx, col, &homes);
     system::check_duplicate_ids(ctx, col, accounts);
     col.inventory.accounts = extra::collect_accounts(ctx, accounts);
