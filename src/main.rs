@@ -560,11 +560,19 @@ fn write_outputs(cli: &Cli, report: &scanner::report::Report) -> Result<()> {
 /// What the scan's watchdog does when a module does not end after its time limit: the report and
 /// the summary of what was done are written first (the summary is what raises the alarm), and the
 /// process ends after that (see `TimeLimits::on_hang`).
-fn on_hang(cli: &Cli, notes: Vec<String>, unfinished: Option<String>) -> scanner::scan::OnHang {
+fn on_hang(
+    cli: &Cli,
+    notes: Vec<String>,
+    found_before: scanner::night::FoundBefore,
+    unfinished: Option<String>,
+) -> scanner::scan::OnHang {
     let cli = cli.clone();
     scanner::scan::OnHang {
         write: std::sync::Arc::new(move |mut report: scanner::report::Report| {
             report.notes.extend(notes.iter().cloned());
+            // what the nightly watch found before the scan (a changed whitelist or baseline): told
+            // although the scan did not end, and not recorded as seen, so told again the next night
+            found_before.add_to(&mut report);
             if let Some(started) = &unfinished {
                 report.previous_scan_unfinished(started);
             }
@@ -686,8 +694,6 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         Err(e) => return Err(e),
     };
     let mut opts = parse_opts(cli)?;
-    let hang_notes = warning.iter().chain(&mark_error).cloned().collect();
-    opts.time = time_limits(cli, on_hang(cli, hang_notes, unfinished.clone()));
     if !cli.root.is_dir() {
         bail!("the root {} is not a directory", cli.root.display());
     }
@@ -702,6 +708,8 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
         scanner::scan::Upkeep::Compare
     };
     night.changed.extend(broken);
+    let hang_notes = warning.iter().chain(&mark_error).cloned().collect();
+    opts.time = time_limits(cli, on_hang(cli, hang_notes, night.found_before(), unfinished.clone()));
     let hold = night.hold();
     let mut report =
         scanner::scan::run_scan_guarded(&sys, &cfg, &opts, upkeep, hold.as_deref(), night.baseline_read(), &|msg| {

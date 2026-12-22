@@ -88,6 +88,15 @@ impl<'a> NightWatch<'a> {
         watch::hold_baseline(&self.changed)
     }
 
+    /// What step 1 found, for the report that the scan's watchdog writes when a module hangs (see
+    /// `scan::TimeLimits::on_hang`): its findings, with secrets hidden as in [`Self::after_scan`],
+    /// and its notes. Nothing is recorded for the next night, so each change is told again then.
+    pub fn found_before(&self) -> FoundBefore {
+        let mut changed = self.changed.clone();
+        hide_secrets(&mut changed);
+        FoundBefore { changed, notes: self.notes.clone() }
+    }
+
     /// Step 3. Takes the lock again and keeps it; the findings of what changed meanwhile, and of
     /// what step 1 found, go into the report.
     pub fn after_scan(&mut self, report: &mut Report) {
@@ -103,13 +112,7 @@ impl<'a> NightWatch<'a> {
         if !self.changed.is_empty() {
             // added after the whitelist was applied, so nothing in it can hide them; they quote the
             // whitelist, so secrets in it are hidden as in every other finding
-            for f in &mut self.changed {
-                crate::redact::hide(&mut f.title);
-                crate::redact::hide(&mut f.evidence);
-                f.subjects.iter_mut().for_each(|s| {
-                    crate::redact::hide(s);
-                });
-            }
+            hide_secrets(&mut self.changed);
             report.findings.extend(std::mem::take(&mut self.changed));
             report.finalize();
         }
@@ -134,5 +137,34 @@ impl<'a> NightWatch<'a> {
         // recorded: the next change through the window is the next night's
         drop(self.lock);
         said
+    }
+}
+
+/// What the nightly watch found before the scan (see [`NightWatch::found_before`]).
+#[derive(Debug, Clone, Default)]
+pub struct FoundBefore {
+    changed: Vec<Finding>,
+    notes: Vec<String>,
+}
+
+impl FoundBefore {
+    /// Put them into a report that the watchdog wrote.
+    pub fn add_to(&self, report: &mut Report) {
+        report.notes.extend(self.notes.iter().cloned());
+        if !self.changed.is_empty() {
+            report.findings.extend(self.changed.iter().cloned());
+            report.finalize();
+        }
+    }
+}
+
+/// The watch's findings quote the whitelist, so secrets in it are hidden as in every other finding.
+fn hide_secrets(findings: &mut [Finding]) {
+    for f in findings {
+        crate::redact::hide(&mut f.title);
+        crate::redact::hide(&mut f.evidence);
+        f.subjects.iter_mut().for_each(|s| {
+            crate::redact::hide(s);
+        });
     }
 }

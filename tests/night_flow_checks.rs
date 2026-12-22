@@ -130,3 +130,52 @@ fn a_run_that_is_not_the_nightly_run_reads_and_records_nothing() {
     assert!(night.finish(&report).is_empty());
     assert_eq!(fs::read(&w.whitelist_copy).expect("copy"), before, "nothing was recorded");
 }
+
+#[test]
+fn a_night_whose_scan_hangs_still_reports_what_the_watch_found_and_tells_it_again() {
+    use scanner::scan::{OnHang, Stall, TimeLimits};
+    use scanner::{ModuleId, ScanOptions};
+    use std::sync::{mpsc, Arc};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (places, w) = after_a_first_night(dir.path());
+    // changed by hand before the night, with a secret in it
+    fs::write(&places.whitelist, "ignore_rules = [\"NET-REVSHELL\"]\n# token=SECRETVALUE1234567\n").expect("by hand");
+    let night = NightWatch::start(true, &w, &places.lock_dir, SHORT);
+    assert!(night.changed.iter().any(|f| f.rule == "CFG-WHITELIST-CHANGED"));
+
+    let summary = dir.path().join("last-summary");
+    let (sent, got) = mpsc::channel();
+    let (found, summary_path) = (night.found_before(), summary.clone());
+    let opts = ScanOptions {
+        modules: vec![ModuleId::Persistence, ModuleId::Kernel],
+        time: TimeLimits {
+            test_times: Some((Duration::from_secs(1), Duration::from_secs(1))),
+            test_stalls: vec![(ModuleId::Persistence, Stall::Never)],
+            on_hang: Some(OnHang {
+                write: Arc::new(move |mut report: Report| {
+                    found.add_to(&mut report);
+                    scanner::nightly::write_summary(&summary_path, &report, None).expect("summary");
+                    let _ = sent.send(report);
+                }),
+                end_process: false,
+            }),
+            ..Default::default()
+        },
+        ..ScanOptions::default()
+    };
+    let root = dir.path().join("root");
+    fs::create_dir_all(&root).expect("root");
+    std::thread::spawn(move || scanner::run_scan(&SysRoot::new(&root), &Config::default(), &opts, &|_| {}));
+    let report = got.recv_timeout(Duration::from_secs(30)).expect("the watchdog wrote no report");
+
+    assert!(rules(&report).contains(&"CFG-WHITELIST-CHANGED"), "{:?}", rules(&report));
+    assert!(report.incomplete().is_some());
+    let json = serde_json::to_string(&report).expect("json");
+    assert!(!json.contains("SECRETVALUE"), "a secret of the whitelist is in the report");
+    let read = scanner::nightly::read_summary(&summary).expect("summary");
+    assert!(read.high >= 1 && read.incomplete, "{read:?}");
+    // the night did not finish: nothing was recorded, so the change is told again the next night
+    drop(night);
+    let next = NightWatch::start(true, &w, &places.lock_dir, SHORT);
+    assert!(next.changed.iter().any(|f| f.rule == "CFG-WHITELIST-CHANGED"));
+}
