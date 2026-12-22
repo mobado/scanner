@@ -52,6 +52,11 @@ pub struct ProcInfo {
     /// choosing (see [`crate::mounts`]).
     #[serde(default)]
     pub mounts: Option<Mounts>,
+    /// The process ran another program at each of [`PROGRAM_TRIES`] readings (same id and start
+    /// time, another program file): what belongs to a program (its file, name, command line,
+    /// environment) is left out, so that two are not mixed, and what belongs to the process stays.
+    #[serde(default)]
+    pub program_changing: bool,
 }
 
 impl ProcInfo {
@@ -93,6 +98,10 @@ impl ProcInfo {
     /// one is not trusted to be the same; `read_proc` accepts no such process there) and `true` in a
     /// folder that is not the running system, where no process is running to be replaced.
     pub fn is_still_there(&self, sys: &SysRoot) -> bool {
+        // which program it runs at any moment is not known: nothing is read of it as of one of them
+        if self.program_changing {
+            return false;
+        }
         let Some(started) = self.start_ticks else { return !sys.is_live() };
         let same_start = sys.read_string(format!("/proc/{}/stat", self.pid)).ok().as_deref().and_then(start_ticks_of)
             == Some(started);
@@ -433,12 +442,88 @@ pub fn read_proc(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
 
 /// [`read_proc`], where `between` runs after the files are read and before the start time is checked
 /// again (a test uses it to replace the process at that moment).
-pub fn read_proc_checked(sys: &SysRoot, pid: u32, between: impl FnOnce()) -> Option<ProcInfo> {
+pub fn read_proc_checked(sys: &SysRoot, pid: u32, mut between: impl FnMut()) -> Option<ProcInfo> {
+    for _ in 0..PROGRAM_TRIES {
+        match read_once(sys, pid, &mut between) {
+            Reading::Taken(info) => return Some(*info),
+            Reading::Gone => return None,
+            // the same process ran another program while it was read (`execve` keeps the id and
+            // the start time): read it again, as it is now
+            Reading::OtherProgram => {}
+        }
+    }
+    still_changing(sys, pid)
+}
+
+/// How often a process that ran another program while it was read is read again. A program that
+/// runs another one when it starts is read well within this; one that is never read with the same
+/// program from start to end is kept with [`ProcInfo::program_changing`].
+pub const PROGRAM_TRIES: usize = 5;
+
+enum Reading {
+    Taken(Box<ProcInfo>),
+    /// It has gone, or another process took its id.
+    Gone,
+    /// The same process (the same start time) runs another program than when it was first read.
+    OtherProgram,
+}
+
+/// A process that ran another program at every reading: what belongs to the process, not to a
+/// program (its id, parent, owner, start time and sockets), read once more; `None` if it has gone.
+fn still_changing(sys: &SysRoot, pid: u32) -> Option<ProcInfo> {
+    let base = format!("/proc/{pid}");
+    let stat = sys.read_string(format!("{base}/stat")).ok()?;
+    let started = start_ticks_of(&stat)?;
+    let mut info = ProcInfo { pid, tgid: pid, state: '?', program_changing: true, ..Default::default() };
+    info.start_ticks = Some(started);
+    if let Some((_, state, ppid, flags)) = parse_stat(&stat) {
+        (info.state, info.ppid, info.flags) = (state, ppid, flags);
+    }
+    if let Ok(st) = sys.read_string(format!("{base}/status")) {
+        if let Some(ids) = status_field(&st, "Uid") {
+            let mut ids = ids.split_whitespace().map(|id| id.parse::<u32>().ok());
+            info.uid = ids.next().flatten().unwrap_or(0);
+            info.euid = ids.next().flatten();
+        }
+        if let Some(t) = status_field(&st, "Tgid") {
+            info.tgid = t.parse().unwrap_or(pid);
+        }
+        if info.ppid == 0 {
+            info.ppid = status_field(&st, "PPid").and_then(|p| p.parse().ok()).unwrap_or(0);
+        }
+    }
+    let (readable, sockets) = socket_fds(sys, &base);
+    (info.fds_readable, info.socket_fds) = (readable, sockets);
+    // still the same process
+    let now = sys.read_string(format!("{base}/stat")).ok().as_deref().and_then(start_ticks_of);
+    (now == Some(started)).then_some(info)
+}
+
+/// The sockets a process holds, as (fd, inode), and whether its fd folder could be listed.
+fn socket_fds(sys: &SysRoot, base: &str) -> (bool, Vec<(u32, u64)>) {
+    // found as every other lookup finds it (inside another root, never in a user's FUSE mount),
+    // then exactly that folder is listed
+    let listing = sys
+        .find(format!("{base}/fd"))
+        .and_then(|found| std::fs::read_dir(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&found))));
+    let Ok(rd) = listing else { return (false, Vec::new()) };
+    let mut out = Vec::new();
+    for entry in rd.filter_map(|e| e.ok()) {
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<u32>() else { continue };
+        if let Some(inode) = sys.read_link(format!("{base}/fd/{fd}")).as_deref().and_then(parse_socket_link) {
+            out.push((fd, inode));
+        }
+    }
+    out.sort_unstable();
+    (true, out)
+}
+
+fn read_once(sys: &SysRoot, pid: u32, between: &mut dyn FnMut()) -> Reading {
     let base = format!("/proc/{pid}");
     let stat = sys.read_string(format!("{base}/stat")).ok();
     let status = sys.read_string(format!("{base}/status")).ok();
     if stat.is_none() && status.is_none() {
-        return None;
+        return Reading::Gone;
     }
 
     let mut info = ProcInfo { pid, tgid: pid, state: '?', ..Default::default() };
@@ -488,26 +573,7 @@ pub fn read_proc_checked(sys: &SysRoot, pid: u32, between: impl FnOnce()) -> Opt
     }
     info.cwd = sys.read_link(format!("{base}/cwd"));
 
-    // found as every other lookup finds it (inside another root, never in a user's FUSE mount),
-    // then exactly that folder is listed
-    let listing = sys
-        .find(format!("{base}/fd"))
-        .and_then(|found| std::fs::read_dir(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&found))));
-    if let Ok(rd) = listing {
-        info.fds_readable = true;
-        for entry in rd.filter_map(|e| e.ok()) {
-            let fd: u32 = match entry.file_name().to_string_lossy().parse() {
-                Ok(n) => n,
-                Err(_) => continue,
-            };
-            if let Some(target) = sys.read_link(format!("{base}/fd/{fd}")) {
-                if let Some(inode) = parse_socket_link(&target) {
-                    info.socket_fds.push((fd, inode));
-                }
-            }
-        }
-        info.socket_fds.sort_unstable();
-    }
+    (info.fds_readable, info.socket_fds) = socket_fds(sys, &base);
 
     if let Ok(env) = sys.read_bytes(format!("{base}/environ")) {
         for var in env.split(|b| *b == 0) {
@@ -529,16 +595,19 @@ pub fn read_proc_checked(sys: &SysRoot, pid: u32, between: impl FnOnce()) -> Opt
     match info.start_ticks {
         Some(started) => {
             let now = sys.read_string(format!("{base}/stat")).ok().as_deref().and_then(start_ticks_of);
-            if now != Some(started) || info.exe_id.is_some_and(|id| program_file(sys, pid) != Some(id)) {
-                return None;
+            if now != Some(started) {
+                return Reading::Gone;
+            }
+            if info.exe_id.is_some_and(|id| program_file(sys, pid) != Some(id)) {
+                return Reading::OtherProgram;
             }
         }
         // on the running system every process has a start time; one that shows none (its stat could
         // not be read) cannot be told from a new one later, so it is not accepted
-        None if sys.is_live() => return None,
+        None if sys.is_live() => return Reading::Gone,
         None => {}
     }
-    Some(info)
+    Reading::Taken(Box::new(info))
 }
 
 /// "socket:[12345]" -> 12345

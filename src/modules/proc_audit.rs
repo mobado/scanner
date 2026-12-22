@@ -59,6 +59,10 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if p.is_kernel_thread() || p.state == 'Z' || crate::procinfo::is_own_process(ctx.sys, p) {
             continue;
         }
+        if p.program_changing {
+            col.push(program_changing(ctx, p));
+            continue;
+        }
 
         if audit_process(ctx, col, p, uptime, &mut library_paths, &mut writable).is_none() {
             continue;
@@ -130,6 +134,29 @@ fn one_for_each_program(col: &mut Collector, from: usize) {
             others.join(", ")
         ));
     }
+}
+
+/// A process that ran another program at every reading (see `ProcInfo::program_changing`).
+fn program_changing(ctx: &ScanCtx, p: &ProcInfo) -> Finding {
+    let user = crate::procinfo::user_name(&ctx.accounts, p.uid);
+    let parent = ctx.processes.iter().find(|q| q.pid == p.ppid).map(|q| q.display_name()).unwrap_or_else(|| "?".into());
+    Finding::new(
+        Severity::Medium,
+        MODULE,
+        "PROC-PROGRAM-CHANGING",
+        format!("A process of {user} ran another program each time it was read (PID {})", p.pid),
+    )
+    .evidence(format!(
+        "PID {} (user {user}, parent PID {} {parent}) ran another program at each of {} readings; its sockets: {}",
+        p.pid,
+        p.ppid,
+        crate::procinfo::PROGRAM_TRIES,
+        p.socket_fds.len()
+    ))
+    .about([format!("a process of {user} that keeps running another program, started by {parent}")])
+    .description("The process keeps its id and start time but runs a new program again and again, so no program, command line or environment could be read of it as one: it is listed with what belongs to the process itself (its user, its parent and its connections), and the checks of its program are not made. A program runs another one when it starts, once; one that never stops doing so may be hiding what it is from a scan.")
+    .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/exe", p.pid)))
+    .verify(Verify::cmd("cat").arg(format!("/proc/{}/cmdline", p.pid)))
 }
 
 /// Where in a home folder a program runs from, and how unexpected that is. Programs in a home folder
