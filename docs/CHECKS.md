@@ -626,12 +626,12 @@ made then reports `BASE-DESKTOP-NEW` (High) when a desktop appears.
 | `DESK-XSERVER-OPEN` | High | Xorg or Xwayland runs without access control or accepts network connections |
 | `DESK-XWAYLAND-KEYS` | Medium/Low | KDE lets X11 programs see all typing, or the mouse, under Wayland |
 | `DESK-INPUT-INJECT` | High–Low | A program that can type and click for you (`ydotool`, `wtype`, `xdotool`, holders of `/dev/uinput`); High when an accepted holder runs foreign code. Info for the guest agents of virtual machines (`spice-vdagent`, `open-vm-tools`, VirtualBox's and QEMU's) at their usual paths, exactly as their packages ship them and running no foreign code; copies installed by hand, such as from VirtualBox's disc image in `/opt`, stay Medium |
-| `DESK-INPUT-GROUP` / `-OPEN` | Medium / High | Users in the `input` group; keyboard devices open to everyone |
+| `DESK-INPUT-GROUP` / `-OPEN` | Medium / High | Users in the `input` group; keyboard devices, raw HID devices (`hidraw`) or the virtual keyboard opened to everyone by a local udev rule |
 | `DESK-AUDIO-EXEC` / `-NETWORK` / `-SCRIPT` / `-VIRTUAL` | High–Info | PipeWire/WirePlumber settings from no package that start programs, send audio over the network, run own scripts or add virtual devices |
 | `DESK-RECORDING` | High–Info | A program is recording sound or video right now (`pw-dump`); High from an odd place, Medium for recording tools |
 | `DESK-DEVICE-OPEN` | High–Info | A program holds the camera or microphone device itself |
 | `DESK-PORTAL-GRANT` | Low/Info | Apps with a remembered permission to control or record the screen (Low), or to use camera, microphone, location or the background |
-| `PROC-INPUT-READER` | High/Medium | A program that reads `/dev/input` directly and is not a known compositor, key or mouse tool (High from outside the system folders, and when a known one runs foreign code), known keyloggers, or `xinput test`. The report's notes also say whether each session is Wayland or X11. While an X11 session runs, this, `DESK-INPUT-INJECT` and `PERS-X11-OPEN` weigh one step more: Low becomes Medium, and Medium High for a program that no package installed |
+| `PROC-INPUT-READER` | High/Medium | A program that reads `/dev/input` or a raw HID device (`/dev/hidraw*`, which a keyboard has too) directly and is not a known compositor, key or mouse tool (for a raw HID device alone also a browser, a security-key or smart-card tool, or a device manager) (High from outside the system folders, and when a known one runs foreign code), known keyloggers, or `xinput test`. The report's notes also say whether each session is Wayland or X11. While an X11 session runs, this, `DESK-INPUT-INJECT` and `PERS-X11-OPEN` weigh one step more: Low becomes Medium, and Medium High for a program that no package installed |
 
 ## Pending updates (`updates`)
 

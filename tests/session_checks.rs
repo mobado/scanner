@@ -84,6 +84,15 @@ fn login_lock_wayland_and_typing_tools() {
             .len(),
         1
     );
+    // raw HID devices (keyboards have them too): open to everyone is the same; to a group, or to
+    // the person at the screen (uaccess), as security keys' rules do, is not
+    assert_eq!(
+        open_input_rules(
+            "KERNEL==\"hidraw*\", MODE=\"0666\"\nSUBSYSTEM==\"hidraw\", MODE=\"0666\"\nKERNEL==\"hidraw*\", ATTRS{idVendor}==\"1050\", TAG+=\"uaccess\", MODE=\"0660\"\n"
+        )
+        .len(),
+        2
+    );
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

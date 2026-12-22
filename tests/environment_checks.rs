@@ -189,6 +189,32 @@ fn autostart_replacements_and_unknown_programs() {
 }
 
 #[test]
+fn a_program_that_holds_a_raw_hid_device_is_a_reader_unless_it_is_a_browser_or_key_tool() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for (pid, exe, comm) in [
+        (20, "/home/anna/.cache/hid", "hid"),
+        (21, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr"),
+        (22, "/usr/lib/openssh/ssh-sk-helper", "ssh-sk-helper"),
+        (23, "/usr/sbin/pcscd", "pcscd"),
+    ] {
+        write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{comm}\nUid:\t1000 1000 1000 1000\n"));
+        write(root, &format!("/proc/{pid}/cmdline"), comm);
+        write(root, &format!("/proc/{pid}/maps"), "7f00-7f01 r-xp 0 08:01 1 /usr/lib/x86_64-linux-gnu/libc.so.6\n");
+        symlink(exe, root.join(format!("proc/{pid}/exe"))).expect("link");
+        fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("mkdir");
+        symlink("/dev/hidraw2", root.join(format!("proc/{pid}/fd/7"))).expect("fd");
+    }
+    let report = scan(root, &[ModuleId::DesktopSession]);
+    let found: Vec<&str> =
+        report.findings.iter().filter(|f| f.rule == "PROC-INPUT-READER").map(|f| f.title.as_str()).collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with("Program reads the keyboard or mouse directly: hid"), "{found:?}");
+    let evidence = &report.findings.iter().find(|f| f.rule == "PROC-INPUT-READER").expect("found").evidence;
+    assert!(evidence.contains("/dev/hidraw2"), "{evidence}");
+}
+
+#[test]
 fn keyboard_readers_and_session_type() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

@@ -238,11 +238,17 @@ fn guest_agent(ctx: &ScanCtx, p: &ProcInfo) -> Option<String> {
     }
 }
 
-/// udev rules that open the keyboard devices or the virtual keyboard to everyone.
+/// udev rules that open the keyboard devices, the raw HID devices or the virtual keyboard to everyone.
 pub fn open_input_rules(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
-        .filter(|l| !l.starts_with('#') && (l.contains("uinput") || l.contains("SUBSYSTEM==\"input\"")))
+        .filter(|l| {
+            !l.starts_with('#')
+                && (l.contains("uinput")
+                    || l.contains("SUBSYSTEM==\"input\"")
+                    // raw HID devices: a keyboard has one too
+                    || l.contains("hidraw"))
+        })
         .filter(|l| ["MODE=\"0666\"", "MODE=\"666\"", "MODE=\"0777\"", "MODE:=\"0666\""].iter().any(|m| l.contains(m)))
         .map(str::to_string)
         .collect()
@@ -333,7 +339,7 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
             "Everyone may reach the keyboard devices".into(),
             rules.join("\n"),
             "Any program of any user can read what is typed or type itself. Remove the rule.",
-            "ls -l /dev/uinput /dev/input",
+            "ls -l /dev/uinput /dev/input /dev/hidraw*",
         );
     }
 }

@@ -34,9 +34,15 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
                 t.starts_with("/dev/input/event")
                     || t.starts_with("/dev/input/mice")
                     || t.starts_with("/dev/input/mouse")
+                    || t.starts_with("/dev/hidraw")
             })
             .collect();
-        let expected = system && p.is_clean_program(ctx, &exceptions::INPUT_READERS);
+        // a raw HID device alone is what browsers and security-key tools open; the input devices
+        // only the keyboard's readers
+        let raw_only = devices.iter().all(|d| d.starts_with("/dev/hidraw"));
+        let expected = system
+            && (p.is_clean_program(ctx, &exceptions::INPUT_READERS)
+                || (raw_only && p.is_clean_program(ctx, &exceptions::HIDRAW_READERS)));
         if !spying && (devices.is_empty() || expected) {
             continue;
         }
@@ -58,7 +64,7 @@ pub(super) fn check_input(ctx: &ScanCtx, col: &mut Collector) {
                 ))
                 .about(std::iter::once(p.subject(ctx)).chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject(ctx)))))
                 .description("A program that reads the input devices sees everything typed, passwords included, under both Wayland and X11. Key remappers and game or mouse tools do this on purpose; check that you installed this one. A program written in a script language runs as python3 or similar and cannot be recognised by its file: hide the finding if it is yours.")
-                .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep input")))
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/fd", p.pid)).pipe(Verify::cmd("grep -E 'input|hidraw'")))
                 .verify(Verify::cmd("ps -o pid,user,etime,cmd -p").arg(p.pid)),
         );
     }

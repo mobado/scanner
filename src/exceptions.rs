@@ -205,6 +205,36 @@ pub const INPUT_READERS: [&str; 34] = [
     "systemd-udevd",
 ];
 
+/// Programs that open raw HID devices (`/dev/hidraw*`) as part of their job: browsers (security
+/// keys and WebHID), the tools of security keys and smart cards, and device managers. A keyboard has
+/// a raw HID device too, so others that hold one are told like readers of the keyboard.
+pub const HIDRAW_READERS: [&str; 24] = [
+    "firefox",
+    "firefox-esr",
+    "firefox-bin",
+    "chrome",
+    "chromium",
+    "brave",
+    "msedge",
+    "vivaldi-bin",
+    "opera",
+    "ssh-sk-helper",
+    "ssh-agent",
+    "gpg-agent",
+    "scdaemon",
+    "pcscd",
+    "ykman",
+    "keepassxc",
+    "fwupd",
+    "ratbagd",
+    "openrgb",
+    "solaar",
+    "steam",
+    "upowerd",
+    "bluetoothd",
+    "systemd-logind",
+];
+
 /// Programs that create virtual input devices as part of their job.
 pub const UINPUT_USERS: [&str; 16] = [
     "systemd",
