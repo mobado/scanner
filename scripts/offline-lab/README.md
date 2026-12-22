@@ -256,7 +256,9 @@ it for root alone. For each desktop, without a network:
 3. While the window runs, `ps` is looked at every two seconds: no process of the window may run
    as root (only the helper, `--scan-helper=read`, does).
 4. The window hides a finding the way the "Hide" button does (`SCANNER_LAB_HIDE`): a SUID
-   program that the test put in `/usr/local/bin`, named `lab-hide-me $$ ${X} ${text with spaces}`.
+   program that the test put in `/usr/local/bin`, named `lab-hide-me $$ ${X} ${text with spaces}`
+   (with `SCANNER_LAB_HIDE` the window also runs the file system checks, which are off by default
+   and the only ones that see it).
    The desktop's dialog comes up a second time, and the password is typed again.
    `hide-dialog-text` passes when the text that polkit handed the dialog (read on the system bus
    with `dbus-monitor`) names that change with the name as it is; `hide-helper-done` when the

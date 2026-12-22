@@ -198,6 +198,11 @@ impl ScannerApp {
         if app.shot.is_some() {
             app.as_admin = false;
         }
+        // the lab's finding to hide is a SUID program, which only the file system checks see; they
+        // are off by default
+        if app.lab_hide.is_some() {
+            app.modules.iter_mut().for_each(|(_, on)| *on = true);
+        }
         // the nightly report was requested: it replaces the first scan, if it can be read
         if !(show_nightly && app.load_nightly()) {
             let why = app.status.clone();
