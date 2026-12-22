@@ -257,7 +257,7 @@ impl ScannerApp {
         }
         egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("suid").striped(true).num_columns(6).spacing([14.0, 4.0]).show(ui, |ui| {
-                for h in ["Path", "Type", "Mode", "Owner", "Known", "SHA-256"] {
+                for h in SUID_COLUMNS {
                     ui.label(RichText::new(h).strong().color(MUTED));
                 }
                 ui.end_row();
@@ -271,7 +271,8 @@ impl ScannerApp {
                     });
                     ui.monospace(&e.mode);
                     ui.label(format!("{}:{}", e.uid, e.gid));
-                    ui.label(RichText::new(if known { "yes" } else { "no" }).color(if known { OK } else { WARN }));
+                    ui.label(RichText::new(if known { "yes" } else { "no" }).color(if known { OK } else { WARN }))
+                        .on_hover_text("Only the path is compared with the list of expected SUID/SGID programs; the file's content is checked by the scan's findings, not here.");
                     ui.monospace(
                         RichText::new(e.sha256.as_deref().map(|h| &h[..16.min(h.len())]).unwrap_or("?")).color(MUTED),
                     );
@@ -447,5 +448,18 @@ impl ScannerApp {
             Ok(()) => format!("The report was saved to {}", path.display()),
             Err(e) => format!("Could not save the report: {e}"),
         };
+    }
+}
+
+/// The headings of the SUID/SGID list. "Expected path": only the path is compared with the list of
+/// expected programs, not the file, so the column must not say the file is known.
+const SUID_COLUMNS: [&str; 6] = ["Path", "Type", "Mode", "Owner", "Expected path", "SHA-256"];
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_suid_column_says_it_judges_only_the_path() {
+        assert!(super::SUID_COLUMNS.contains(&"Expected path"));
+        assert!(!super::SUID_COLUMNS.contains(&"Known"));
     }
 }
