@@ -497,6 +497,10 @@ saving a baseline as root clears only the baseline's change, not the whitelist's
 | `PERS-SSHD-INCLUDE-LIMIT` | High | `Include` in sshd_config goes deeper than sshd's own 16 levels, one pattern names more than 1000 files, or all of them cause more than 5000 file reads: what lies beyond was not read. A file included from two places is read in both, as sshd does |
 | `PERS-INCLUDE-LIMIT` | High | The `include` lines of PAM, sudoers, apt or `ld.so.conf` bring in more than 300 files (those of the folder itself do not count): the rest were not read |
 | `PERS-SSHD-*` | Critical–Low | Unsafe sshd settings (`PermitRootLogin yes`, changed `AuthorizedKeysFile`, odd subsystem, `TrustedUserCAKeys` from no package, `AuthorizedPrincipalsCommand`/`File`, `SetEnv` of a variable that loads code …), in `sshd_config` and every file its `Include` lines name, expanded as sshd expands them (glob(3): `*`, `?`, `[...]` and classes in any part of the path, relative to `/etc/ssh`, quoted names, several per line) |
+| `PERS-SSHD-HELPER` | High | `SshdSessionPath` or `SshdAuthPath` names another program than `/usr/lib/openssh/sshd-session` or `/usr/lib/openssh/sshd-auth` (OpenSSH 10; the manual says they are meant for tests) |
+| `PERS-SSHD-PAM-SERVICE` | Medium | `PAMServiceName` is not `sshd`: SSH logins follow the PAM rules of another service |
+| `PERS-SSHD-HOSTBASED` | Medium | `HostbasedAuthentication yes`, or `IgnoreRhosts` other than `yes` (`no`, `shosts-only`) |
+| `PERS-SSHD-STRICTMODES` | Medium | `StrictModes no`: sshd accepts key files and home folders that others can write to |
 | `PERS-SSH-COMMAND` | Critical/High | A key in `authorized_keys` with `command=`; Critical when the command is one a break-in uses |
 | `PERS-SSH-CA` | High | A `cert-authority` entry in `authorized_keys`: every certificate it signs logs in as the user |
 | `PERS-SSH-UNREADABLE` | Medium | A line in `authorized_keys` that is no comment and no key the scanner can read; sshd may still accept it |

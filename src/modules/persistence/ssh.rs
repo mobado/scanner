@@ -712,6 +712,52 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
                 s,
                 "A command runs at every SSH login.",
             )),
+            // the programs sshd runs for every connection and every login (OpenSSH 10); the manual
+            // says the settings are "intended for use by tests"
+            "sshdsessionpath" | "sshdauthpath" => {
+                let (default, what) = if s.key == "sshdsessionpath" {
+                    ("/usr/lib/openssh/sshd-session", "every connection")
+                } else {
+                    ("/usr/lib/openssh/sshd-auth", "every login")
+                };
+                if s.value.trim() != default {
+                    col.push(mk(
+                        Severity::High,
+                        "PERS-SSHD-HELPER",
+                        format!("sshd runs another program for {what}: {}", s.value),
+                        s,
+                        &format!("sshd hands {what} to this program, as root, instead of {default}. The manual says the setting is meant for tests; a program of someone else's here sees every password and decides every login."),
+                    ));
+                }
+            }
+            "pamservicename" if s.value.trim() != "sshd" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-PAM-SERVICE",
+                format!("sshd checks logins with the PAM rules of another service: {}", s.value),
+                s,
+                &format!("With UsePAM, sshd follows /etc/pam.d/{} instead of /etc/pam.d/sshd, so what is set for SSH logins there does not count. Debian leaves it at sshd.", s.value.trim()),
+            )),
+            "hostbasedauthentication" if v == "yes" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-HOSTBASED",
+                "sshd lets other computers vouch for their users (HostbasedAuthentication yes)".into(),
+                s,
+                "A user of a computer named in /etc/hosts.equiv, /etc/ssh/shosts.equiv or a user's .rhosts/.shosts logs in without a password or key of this computer. Debian has it off.",
+            )),
+            "ignorerhosts" if v != "yes" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-HOSTBASED",
+                format!("sshd reads the users' own .rhosts/.shosts files (IgnoreRhosts {})", s.value),
+                s,
+                "With host-based logins, each user's own file can then name computers whose users may log in as them. Debian ignores those files.",
+            )),
+            "strictmodes" if v == "no" => col.push(mk(
+                Severity::Medium,
+                "PERS-SSHD-STRICTMODES",
+                "sshd does not check who can write the users' key files (StrictModes no)".into(),
+                s,
+                "sshd then accepts an authorized_keys file, or a home folder, that others can write to: whoever can write it can add a key and log in as that user. Debian checks them.",
+            )),
             "subsystem" => {
                 let ok = [
                     "/usr/lib/openssh/sftp-server",

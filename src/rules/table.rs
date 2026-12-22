@@ -389,5 +389,9 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("PERS-SSHD-ROOTLOGIN", Severity::Critical),
     ("PERS-SSHD-SETENV", Severity::Critical),
     ("PERS-SSHD-SUBSYSTEM", Severity::Critical),
+    ("PERS-SSHD-HELPER", Severity::High),
+    ("PERS-SSHD-PAM-SERVICE", Severity::Medium),
+    ("PERS-SSHD-HOSTBASED", Severity::Medium),
+    ("PERS-SSHD-STRICTMODES", Severity::Medium),
     ("PERS-SSHD-USERENV", Severity::Critical),
 ];
