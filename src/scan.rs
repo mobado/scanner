@@ -867,7 +867,9 @@ impl Watch {
     fn done(&self, col: &Collector, status: &[crate::report::ModuleStatus], modules_run: &[String]) {
         let mut state = self.lock();
         state.running = None;
-        state.last = Some((col.clone(), status.to_vec(), modules_run.to_vec()));
+        // the earlier copy goes first, so that two are never held besides the scan's own
+        state.last = None;
+        state.last = Some((col.without_inventory(), status.to_vec(), modules_run.to_vec()));
     }
 
     /// The modules are over. False when the watchdog took over first: then it writes the report and
@@ -906,7 +908,7 @@ impl Watch {
             } else {
                 format!(", nor the modules after it ({})", left.iter().map(|m| m.id()).collect::<Vec<_>>().join(", "))
             };
-            col.note(format!("The scan was ended early: {} did not end after its time limit, so it was not checked{after}. The comparison with the baseline, the linking of findings and the external tools' results are not in this report, and no baseline was saved.", hung.id()));
+            col.note(format!("The scan was ended early: {} did not end after its time limit, so it was not checked{after}. The comparison with the baseline, the linking of findings, the external tools' results and the lists of connections and files are not in this report, and no baseline was saved.", hung.id()));
             let report =
                 finish(&cfg, &header, col, status, modules_run, Vec::new(), Compared::default(), Vec::new(), None);
             let code = report.exit_code();

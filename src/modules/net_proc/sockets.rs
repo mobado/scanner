@@ -267,3 +267,48 @@ pub fn read_sockets(ctx: &ScanCtx, col: &mut Collector) -> Vec<SocketEntry> {
     }
     all
 }
+
+/// How much of a process's command line a connection keeps: the report holds one per socket, and
+/// a process may have megabytes of arguments and hundreds of sockets.
+pub const CONNECTION_CMDLINE: usize = 2048;
+
+/// The command line of each process, as the connections keep it: secrets hidden on the whole text
+/// first (a cut must not leave part of one in the clear), then cut to [`CONNECTION_CMDLINE`] with
+/// the full length and a digest of the hidden text, so that two long command lines stay apart.
+/// Made once per process, however many sockets it has.
+#[derive(Default)]
+pub struct Cmdlines {
+    made: std::collections::HashMap<u32, String>,
+}
+
+impl Cmdlines {
+    pub fn of(&mut self, p: &ProcInfo) -> String {
+        self.made.entry(p.pid).or_insert_with(|| connection_cmdline(p)).clone()
+    }
+}
+
+/// See [`Cmdlines`].
+pub fn connection_cmdline(p: &ProcInfo) -> String {
+    let mut text = p.cmdline_str();
+    if text.len() <= CONNECTION_CMDLINE {
+        return text;
+    }
+    crate::redact::hide_known(&mut text, &crate::redact::spaced_arguments(&p.cmdline));
+    crate::redact::hide(&mut text);
+    if text.len() <= CONNECTION_CMDLINE {
+        return text;
+    }
+    let digest = crate::finding::fingerprint(&text);
+    let mut cut = CONNECTION_CMDLINE;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let all = text.len();
+    text.truncate(cut);
+    // a hidden value cut in two would no longer read as hidden: the cut goes before it
+    if let Some(at) = text.rfind("<hidden>").filter(|at| !text[*at..].contains(' ')) {
+        text.truncate(at);
+    }
+    text.push_str(&format!(" … [cut: {all} bytes in all, sha256 {digest}]"));
+    text
+}

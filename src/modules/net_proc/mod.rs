@@ -61,6 +61,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         .collect();
     let of_no_package = correlate::of_no_package(ctx, &programs.into_iter().collect::<Vec<_>>());
 
+    let mut cmdlines = sockets::Cmdlines::default();
     for s in &sockets {
         let pids = owners.get(&s.inode).cloned().unwrap_or_default();
         let first = pids.first().and_then(|p| by_pid.get(p)).copied();
@@ -76,7 +77,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             inode: s.inode,
             pid: first.map(|p| p.pid),
             process: first.map(|p| p.display_name()),
-            cmdline: first.map(|p| p.cmdline_str()),
+            cmdline: first.map(|p| cmdlines.of(p)),
             exe: first.and_then(|p| p.exe.clone()),
         });
 

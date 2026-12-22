@@ -2,6 +2,9 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.59
+* **A connection no longer keeps its own copy of its process's whole command line** (`net_proc::Cmdlines`, `connection_cmdline`): each socket held the full text, so one process with 1.8 MiB of arguments and 900 sockets came to 1.6 GiB, and an ordinary user could have the nightly service (`MemoryMax=2G`) killed without a report. A connection now keeps at most 2 KiB of it, made once per process; a longer one ends with its full length and a digest, so two long command lines stay apart. Secrets are hidden on the whole text before it is cut, so a cut never leaves part of one in the clear. The scan's watchdog also no longer copies the lists of connections and files after each module (a report it writes has never made a baseline). `tests/connection_memory_checks.rs` (300 sockets each for two processes with 256 KiB of arguments kept 150 MB before).
+
 ## 0.40.58
 * **Each module has a time limit, and a module that hangs no longer takes the whole scan with it** (`src/deadline.rs`, `scan::TimeLimits`, `module_time_limit_secs`): a module that looped or waited for a disk that never answered held up the scan until the nightly service (2 hours) or the helper (40 minutes) was stopped, and then there was no report at all. Now:
   * A module may run for `module_time_limit_secs` (600 by default; kept between 60 and 1,800, never 0 and never unlimited). At its limit it stops softly: folder walks, loops over files, lines and processes, the analysis of a command line and the programs it started (stopped, and none started after the limit) all ask the time. Its status is `stopped`, and what it saw is in the report. debsums and Lynis run beside the modules with their own limits and are not stopped when a module's time is up.

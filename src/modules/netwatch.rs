@@ -235,6 +235,7 @@ struct Holding<'a> {
 fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSet<String>) {
     let mut found: BTreeMap<String, Holding> = BTreeMap::new();
     let mut unowned: BTreeSet<(u16, u64)> = BTreeSet::new();
+    let mut cmdlines = super::net_proc::Cmdlines::default();
     for (file, v6) in [("/proc/net/raw", false), ("/proc/net/raw6", true)] {
         let Ok(text) = ctx.sys.read_string(file) else { continue };
         for (protocol, address, uid, inode) in raw_sockets(&text, v6) {
@@ -253,7 +254,7 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
                 inode,
                 pid: first.map(|p| p.pid),
                 process: first.map(|p| p.display_name()),
-                cmdline: first.map(|p| p.cmdline_str()),
+                cmdline: first.map(|p| cmdlines.of(p)),
                 exe: first.and_then(|p| p.exe.clone()),
             });
             if owners.is_empty() && SENDING.contains(&protocol) {

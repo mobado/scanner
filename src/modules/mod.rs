@@ -137,6 +137,22 @@ pub struct Collector {
     pub linked: Vec<correlate::Linked>,
 }
 
+impl Collector {
+    /// What the scan's watchdog keeps after each module: everything but the inventory, which is
+    /// only for the baseline and the window's lists, and is the largest part (no baseline is made
+    /// from a scan the watchdog ends).
+    pub fn without_inventory(&self) -> Collector {
+        Collector {
+            findings: self.findings.clone(),
+            notes: self.notes.clone(),
+            gaps: self.gaps.clone(),
+            outside_baseline: self.outside_baseline.clone(),
+            inventory: Inventory::default(),
+            linked: self.linked.clone(),
+        }
+    }
+}
+
 impl crate::notes::Notes for Collector {
     fn note(&mut self, text: String) {
         Collector::note(self, text);
