@@ -55,7 +55,7 @@ MOST_TRIES = 8  # downloads for each sample a series should run, at most
 # rest of a series (XorDDoS, for one, is mostly 32-bit), and goes last in later series
 WRONG_KIND_LIMIT = 2
 MOST_SAMPLE = 100 * 1024 * 1024
-IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
+DEBIAN_IMAGES = "https://cloud.debian.org/images/cloud/trixie/latest"
 BASE = "debian-13-generic-amd64.qcow2"
 DESKTOPS = ["none", "gnome", "kde", "xfce", "cinnamon", "mate", "lxde", "lxqt"]
 # the desktops of the desktop false-alarm test (as-scanlab.sh clean --desktop all)
@@ -81,7 +81,7 @@ SCREEN = ["-device", "bochs-display"]
 
 
 def screen(desktop):
-    """Only a desktop needs a screen. (A machine without one boots because guest-prepare.sh
+    """Only a desktop needs a screen. (A machine without one boots because guest-system.sh
     tells its boot loader to use the serial port; Debian's image as it comes does not.)"""
     return [] if desktop == "none" else SCREEN
 
@@ -184,7 +184,7 @@ def fetch_base(base, work, pin, known=None):
             print("Fetching the official Debian image …")
             download = pathlib.Path(tempfile.mkdtemp(dir=work))
             for name in ["SHA512SUMS", BASE]:
-                curl(f"{IMAGES}/{name}", download / name)
+                curl(f"{DEBIAN_IMAGES}/{name}", download / name)
             image = download / BASE
             wanted = next(line.split()[0] for line in (download / "SHA512SUMS").read_text().splitlines() if line.endswith(f"  {BASE}"))
             if sha512(image) != wanted:
@@ -203,30 +203,58 @@ def fetch_base(base, work, pin, known=None):
         print(f"To build from exactly this image again, add:  --base-sha512 {digest}")
 
 
-def prepare(work, desktop, deb, pin=None, known=None, folder=None, hold=False):
-    """The test machine, made from the Debian image: images/golden.qcow2, or with `folder`
-    (desktop-<name>) images/<folder>/golden.qcow2 beside the main one. With `hold` the waiting
-    updates are only downloaded, for the desktop false-alarm test's apt-get upgrade."""
+def find_deb(deb):
+    if deb is None:
+        found = sorted([*HERE.glob("scanner_*_amd64.deb"), *HERE.parents[1].glob("dist/scanner_*_amd64.deb")], key=lambda p: p.stat().st_mtime)
+        deb = found[-1] if found else stop("no scanner .deb found: build one with scripts/build-deb.sh or give --deb")
+    return deb
+
+
+def check_folder(folder):
+    if folder is not None and folder not in [f"desktop-{d}" for d in TESTED_DESKTOPS]:
+        stop("--folder takes desktop-<name> for a desktop of the desktop false-alarm test")
+    return f"{folder}/" if folder else ""
+
+
+# The exit code of `prepare --layer scanner` when the desktop layer lacks what the scanner needs:
+# as-scanlab.sh makes the desktop layer again, then the scanner layer.
+NEEDS_SYSTEM = 4
+
+
+def prepare(work, desktop, deb, pin=None, known=None, folder=None, hold=False, layer="both"):
+    """The test machine, in two layers on the Debian image (images/base.qcow2), each in
+    images/[<folder>/]: system.qcow2, the desktop layer (Debian, the desktop, the tools, the test
+    accounts, the waiting updates and what the scanner needs), made with the network; and
+    golden.qcow2, the scanner layer on top (the scanner and the lab's scripts), made without a
+    network in the tests' own sandbox. With `folder` (desktop-<name>) the machine is beside the
+    main one. With `hold` the waiting updates are only downloaded, for the desktop false-alarm
+    test's apt-get upgrade."""
+    if layer in ("system", "both"):
+        prepare_system(work, desktop, deb, pin, known, folder, hold)
+    if layer in ("scanner", "both"):
+        prepare_scanner(work, desktop, deb, folder, hold)
+
+
+def prepare_system(work, desktop, deb, pin=None, known=None, folder=None, hold=False):
+    """The desktop layer, images/[<folder>/]system.qcow2, in this account's work folder."""
     if pin and not re.fullmatch(r"[0-9a-fA-F]{128}", pin):
         stop("--base-sha512 takes the 128 hexadecimal characters of a SHA-512")
     if known and not re.fullmatch(r"[0-9a-fA-F]{64}", known):
         stop("--base-known takes the 64 hexadecimal characters of a SHA-256")
-    if deb is None:
-        found = sorted([*HERE.glob("scanner_*_amd64.deb"), *HERE.parents[1].glob("dist/scanner_*_amd64.deb")], key=lambda p: p.stat().st_mtime)
-        deb = found[-1] if found else stop("no scanner .deb found: build one with scripts/build-deb.sh or give --deb")
-    if folder is not None and folder not in [f"desktop-{d}" for d in TESTED_DESKTOPS]:
-        stop("--folder takes desktop-<name> for a desktop of the desktop false-alarm test")
+    deb = find_deb(deb)
+    check_folder(folder)
     images = work / "images"
     images.mkdir(parents=True, exist_ok=True)
     base = images / "base.qcow2"
     fetch_base(base, work, pin, known)
     place = images / folder if folder else images
     place.mkdir(exist_ok=True)
-    golden = place / "golden.qcow2"
-    golden.unlink(missing_ok=True)
+    system = place / "system.qcow2"
+    for old in (system, place / "golden.qcow2", place / "desktop"):
+        old.unlink(missing_ok=True)
     # the backing file is named relative to the folder, so it also works inside the sandbox
     backing = "../base.qcow2" if folder else "base.qcow2"
-    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", backing, str(golden), "30G"], check=True)
+    subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", backing, str(system), "30G"], check=True)
     with tempfile.TemporaryDirectory(dir=work) as seed:
         seed = pathlib.Path(seed)
         (seed / "meta-data").write_text(f"instance-id: lab-{int(time.time())}\nlocal-hostname: lab\n")
@@ -243,27 +271,73 @@ runcmd:
   - systemctl mask --now serial-getty@ttyS0.service
   - mkdir -p /mnt/cidata
   - mount -o ro /dev/disk/by-label/cidata /mnt/cidata
-  - sh /mnt/cidata/prepare.sh {desktop}{" hold" if hold else ""} > /dev/ttyS0 2>&1
+  - sh /mnt/cidata/system.sh {desktop}{" hold" if hold else ""} > /dev/ttyS0 2>&1
 power_state:
   mode: poweroff
 """)
         disc = seed / "seed.iso"
+        # the scanner's package only for what it depends on: it is not installed in this layer
         iso(disc, "cidata", [("meta-data", seed / "meta-data"), ("user-data", seed / "user-data"), ("scanner.deb", deb.resolve()),
-                             ("prepare.sh", HERE / "guest-prepare.sh"), ("detonate.sh", HERE / "guest-detonate.sh"),
-                             ("lab-detonate.service", HERE / "lab-detonate.service")])
+                             ("system.sh", HERE / "guest-system.sh")])
         console = place / "prepare.log"
-        print(f"Preparing a machine ({desktop}); it takes a few minutes, longer with a desktop. Log: {console}")
+        print(f"Preparing the desktop layer ({desktop}); it takes a few minutes, longer with a desktop. Log: {console}")
         # this machine has the network (to install packages); no sample is anywhere near it
         # a screen here in any case: the image as it comes does not boot without one
         subprocess.run(["timeout", "5400", *MACHINE, *SCREEN,
                         "-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net",
-                        "-drive", f"file={golden},if=virtio,format=qcow2", "-drive", f"file={disc},if=virtio,format=raw,readonly=on",
+                        "-drive", f"file={system},if=virtio,format=qcow2", "-drive", f"file={disc},if=virtio,format=raw,readonly=on",
                         "-serial", f"file:{console}"], check=False)
-    if "LAB-PREPARED" not in console.read_text(errors="replace"):
-        golden.unlink(missing_ok=True)
-        stop(f"the preparation failed, see {console}")
-    golden.chmod(0o400)
+    if "LAB-SYSTEM-READY" not in console.read_text(errors="replace"):
+        system.unlink(missing_ok=True)
+        stop(f"the preparation of the desktop layer failed, see {console}")
+    system.chmod(0o400)
     base.chmod(0o400)
+    print("Desktop layer prepared.")
+
+
+def prepare_scanner(work, desktop, deb, folder=None, hold=False):
+    """The scanner layer, images/[<folder>/]golden.qcow2 in this account's work folder, on the
+    desktop layer in the images folder (--images): made in the tests' own sandbox, without a
+    network, after the images it is made from were checked against the owner's record."""
+    deb = find_deb(deb)
+    prefix = check_folder(folder)
+    images = images_of(work)
+    if not (images / f"{prefix}system.qcow2").exists():
+        stop(f"there is no desktop layer {prefix}system.qcow2: prepare it first (--layer system)")
+    place = work / "images" / folder if folder else work / "images"
+    place.mkdir(parents=True, exist_ok=True)
+    golden = place / "golden.qcow2"
+    golden.unlink(missing_ok=True)
+    run = pathlib.Path(tempfile.mkdtemp(prefix="layer-", dir=work))
+    try:
+        # the desktop layer's lab-layer service reads this disc and runs scanner.sh with the options
+        (run / "options").write_text(f"{desktop}{' hold' if hold else ''}\n")
+        files = [("options", run / "options"), ("scanner.deb", deb.resolve()), ("scanner.sh", HERE / "guest-scanner.sh"),
+                 ("detonate.sh", HERE / "guest-detonate.sh"), ("lab-detonate.service", HERE / "lab-detonate.service")]
+        iso(run / "layer.iso", "LABLAYER", files)
+        box = sandbox(images, run)
+        check_isolation(box)
+        same_as_built(images, ["base.qcow2", f"{prefix}system.qcow2"])
+        subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/{prefix}system.qcow2",
+                        "/run-dir/golden.qcow2"], check=True)
+        print(f"Adding the scanner layer ({desktop}) without a network …")
+        subprocess.run(["timeout", "1800", *box, *MACHINE, *screen(desktop), "-nic", "none",
+                        "-drive", "file=/run-dir/golden.qcow2,if=virtio,format=qcow2",
+                        "-drive", "file=/run-dir/layer.iso,if=virtio,format=raw,readonly=on",
+                        "-serial", "file:/run-dir/console.log"], check=False)
+        log = (run / "console.log").read_text(errors="replace") if (run / "console.log").exists() else ""
+        (place / "prepare-scanner.log").write_text(log)
+        if "LAB-NEEDS-SYSTEM" in log:
+            print("lab: the desktop layer does not have what the scanner needs: it must be made again", file=sys.stderr)
+            sys.exit(NEEDS_SYSTEM)
+        if "LAB-PREPARED" not in log:
+            stop(f"the scanner layer could not be added, see {place / 'prepare-scanner.log'}")
+        # named beside it, as the desktop layer names the Debian image: the same in any folder
+        subprocess.run([*box, "qemu-img", "rebase", "-u", "-F", "qcow2", "-b", "system.qcow2", "/run-dir/golden.qcow2"], check=True)
+        (run / "golden.qcow2").rename(golden)
+    finally:
+        shutil.rmtree(run, ignore_errors=True)
+    golden.chmod(0o400)
     (place / "desktop").write_text(desktop)
     print("Prepared.")
 
@@ -834,7 +908,7 @@ def detonate(work, sample, as_root, seconds, only="any", program=None):
         iso(run / "sample.iso", "SAMPLE", on_disc)
         box = sandbox(images, run)
         check_isolation(box)
-        same_as_built(images, ["base.qcow2", "golden.qcow2"])
+        same_as_built(images, ["base.qcow2", "system.qcow2", "golden.qcow2"])
         subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", "/images/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
         print(f"Running {plain(sample.name if sample else program)} as {'root' if as_root else 'a normal user'} for {seconds} s in a machine without a network …")
         subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(seconds + 900),
@@ -897,7 +971,7 @@ def desktop_clean(work, desktops, settle):
             iso(run / "sample.iso", "SAMPLE", [("options", options)])
             box = sandbox(images, run)
             check_isolation(box)
-            same_as_built(images, ["base.qcow2", f"desktop-{desktop}/golden.qcow2"])
+            same_as_built(images, ["base.qcow2", f"desktop-{desktop}/system.qcow2", f"desktop-{desktop}/golden.qcow2"])
             subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
             # two starts of the same disk: the machine restarts itself in between, which ends the first
             for start in (1, 2):
@@ -946,7 +1020,7 @@ def helper_test(work, desktops, settle):
             iso(run / "sample.iso", "SAMPLE", [("options", options)])
             box = sandbox(images, run)
             check_isolation(box)
-            same_as_built(images, ["base.qcow2", f"desktop-{desktop}/golden.qcow2"])
+            same_as_built(images, ["base.qcow2", f"desktop-{desktop}/system.qcow2", f"desktop-{desktop}/golden.qcow2"])
             subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
             print(f"The {desktop} desktop: the window as anna, then as bo, without a network …")
             subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(settle + 3600),
@@ -980,7 +1054,7 @@ def lexer_test(work, desktop):
         iso(run / "sample.iso", "SAMPLE", [("options", options)])
         box = sandbox(images, run)
         check_isolation(box)
-        same_as_built(images, ["base.qcow2", f"desktop-{desktop}/golden.qcow2"])
+        same_as_built(images, ["base.qcow2", f"desktop-{desktop}/system.qcow2", f"desktop-{desktop}/golden.qcow2"])
         subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
         print("sudo -l -U on files of rules, without a network …")
         subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", "1800",
@@ -1024,6 +1098,8 @@ def main():
     ready.add_argument("--base-known", help="the SHA-256 of the Debian image recorded when the machine was last built: one that is there is used only if it has it")
     ready.add_argument("--folder", help="desktop-<name>: make the machine in images/<folder>/, beside the main one")
     ready.add_argument("--hold-upgrades", action="store_true", help="only download the waiting updates (for the desktop false-alarm test)")
+    ready.add_argument("--layer", choices=["system", "scanner", "both"], default="both",
+                       help="the desktop layer (with the network), the scanner layer on it (without), or both")
     go = commands.add_parser("run")
     go.add_argument("sample", type=pathlib.Path)
     go.add_argument("--as-root", action="store_true", help="run the sample as root in the machine: riskier, see README.md")
@@ -1082,7 +1158,7 @@ def main():
     if sys.platform != "linux" or any(shutil.which(t) is None for t in tools):
         stop("needs qemu-system-x86, qemu-utils, genisoimage, bubblewrap, curl and util-linux")
     if args.command == "prepare":
-        prepare(work, args.desktop, args.deb, args.base_sha512, args.base_known, args.folder, args.hold_upgrades)
+        prepare(work, args.desktop, args.deb, args.base_sha512, args.base_known, args.folder, args.hold_upgrades, args.layer)
     elif args.command == "helper-test":
         check_host()
         helper_test(work, list(dict.fromkeys(args.desktop)), max(30, min(args.settle, 900)))

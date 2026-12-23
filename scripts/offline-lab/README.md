@@ -61,16 +61,32 @@ update that starts in the middle of a sample; the lock is `/opt/scanner-lab/.loc
 
 ## Kept up to date
 
-The lab's code lives in `/opt/scanner-lab`: `lab.py`, `guest-prepare.sh`, `guest-detonate.sh`,
-`lab-detonate.service` and one scanner `.deb`, with the checksum of what the test machine was
-made from (`made-from`). The folder is **yours** (0755), so `scanlab` can read the code and
+The lab's code lives in `/opt/scanner-lab`: `lab.py`, `guest-system.sh`, `guest-scanner.sh`,
+`guest-detonate.sh`, `lab-detonate.service` and one scanner `.deb`, with the checksums of what
+each test machine's two layers were made from (`made-system-<machine>`, `made-scanner-<machine>`,
+where the machine is `main` or a desktop). The folder is **yours** (0755), so `scanlab` can read the code and
 cannot change it. It is **never part of the scanner's `.deb`**.
 
 * `as-scanlab.sh update` copies the lab and the `.deb` of the **highest version** in `dist/`
   (`sort -V`, not the newest file) into it, each file whole or not at all (a temporary file, then
   `mv`; mode 0644), and removes older `.deb` files there.
-* The test machine is prepared again when the checksum in `made-from` changes, and when
-  `made-from` is **older than 14 days**; then the Debian image is fetched again as well.
+* Every test machine is two layers on the Debian image (`base.qcow2`), each a thin qcow2 on the
+  one below:
+  * the **desktop layer**, `system.qcow2`: Debian, the desktop, the tools, the test accounts, the
+    downloaded updates (desktop machines) and what the scanner depends on, but not the scanner.
+    It is made with the network (`prepare --layer system`, `guest-system.sh`), and made again
+    only when `guest-system.sh` or the Debian image under it changed, when it is missing, or when
+    `made-system-<machine>` is **older than 14 days** (for the main machine the Debian image is
+    then fetched again as well, and so every desktop layer is made again on it);
+  * the **scanner layer**, `golden.qcow2`: only the scanner's `.deb` and the lab's test scripts,
+    installed **without a network** in the tests' own sandbox, on the desktop layer after it was
+    checked against the record (`prepare --layer scanner`, `guest-scanner.sh`). It is made again
+    for every new package, and whenever the lab's scripts or the desktop layer under it changed.
+    If the scanner cannot be installed without a network (it depends on something the desktop
+    layer lacks), the layer says so (`lab.py` exits with 4) and the desktop layer is made again
+    first; nothing is ever used with half a scanner installed.
+* No test ever runs in a kept layer: as before, every test starts from a new copy on top of
+  `golden.qcow2` that is thrown away afterwards.
 * Every `series`, `again` and `update` does this first, so nothing has to be remembered.
 * There are no git hooks: a hook runs on every commit, merge and checkout, which is more than
   the lab needs. `setup-scanlab.sh` (and `setup-scanlab.sh remove`) takes away the hooks that
@@ -153,12 +169,13 @@ every run and update `as-scanlab.sh` checks that
 * **the test machine's images are as they were built.** A sample that got out could change
   `golden.qcow2`, or put its own `base.qcow2` there, and stop: nothing would run any more, but
   every later run would use a machine of its making, which could hide what a sample does. After
-  each `prepare` the SHA-256 of `base.qcow2`, `golden.qcow2` and `desktop` are kept in
+  each `prepare` the SHA-256 of `base.qcow2` and of each machine's `system.qcow2`, `golden.qcow2`
+and `desktop` are kept in
   `/opt/scanner-lab/images.sha256`; before every run and update they are counted again. And
   `prepare` uses a `base.qcow2` that is there only when it has the recorded checksum
   (`--base-known`) or the pinned one (`--base-sha512`); any other is renamed
-  `base.qcow2.rejected-<time>` and a new image is fetched. A preparation removes the old
-  `golden.qcow2` first, so one that fails would leave it missing: while it runs, the images it
+  `base.qcow2.rejected-<time>` and a new image is fetched. A preparation removes the old layer
+  (and the layers on it) first, so one that fails would leave it missing: while it runs, the images it
   builds are named in `/opt/scanner-lab/preparing`, they are no ALARM while they are named there,
   and the next run or update prepares them again before anything runs. `base.qcow2` and the other
   images are checked all the same.
@@ -168,8 +185,9 @@ every run and update `as-scanlab.sh` checks that
   there that is not yours alone (another owner, writable by others, a link) is an ALARM. And
   `lab.py` compares them with the record again before **every** machine it starts, so an image
   that changes between two runs of a series stops the series (`--images`, `--image-record`).
-  Images that a version before this one left in `scanlab`'s folder are moved once, and only
-  when they are still what the record says; otherwise ALARM.
+  Machines that a version before 0.40.61 made in one layer are checked against their record once
+  more (otherwise ALARM); then only the Debian image is kept and every machine is made again in
+  two layers on it.
 
 If anything is found the script writes **ALARM** to stderr with what it found (without control
 characters, at most 30 lines of each), exits with **3** and runs nothing. It stops and removes

@@ -26,8 +26,10 @@
 #      its in the temporary, lock or runtime folders (/run/lock, /run/user), no changed login
 #      files, and the test machine's images as they were built; if not, the script stops with ALARM (exit 3) and touches nothing;
 #   2. copy the lab and the .deb of the highest version in dist/ to /opt/scanner-lab (a folder
-#      that is yours: scanlab only reads it) and prepare the test machine when any of it changed
-#      or the machine is 14 days old;
+#      that is yours: scanlab only reads it) and prepare the test machine, in two layers: the
+#      desktop layer (Debian, the desktop, the tools, the accounts, what the scanner needs) when
+#      its script or the Debian image changed or it is 14 days old, and the scanner layer on it
+#      (only the scanner and the lab's scripts, without a network) for every new package;
 #   3. run the sample(s) (or the ordinary programs) as scanlab;
 #   4. look at scanlab again;
 #   5. fetch the reports file by file (never as an archive) into target/scanlab-results/<time>/,
@@ -339,19 +341,27 @@ settled() {
 
 # The test machine's images as they are now, in your folder: what they were when built is kept
 # beside them. A sample that got out could change them and leave; every later run would then use a
-# machine of its making. Read here as you, not as scanlab.
+# machine of its making. Read here as you, not as scanlab. Each machine is two layers on the
+# Debian image: system.qcow2 (the desktop layer) and golden.qcow2 (the scanner layer).
+RECORD_FORMAT="format 2"
 image_sums() {
-    [ -d "$images" ] || { echo "missing base.qcow2"; echo "missing golden.qcow2"; echo "missing desktop"; return 0; }
+    echo "$RECORD_FORMAT"
+    [ -d "$images" ] || { echo "missing base.qcow2"; echo "missing system.qcow2"; echo "missing golden.qcow2"; echo "missing desktop"; return 0; }
     (cd "$images" || exit 1
-        for f in base.qcow2 golden.qcow2 desktop; do
+        for f in base.qcow2 system.qcow2 golden.qcow2 desktop; do
             if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; else echo "missing $f"; fi
         done
         # the machines of the desktop false-alarm test, once they are made
         for d in kde gnome xfce cinnamon mate lxqt; do
-            for f in "desktop-$d/golden.qcow2" "desktop-$d/desktop"; do
+            for f in "desktop-$d/system.qcow2" "desktop-$d/golden.qcow2" "desktop-$d/desktop"; do
                 if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; elif [ -e "desktop-$d" ]; then echo "missing $f"; fi
             done
         done)
+}
+
+# The SHA-256 the record holds for one image (a name below images/), or nothing.
+record_sum() {
+    awk -v name="$1" 'NF == 2 && $2 == name && $1 ~ /^[0-9a-f]+$/ && length($1) == 64 { print $1 }' "$images_record" 2>/dev/null || true
 }
 
 # The images in your folder that are not yours alone: of another owner, writable by others, a
@@ -367,19 +377,46 @@ check_images() {
     [ -f "$images_record" ] || return 0
     # lab.py, run as scanlab, checks the images against it before each machine: checksums, no secret
     chmod 0644 "$images_record"
-    # made by a version that kept them in scanlab's folder: taken over once, if they are still
-    # what the record says
-    [ -d "$images" ] || take_over_images
     loose=$(loose_images)
     if [ -n "$loose" ]; then
         alarm "the test machine's images are not yours alone:
 $loose"
     fi
+    [ "$(head -n 1 "$images_record")" = "$RECORD_FORMAT" ] || take_over_one_layer
     now=$(image_sums)
     if [ "$(printf '%s\n' "$now" | settled)" != "$(settled <"$images_record")" ]; then
         alarm "the test machine's images have changed since they were built:
 $(printf '%s\n' "$now" | diff "$images_record" - | head -n 30 || true)"
     fi
+}
+
+# The record of a version that made each machine in one layer: checked as it was written, then
+# only the Debian image is kept. The machines are made again, in two layers, before anything runs.
+take_over_one_layer() {
+    then=$(cd "$images" 2>/dev/null && {
+        for f in base.qcow2 golden.qcow2 desktop; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; else echo "missing $f"; fi
+        done
+        for d in kde gnome xfce cinnamon mate lxqt; do
+            for f in "desktop-$d/golden.qcow2" "desktop-$d/desktop"; do
+                if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; elif [ -e "desktop-$d" ]; then echo "missing $f"; fi
+            done
+        done
+    } || echo "missing base.qcow2")
+    if [ "$(printf '%s\n' "$then" | settled)" != "$(settled <"$images_record")" ]; then
+        alarm "the test machine's images have changed since they were built:
+$(printf '%s\n' "$then" | diff "$images_record" - | head -n 30 || true)"
+    fi
+    echo "» The test machines are made again in two layers; the Debian image is kept"
+    rm -f "$images/golden.qcow2" "$images/desktop" "$install/made-from" "$install"/made-from-*
+    for d in kde gnome xfce cinnamon mate lxqt; do
+        rm -rf "${images:?}/desktop-$d"
+    done
+    # a Debian image that was being fetched is not trusted: a new one is fetched
+    is_preparing base.qcow2 && rm -f "$images/base.qcow2"
+    preparing_add system.qcow2 golden.qcow2 desktop
+    write_record
+    preparing_done system.qcow2 golden.qcow2 desktop
 }
 
 # The record of the images as they are now, readable by scanlab (see check_images).
@@ -401,45 +438,9 @@ publish_image() {
     mv -f "$images/$1.new.$$" "$images/$1"
 }
 
-# After a preparation: the machine into your folder. scanlab keeps only the Debian image, which
-# the next preparation checks against its recorded SHA-256 before it uses it.
-publish_machine() {
-    folder=${1:-.}
-    [ "$folder" = . ] && publish_image base.qcow2
-    publish_image "$folder/golden.qcow2"
-    publish_image "$folder/desktop"
-    as_lab rm -f "$work/images/$folder/golden.qcow2"
-}
-
-# The images of a version before this one, in scanlab's work folder: copied into yours only when
-# every one of them is what the record says; otherwise an alarm, and nothing is copied.
-take_over_images() {
-    then=$(as_lab sh -c 'cd "$1" || exit 1
-        for f in base.qcow2 golden.qcow2 desktop; do
-            if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; else echo "missing $f"; fi
-        done
-        for d in kde gnome xfce cinnamon mate lxqt; do
-            for f in "desktop-$d/golden.qcow2" "desktop-$d/desktop"; do
-                if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; elif [ -e "desktop-$d" ]; then echo "missing $f"; fi
-            done
-        done' sh "$work/images")
-    if [ "$(printf '%s\n' "$then" | settled)" != "$(settled <"$images_record")" ]; then
-        alarm "the test machine's images have changed since they were built:
-$(printf '%s\n' "$then" | diff "$images_record" - | head -n 30 || true)"
-    fi
-    echo "» Moving the test machine's images into $images (yours; scanlab only reads them)"
-    mkdir -p "$images" && chmod 0755 "$images"
-    publish_machine
-    for d in kde gnome xfce cinnamon mate lxqt; do
-        if as_lab test -e "$work/images/desktop-$d/golden.qcow2"; then
-            publish_machine "desktop-$d"
-        fi
-    done
-}
-
 # The lab and the newest scanner, in a folder only you can write in. Written whole or not at all.
 update_lab() {
-    files="lab.py guest-prepare.sh guest-detonate.sh lab-detonate.service clean-programs.txt"
+    files="lab.py guest-system.sh guest-scanner.sh guest-detonate.sh lab-detonate.service clean-programs.txt"
     deb=$(ls "$app"/dist/scanner_*_amd64.deb 2>/dev/null | sort -V | tail -n 1)
     [ -n "$deb" ] || fail "no .deb in dist/: build one with scripts/build-deb.sh"
     deb_name=$(basename "$deb")
@@ -458,59 +459,104 @@ update_lab() {
             rm -f "$old"
         fi
     done
-    # the test machine is made from just these files and this scanner; and not kept longer than 14 days
-    made=$(cd "$install" && sha256sum $files "$deb_name" | sha256sum | cut -c1-64)
-    stored=$(head -n 1 "$install/made-from" 2>/dev/null || true)
+    # what each layer is made from: the desktop layer from its script (and the Debian image under
+    # it), the scanner layer from the scanner and the lab's scripts (and the desktop layer under it)
+    system_made=$(cd "$install" && sha256sum guest-system.sh | sha256sum | cut -c1-64)
+    scanner_made=$(cd "$install" && sha256sum lab.py guest-scanner.sh guest-detonate.sh lab-detonate.service "$deb_name" | sha256sum | cut -c1-64)
+    # the records of the machines made in one layer
+    rm -f "$install/made-from" "$install"/made-from-*
+    prepare_machine . none
+}
+
+# One test machine: "." with no desktop (the main one), or desktop-NAME. Its desktop layer is made
+# again when its script or the Debian image changed, when it is missing or more than 14 days old;
+# its scanner layer when the scanner, the lab's scripts or the desktop layer changed. Every layer is
+# made by scanlab and then copied into your folder, and checked before every machine starts.
+prepare_machine() {
+    folder=$1
+    desktop=$2
+    if [ "$folder" = . ]; then
+        tag=main prefix= hold= label="test machine"
+    else
+        tag=${folder#desktop-} prefix=$folder/ hold=--hold-upgrades label="$tag test machine"
+    fi
     aged=
-    if [ -f "$install/made-from" ] && [ -n "$(find "$install/made-from" -mmin +20160)" ]; then
+    if [ -f "$install/made-system-$tag" ] && [ -n "$(find "$install/made-system-$tag" -mmin +20160)" ]; then
         aged=yes
     fi
-    if [ "$stored" != "$made" ] || [ -n "$aged" ] || [ ! -f "$images_record" ] || [ ! -f "$images/golden.qcow2" ] || is_preparing golden.qcow2; then
-        preparing_add golden.qcow2 desktop ${aged:+base.qcow2}
-        # the old machine is not used once a new one is being made
-        rm -f "$images/golden.qcow2" "$images/desktop"
-        # the Debian image is used again only if it is the one recorded at the last build
-        known=
-        if [ -n "$aged" ]; then
-            echo "» The test machine is more than 14 days old: a new Debian image is fetched"
-            # the images were checked just before (check_images): this one is the recorded one
-            as_lab rm -f "$work/images/base.qcow2"
-        else
-            known=$(sed -n 's/^\([0-9a-f]\{64\}\)  base\.qcow2$/\1/p' "$images_record" 2>/dev/null || true)
+    if [ "$(cat "$install/made-system-$tag" 2>/dev/null)" != "$system_made $(record_sum base.qcow2)" ] || [ -n "$aged" ] ||
+        [ ! -f "$images_record" ] || [ ! -f "$images/${prefix}system.qcow2" ] || is_preparing "${prefix}system.qcow2"; then
+        build_system
+    fi
+    if [ "$(cat "$install/made-scanner-$tag" 2>/dev/null)" != "$scanner_made $(record_sum "${prefix}system.qcow2")" ] ||
+        [ ! -f "$images/${prefix}golden.qcow2" ] || is_preparing "${prefix}golden.qcow2"; then
+        layer_status=0
+        build_scanner || layer_status=$?
+        if [ "$layer_status" = 4 ]; then
+            # never a machine with half the scanner: the desktop layer is made again, with the network
+            echo "» The desktop layer of the $label lacks what the scanner needs: it is made again"
+            build_system
+            layer_status=0
+            build_scanner || layer_status=$?
         fi
-        echo "» Preparing the test machine (a few minutes)"
-        tell_status running "preparing the test machine (a few minutes)"
-        if [ -n "$known" ]; then
-            as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name" --base-known "$known"
-        else
-            as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name"
-        fi
-        publish_machine
+        [ "$layer_status" = 0 ] || fail "the scanner could not be added to the $label (see the log in $work/images/${prefix}prepare-scanner.log)"
+        publish_image "${prefix}golden.qcow2"
+        publish_image "${prefix}desktop"
+        as_lab rm -f "$work/images/${prefix}golden.qcow2"
         write_record
-        printf '%s\n' "$made" >"$install/.made-from.new" && mv -f "$install/.made-from.new" "$install/made-from"
-        preparing_done golden.qcow2 desktop base.qcow2
+        printf '%s\n' "$scanner_made $(record_sum "${prefix}system.qcow2")" >"$install/.made-scanner-$tag.new"
+        mv -f "$install/.made-scanner-$tag.new" "$install/made-scanner-$tag"
+        preparing_done "${prefix}golden.qcow2" "${prefix}desktop"
     fi
 }
 
-# The machine of one desktop for the desktop false-alarm test: made from the same Debian image,
-# lab and scanner as the main one, with the waiting updates only downloaded. Made again when any
-# of them changed.
-prepare_desktop() {
-    base_sum=$(sed -n 's/^\([0-9a-f]\{64\}\)  base\.qcow2$/\1/p' "$images_record")
-    [ -n "$base_sum" ] || fail "the record of the test machine's images names no Debian image"
-    want="$made $base_sum"
-    if [ "$(cat "$install/made-from-$1" 2>/dev/null)" != "$want" ] || [ ! -f "$images/desktop-$1/golden.qcow2" ] || is_preparing "desktop-$1/golden.qcow2"; then
-        preparing_add "desktop-$1/golden.qcow2" "desktop-$1/desktop"
-        rm -f "$images/desktop-$1/golden.qcow2" "$images/desktop-$1/desktop"
-        echo "» Preparing the $1 test machine (it can take an hour)"
-        tell_status running "preparing the $1 test machine (it can take an hour)"
-        as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop "$1" --folder "desktop-$1" --hold-upgrades \
-            --deb "$install/$deb_name" --base-known "$base_sum"
-        publish_machine "desktop-$1"
-        write_record
-        printf '%s\n' "$want" >"$install/.made-from-$1.new" && mv -f "$install/.made-from-$1.new" "$install/made-from-$1"
-        preparing_done "desktop-$1/golden.qcow2" "desktop-$1/desktop"
+# The desktop layer of one machine, with the network (see prepare_machine for the names). The old
+# machine is not used once a new one is being made.
+build_system() {
+    new_base=
+    # the main machine, more than 14 days old (or one whose new Debian image did not come):
+    # from a newly fetched Debian image
+    if [ "$folder" = . ] && { [ -n "$aged" ] || is_preparing base.qcow2; }; then
+        new_base=yes
     fi
+    preparing_add "${prefix}system.qcow2" "${prefix}golden.qcow2" "${prefix}desktop" ${new_base:+base.qcow2}
+    rm -f "$images/${prefix}system.qcow2" "$images/${prefix}golden.qcow2" "$images/${prefix}desktop" \
+        "$install/made-system-$tag" "$install/made-scanner-$tag"
+    set -- --desktop "$desktop"
+    [ "$folder" = . ] || set -- "$@" --folder "$folder" "$hold"
+    set -- "$@" --deb "$install/$deb_name"
+    if [ -n "$new_base" ]; then
+        echo "» A new Debian image is fetched for the test machine (the last one is more than 14 days old)"
+        # the images were checked just before (check_images): this one is the recorded one
+        as_lab rm -f "$work/images/base.qcow2"
+    else
+        # the Debian image is used again only if it is the one recorded at the last build
+        known=$(record_sum base.qcow2)
+        [ -z "$known" ] || set -- "$@" --base-known "$known"
+    fi
+    echo "» Preparing the desktop layer of the $label (minutes, an hour with a desktop)"
+    tell_status running "preparing the desktop layer of the $label"
+    as_lab python3 -I "$install/lab.py" --work "$work" prepare --layer system "$@"
+    [ "$folder" = . ] && publish_image base.qcow2
+    publish_image "${prefix}system.qcow2"
+    as_lab rm -f "$work/images/${prefix}system.qcow2"
+    write_record
+    printf '%s\n' "$system_made $(record_sum base.qcow2)" >"$install/.made-system-$tag.new"
+    mv -f "$install/.made-system-$tag.new" "$install/made-system-$tag"
+    preparing_done "${prefix}system.qcow2" base.qcow2
+}
+
+# The scanner layer of one machine, without a network, in the tests' sandbox on the checked desktop
+# layer. Exit 4: the desktop layer lacks what the scanner needs.
+build_scanner() {
+    preparing_add "${prefix}golden.qcow2" "${prefix}desktop"
+    rm -f "$images/${prefix}golden.qcow2" "$images/${prefix}desktop" "$install/made-scanner-$tag"
+    set -- --desktop "$desktop"
+    [ "$folder" = . ] || set -- "$@" --folder "$folder" "$hold"
+    set -- "$@" --deb "$install/$deb_name"
+    echo "» Adding the scanner to the $label (a few minutes)"
+    tell_status running "adding the scanner to the $label"
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" prepare --layer scanner "$@"
 }
 
 # One report file, as a regular file of your own: checked, read with a limit, and written here.
@@ -619,14 +665,14 @@ if [ "$mode" = again ]; then
     as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" run "$work/samples/$again.zip" || status=$?
 elif [ "$mode" = lexers ]; then
     max=1
-    prepare_desktop xfce
+    prepare_machine desktop-xfce xfce
     tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" lexer-test --desktop xfce || status=$?
 elif [ "$mode" = helper ]; then
     set --
     max=0
     for d in $desktops; do
-        prepare_desktop "$d"
+        prepare_machine "desktop-$d" "$d"
         set -- "$@" --desktop "$d"
         max=$((max + 1))
     done
@@ -636,7 +682,7 @@ elif [ "$mode" = desktop ]; then
     set --
     max=0
     for d in $desktops; do
-        prepare_desktop "$d"
+        prepare_machine "desktop-$d" "$d"
         set -- "$@" --desktop "$d"
         max=$((max + 1))
     done

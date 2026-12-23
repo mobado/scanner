@@ -383,6 +383,60 @@ class Closing(unittest.TestCase):
         self.assertNotIn("\x07", saved)
         self.assertIn("LAB: starting\n", saved)
 
+    def test_the_scanner_layer_is_made_without_a_network_on_the_checked_desktop_layer(self):
+        images = self.work / "images"
+        (images / "desktop-kde").mkdir(parents=True)
+        for name in ["base.qcow2", "desktop-kde/system.qcow2"]:
+            (images / name).write_bytes(name.encode())
+            (images / name).chmod(0o444)
+        record = self.work / "images.sha256"
+        record.write_text("".join(f"{lab.sha256(images / n)}  {n}\n" for n in ["base.qcow2", "desktop-kde/system.qcow2"]))
+        self.pretend(lab, "IMAGES", {"dir": images, "record": record})
+        deb = self.work / "scanner.deb"
+        deb.write_bytes(b"deb")
+        ran, discs, console = [], [], {"text": b""}
+
+        def run(command, **kwargs):
+            ran.append(command)
+            folder = pathlib.Path(command[command.index("/run-dir") - 1]) if "/run-dir" in command else None
+            if "qemu-img" in command and "create" in command:
+                (folder / "golden.qcow2").write_bytes(b"layer")
+            elif "-serial" in command:
+                (folder / "console.log").write_bytes(console["text"])
+
+        self.pretend(lab.subprocess, "run", run)
+        self.pretend(lab, "iso", lambda target, label, files: discs.append((label, {n: pathlib.Path(p).read_bytes() for n, p in files})))
+        self.pretend(lab, "check_isolation", lambda box: None)
+        # the desktop layer lacks what the scanner needs: exit 4, and no layer is kept
+        console["text"] = b"LAB-NEEDS-SYSTEM: scanner wants libfoo\n"
+        with self.assertRaises(SystemExit) as stopped:
+            self.quietly(lab.prepare_scanner, self.work, "kde", deb, "desktop-kde", True)
+        self.assertEqual(stopped.exception.code, lab.NEEDS_SYSTEM)
+        self.assertFalse((images / "desktop-kde" / "golden.qcow2").exists())
+        machine = ran[-1]
+        self.assertEqual(machine[machine.index("-nic") + 1], "none")
+        self.assertNotIn("-netdev", machine)
+        self.assertIn("file=/run-dir/layer.iso,if=virtio,format=raw,readonly=on", machine)
+        self.assertIn("-b", ran[-2])
+        self.assertEqual(ran[-2][ran[-2].index("-b") + 1], "/images/desktop-kde/system.qcow2")
+        label, files = discs[-1]
+        self.assertEqual(label, "LABLAYER")
+        self.assertEqual(files["options"], b"kde hold\n")
+        self.assertEqual(files["scanner.sh"], (lab.HERE / "guest-scanner.sh").read_bytes())
+        # done: the layer is kept, for as-scanlab.sh to copy into the owner's folder
+        console["text"] = b"LAB-PREPARED\n"
+        self.quietly(lab.prepare_scanner, self.work, "kde", deb, "desktop-kde", True)
+        self.assertEqual((images / "desktop-kde" / "golden.qcow2").read_bytes(), b"layer")
+        self.assertEqual((images / "desktop-kde" / "desktop").read_text(), "kde")
+        self.assertEqual(ran[-1][-7:], ["rebase", "-u", "-F", "qcow2", "-b", "system.qcow2", "/run-dir/golden.qcow2"])
+        # a desktop layer that is no longer what the record says: nothing starts
+        (images / "desktop-kde" / "system.qcow2").chmod(0o644)
+        (images / "desktop-kde" / "system.qcow2").write_bytes(b"changed")
+        (images / "desktop-kde" / "system.qcow2").chmod(0o444)
+        ran.clear()
+        self.assertRaisesRegex(SystemExit, "changed between two runs", self.quietly, lab.prepare_scanner, self.work, "kde", deb, "desktop-kde", True)
+        self.assertFalse([c for c in ran if "-serial" in c])
+
     def test_the_log_is_saved_without_control_characters_and_not_endlessly(self):
         source, target = self.work / "in", self.work / "out"
         source.write_bytes(b"\x1b[0;32m OK \x1b[0m\x1b]52;c;aGk=\x07 \xc2\x9b2J \xe2\x80\xae x\x00\ty\n")
@@ -446,6 +500,9 @@ class Closing(unittest.TestCase):
         self.assertIn("set aside", printed)
         self.assertEqual(asked[0][:2], ["curl", "-q"])
         self.assertEqual(asked[0][asked[0].index("--proto-redir") + 1], "=https")
+        # from Debian's own address, whatever else the lab is told about its images
+        self.assertEqual([c[-1] for c in asked], ["https://cloud.debian.org/images/cloud/trixie/latest/SHA512SUMS",
+                                                  f"https://cloud.debian.org/images/cloud/trixie/latest/{lab.BASE}"])
         self.assertIn(f"--base-sha512 {lab.sha512(base)}", printed)
         # a download that is not the pinned image is not kept
         base.unlink()

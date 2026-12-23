@@ -1,6 +1,11 @@
 #!/bin/sh
-# Runs once inside the new lab machine, as root, while it still has the network and before any
-# sample exists: guest-prepare.sh <desktop|none> [hold]
+# The desktop layer of a lab machine (images/[desktop-NAME/]system.qcow2): runs once inside it, as
+# root, while it still has the network and before any sample exists: guest-system.sh <desktop|none> [hold]
+#
+# Debian, the desktop, the tools, the test accounts, the waiting updates and what the scanner
+# depends on, but not the scanner: guest-scanner.sh adds that in a thin layer on top, without a
+# network, for every new package. This layer is made again only when the Debian image or this
+# script changes, or after 14 days.
 #
 # With "hold" (the desktop false-alarm test) the updates that are waiting are not installed but
 # only downloaded, so the test can install them later with apt-get upgrade in a machine without
@@ -58,20 +63,38 @@ if [ "$desktop" != none ]; then
             printf '[Seat:*]\nautologin-user=anna\nautologin-session=%s\n' "$session" >/etc/lightdm/lightdm.conf.d/zz-lab-autologin.conf ;;
     esac
 fi
-apt-get install -y /mnt/cidata/scanner.deb || fail "scanner"
-# the lab runs its own scans: no nightly one in the middle of a run
-systemctl disable --now scanner-diff.timer
-systemctl stop scanner-diff.service
-rm -f /var/lib/scanner/scan-running
-install -m 0755 /mnt/cidata/detonate.sh /usr/local/sbin/lab-detonate
-install -m 0644 /mnt/cidata/lab-detonate.service /etc/systemd/system/lab-detonate.service
-systemctl enable lab-detonate.service || fail "service"
+# what the scanner depends on and recommends, from its package, so that the scanner layer needs
+# nothing from the network; a later scanner that needs more makes this layer again
+needs=$(dpkg-deb -f /mnt/cidata/scanner.deb Pre-Depends Depends Recommends | sed 's/^[A-Za-z-]*: //' | paste -sd, -)
+if [ -n "$needs" ]; then
+    apt-get satisfy -y "$needs" || fail "what the scanner depends on"
+fi
 systemctl set-default graphical.target
 # without a desktop the runs have no screen at all: the boot loader must not ask for one
 if [ "$desktop" = none ]; then
     printf 'GRUB_TERMINAL="serial"\nGRUB_GFXPAYLOAD_LINUX="text"\n' >/etc/default/grub.d/99-lab-serial.cfg
     update-grub || fail "boot loader"
 fi
+# The next start, without a network, adds the scanner layer from a disc labelled LABLAYER
+# (guest-scanner.sh), and that removes this service again: no machine a sample runs in has it.
+cat >/usr/local/sbin/lab-layer <<'LAYER'
+#!/bin/sh
+for _ in $(seq 60); do
+    [ -e /dev/disk/by-label/LABLAYER ] && break
+    sleep 1
+done
+[ -e /dev/disk/by-label/LABLAYER ] || exit 0
+mkdir -p /mnt/layer
+mount -o ro /dev/disk/by-label/LABLAYER /mnt/layer || { echo "LAB-FAILED: the layer's disc" >/dev/ttyS0; systemctl poweroff; exit 1; }
+# shellcheck disable=SC2046 # the desktop and "hold", as separate words
+sh /mnt/layer/scanner.sh $(cat /mnt/layer/options) >/dev/ttyS0 2>&1
+sync
+systemctl poweroff
+LAYER
+chmod 0755 /usr/local/sbin/lab-layer
+printf '[Unit]\nDescription=Lab: add the scanner layer\nAfter=local-fs.target systemd-udevd.service\n\n[Service]\nType=oneshot\nExecStart=/usr/local/sbin/lab-layer\n\n[Install]\nWantedBy=multi-user.target\n' \
+    >/etc/systemd/system/lab-layer.service
+systemctl enable lab-layer.service || fail "the layer service"
 touch /etc/cloud/cloud-init.disabled
 if [ "$hold" = hold ]; then
     # kept in apt's cache for the test's apt-get upgrade, which has no network
@@ -81,4 +104,4 @@ else
     apt-get clean
 fi
 sync
-echo "LAB-PREPARED"
+echo "LAB-SYSTEM-READY"
