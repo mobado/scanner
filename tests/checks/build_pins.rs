@@ -55,6 +55,29 @@ fn the_apt_repository_offers_what_the_package_installs() {
     }
 }
 
+/// The repository is signed with exactly the key named in the workflow: the primary key, as today,
+/// until a signing subkey is named (docs/signing-key.md). gpg would otherwise choose a subkey by
+/// itself as soon as the key has one, and computers whose package ships the key without it would
+/// stop accepting the repository. Every package the repository holds must accept the signature.
+#[test]
+fn the_repository_is_signed_with_the_named_key_only() {
+    let workflow = read(".github/workflows/apt-repo.yml");
+    assert!(workflow.contains("APT_SIGNING_SUBKEY: ${{ vars.APT_SIGNING_SUBKEY }}"));
+    assert!(workflow.contains("key=\"$FPR!\""), "today's key, exactly");
+    assert!(workflow.contains("key=\"$APT_SIGNING_SUBKEY!\""));
+    assert!(workflow.contains("--local-user \"$key\""));
+    assert!(!workflow.contains("--local-user \"$FPR\""), "gpg would choose a subkey by itself");
+    // a subkey of another key is refused
+    assert!(workflow.contains("is not a signing subkey of"));
+    // every package in the repository, not only the newest, accepts the signature
+    assert!(workflow.contains("for deb in pool/main/*.deb; do"));
+    // a key that runs out soon is said in time
+    assert!(workflow.contains("::warning::the signing key"));
+    // the workflow never takes a secret key out of the runner
+    assert!(!workflow.contains("--export-secret"));
+    assert!(read("docs/signing-key.md").contains("66F2096FE2230C40254A5A4AAAEFE49F16B8644A"));
+}
+
 /// The first nightly scan makes the baseline: what the package enables must be enabled by then, or
 /// the next scan reports the scanner's own units as enabled since.
 #[test]

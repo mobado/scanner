@@ -22,6 +22,8 @@
 #      private key) and the secret APT_SIGNING_PASSPHRASE if the key has a passphrase.
 #      Limit the environment to the main branch. The key's fingerprint is written below (FPR):
 #      signing fails if the imported key is not that one.
+#   3. Optional, to keep the primary key offline and give CI only a signing subkey: the
+#      repository variable APT_SIGNING_SUBKEY (docs/signing-key.md). Empty, the primary key signs.
 
 name: apt repository
 
@@ -129,17 +131,43 @@ jobs:
           APT_SIGNING_PASSPHRASE: ${{ secrets.APT_SIGNING_PASSPHRASE }}
           # the repository's signing key; public, and also listed in the README
           FPR: 66F2096FE2230C40254A5A4AAAEFE49F16B8644A
+          # optional, a repository variable (not a secret: a fingerprint is public): the signing
+          # subkey of FPR to sign with. Empty: the primary key signs, as it always has. Set it only
+          # as docs/signing-key.md says, once the packages people have installed ship the subkey.
+          APT_SIGNING_SUBKEY: ${{ vars.APT_SIGNING_SUBKEY }}
         run: |
           set -euo pipefail
           export GNUPGHOME="$(mktemp -d)"
           trap 'rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
+          # exactly the named key ("!"): gpg would otherwise choose the newest signing subkey by
+          # itself as soon as the key has one
+          if [ -z "${APT_SIGNING_SUBKEY:-}" ]; then
+            key="$FPR!"
+            signer="$FPR"
+          else
+            if ! gpg --batch --with-colons --list-keys "$FPR" | awk -F: -v want="$APT_SIGNING_SUBKEY" '
+                $1 == "sub" { usage = $12 } $1 == "pub" { usage = "" }
+                $1 == "fpr" && usage ~ /s/ && $10 == want { found = 1 } END { exit !found }'; then
+              echo "APT_SIGNING_SUBKEY $APT_SIGNING_SUBKEY is not a signing subkey of $FPR"
+              exit 1
+            fi
+            key="$APT_SIGNING_SUBKEY!"
+            signer="$APT_SIGNING_SUBKEY"
+          fi
+          # a key that runs out stops every computer's apt update: said a quarter of a year before
+          expires="$(gpg --batch --with-colons --list-keys "$FPR" | awk -F: -v want="$signer" '
+              $1 == "pub" || $1 == "sub" { when = $7 } $1 == "fpr" && $10 == want { print when; exit }')"
+          if [ -n "$expires" ] && [ "$expires" -lt "$(( $(date +%s) + 90 * 86400 ))" ]; then
+            echo "::warning::the signing key $signer runs out on $(date -u -d "@$expires" +%Y-%m-%d): see docs/signing-key.md"
+          fi
+          echo "Signing with $signer"
           sign() {
             if [ -n "${APT_SIGNING_PASSPHRASE:-}" ]; then
               printf '%s' "$APT_SIGNING_PASSPHRASE" | gpg --batch --yes --pinentry-mode loopback \
-                --passphrase-fd 0 --local-user "$FPR" --digest-algo SHA512 "$@"
+                --passphrase-fd 0 --local-user "$key" --digest-algo SHA512 "$@"
             else
-              gpg --batch --yes --local-user "$FPR" --digest-algo SHA512 "$@"
+              gpg --batch --yes --local-user "$key" --digest-algo SHA512 "$@"
             fi
           }
           for suite in $SUITES; do
@@ -163,14 +191,22 @@ jobs:
           for suite in $SUITES; do
             gpgv --keyring ./scanner-archive-keyring.gpg "dists/$suite/InRelease"
           done
-          # installed computers check with the key the package brought: the newest package's
-          # key (from 0.27.0 on) must accept this signature too
+          # installed computers check with the key their package brought: the key of every package
+          # in the repository (from 0.27.0 on) must accept this signature too, so a new signing
+          # subkey is used only once every package offered here ships it
+          for deb in pool/main/*.deb; do
+            if dpkg-deb --fsys-tarfile "$deb" | tar -xO ./usr/share/keyrings/scanner-archive-keyring.gpg > "$GNUPGHOME/packaged.gpg" 2>/dev/null; then
+              for suite in $SUITES; do
+                if ! gpgv --keyring "$GNUPGHOME/packaged.gpg" "dists/$suite/InRelease"; then
+                  echo "the key that $deb ships does not accept the signature"
+                  exit 1
+                fi
+              done
+            fi
+          done
+          # and the newest package's source file must be the one offered here
           newest="$(printf '%s\n' pool/main/*.deb | sort -V | tail -n 1)"
-          if dpkg-deb --fsys-tarfile "$newest" | tar -xO ./usr/share/keyrings/scanner-archive-keyring.gpg > "$GNUPGHOME/packaged.gpg" 2>/dev/null; then
-            for suite in $SUITES; do
-              gpgv --keyring "$GNUPGHOME/packaged.gpg" "dists/$suite/InRelease"
-            done
-            # and its source file must be the one offered here
+          if dpkg-deb --fsys-tarfile "$newest" | tar -xO ./usr/share/keyrings/scanner-archive-keyring.gpg >/dev/null 2>&1; then
             dpkg-deb --fsys-tarfile "$newest" | tar -xO ./etc/apt/sources.list.d/scanner.sources | cmp - scanner.sources
           fi
           # a start page, so that a visitor sees how to use the repository
