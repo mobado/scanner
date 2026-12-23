@@ -13,7 +13,7 @@ use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 
-const DCONF: &[u8] = include_bytes!("fixtures/dconf-user");
+const DCONF: &[u8] = include_bytes!("../fixtures/dconf-user");
 
 fn write(root: &Path, abs: &str, content: &str) {
     let p = root.join(abs.trim_start_matches('/'));

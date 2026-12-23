@@ -27,7 +27,7 @@ fn what_another_thread_noted_is_not_taken_by_this_one() {
     assert_eq!(take_changeable().len(), 1);
 }
 
-/// By hand: `cargo test --release --test scan_state_checks -- --ignored --nocapture`
+/// By hand: `cargo test --release --test checks -- --ignored --nocapture scan_state_checks::`
 #[test]
 #[ignore]
 fn how_long_the_copy_before_a_step_takes() {

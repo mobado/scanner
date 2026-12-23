@@ -8,9 +8,9 @@ into the repository is still English.**
 
 * **Rules:** every rule is an entry, by its exact id, in the table of `src/rules/table.rs` (the
   registry, in code), and a row of the tables in `docs/CHECKS.md` with the same highest level;
-  `tests/rules_checks.rs` fails when they differ. Ask about a rule through `src/rules/mod.rs`
+  `tests/checks/rules_checks.rs` fails when they differ. Ask about a rule through `src/rules/mod.rs`
   (`known`, `can_be_serious`, `can_be_hidden`). A new rule id in the source needs its entry and its
-  row, or `tests/helper_checks.rs` fails. There are no families: a misspelt id is no rule.
+  row, or `tests/checks/helper_checks.rs` fails. There are no families: a misspelt id is no rule.
 * **Exceptions:** a list that makes a rule weigh less for a program's file, name or place goes
   in `src/exceptions.rs`, with the rules it relaxes. Do not add such lists inside modules. What a
   person allows on their own computer belongs in the whitelist (`src/config/defaults.rs`), not there.

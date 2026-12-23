@@ -16,7 +16,7 @@ fn the_records_are_kept_until_the_next_scan_starts() {
 }
 
 #[test]
-#[ignore = "takes over two minutes: cargo test --test dpkg_index_checks -- --ignored"]
+#[ignore = "takes over two minutes: cargo test --test checks -- --ignored dpkg_index_checks::"]
 fn a_scan_that_runs_for_a_long_time_still_has_one_index() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sys = SysRoot::new(dir.path());

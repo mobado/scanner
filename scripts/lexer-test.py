@@ -1,7 +1,7 @@
 """Does sudo's and PAM's own parser read comments and backslashes the way the scanner assumes?
 
 Run it with `python3 -I scripts/lexer-test.py` on a Debian computer with sudo and libpam. What the
-scanner assumes (checked in tests/login_rules_checks.rs) and what to expect here:
+scanner assumes (checked in tests/checks/login_rules_checks.rs) and what to expect here:
 
 * sudoers: a comment line ending in `\\` continues nothing (the next line is an error: line 2); a rule
   ending in `\\` is continued; `NOPASSWD : ALL` and `NOPASSWD:SETENV: ALL` parse; `#1000 ALL=...`
@@ -10,7 +10,7 @@ scanner assumes (checked in tests/login_rules_checks.rs) and what to expect here
 * PAM: `auth optional pam_permit.so # \\` and a following `auth required pam_deny.so` are two lines
   (result 7, authentication failure, not 0); `auth \\` + `required pam_deny.so` is one line (7);
   `[success=1 ...]` on pam_permit jumps over pam_deny (0, success).
-* PAM, the four backdoors PERS-PAM-BYPASS finds (tests/pam_bypass_checks.rs), with a wrong password:
+* PAM, the four backdoors PERS-PAM-BYPASS finds (tests/checks/pam_bypass_checks.rs), with a wrong password:
   each lets the login through (0), while Debian's own common-auth does not (7). pam_deny stands in
   for pam_unix with a wrong password: both return PAM_AUTH_ERR, so the control reads the same
   answer, and nothing is written to the system's log of failed logins. These run as the user who

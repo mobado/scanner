@@ -1,6 +1,6 @@
 //! The registry's table: every rule the scanner can report, with the highest level a finding of it
 //! may have. Exact ids only. `docs/CHECKS.md` is checked against this table by a test
-//! (`tests/rules_checks.rs`): a rule that is added here is also written there, with the same highest
+//! (`tests/checks/rules_checks.rs`): a rule that is added here is also written there, with the same highest
 //! level, and the other way round. A new rule is added in both places, here first.
 
 use crate::finding::Severity;

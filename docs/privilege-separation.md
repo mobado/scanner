@@ -179,7 +179,7 @@ judged on the original text, so a new check cannot leave one out. A hidden value
 `<hidden>#1a2b3c4d`; the digits are made from the value and the computer's `machine-id`, so two
 commands that differ only in a password stay apart. What is recognized is listed at the top of
 `src/redact.rs`; a secret typed in another way (a bare argument of a program the scanner does not
-know) is not recognized. `tests/redaction_checks.rs` shows the forms.
+know) is not recognized. `tests/checks/redaction_checks.rs` shows the forms.
 
 ## Known limits
 
@@ -198,5 +198,5 @@ know) is not recognized. `tests/redaction_checks.rs` shows the forms.
 helper's side), `helper/window.rs` (the window's side); `src/whitelist_file.rs` (the lock of
 whitelist changes, a change of the file, saving it whole); `src/night.rs` and
 `src/watch.rs` (the nightly watch); `src/elevate.rs` (the terminal's sudo);
-`packaging/deb/` (wrappers, policy). Tests: `tests/helper_checks.rs`, `tests/helper_sandbox_checks.rs`,
-`tests/night_flow_checks.rs`, `tests/watch_helper_and_guard_checks.rs`.
+`packaging/deb/` (wrappers, policy). Tests: `tests/checks/helper_checks.rs`, `tests/helper_sandbox_checks.rs`,
+`tests/checks/night_flow_checks.rs`, `tests/checks/watch_helper_and_guard_checks.rs`.

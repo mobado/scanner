@@ -197,7 +197,7 @@ fn what_the_owner_removed_from_the_defaults_does_not_come_back_in_any_version() 
 /// The defaults are written once, in `src/config/defaults.rs`. The example that the package ships
 /// (`packaging/whitelist.toml`) is a copy of them with comments, and it is checked here, not kept by
 /// hand: if the two differ the test says which settings, and
-/// `cargo test --test config_versions -- --ignored refresh_the_shipped_example` writes the example again
+/// `cargo test --test checks -- --ignored config_versions::refresh_the_shipped_example` writes the example again
 /// from the defaults (the comments and the layout of the file stay).
 #[test]
 fn the_shipped_example_says_the_same_as_the_defaults() {

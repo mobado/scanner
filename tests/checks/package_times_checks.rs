@@ -43,7 +43,7 @@ fn a_file_gets_the_time_of_the_newest_list_that_holds_it_and_merged_usr_names_co
     assert_eq!(times["/usr/bin/ls"], ctime("coreutils.list").max(ctime("other:amd64.list")));
 }
 
-/// By hand: `cargo test --release --test package_times_checks -- --ignored --nocapture`
+/// By hand: `cargo test --release --test checks -- --ignored --nocapture package_times_checks::`
 #[test]
 #[ignore]
 fn how_long_it_takes_on_this_computer() {

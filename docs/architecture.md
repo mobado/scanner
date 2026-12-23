@@ -119,8 +119,11 @@ src/
 ├── scan.rs             orchestration (run_scan, run_scan_auto)
 └── sandbox.rs          safe self-test in a temporary directory
 tests/                  one file per subject, each named for what it checks; they use made-up /proc and systemd files in
-                        temporary folders (tempfile). The whole list: `ls tests`. integration_test.rs is the first
-                        and general one
+                        temporary folders (tempfile). They are modules of one test program, tests/checks/
+                        (`ls tests/checks`; integration_test.rs is the first and general one); the few that
+                        change or count what the whole process shares (current folder, environment, allocator)
+                        are programs of their own in tests/. tests/checks/function_size_checks.rs holds every
+                        function in src to 130 lines
 packaging/              systemd service + timer, example whitelist, deb/ (control files, man page,
                         icon), builder/ (the image the .deb is built in)
 scripts/                static build, .deb build, publish to GitHub, tests (reproducible build,

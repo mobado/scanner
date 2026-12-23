@@ -3,7 +3,7 @@
 //! The registry is the table in `table.rs`: each rule by its exact id, with the highest level a
 //! finding of it may have. Nothing is read from the documentation when the program runs: a misspelt
 //! word or a changed layout in `docs/CHECKS.md` cannot change what the program does. Instead a test
-//! (`tests/rules_checks.rs`) reads `docs/CHECKS.md` and fails when it and the table differ: a rule
+//! (`tests/checks/rules_checks.rs`) reads `docs/CHECKS.md` and fails when it and the table differ: a rule
 //! that is in one and not in the other, or with another highest level. Whether a rule may be hidden
 //! at all is written here too ([`UNHIDEABLE`]).
 //!
@@ -18,8 +18,8 @@
 //!
 //! A rule id is known only if it is in the table, as written: there are no families that cover
 //! every id with a prefix, so a misspelt id is not a rule that can be hidden. Tests check that every
-//! rule id written in the source is in the table (`tests/helper_checks.rs`) and that every id in the
-//! table is one the source writes (`tests/rules_checks.rs`). Ask this module about a rule:
+//! rule id written in the source is in the table (`tests/checks/helper_checks.rs`) and that every id in the
+//! table is one the source writes (`tests/checks/rules_checks.rs`). Ask this module about a rule:
 //!
 //! * [`known`]: is it a rule of the scanner?
 //! * [`can_be_serious`]: can its findings be High or Critical? Hiding such a rule from the window

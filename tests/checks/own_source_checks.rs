@@ -11,8 +11,8 @@ use std::path::Path;
 
 const KEY: &str = "/usr/share/keyrings/scanner-archive-keyring.gpg";
 const SOURCES: &str = "/etc/apt/sources.list.d/scanner.sources";
-const SHIPPED: &str = include_str!("../packaging/deb/scanner.sources");
-const PUBLIC_KEY: &[u8] = include_bytes!("../packaging/deb/scanner-archive-keyring.gpg");
+const SHIPPED: &str = include_str!("../../packaging/deb/scanner.sources");
+const PUBLIC_KEY: &[u8] = include_bytes!("../../packaging/deb/scanner-archive-keyring.gpg");
 
 fn write(root: &Path, abs: &str, content: impl AsRef<[u8]>) {
     let p = root.join(abs.trim_start_matches('/'));

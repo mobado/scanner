@@ -53,7 +53,7 @@ Dependencies point one way, from the detection modules down to the core, never b
    aptitude did and when), `dpkg_index` (dpkg's records, with the parser of its diversions),
    `external_tools`, `mounttable`, `content`, `programs`, `offspring` and `second_look`.
 
-`tests/layers_checks.rs` keeps the lowest of these (`sys`, `walk`, `trust`, `perms`, `mapped`,
+`tests/checks/layers_checks.rs` keeps the lowest of these (`sys`, `walk`, `trust`, `perms`, `mapped`,
 `display`, `verify`, `saving`, `clock`, `error`, `exceptions`, `config_update`, `rules`) and the core
 files listed above them (`CORE` in the test: `procinfo`, `external_tools`, `pkgverify`, `dpkg_index`,
 `apt_history`...) from naming
@@ -188,7 +188,7 @@ which lists much that a baseline later explains.
 * **Address ranges:** the ranges set aside for documentation (`192.0.2/24`, `198.51.100/24`,
   `203.0.113/24`, `2001:db8::/32`) count as the internet on purpose, since the tests and the lab use
   them as such; every other private, shared, reserved or carrier range does not
-  (`netwatch::is_public`, `tests/address_checks.rs`).
+  (`netwatch::is_public`, `tests/checks/address_checks.rs`).
 * **Malware running as the user** can change what the window sends to the helper (with
   `kernel.yama.ptrace_scope = 0`); the nightly `CFG-WHITELIST-CHANGED` report and
   `KERN-PTRACE-SCOPE` are the answer (see privilege-separation.md).
@@ -222,7 +222,7 @@ reports any change to the system whitelist (`CFG-WHITELIST-CHANGED`):
 ## Severity across similar rules
 
 The level of each rule is its ceiling in the registry (`src/rules/table.rs`, which `docs/CHECKS.md` is checked against), which the code may not go above
-(`rules::beyond`; every test stops on a finding above it). `tests/rules_checks.rs` also keeps the
+(`rules::beyond`; every test stops on a finding above it). `tests/checks/rules_checks.rs` also keeps the
 rules that go together consistent: the same finding from two modules has the same ceiling
 (`PERS-ENV-INJECT`, `PROC-ENV-INJECT`), something new since the baseline is at least as serious as
 the same thing changed, something removed no more than something new, failed logins never above
