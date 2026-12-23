@@ -15,6 +15,10 @@ scanner assumes (checked in tests/checks/login_rules_checks.rs) and what to expe
   for pam_unix with a wrong password: both return PAM_AUTH_ERR, so the control reads the same
   answer, and nothing is written to the system's log of failed logins. These run as the user who
   runs the script, since pam_shells and pam_localuser look at the account.
+* PAM, controls in brackets as libpam reads them (tests/checks/pam_bypass_checks.rs, with pam_deny
+  for pam_unix and a wrong password): spaces around `=`, the module right after `]`, and the first
+  of two `default`s each let the login through (0); a jump of 0 or one that is too large, names
+  or actions in capitals, `\\]`, `okay` and `successx` make the bracket fail to parse (7).
 
 Nothing here changes the computer: visudo -c -f only parses a file of ours, and libpam is given a
 service file from a private folder (pam_start_confdir) with only pam_permit and pam_deny in it.
@@ -136,3 +140,29 @@ bypass_cases = {
 print("\n== PAM backdoors (wrong password; expect 7 for Debian's stack, 0 for each backdoor)")
 for name, text in bypass_cases.items():
     print(f"-- {name}: {pam_run(name, text, me)}")
+
+# Debian's common-auth with another control on its first line, pam_deny standing in for pam_unix
+# with a wrong password; the control is written as it stands, so the module can follow "]" directly
+def with_control(control):
+    return f"auth {control}pam_deny.so\nauth requisite pam_deny.so\nauth required pam_permit.so\n"
+
+
+control_cases = {
+    "spaces_around_equals": ("[success = 1 default = 1] ", 0),
+    "module_right_after_bracket": ("[success=1 default=1]", 0),
+    "tabs_around_equals": ("[success\t=\t1 default\t=1]\t", 0),
+    "spaces_inside_brackets": ("[ success=1  default  =  1 ] ", 0),
+    "first_default_counts": ("[default=1 default=ignore] ", 0),
+    "spaces_debian": ("[success = 1 default = ignore] ", 7),
+    "second_default_counts_not": ("[default=ignore default=1] ", 7),
+    "jump_of_zero": ("[success=1 default=0] ", 7),
+    "capitals": ("[SUCCESS=1 DEFAULT=1] ", 7),
+    "escaped_bracket": ("[success=1 default=1\\]] ", 7),
+    "okay": ("[success=1 default=okay] ", 7),
+    "successx": ("[successx=1 default=1] ", 7),
+    "trailing_x": ("[default=1x] ", 7),
+    "jump_too_large": ("[success=1 default=99999999999] ", 7),
+}
+print("\n== PAM controls as libpam reads them (wrong password; the number after each is what to expect)")
+for name, (control, expected) in control_cases.items():
+    print(f"-- {name}: {pam_run(name, with_control(control), me)}   expect {expected}")

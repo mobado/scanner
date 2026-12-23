@@ -10,13 +10,13 @@
 //! The work is per line, not per path: at each line of a stack only the few states libpam can be in
 //! are kept (with one example path each), so a long stack takes time in proportion to its length.
 
-use super::system::{pam_lines, parse_pam_line, PAM_DIRS};
+use super::system::{pam_control_pairs, pam_lines, parse_pam_line, PAM_DIRS};
 use super::MODULE;
 use crate::exceptions::{PAM_PASSWORDLESS_BY_DESIGN, PAM_ROOTOK_HIGH, PAM_ROOTOK_QUIET};
 use crate::finding::{Finding, Severity};
 use crate::modules::{Collector, ScanCtx};
 use crate::verify::Verify;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
 /// Where PAM looks for a service's file: the administrator's folder first, then the vendors'.
@@ -233,16 +233,17 @@ fn action(control: &str, answer: Answer) -> Action {
         "sufficient" => (Action::Done, Action::Ignore),
         "optional" => (Action::Ok, Action::Ignore),
         c if c.starts_with('[') => {
-            let pairs: HashMap<&str, &str> = c
-                .trim_matches(|ch| ch == '[' || ch == ']')
-                .split_whitespace()
-                .filter_map(|w| w.split_once('='))
-                .collect();
-            // what a bracket does not name is `bad`, unless `default` says otherwise
+            // one that libpam cannot parse makes every answer `bad`
+            let inner = c.strip_prefix('[').and_then(|c| c.strip_suffix(']')).unwrap_or("");
+            let Some(pairs) = pam_control_pairs(inner) else { return Action::Bad };
+            // libpam's table: a value takes its own pair (the last one), else the first `default`
+            // (a later one finds everything set), else `bad`
             return pairs
-                .get(answer.key())
-                .or_else(|| pairs.get("default"))
-                .map(|w| action_named(&w.to_lowercase()))
+                .iter()
+                .rev()
+                .find(|(name, _)| *name == answer.key())
+                .or_else(|| pairs.iter().find(|(name, _)| *name == "default"))
+                .map(|(_, word)| action_named(word))
                 .unwrap_or(Action::Bad);
         }
         // a control libpam does not know makes every answer `bad`
@@ -377,7 +378,7 @@ impl Context<'_> {
             if ty != "auth" {
                 continue;
             }
-            let control = control.to_lowercase();
+            // libpam reads the keywords as they are written: `Required` is no control it knows
             if control == "include" || control == "substack" {
                 let Some(inner) = self.file_of(&module) else {
                     // libpam cannot build the stack, and lets no one in

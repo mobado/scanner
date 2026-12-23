@@ -304,3 +304,43 @@ fn a_long_stack_is_worked_through_in_time() {
     assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
     let _ = bypass(&report);
 }
+
+/// Debian's common-auth with another control on the pam_unix line (written as it stands, so a
+/// module name right after `]` can be tried too).
+fn common_auth_with(control: &str) -> String {
+    format!("auth\t{control}pam_unix.so nullok\nauth\trequisite\t\t\tpam_deny.so\nauth\trequired\t\t\tpam_permit.so\n")
+}
+
+#[test]
+fn a_control_in_brackets_is_read_as_libpam_reads_it() {
+    // each was tried against libpam 1.7 (scripts/lexer-test.py, pam_deny standing in for pam_unix):
+    // a wrong password gets in with these
+    for control in [
+        "[success = 1 default = 1] ",
+        "[success=1 default=1]",
+        "[success\t=\t1 default\t=1]\t",
+        "[ success=1  default  =  1 ] ",
+        // the first `default` sets what is not set yet; a second one finds everything set
+        "[default=1 default=ignore] ",
+    ] {
+        let text = common_auth_with(control);
+        assert_eq!(worst(&with("/etc/pam.d/common-auth", &text)), Some(Severity::Critical), "{text:?}");
+    }
+    // and not with these: libpam reads names and actions as they are written, takes no jump of 0,
+    // and makes every answer `bad` when a bracket does not parse
+    for control in [
+        "[success = 1 default = ignore] ",
+        "[success=1 default=ignore]",
+        "[default=ignore default=1] ",
+        "[success=1 default=0] ",
+        "[SUCCESS=1 DEFAULT=1] ",
+        "[success=1 default=1\\]] ",
+        "[success=1 default=okay] ",
+        "[successx=1 default=1] ",
+        "[default=1x] ",
+        "[success=1 default=99999999999] ",
+    ] {
+        let text = common_auth_with(control);
+        assert_eq!(bypass(&with("/etc/pam.d/common-auth", &text)), [], "{text:?}");
+    }
+}
