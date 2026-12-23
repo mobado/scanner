@@ -377,7 +377,7 @@ impl ScannerApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("selftest").striped(true).num_columns(3).spacing([14.0, 4.0]).show(ui, |ui| {
                 for c in &st.checks {
-                    ui.label(RichText::new(if c.passed { "✔ OK" } else { "✘ FEL" }).strong().color(if c.passed {
+                    ui.label(RichText::new(self_test_mark(c.passed)).strong().color(if c.passed {
                         OK
                     } else {
                         sev_color(Severity::Critical)
@@ -451,12 +451,27 @@ impl ScannerApp {
     }
 }
 
+/// What the self-test's list says of a check.
+fn self_test_mark(passed: bool) -> &'static str {
+    if passed {
+        "✔ OK"
+    } else {
+        "✘ FAILED"
+    }
+}
+
 /// The headings of the SUID/SGID list. "Expected path": only the path is compared with the list of
 /// expected programs, not the file, so the column must not say the file is known.
 const SUID_COLUMNS: [&str; 6] = ["Path", "Type", "Mode", "Owner", "Expected path", "SHA-256"];
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failed_self_test_check_says_so_in_english() {
+        assert_eq!(super::self_test_mark(false), "✘ FAILED");
+        assert_eq!(super::self_test_mark(true), "✔ OK");
+    }
+
     #[test]
     fn the_suid_column_says_it_judges_only_the_path() {
         assert!(super::SUID_COLUMNS.contains(&"Expected path"));
