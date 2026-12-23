@@ -44,7 +44,7 @@ fn the_new_places_are_recorded_and_marked_newly_tracked() {
     let report = scan(root);
     for f in files {
         assert!(report.inventory.persistence_files.contains_key(f), "{f} is not recorded");
-        assert_eq!(newly_tracked_since(f), Some("0.40.61"), "{f}");
+        assert_eq!(newly_tracked_since(f), Some("0.40.60"), "{f}");
     }
 }
 
