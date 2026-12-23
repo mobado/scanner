@@ -629,6 +629,13 @@ class Looking(Scripts):
         self.assertFalse((staging / "golden.qcow2").exists())
         self.assertTrue((staging / "base.qcow2").exists())
         self.assertEqual([p.name for p in images.glob("*.new.*")], [])
+        # lab.py, run as scanlab, reads the record to check the images before each machine: it is not
+        # secret, and readable by everyone whatever the umask (also a record an older version wrote)
+        record = self.install / "images.sha256"
+        self.assertEqual(stat.S_IMODE(record.stat().st_mode), 0o644)
+        record.chmod(0o600)
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+        self.assertEqual(stat.S_IMODE(record.stat().st_mode), 0o644)
         # every run reads them from there, and lab.py checks them against the record before each machine
         _, asked = self.run_script("as-scanlab.sh", "clean")
         self.assertIn(f"--images {images} --image-record {self.install / 'images.sha256'} ", asked)

@@ -365,6 +365,8 @@ check_images() {
     # none yet: made by a version before this check, so the machine is prepared again below,
     # from a newly fetched Debian image (scanlab cannot remove the record: the folder is yours)
     [ -f "$images_record" ] || return 0
+    # lab.py, run as scanlab, checks the images against it before each machine: checksums, no secret
+    chmod 0644 "$images_record"
     # made by a version that kept them in scanlab's folder: taken over once, if they are still
     # what the record says
     [ -d "$images" ] || take_over_images
@@ -378,6 +380,11 @@ $loose"
         alarm "the test machine's images have changed since they were built:
 $(printf '%s\n' "$now" | diff "$images_record" - | head -n 30 || true)"
     fi
+}
+
+# The record of the images as they are now, readable by scanlab (see check_images).
+write_record() {
+    image_sums >"$install/.images.new" && chmod 0644 "$install/.images.new" && mv -f "$install/.images.new" "$images_record"
 }
 
 # Copy one finished image (a name below images/) out of scanlab's work folder into yours: read as
@@ -479,7 +486,7 @@ update_lab() {
             as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name"
         fi
         publish_machine
-        image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
+        write_record
         printf '%s\n' "$made" >"$install/.made-from.new" && mv -f "$install/.made-from.new" "$install/made-from"
         preparing_done golden.qcow2 desktop base.qcow2
     fi
@@ -500,7 +507,7 @@ prepare_desktop() {
         as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop "$1" --folder "desktop-$1" --hold-upgrades \
             --deb "$install/$deb_name" --base-known "$base_sum"
         publish_machine "desktop-$1"
-        image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
+        write_record
         printf '%s\n' "$want" >"$install/.made-from-$1.new" && mv -f "$install/.made-from-$1.new" "$install/made-from-$1"
         preparing_done "desktop-$1/golden.qcow2" "desktop-$1/desktop"
     fi
