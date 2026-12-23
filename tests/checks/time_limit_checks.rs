@@ -291,7 +291,8 @@ fn stalled_step(root: &Path, step: scanner::scan::Step, stall: Stall) -> Report 
     });
     match stall {
         Stall::Never => got.recv_timeout(Duration::from_secs(30)).expect("the watchdog wrote no report"),
-        Stall::Lines => done.recv_timeout(Duration::from_secs(30)).expect("the scan did not end"),
+        // the made-up modules of a module's own process are not steps
+        _ => done.recv_timeout(Duration::from_secs(30)).expect("the scan did not end"),
     }
 }
 

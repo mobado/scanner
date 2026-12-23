@@ -180,6 +180,7 @@ impl ScannerApp {
             baseline_sha256: None,
             min_severity: Severity::Info,
             time: Default::default(),
+            module_program: scanner::scan::worker::program(),
         };
         if opts.modules.is_empty() && opts.tools.is_empty() {
             self.status = "Choose at least one module or tool.".into();

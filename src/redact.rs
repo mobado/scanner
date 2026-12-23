@@ -51,6 +51,11 @@ pub fn set_key(key: Option<Vec<u8>>) {
     KEY.with(|k| *k.borrow_mut() = key);
 }
 
+/// The key this thread has (see [`set_key`]), to hand to another thread or process of the scan.
+pub fn key() -> Option<Vec<u8>> {
+    KEY.with(|k| k.borrow().clone())
+}
+
 fn marker(value: &str) -> String {
     KEY.with(|k| match k.borrow().as_deref() {
         Some(key) => {

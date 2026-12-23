@@ -296,13 +296,20 @@ impl Report {
         r
     }
 
-    /// Why the scan is incomplete, if it is: a core module failed, or the baseline could not be
-    /// read. Not the same as a module that was limited (something not looked at, said in its notes).
+    /// Why the scan is incomplete, if it is: a module failed (a core module, or any module whose own
+    /// process ended without a result), or the baseline could not be read. Not the same as a module
+    /// that was limited (something not looked at, said in its notes).
     pub fn incomplete(&self) -> Option<String> {
         let failed: Vec<&str> = self
             .module_status
             .iter()
-            .filter(|s| s.outcome == "failed" && CORE_MODULES.contains(&s.module.as_str()))
+            .filter(|s| {
+                s.outcome == "failed"
+                    && (CORE_MODULES.contains(&s.module.as_str())
+                        || s.gaps
+                            .iter()
+                            .any(|g| g.starts_with(crate::names::LOST) || g.starts_with(crate::names::TOO_MUCH)))
+            })
             .map(|s| s.module.as_str())
             .collect();
         let mut why = Vec::new();

@@ -17,6 +17,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+pub mod worker;
+
 /// The detection modules (they are defined with them, in `modules`).
 pub use crate::modules::ModuleId;
 
@@ -39,6 +41,10 @@ pub struct ScanOptions {
     pub min_severity: Severity,
     /// How long the modules may take (see [`TimeLimits`]).
     pub time: TimeLimits,
+    /// The program that runs each module in a process of its own (the scanner itself, see
+    /// [`worker`]); `None`: the modules run in this process. The default is what the
+    /// program set with [`worker::enable`]; a library user that sets nothing gets `None`.
+    pub module_program: Option<PathBuf>,
 }
 
 /// How long the modules of a scan may take. Each module has `module_time_limit_secs` (ten minutes)
@@ -64,6 +70,12 @@ pub struct TimeLimits {
     pub test_stalls: Vec<(ModuleId, Stall)>,
     /// For tests: steps before or after the modules that stall. Only on a test root.
     pub test_step_stalls: Vec<(Step, Stall)>,
+    /// For tests: the memory a module's process may use instead of [`worker::MODULE_MEMORY`].
+    /// Only on a test root.
+    pub test_module_memory: Option<u64>,
+    /// For tests: what a module's process may send back instead of [`worker::MODULE_OUTPUT`].
+    /// Only on a test root.
+    pub test_module_output: Option<u64>,
 }
 
 /// The steps of a scan besides the modules, each with a time limit of its own (a module's) and
@@ -120,12 +132,19 @@ impl std::fmt::Debug for OnHang {
 }
 
 /// A made-up module that stands in for a real one in tests.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Stall {
     /// Analyzes the same line again and again, as a loop over lines does, until it is told to stop.
     Lines,
     /// Never ends, whatever it is told: a thread waiting for a disk that does not answer.
     Never,
+    /// Ends its process at once, as a crash does. Only in a module's own process (in the scanner's
+    /// own process it stops with an internal error instead).
+    Abort,
+    /// Takes memory until there is none. Only in a module's own process, as `Abort`.
+    Memory,
+    /// Makes more findings than a module's process may send back in a test.
+    Flood,
 }
 
 impl Default for ScanOptions {
@@ -139,6 +158,7 @@ impl Default for ScanOptions {
             baseline_sha256: None,
             min_severity: Severity::Info,
             time: TimeLimits::default(),
+            module_program: worker::program(),
         }
     }
 }
@@ -322,13 +342,14 @@ fn run_modules_and_tools(
     // before. The notes that a thread keeps for itself (`cutshort`, the changeable programs) are
     // taken in that thread and handed over. Measured on a scan as administrator with debsums: the
     // tool took about as long as all the modules together.
-    let (tools_run, tool_col, tool_changeable, tool_cut) = std::thread::scope(|scope| {
-        let tools = scope.spawn(|| {
-            crate::cutshort::take_cut_short();
-            external_tools::forget_changeable();
+    let inherited = worker::Inherited::of_this_thread();
+    let (tools_run, tool_col, tool_handover) = std::thread::scope(|scope| {
+        let tools = scope.spawn(move || {
+            inherited.apply();
+            worker::Handover::forget();
             let mut tool_col = Collector::default();
             let run = run_tools(sys, cfg, opts, &mut tool_col, &|_| {});
-            (run, tool_col, external_tools::take_changeable(), crate::cutshort::take_cut_short())
+            (run, tool_col, worker::Handover::take())
         });
         if !opts.tools.is_empty() && sys.is_live() {
             progress("Running the external tools beside the modules …");
@@ -350,15 +371,15 @@ fn run_modules_and_tools(
             }
             let until = times.until(now);
             if let Some(watch) = watch {
-                watch.started(m, until + times.grace);
+                // a module in a process of its own is stopped at the end of its grace; the watchdog
+                // is there for a scan that cannot go on even so
+                let apart = if opts.module_program.is_some() { WATCH_AFTER_STOP } else { Duration::ZERO };
+                watch.started(m, until + times.grace + apart);
             }
             let slow = slow_note(ctx, opts, m);
             progress(&format!("Running {} – {}{slow} …", m.id(), m.label()));
-            crate::deadline::set(Some(until));
-            let mut status = run_module(m, ctx, col, &mut reads, stall_of(ctx, opts, m));
-            let cut = crate::deadline::reached() || Instant::now() >= until;
-            crate::deadline::set(None);
-            if cut && status.outcome != "failed" {
+            let (mut status, cut) = run_module_apart(m, ctx, opts, times, col, &mut reads, until);
+            if cut && status.outcome != "failed" && status.outcome != NOT_CHECKED {
                 status.outcome = STOPPED.into();
                 let why = format!(
                     "stopped at its time limit of {}: what it had not looked at by then is not in this report",
@@ -367,7 +388,7 @@ fn run_modules_and_tools(
                 col.note(format!("{}: {why}", m.id()));
                 status.gaps.insert(0, why);
             }
-            if status.outcome != "failed" {
+            if status.outcome != "failed" && status.outcome != NOT_CHECKED {
                 modules_run.push(status.module.clone());
             }
             module_status.push(status);
@@ -381,23 +402,76 @@ fn run_modules_and_tools(
             broken.gap(
                 "the external tools stopped with an internal error, so what they check is missing from this report",
             );
-            (Vec::new(), broken, Vec::new(), Vec::new())
+            (Vec::new(), broken, worker::Handover::default())
         })
     });
     col.findings.extend(tool_col.findings);
     col.notes.extend(tool_col.notes);
     col.gaps.extend(tool_col.gaps);
-    for (path, why) in tool_changeable {
-        external_tools::note_changeable(&path.display().to_string(), path, why);
-    }
-    for note in tool_cut {
-        crate::cutshort::note_later(note);
-    }
+    tool_handover.give();
     // programs that were not run because someone other than root can change them
     for (path, why) in external_tools::take_changeable() {
         col.push(changeable_finding(&path, &why));
     }
     Ran { modules_run, module_status, tools_run, reads }
+}
+
+/// How much later than a module in a process of its own is stopped the watchdog takes over.
+const WATCH_AFTER_STOP: Duration = Duration::from_secs(30);
+
+/// Run module `m` in a process of its own when the options name the program for it (see
+/// [`worker`]), or else in this process. Returns its status and whether it ended at its time
+/// limit `until`. A module whose process brings nothing back is missing from the report, which says
+/// so; the others are not touched.
+fn run_module_apart(
+    m: ModuleId,
+    ctx: &ScanCtx,
+    opts: &ScanOptions,
+    times: &Times,
+    col: &mut Collector,
+    reads: &mut crate::reading::Reported,
+    until: Instant,
+) -> (crate::report::ModuleStatus, bool) {
+    use worker::Lost;
+    let stall = stall_of(ctx, opts, m);
+    if let Some(program) = &opts.module_program {
+        let test = !ctx.sys.is_live();
+        let limits = worker::Limits {
+            memory: opts.time.test_module_memory.filter(|_| test).unwrap_or(worker::MODULE_MEMORY),
+            output: opts.time.test_module_output.filter(|_| test).unwrap_or(worker::MODULE_OUTPUT),
+        };
+        let began = Instant::now();
+        match worker::run_module(program, m, ctx, col, reads, stall, until, until + times.grace, limits) {
+            Ok(done) => return done,
+            Err(Lost::NotStarted(why)) => col.note(format!(
+                "{}: its own process could not be started ({why}), so it ran in the scanner's process",
+                m.id()
+            )),
+            Err(Lost::Failed(why)) => return (lost(m, col, "failed", &why, began), false),
+            Err(Lost::Unended(why)) => return (lost(m, col, NOT_CHECKED, &why, began), false),
+        }
+    }
+    crate::deadline::set(Some(until));
+    let status = run_module(m, ctx, col, reads, stall);
+    let cut = crate::deadline::reached() || Instant::now() >= until;
+    crate::deadline::set(None);
+    (status, cut)
+}
+
+/// The status of a module whose process brought nothing back, and the note that says so.
+fn lost(m: ModuleId, col: &mut Collector, outcome: &str, why: &str, began: Instant) -> crate::report::ModuleStatus {
+    col.note(format!(
+        "{}: {why}. The scan is incomplete: the checks of {} are missing from this report.",
+        m.id(),
+        m.id()
+    ));
+    crate::report::ModuleStatus {
+        module: m.id().to_string(),
+        outcome: outcome.to_string(),
+        gaps: vec![why.to_string()],
+        not_in_baseline: Vec::new(),
+        duration_ms: began.elapsed().as_millis(),
+    }
 }
 
 /// The steps after the modules: the comparison with the baseline, the linking of findings and their
@@ -695,7 +769,7 @@ fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
 
 /// Run one module, so that an internal error in it loses only its own checks, and say how it went:
 /// complete, limited (what it could not look at) or failed.
-fn run_module(
+pub(crate) fn run_module(
     m: ModuleId,
     ctx: &ScanCtx,
     col: &mut Collector,
@@ -705,6 +779,7 @@ fn run_module(
     let began = Instant::now();
     let gaps_before = col.gaps.len();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match m {
+        _ if stall == Some(Stall::Flood) => flood(col),
         _ if stall.is_some() => stall_for_a_test(ctx.cfg, stall),
         ModuleId::NetProc => net_proc::run(ctx, col),
         ModuleId::ProcAudit => proc_audit::run(ctx, col),
@@ -881,7 +956,32 @@ fn stall_for_a_test(cfg: &Config, stall: Option<Stall>) {
         Some(Stall::Never) => loop {
             std::thread::sleep(Duration::from_secs(1));
         },
-        None => {}
+        Some(Stall::Abort | Stall::Memory) if !in_own_process() => {
+            panic!("this made-up module only runs in a module's own process")
+        }
+        Some(Stall::Abort) => std::process::abort(),
+        Some(Stall::Memory) => {
+            let mut taken: Vec<Vec<u8>> = Vec::new();
+            loop {
+                taken.push(vec![1u8; 16 << 20]);
+            }
+        }
+        Some(Stall::Flood) | None => {}
+    }
+}
+
+/// Is this a module's own process (see [`worker`])?
+fn in_own_process() -> bool {
+    std::env::args_os().nth(1).is_some_and(|a| a == worker::ARG)
+}
+
+/// The findings of the made-up module [`Stall::Flood`]: some megabytes of them.
+fn flood(col: &mut Collector) {
+    for i in 0..20_000 {
+        col.push(
+            Finding::new(Severity::Info, "updates", "UPD-SECURITY", format!("made-up finding {i}"))
+                .evidence("x".repeat(200)),
+        );
     }
 }
 
@@ -1211,12 +1311,20 @@ pub fn guarded_step(name: &str, col: &mut Collector, failed: &mut Vec<String>, s
 }
 
 /// Why no automatic baseline is saved or updated from this report, when a step after the modules
-/// failed: a baseline made from an incomplete picture would take its gaps for normal.
+/// failed, or a module failed or did not end: a baseline made from an incomplete picture would take
+/// its gaps for normal.
 pub fn no_baseline_after_failed_steps(report: &Report) -> Option<String> {
-    (!report.failed_steps.is_empty()).then(|| {
+    let failed: Vec<String> = report
+        .module_status
+        .iter()
+        .filter(|s| s.outcome == "failed" || s.outcome == NOT_CHECKED)
+        .map(|s| s.module.clone())
+        .chain(report.failed_steps.iter().cloned())
+        .collect();
+    (!failed.is_empty()).then(|| {
         format!(
-            "The automatic baseline was not saved or updated in this run, because {} failed: a baseline made now would take what is missing for normal.",
-            report.failed_steps.join(", ")
+            "The automatic baseline was not saved or updated in this run, because {} failed or did not end: a baseline made now would take what is missing for normal.",
+            failed.join(", ")
         )
     })
 }

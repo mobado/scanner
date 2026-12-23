@@ -115,7 +115,7 @@ pub struct SysRoot {
 }
 
 /// Why a package's file list is the only evidence that a file belongs to the package.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Unproven {
     /// The package records no checksum for it.
     NoChecksum,
@@ -1065,6 +1065,18 @@ impl SysRoot {
     /// How many bytes of files that root does not own this scan has hashed so far.
     pub fn hashed_bytes(&self) -> u64 {
         self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner()).used
+    }
+
+    /// How many bytes of files that root does not own this scan may still hash.
+    pub fn hash_budget_left(&self) -> u64 {
+        self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner()).left
+    }
+
+    /// Pay for what a module hashed in a process of its own, from this scan's budget.
+    pub fn spend_hash_budget(&self, bytes: u64) {
+        let mut budget = self.shared.hash_budget.lock().unwrap_or_else(|broken| broken.into_inner());
+        budget.left = budget.left.saturating_sub(bytes);
+        budget.used += bytes;
     }
 
     /// How many times the dpkg logs were read for the removals in them (for tests).

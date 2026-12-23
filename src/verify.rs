@@ -348,6 +348,99 @@ impl From<&'static str> for Verify {
     }
 }
 
+/// A command as it crosses from a module's own process to the scan (see [`crate::worker`]): its
+/// parts, so that `sudo` is added and values are hidden by them as for a command made in the scan's
+/// own process.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum WirePart {
+    Fixed(String),
+    Arg(String),
+    Output(Vec<WirePart>),
+    Join(String),
+    Comment(String),
+}
+
+/// A [`Line`] with all it holds, for the same crossing.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WireLine {
+    text: String,
+    intended: Option<Vec<String>>,
+    built: Option<Vec<WirePart>>,
+}
+
+/// The most text of fixed parts that commands from modules' own processes may add to this process,
+/// in all. Fixed text is written in this source, so the same few thousand texts come back from every
+/// module and every scan, and are kept once; more than this, and a command keeps only its text.
+const INTERNED_MAX: usize = 4 << 20;
+
+/// Fixed text that came back from a module's own process, as the `&'static str` a [`Part`] holds:
+/// each distinct text is kept once, for the life of the process.
+fn interned(text: String) -> Option<&'static str> {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static KEPT: OnceLock<Mutex<(HashSet<&'static str>, usize)>> = OnceLock::new();
+    let mut kept = KEPT.get_or_init(Default::default).lock().unwrap_or_else(|broken| broken.into_inner());
+    if let Some(known) = kept.0.get(text.as_str()) {
+        return Some(known);
+    }
+    if kept.1 + text.len() > INTERNED_MAX {
+        return None;
+    }
+    kept.1 += text.len();
+    let leaked: &'static str = Box::leak(text.into_boxed_str());
+    kept.0.insert(leaked);
+    Some(leaked)
+}
+
+impl Verify {
+    fn to_wire(&self) -> Vec<WirePart> {
+        self.parts
+            .iter()
+            .map(|part| match part {
+                Part::Fixed(text) => WirePart::Fixed(text.to_string()),
+                Part::Arg(value) => WirePart::Arg(value.clone()),
+                Part::Output(inner) => WirePart::Output(inner.to_wire()),
+                Part::Join(how) => WirePart::Join(how.to_string()),
+                Part::Comment(note) => WirePart::Comment(note.to_string()),
+            })
+            .collect()
+    }
+
+    fn from_wire(parts: Vec<WirePart>) -> Option<Verify> {
+        let parts = parts
+            .into_iter()
+            .map(|part| {
+                Some(match part {
+                    WirePart::Fixed(text) => Part::Fixed(interned(text)?),
+                    WirePart::Arg(value) => Part::Arg(value),
+                    WirePart::Output(inner) => Part::Output(Verify::from_wire(inner)?),
+                    WirePart::Join(how) => Part::Join(interned(how)?),
+                    WirePart::Comment(note) => Part::Comment(interned(note)?),
+                })
+            })
+            .collect::<Option<Vec<Part>>>()?;
+        Some(Verify { parts })
+    }
+}
+
+impl Line {
+    /// All it holds, to cross to the scan's process.
+    pub fn to_wire(&self) -> WireLine {
+        WireLine {
+            text: self.text.clone(),
+            intended: self.intended.clone(),
+            built: self.built.as_ref().map(Verify::to_wire),
+        }
+    }
+
+    /// The line again, on the scan's side. Its parts are kept only if they still make its text.
+    pub fn from_wire(wire: WireLine) -> Line {
+        let built = wire.built.and_then(Verify::from_wire).filter(|built| built.text() == wire.text);
+        let intended = if built.is_some() { wire.intended } else { None };
+        Line { text: wire.text, intended, built }
+    }
+}
+
 /// A finished command, as stored in a finding and its report.
 ///
 /// Made only from a [`Verify`] (or fixed text), or read back from a saved report. The intended

@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 const NOTES: usize = 20;
 
 /// What has been reported already, so a file read by several modules is named once.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Reported {
     cut: BTreeSet<String>,
     refused: BTreeSet<String>,

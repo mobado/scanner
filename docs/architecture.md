@@ -116,7 +116,8 @@ src/
 ├── programs.rs         SHA-256, compiled program or script, packed with UPX
 ├── report.rs           sorted final report (Critical first), verdict, JSON and readable text
 ├── html.rs             self-contained HTML report
-├── scan.rs             orchestration (run_scan, run_scan_auto)
+├── scan.rs             orchestration (run_scan, run_scan_auto); scan/worker.rs runs each module
+│                       in a process of its own (the scanner started again with --module-worker)
 └── sandbox.rs          safe self-test in a temporary directory
 tests/                  one file per subject, each named for what it checks; they use made-up /proc and systemd files in
                         temporary folders (tempfile). They are modules of one test program, tests/checks/
@@ -139,3 +140,16 @@ The module list above also has `modules/net_group.rs` (groups per-port findings)
 
 No code uses `.unwrap()`: missing `/proc` files, processes that disappear mid-scan
 and unreadable files become notes in the report, never a crash.
+
+Each module runs in a process of its own (`src/scan/worker.rs`): the scanner starts itself again for it,
+hands it the processes read at the start, the accounts, the whitelist and the time left, and takes
+back its findings, notes and inventory. A module may use 4 GiB of memory (`RLIMIT_DATA`), its time
+limit and the minute of grace after it (then it and what it started are stopped), and may send back
+256 MiB; it writes no core file. A module whose process ends without a result is missing from the
+report, which says that it is incomplete and which module is missing; the other modules' findings
+are kept, and no automatic baseline is saved or updated from such a scan. Hidden secrets, linked
+findings and everything else are made after the modules, in the scanner's own process, as before.
+The library (and so the tests) runs the modules in its own process unless `ScanOptions::module_program`
+names the program; `main` sets it for every scan of the program. `tests/module_process_checks.rs`
+checks that a scan gives the same report both ways, and what happens to a module that crashes, runs
+out of memory, sends back too much or never ends.

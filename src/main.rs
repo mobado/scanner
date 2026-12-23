@@ -184,6 +184,17 @@ fn main() -> ExitCode {
     // --scan-helper=read or --scan-helper=change and nothing else; any other argument is refused
     // before anything is read
     let words: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // a module's own process (see scanner::worker): started by a scan of this program, it reads its
+    // work from stdin and writes what it found to stdout; nothing else is on its command line
+    if words.first().is_some_and(|w| w == scanner::scan::worker::ARG) {
+        if words.len() != 1 {
+            eprintln!("scanner: {} takes no other argument", scanner::scan::worker::ARG);
+            return ExitCode::from(3);
+        }
+        return ExitCode::from(scanner::scan::worker::serve());
+    }
+    // every scan of this program runs each module in a process of its own: this very program
+    scanner::scan::worker::enable(std::path::PathBuf::from("/proc/self/exe"));
     if words.iter().any(|w| w.to_string_lossy().starts_with("--scan-helper")) {
         // `--scan-helper=MODE`, and for a change also `--described=TEXT`: what the password dialog showed
         let (mode, described) = match words.as_slice() {
@@ -496,6 +507,7 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
             baseline_sha256: None,
             min_severity,
             time: Default::default(),
+            module_program: scanner::scan::worker::program(),
         });
     }
     Ok(ScanOptions {
@@ -507,6 +519,7 @@ fn parse_opts(cli: &Cli) -> Result<ScanOptions> {
         baseline_sha256: None,
         min_severity,
         time: Default::default(),
+        module_program: scanner::scan::worker::program(),
     })
 }
 
