@@ -14,7 +14,7 @@ fail() { echo "LAB-FAILED: $1"; exit 1; }
 deb=/mnt/layer/scanner.deb
 
 # asked first, without changing anything: the scanner is the only package it would install
-if ! plan=$(apt-get install -s --no-download "$deb" 2>&1); then
+if ! plan=$(apt-get install -s "$deb" 2>&1); then
     echo "LAB-NEEDS-SYSTEM: apt cannot install the scanner from what the desktop layer has"
     exit 1
 fi
@@ -23,7 +23,9 @@ if [ -n "$more" ]; then
     echo "LAB-NEEDS-SYSTEM: the scanner needs $more"
     exit 1
 fi
-apt-get install -y --no-download "$deb" || fail "scanner"
+# the machine has no network, and the plan above holds nothing to fetch (apt's --no-download
+# would refuse a package given as a file: "Pathname to install is not absolute")
+apt-get install -y "$deb" || fail "scanner"
 # the lab runs its own scans: no nightly one in the middle of a run
 systemctl disable --now scanner-diff.timer
 systemctl stop scanner-diff.service
