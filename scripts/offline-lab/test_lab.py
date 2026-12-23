@@ -587,5 +587,76 @@ Conf bubblewrap (0.11.0-2+deb13u1 Debian-Security:13/stable-security [amd64])
             self.assertRaises(SystemExit, lab.main)
 
 
+class ImagesBetweenRuns(unittest.TestCase):
+    """Before every machine starts, the images it is made from are still the ones the owner recorded."""
+
+    def setUp(self):
+        self.dir = pathlib.Path(tempfile.mkdtemp())
+        self.images = self.dir / "images"
+        (self.images / "desktop-kde").mkdir(parents=True)
+        for name in ["base.qcow2", "golden.qcow2", "desktop-kde/golden.qcow2"]:
+            (self.images / name).write_bytes(name.encode())
+            (self.images / name).chmod(0o444)
+        self.record = self.dir / "images.sha256"
+        self.record.write_text("".join(f"{lab.sha256(self.images / n)}  {n}\n" for n in ["base.qcow2", "golden.qcow2"])
+                               + "missing desktop\n" + f"{lab.sha256(self.images / 'desktop-kde/golden.qcow2')}  desktop-kde/golden.qcow2\n")
+        self.saved = dict(lab.IMAGES)
+        lab.IMAGES.update(dir=self.images, record=self.record)
+        lab.HASHED.clear()
+
+    def tearDown(self):
+        lab.IMAGES.update(self.saved)
+        lab.HASHED.clear()
+        for path in self.images.rglob("*"):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        import shutil
+        shutil.rmtree(self.dir)
+
+    def stopped(self, names):
+        with self.assertRaises(SystemExit) as stop:
+            lab.same_as_built(self.images, names)
+        return str(stop.exception.code)
+
+    def test_unchanged_images_pass_and_are_hashed_once(self):
+        lab.same_as_built(self.images, ["base.qcow2", "golden.qcow2"])
+        lab.same_as_built(self.images, ["base.qcow2", "desktop-kde/golden.qcow2"])
+        hashed = []
+        real = lab.sha256
+        lab.sha256 = lambda path: hashed.append(path) or real(path)
+        try:
+            lab.same_as_built(self.images, ["base.qcow2", "golden.qcow2"])
+        finally:
+            lab.sha256 = real
+        self.assertEqual(hashed, [])
+
+    def test_an_image_changed_between_two_runs_stops_the_series(self):
+        lab.same_as_built(self.images, ["base.qcow2", "golden.qcow2"])
+        path = self.images / "golden.qcow2"
+        path.chmod(0o644)
+        path.write_bytes(b"changed by a sample")
+        path.chmod(0o444)
+        self.assertIn("golden.qcow2 changed between two runs", self.stopped(["base.qcow2", "golden.qcow2"]))
+
+    def test_an_image_gone_or_not_in_the_record_stops(self):
+        (self.images / "golden.qcow2").chmod(0o644)
+        (self.images / "golden.qcow2").unlink()
+        self.assertIn("golden.qcow2 is gone", self.stopped(["golden.qcow2"]))
+        (self.images / "desktop-xfce").mkdir()
+        (self.images / "desktop-xfce" / "golden.qcow2").write_bytes(b"x")
+        (self.images / "desktop-xfce" / "golden.qcow2").chmod(0o444)
+        self.assertIn("names no desktop-xfce/golden.qcow2", self.stopped(["desktop-xfce/golden.qcow2"]))
+
+    def test_an_image_this_account_can_change_or_a_link_stops(self):
+        if os.geteuid() == 0:
+            self.skipTest("root can write anything")
+        (self.images / "base.qcow2").chmod(0o644)
+        self.assertIn("only its owner can change", self.stopped(["base.qcow2"]))
+        (self.images / "base.qcow2").chmod(0o444)
+        (self.images / "golden.qcow2").chmod(0o644)
+        (self.images / "golden.qcow2").unlink()
+        (self.images / "golden.qcow2").symlink_to(self.images / "base.qcow2")
+        self.assertIn("only its owner can change", self.stopped(["golden.qcow2"]))
+
+
 if __name__ == "__main__":
     unittest.main()

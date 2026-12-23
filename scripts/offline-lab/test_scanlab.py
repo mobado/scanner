@@ -546,7 +546,7 @@ class Looking(Scripts):
     def test_a_preparation_that_failed_is_prepared_again_and_is_no_alarm(self):
         self.set_up()
         self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
-        images = self.root / "labhome" / "lab" / "images"
+        images = self.install / "images"
         # the scanner changed, and the new preparation fails half way: the old machine is gone
         (self.app / "dist" / "scanner_1.0-1_amd64.deb").write_text("a newer build of it")
         (self.root / "prepare-fails").write_text("")
@@ -576,7 +576,7 @@ class Looking(Scripts):
     def test_rebuild_builds_the_machine_again_from_a_new_debian_image_and_keeps_the_record(self):
         self.set_up()
         self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
-        images = self.root / "labhome" / "lab" / "images"
+        images = self.install / "images"
         # an image gone without a preparation: an alarm, which rebuild is for once you looked
         (images / "golden.qcow2").unlink()
         self.assertAlarm(mode=["update"], found="the test machine's images have changed")
@@ -600,7 +600,7 @@ class Looking(Scripts):
     def test_a_changed_or_planted_image_of_the_test_machine_is_an_alarm_before_anything_runs(self):
         self.set_up()
         self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
-        images = self.root / "labhome" / "lab" / "images"
+        images = self.install / "images"
         for name, change in [("golden.qcow2", lambda p: p.write_bytes(b"changed by a sample")),
                              ("base.qcow2", lambda p: p.write_bytes(b"a planted image")),
                              ("golden.qcow2", lambda p: p.unlink())]:
@@ -612,7 +612,53 @@ class Looking(Scripts):
             # left as they are: they are evidence
             self.assertFalse((images / name).exists() and (images / name).read_bytes() == original)
             (images / name).write_bytes(original)
+            (images / name).chmod(0o644)
         self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+
+    def test_the_finished_images_are_yours_and_scanlab_only_reads_them(self):
+        self.set_up()
+        done, asked = self.run_script("as-scanlab.sh", "update")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        images = self.install / "images"
+        self.assertEqual(stat.S_IMODE(images.stat().st_mode), 0o755)
+        for name in ["base.qcow2", "golden.qcow2"]:
+            self.assertEqual(stat.S_IMODE((images / name).stat().st_mode), 0o644, name)
+            self.assertEqual((images / name).stat().st_uid, os.getuid(), name)
+        # scanlab keeps only the Debian image, which the next preparation checks before use
+        staging = self.root / "labhome" / "lab" / "images"
+        self.assertFalse((staging / "golden.qcow2").exists())
+        self.assertTrue((staging / "base.qcow2").exists())
+        self.assertEqual([p.name for p in images.glob("*.new.*")], [])
+        # every run reads them from there, and lab.py checks them against the record before each machine
+        _, asked = self.run_script("as-scanlab.sh", "clean")
+        self.assertIn(f"--images {images} --image-record {self.install / 'images.sha256'} ", asked)
+
+    def test_images_in_scanlabs_folder_from_an_older_version_are_taken_over_only_when_unchanged(self):
+        self.set_up()
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+        staging = self.root / "labhome" / "lab" / "images"
+        images = self.install / "images"
+        # as an older version left them: in scanlab's folder only
+        shutil.copy(images / "golden.qcow2", staging / "golden.qcow2")
+        shutil.rmtree(images)
+        done, asked = self.run_script("as-scanlab.sh", "update")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn(" prepare ", asked)
+        self.assertTrue((images / "golden.qcow2").is_file())
+        self.assertFalse((staging / "golden.qcow2").exists())
+        # changed while they were scanlab's: an alarm, and nothing is copied
+        shutil.copy(images / "golden.qcow2", staging / "golden.qcow2")
+        shutil.rmtree(images)
+        (staging / "golden.qcow2").write_bytes(b"changed by a sample")
+        self.assertAlarm(mode=["update"], found="the test machine's images have changed")
+        self.assertFalse(images.exists())
+
+    def test_an_image_that_others_can_change_is_an_alarm(self):
+        self.set_up()
+        self.assertEqual(self.run_script("as-scanlab.sh", "update")[0].returncode, 0)
+        (self.install / "images" / "golden.qcow2").chmod(0o666)
+        done = self.assertAlarm(mode=["clean"], found="the test machine's images are not yours alone")
+        self.assertIn("golden.qcow2", done.stderr)
 
     def test_without_the_record_of_setup_it_stops_and_says_so(self):
         self.set_up()

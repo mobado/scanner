@@ -235,6 +235,9 @@ fi
 lab_uid=${LAB_UID:-$(id -u "$lab_user" 2>/dev/null || true)}
 work=$lab_home/lab
 images_record=$install/images.sha256
+# the finished machines: copied out of scanlab's work folder once a preparation is done, into a
+# folder of yours that scanlab can only read, so that nothing run as scanlab can change them
+images=$install/images
 
 # Anything found is evidence: it is shown without control characters, and nothing is stopped,
 # removed or run.
@@ -334,11 +337,12 @@ settled() {
     fi
 }
 
-# The test machine's images as they are now: what they were when built is kept in a folder
-# scanlab cannot write to. A sample that got out could change them and leave; every later run
-# would then use a machine of its making.
+# The test machine's images as they are now, in your folder: what they were when built is kept
+# beside them. A sample that got out could change them and leave; every later run would then use a
+# machine of its making. Read here as you, not as scanlab.
 image_sums() {
-    as_lab sh -c 'cd "$1" || exit 1
+    [ -d "$images" ] || { echo "missing base.qcow2"; echo "missing golden.qcow2"; echo "missing desktop"; return 0; }
+    (cd "$images" || exit 1
         for f in base.qcow2 golden.qcow2 desktop; do
             if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; else echo "missing $f"; fi
         done
@@ -347,18 +351,83 @@ image_sums() {
             for f in "desktop-$d/golden.qcow2" "desktop-$d/desktop"; do
                 if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; elif [ -e "desktop-$d" ]; then echo "missing $f"; fi
             done
-        done' sh "$work/images"
+        done)
+}
+
+# The images in your folder that are not yours alone: of another owner, writable by others, a
+# link, or anything but a file or folder.
+loose_images() {
+    [ -d "$images" ] || return 0
+    find "$images" \( ! -user "$(id -u)" -o -perm /022 -o -type l -o \( ! -type f ! -type d \) \) -print 2>/dev/null | head -n 20
 }
 
 check_images() {
     # none yet: made by a version before this check, so the machine is prepared again below,
     # from a newly fetched Debian image (scanlab cannot remove the record: the folder is yours)
     [ -f "$images_record" ] || return 0
+    # made by a version that kept them in scanlab's folder: taken over once, if they are still
+    # what the record says
+    [ -d "$images" ] || take_over_images
+    loose=$(loose_images)
+    if [ -n "$loose" ]; then
+        alarm "the test machine's images are not yours alone:
+$loose"
+    fi
     now=$(image_sums)
     if [ "$(printf '%s\n' "$now" | settled)" != "$(settled <"$images_record")" ]; then
         alarm "the test machine's images have changed since they were built:
 $(printf '%s\n' "$now" | diff "$images_record" - | head -n 30 || true)"
     fi
+}
+
+# Copy one finished image (a name below images/) out of scanlab's work folder into yours: read as
+# scanlab, written whole or not at all, readable by scanlab and changeable by you alone.
+publish_image() {
+    if ! as_lab test -f "$work/images/$1"; then
+        rm -f "$images/$1"
+        return 0
+    fi
+    mkdir -p "$images/$(dirname "$1")"
+    chmod 0755 "$images" "$images/$(dirname "$1")"
+    as_lab cat -- "$work/images/$1" >"$images/$1.new.$$"
+    chmod 0644 "$images/$1.new.$$"
+    mv -f "$images/$1.new.$$" "$images/$1"
+}
+
+# After a preparation: the machine into your folder. scanlab keeps only the Debian image, which
+# the next preparation checks against its recorded SHA-256 before it uses it.
+publish_machine() {
+    folder=${1:-.}
+    [ "$folder" = . ] && publish_image base.qcow2
+    publish_image "$folder/golden.qcow2"
+    publish_image "$folder/desktop"
+    as_lab rm -f "$work/images/$folder/golden.qcow2"
+}
+
+# The images of a version before this one, in scanlab's work folder: copied into yours only when
+# every one of them is what the record says; otherwise an alarm, and nothing is copied.
+take_over_images() {
+    then=$(as_lab sh -c 'cd "$1" || exit 1
+        for f in base.qcow2 golden.qcow2 desktop; do
+            if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; else echo "missing $f"; fi
+        done
+        for d in kde gnome xfce cinnamon mate lxqt; do
+            for f in "desktop-$d/golden.qcow2" "desktop-$d/desktop"; do
+                if [ -f "$f" ] && [ ! -L "$f" ]; then sha256sum -- "$f"; elif [ -e "desktop-$d" ]; then echo "missing $f"; fi
+            done
+        done' sh "$work/images")
+    if [ "$(printf '%s\n' "$then" | settled)" != "$(settled <"$images_record")" ]; then
+        alarm "the test machine's images have changed since they were built:
+$(printf '%s\n' "$then" | diff "$images_record" - | head -n 30 || true)"
+    fi
+    echo "» Moving the test machine's images into $images (yours; scanlab only reads them)"
+    mkdir -p "$images" && chmod 0755 "$images"
+    publish_machine
+    for d in kde gnome xfce cinnamon mate lxqt; do
+        if as_lab test -e "$work/images/desktop-$d/golden.qcow2"; then
+            publish_machine "desktop-$d"
+        fi
+    done
 }
 
 # The lab and the newest scanner, in a folder only you can write in. Written whole or not at all.
@@ -389,8 +458,10 @@ update_lab() {
     if [ -f "$install/made-from" ] && [ -n "$(find "$install/made-from" -mmin +20160)" ]; then
         aged=yes
     fi
-    if [ "$stored" != "$made" ] || [ -n "$aged" ] || [ ! -f "$images_record" ] || ! as_lab test -f "$work/images/golden.qcow2" || is_preparing golden.qcow2; then
+    if [ "$stored" != "$made" ] || [ -n "$aged" ] || [ ! -f "$images_record" ] || [ ! -f "$images/golden.qcow2" ] || is_preparing golden.qcow2; then
         preparing_add golden.qcow2 desktop ${aged:+base.qcow2}
+        # the old machine is not used once a new one is being made
+        rm -f "$images/golden.qcow2" "$images/desktop"
         # the Debian image is used again only if it is the one recorded at the last build
         known=
         if [ -n "$aged" ]; then
@@ -407,6 +478,7 @@ update_lab() {
         else
             as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop none --deb "$install/$deb_name"
         fi
+        publish_machine
         image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
         printf '%s\n' "$made" >"$install/.made-from.new" && mv -f "$install/.made-from.new" "$install/made-from"
         preparing_done golden.qcow2 desktop base.qcow2
@@ -420,12 +492,14 @@ prepare_desktop() {
     base_sum=$(sed -n 's/^\([0-9a-f]\{64\}\)  base\.qcow2$/\1/p' "$images_record")
     [ -n "$base_sum" ] || fail "the record of the test machine's images names no Debian image"
     want="$made $base_sum"
-    if [ "$(cat "$install/made-from-$1" 2>/dev/null)" != "$want" ] || ! as_lab test -f "$work/images/desktop-$1/golden.qcow2" || is_preparing "desktop-$1/golden.qcow2"; then
+    if [ "$(cat "$install/made-from-$1" 2>/dev/null)" != "$want" ] || [ ! -f "$images/desktop-$1/golden.qcow2" ] || is_preparing "desktop-$1/golden.qcow2"; then
         preparing_add "desktop-$1/golden.qcow2" "desktop-$1/desktop"
+        rm -f "$images/desktop-$1/golden.qcow2" "$images/desktop-$1/desktop"
         echo "» Preparing the $1 test machine (it can take an hour)"
         tell_status running "preparing the $1 test machine (it can take an hour)"
         as_lab python3 -I "$install/lab.py" --work "$work" prepare --desktop "$1" --folder "desktop-$1" --hold-upgrades \
             --deb "$install/$deb_name" --base-known "$base_sum"
+        publish_machine "desktop-$1"
         image_sums >"$install/.images.new" && mv -f "$install/.images.new" "$images_record"
         printf '%s\n' "$want" >"$install/.made-from-$1.new" && mv -f "$install/.made-from-$1.new" "$install/made-from-$1"
         preparing_done "desktop-$1/golden.qcow2" "desktop-$1/desktop"
@@ -512,6 +586,10 @@ if [ "$mode" = rebuild ]; then
         mv -f "$images_record" "$kept"
         echo "» The record of the images is kept as $kept"
     fi
+    if [ -d "$images" ]; then
+        mv -f "$images" "$images.before-rebuild-$(date +%Y%m%d-%H%M%S)"
+        echo "» The old images are kept beside, as evidence: remove them when you are done"
+    fi
     rm -f "$preparing"
 else
     check_images
@@ -531,12 +609,12 @@ if [ "$mode" = again ]; then
     # the same sample once more, as a normal user in a fresh machine
     max=1
     tell_status running "running: $what"
-    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" run "$work/samples/$again.zip" || status=$?
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" run "$work/samples/$again.zip" || status=$?
 elif [ "$mode" = lexers ]; then
     max=1
     prepare_desktop xfce
     tell_status running "running: $what"
-    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" lexer-test --desktop xfce || status=$?
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" lexer-test --desktop xfce || status=$?
 elif [ "$mode" = helper ]; then
     set --
     max=0
@@ -546,7 +624,7 @@ elif [ "$mode" = helper ]; then
         max=$((max + 1))
     done
     tell_status running "running: $what"
-    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" helper-test "$@" || status=$?
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" helper-test "$@" || status=$?
 elif [ "$mode" = desktop ]; then
     set --
     max=0
@@ -557,7 +635,7 @@ elif [ "$mode" = desktop ]; then
     done
     # the machines were looked at before they were made; the new ones are as just recorded
     tell_status running "running: $what"
-    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" desktop-clean "$@" || status=$?
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" desktop-clean "$@" || status=$?
 elif [ "$mode" = clean ]; then
     max=$(grep -c '^[a-z0-9-]' "$install/clean-programs.txt" || true)
     set --
@@ -565,7 +643,7 @@ elif [ "$mode" = clean ]; then
         set -- "$@" --only "$program"
     done
     tell_status running "running: $what"
-    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" clean --list "$install/clean-programs.txt" "$@" || status=$?
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" clean --list "$install/clean-programs.txt" "$@" || status=$?
 else
     # at most this many runs per sample wanted (MOST_TRIES in lab.py)
     max=$((count * 8))
@@ -589,7 +667,7 @@ else
 $seen
 END
     tell_status running "running: $what"
-    as_lab python3 -I "$install/lab.py" --work "$work" --run-name "$name" series --count "$count" "$@" || status=$?
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" series --count "$count" "$@" || status=$?
 fi
 
 tell_status running "looking at scanlab after the run"

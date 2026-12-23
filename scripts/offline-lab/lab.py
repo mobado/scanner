@@ -31,6 +31,7 @@ import pwd
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -110,6 +111,51 @@ def sha256(path):
         while block := f.read(1 << 20):
             digest.update(block)
     return digest.hexdigest()
+
+
+# Where the finished machines are read from (--images; as-scanlab.sh gives a folder of the owner's
+# that this account can only read), and the owner's record of their SHA-256 (--image-record).
+IMAGES = {"dir": None, "record": None}
+# path -> (what the file was when it was last hashed, its SHA-256): hashed again only when changed
+HASHED = {}
+
+
+def images_of(work):
+    return IMAGES["dir"] or work / "images"
+
+
+def same_as_built(images, names):
+    """Before every machine starts: the images it is made from (names below `images`) are still
+    what the owner's record says, and this account cannot change them. A file is hashed again
+    whenever anything about it changed (its inode, size, times, owner or mode: writing to it
+    changes its ctime, which only root can set back), so the check holds between every two runs
+    of a series without hashing gigabytes each time."""
+    record = IMAGES["record"]
+    if record is None:
+        return
+    try:
+        lines = record.read_text().splitlines()
+    except OSError:
+        stop("the record of the test machine's images could not be read; nothing was run")
+    expected = {}
+    for line in lines:
+        if found := re.fullmatch(r"([0-9a-f]{64})  (\S+)", line):
+            expected[found.group(2)] = found.group(1)
+    for name in names:
+        path = images / name
+        try:
+            info = path.lstat()
+        except OSError:
+            stop(f"the test machine's image {name} is gone; nothing more is run (as-scanlab.sh says ALARM)")
+        if not stat.S_ISREG(info.st_mode) or os.access(path, os.W_OK):
+            stop(f"the test machine's image {name} is not a file that only its owner can change; nothing more is run")
+        if name not in expected:
+            stop(f"the record of the test machine's images names no {name}; nothing was run")
+        key = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_uid, info.st_mode)
+        if HASHED.get(path, (None, None))[0] != key:
+            HASHED[path] = (key, sha256(path))
+        if HASHED[path][1] != expected[name]:
+            stop(f"the test machine's image {name} changed between two runs; nothing more is run (as-scanlab.sh says ALARM)")
 
 
 def curl(url, output):
@@ -625,7 +671,7 @@ def series(work, key, count, users, seconds, avoid=(), later=()):
     take turns, so the samples are of as many families as can be found. A sample an earlier
     series ran is left out and its family comes last; so is nothing named in `avoid` (families
     or hashes), and the families named in `later` come last too."""
-    if not (work / "images" / "golden.qcow2").exists():
+    if not (images_of(work) / "golden.qcow2").exists():
         stop("prepare the lab first")
     (work / "results").mkdir(exist_ok=True)
     target = work / "results" / f"series-{RUN['name'] or time.strftime('%Y%m%d-%H%M%S')}.txt"
@@ -738,7 +784,7 @@ def clean(work, listing, seconds, only=()):
     programs = [p for p in clean_programs(listing) if not only or p[0] in only]
     if not programs:
         stop("no program of the list has that name")
-    if not (work / "images" / "golden.qcow2").exists():
+    if not (images_of(work) / "golden.qcow2").exists():
         stop("prepare the lab first")
     cache = work / "clean-files"
     cache.mkdir(mode=0o700, exist_ok=True)
@@ -768,7 +814,7 @@ def clean(work, listing, seconds, only=()):
 
 
 def detonate(work, sample, as_root, seconds, only="any", program=None):
-    images = work / "images"
+    images = images_of(work)
     if not (images / "golden.qcow2").exists():
         stop("prepare the lab first")
     if sample is not None and not sample.is_file():
@@ -788,6 +834,7 @@ def detonate(work, sample, as_root, seconds, only="any", program=None):
         iso(run / "sample.iso", "SAMPLE", on_disc)
         box = sandbox(images, run)
         check_isolation(box)
+        same_as_built(images, ["base.qcow2", "golden.qcow2"])
         subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", "/images/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
         print(f"Running {plain(sample.name if sample else program)} as {'root' if as_root else 'a normal user'} for {seconds} s in a machine without a network …")
         subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(seconds + 900),
@@ -832,7 +879,7 @@ def desktop_clean(work, desktops, settle):
     """The desktop false-alarm test: in a fresh machine for each desktop, anna logs in by herself
     and the scanner runs as root once the session has started, again after a restart, and again
     after apt-get upgrade (see guest-detonate.sh). No program is started and there is no network."""
-    images = work / "images"
+    images = images_of(work)
     for desktop in desktops:
         if not (images / f"desktop-{desktop}" / "golden.qcow2").exists():
             stop(f"prepare the {desktop} machine first: prepare --desktop {desktop} --folder desktop-{desktop} --hold-upgrades")
@@ -850,6 +897,7 @@ def desktop_clean(work, desktops, settle):
             iso(run / "sample.iso", "SAMPLE", [("options", options)])
             box = sandbox(images, run)
             check_isolation(box)
+            same_as_built(images, ["base.qcow2", f"desktop-{desktop}/golden.qcow2"])
             subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
             # two starts of the same disk: the machine restarts itself in between, which ends the first
             for start in (1, 2):
@@ -881,7 +929,7 @@ def helper_test(work, desktops, settle):
     dialog gets her password typed into it; then bo, who is not one, starts it too (see
     guest-detonate.sh, HELPER_TEST). Only the console log comes back: its fixed lines say which
     checks passed."""
-    images = work / "images"
+    images = images_of(work)
     for desktop in desktops:
         if not (images / f"desktop-{desktop}" / "golden.qcow2").exists():
             stop(f"prepare the {desktop} machine first: prepare --desktop {desktop} --folder desktop-{desktop} --hold-upgrades")
@@ -898,6 +946,7 @@ def helper_test(work, desktops, settle):
             iso(run / "sample.iso", "SAMPLE", [("options", options)])
             box = sandbox(images, run)
             check_isolation(box)
+            same_as_built(images, ["base.qcow2", f"desktop-{desktop}/golden.qcow2"])
             subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
             print(f"The {desktop} desktop: the window as anna, then as bo, without a network …")
             subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", str(settle + 3600),
@@ -916,7 +965,7 @@ def lexer_test(work, desktop):
     """How sudo reads its rules, in a fresh machine without a network (a desktop machine, which has
     sudo and an administrator, anna): see guest-detonate.sh, LEXER_TEST. Only the console log comes
     back; its fixed lines say which checks passed."""
-    images = work / "images"
+    images = images_of(work)
     if not (images / f"desktop-{desktop}" / "golden.qcow2").exists():
         stop(f"prepare the {desktop} machine first: prepare --desktop {desktop} --folder desktop-{desktop} --hold-upgrades")
     print(f"\n=== {desktop}")
@@ -931,6 +980,7 @@ def lexer_test(work, desktop):
         iso(run / "sample.iso", "SAMPLE", [("options", options)])
         box = sandbox(images, run)
         check_isolation(box)
+        same_as_built(images, ["base.qcow2", f"desktop-{desktop}/golden.qcow2"])
         subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
         print("sudo -l -U on files of rules, without a network …")
         subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", "1800",
@@ -963,6 +1013,8 @@ def main():
     parser = Parser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", type=pathlib.Path, help="folder for the images and results")
     parser.add_argument("--run-name", help="letters, digits and -: the results go to folders called NAME-1, NAME-2 …")
+    parser.add_argument("--images", type=pathlib.Path, help="read the finished machines from this folder (default: WORK/images)")
+    parser.add_argument("--image-record", type=pathlib.Path, help="the owner's record of the images' SHA-256: checked before every machine starts")
     commands = parser.add_subparsers(dest="command", required=True)
     save = commands.add_parser("key", help="save your MalwareBazaar Auth-Key, without showing it")
     ready = commands.add_parser("prepare")
@@ -1020,6 +1072,8 @@ def main():
         check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
     work = args.work.resolve()
+    IMAGES["dir"] = args.images.resolve() if args.images else None
+    IMAGES["record"] = args.image_record
     if args.command == "samples":
         return list_samples(read_key(args.key_file), args.tag, max(1, min(args.limit, 1000)))
     if args.command == "fetch":

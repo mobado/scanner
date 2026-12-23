@@ -162,12 +162,20 @@ every run and update `as-scanlab.sh` checks that
   builds are named in `/opt/scanner-lab/preparing`, they are no ALARM while they are named there,
   and the next run or update prepares them again before anything runs. `base.qcow2` and the other
   images are checked all the same.
+  The finished machines are not left in `scanlab`'s folder: after each `prepare` they are copied
+  into `/opt/scanner-lab/images/`, owned by you, mode 0644 in folders of mode 0755, so that
+  `scanlab` can only read them (it keeps only `base.qcow2`, for the next preparation). An image
+  there that is not yours alone (another owner, writable by others, a link) is an ALARM. And
+  `lab.py` compares them with the record again before **every** machine it starts, so an image
+  that changes between two runs of a series stops the series (`--images`, `--image-record`).
+  Images that a version before this one left in `scanlab`'s folder are moved once, and only
+  when they are still what the record says; otherwise ALARM.
 
 If anything is found the script writes **ALARM** to stderr with what it found (without control
 characters, at most 30 lines of each), exits with **3** and runs nothing. It stops and removes
 nothing: the processes, files and images are evidence. Then:
 
-1. Keep everything as it is (`ps -u scanlab`, `ls -la /home/scanlab /home/scanlab/lab/images`).
+1. Keep everything as it is (`ps -u scanlab`, `ls -la /home/scanlab /home/scanlab/lab/images /opt/scanner-lab/images`).
 2. Make a new MalwareBazaar key at <https://auth.abuse.ch/> and give it to the lab again
    (`setup-scanlab.sh`): `scanlab` could read the old one.
 3. Restart the computer before the lab is used again, and consider removing `scanlab` and its
