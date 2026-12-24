@@ -14,10 +14,11 @@ const TMPFILES_DIRS: [&str; 4] =
     ["/etc/tmpfiles.d", "/run/tmpfiles.d", "/usr/local/lib/tmpfiles.d", "/usr/lib/tmpfiles.d"];
 
 /// Where a line of tmpfiles may not write, each a file or a folder and what is in it: root's rules
-/// (sudo, PAM), its timed jobs (`/etc/cron*`), systemd's units, the accounts and their passwords,
-/// the libraries loaded into every program, udev's rules, the login scripts, and root's keys and
-/// shell files. Whatever writes there runs as root, or logs in as root.
-const GUARDED: [&str; 22] = [
+/// (sudo, PAM), its timed jobs (`/etc/cron*`), systemd's units, the accounts, groups and their
+/// passwords (also systemd's userdb), the libraries loaded into every program and the loader's
+/// folders, the programs found before the system's (`/usr/local/bin`), systemd's credentials and
+/// system extensions, udev's rules, the login scripts, and root's keys and shell files. Whatever writes there runs as root, or logs in as root.
+const GUARDED: [&str; 31] = [
     "/etc/sudoers",
     "/etc/sudoers.d",
     "/etc/cron",
@@ -26,7 +27,16 @@ const GUARDED: [&str; 22] = [
     "/etc/pam.d",
     "/etc/passwd",
     "/etc/shadow",
+    "/etc/group",
+    "/etc/gshadow",
     "/etc/ld.so.preload",
+    "/etc/ld.so.conf.d",
+    "/usr/local/bin",
+    "/usr/local/sbin",
+    "/etc/credstore",
+    "/etc/credstore.encrypted",
+    "/etc/userdb",
+    "/etc/extensions",
     "/etc/profile.d",
     "/etc/udev",
     "/root/.ssh",

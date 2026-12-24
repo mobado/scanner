@@ -176,3 +176,24 @@ fn every_place_where_root_keeps_its_rules_and_logins_is_guarded() {
         assert_eq!(tmpfiles_of(&format!("w+ {path} - - - - x\n")), [], "{path}");
     }
 }
+
+#[test]
+fn the_account_lists_the_loaders_folder_the_local_programs_and_the_credential_places_are_guarded() {
+    for path in [
+        "/etc/group",
+        "/etc/gshadow",
+        "/etc/ld.so.conf.d/zz.conf",
+        "/usr/local/bin/sudo",
+        "/usr/local/sbin/x",
+        "/etc/credstore/x",
+        "/etc/credstore.encrypted/x",
+        "/etc/userdb/x.user",
+        "/etc/extensions/x.raw",
+    ] {
+        let found = tmpfiles_of(&format!("f+ {path} - - - - x\n"));
+        assert!(found.iter().any(|(s, e)| *s == Severity::High && e.contains(path)), "{path}: {found:?}");
+    }
+    for path in ["/etc/group-", "/etc/gshadow-", "/usr/local/binx/y", "/etc/userdbx", "/etc/extensions.d/x"] {
+        assert_eq!(tmpfiles_of(&format!("f+ {path} - - - - x\n")), [], "{path}");
+    }
+}
