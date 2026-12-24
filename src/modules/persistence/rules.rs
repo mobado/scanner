@@ -8,9 +8,111 @@ use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
 
-/// Folders with scripts that the system runs on network changes and on sleep.
-const MACHINE_DIRS: [&str; 3] =
-    ["/etc/NetworkManager/dispatcher.d", "/etc/systemd/system-sleep", "/usr/lib/systemd/system-sleep"];
+/// Folders with scripts that the system runs as root on network changes and on sleep:
+/// NetworkManager's, systemd's, ifupdown's, ppp's, dhclient's and resolvconf's.
+/// networkd-dispatcher's are found by name in its folder ([`machine_dirs`]).
+const MACHINE_DIRS: [&str; 18] = [
+    "/etc/NetworkManager/dispatcher.d",
+    "/etc/systemd/system-sleep",
+    "/usr/lib/systemd/system-sleep",
+    "/etc/network/if-pre-up.d",
+    "/etc/network/if-up.d",
+    "/etc/network/if-down.d",
+    "/etc/network/if-post-down.d",
+    "/etc/ppp/ip-pre-up.d",
+    "/etc/ppp/ip-up.d",
+    "/etc/ppp/ip-down.d",
+    "/etc/ppp/ipv6-up.d",
+    "/etc/ppp/ipv6-down.d",
+    "/etc/ppp/auth-up.d",
+    "/etc/ppp/auth-down.d",
+    "/etc/dhcp/dhclient-enter-hooks.d",
+    "/etc/dhcp/dhclient-exit-hooks.d",
+    "/etc/resolvconf/update.d",
+    "/etc/resolvconf/update-libc.d",
+];
+
+/// [`MACHINE_DIRS`] and networkd-dispatcher's folders, one per state (`routable.d`, `off.d` …).
+fn machine_dirs(ctx: &ScanCtx) -> Vec<String> {
+    let mut out: Vec<String> = MACHINE_DIRS.map(String::from).to_vec();
+    for name in ctx.sys.dir_names("/etc/networkd-dispatcher").into_iter().filter(|n| n.ends_with(".d")) {
+        out.push(format!("/etc/networkd-dispatcher/{name}"));
+    }
+    out
+}
+
+/// The commands that ifupdown runs as root from `/etc/network/interfaces` and the files of
+/// `interfaces.d`: `up`, `pre-up`, `post-up`, `down`, `pre-down` and `post-down` (`\` continues a
+/// line), with the line number each began on and the line as it stands.
+fn interface_commands(text: &str) -> Vec<(usize, String, String)> {
+    const RUN: [&str; 6] = ["pre-up", "up", "post-up", "pre-down", "down", "post-down"];
+    let mut joined: Vec<(usize, String)> = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (i, raw) in text.lines().enumerate() {
+        let (start, mut line) = pending.take().unwrap_or((i + 1, String::new()));
+        match raw.trim_end().strip_suffix('\\') {
+            Some(before) => {
+                line.push_str(before);
+                pending = Some((start, line));
+            }
+            None => {
+                line.push_str(raw);
+                joined.push((start, line));
+            }
+        }
+    }
+    joined.extend(pending);
+    joined
+        .into_iter()
+        .filter_map(|(lineno, line)| {
+            let t = line.trim();
+            let (word, command) = t.split_once(char::is_whitespace)?;
+            (RUN.contains(&word) && !t.starts_with('#')).then(|| (lineno, t.to_string(), command.trim().to_string()))
+        })
+        .collect()
+}
+
+/// The commands of `/etc/network/interfaces` and `interfaces.d` that look like a backdoor.
+fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
+    let mut files = vec!["/etc/network/interfaces".to_string()];
+    files.extend(
+        ctx.sys.dir_names("/etc/network/interfaces.d").into_iter().map(|n| format!("/etc/network/interfaces.d/{n}")),
+    );
+    for path in files {
+        let Ok(text) = ctx.sys.read_string_max(&path, 1024 * 1024) else { continue };
+        record(ctx, col, &path);
+        let mut issues: Vec<CmdIssue> = Vec::new();
+        let mut lines = Vec::new();
+        for (lineno, line, command) in interface_commands(&text) {
+            let found: Vec<CmdIssue> =
+                analyze_command(&command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+            if found.is_empty() {
+                continue;
+            }
+            lines.push(format!("{lineno}: {line}"));
+            for i in found {
+                if !issues.contains(&i) {
+                    issues.push(i);
+                }
+            }
+        }
+        let Some(severity) = max_severity(&issues) else { continue };
+        col.push(
+            session_finding(
+                severity,
+                format!("Suspicious command in the network settings: {path}"),
+                format!("{path}\n{}", clip(&lines.join("\n"), 600)),
+                format!(
+                    "ifupdown runs this command as root each time the interface comes up or goes down. Suspicious: {}.",
+                    reasons(&issues)
+                ),
+                &path,
+            )
+            .path(&path)
+            .about(lines.iter().map(|l| format!("{path}:{l}"))),
+        );
+    }
+}
 
 /// The files at or below a path.
 pub(crate) fn files_at(ctx: &ScanCtx, path: &str) -> Vec<String> {
@@ -250,6 +352,8 @@ fn check_polkit(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, Strin
 
 pub(crate) fn check_machine_rules(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     let has_dpkg = !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty();
-    check_system_scripts(ctx, col, &MACHINE_DIRS, has_dpkg);
+    let dirs = machine_dirs(ctx);
+    check_system_scripts(ctx, col, &dirs.iter().map(String::as_str).collect::<Vec<_>>(), has_dpkg);
+    check_interfaces(ctx, col);
     check_polkit(ctx, col, homes, has_dpkg);
 }

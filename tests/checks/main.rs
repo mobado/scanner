@@ -71,6 +71,7 @@ mod mirai_checks;
 mod mount_table_checks;
 mod multiarch_checks;
 mod namespace_checks;
+mod network_hook_checks;
 mod new_checks;
 mod night_flow_checks;
 mod nightly_checks;

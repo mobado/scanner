@@ -277,7 +277,18 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 102] = [
+pub const NEWLY_TRACKED: [(&str, &str); 113] = [
+    ("/etc/network/if-pre-up.d/", "0.40.62"),
+    ("/etc/network/if-up.d/", "0.40.62"),
+    ("/etc/network/if-down.d/", "0.40.62"),
+    ("/etc/network/if-post-down.d/", "0.40.62"),
+    ("/etc/network/interfaces", "0.40.62"),
+    ("/etc/ppp/", "0.40.62"),
+    ("/etc/networkd-dispatcher/", "0.40.62"),
+    ("/etc/dhcp/dhclient-enter-hooks.d/", "0.40.62"),
+    ("/etc/dhcp/dhclient-exit-hooks.d/", "0.40.62"),
+    ("/etc/resolvconf/update.d/", "0.40.62"),
+    ("/etc/resolvconf/update-libc.d/", "0.40.62"),
     ("/etc/doas.conf", "0.40.62"),
     ("/etc/tmpfiles.d/", "0.40.60"),
     ("/run/tmpfiles.d/", "0.40.60"),
