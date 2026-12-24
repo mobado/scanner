@@ -23,6 +23,7 @@ mod command_analysis_checks;
 mod command_more_checks;
 mod command_shadow_checks;
 mod config_versions;
+mod connect_command_checks;
 mod connection_memory_checks;
 mod cpu;
 mod credstore_checks;

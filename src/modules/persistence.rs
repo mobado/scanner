@@ -10,6 +10,7 @@
 //! can show what changed.
 
 pub mod apt;
+mod connect_commands;
 pub mod editors;
 mod extensions;
 pub mod extra;
@@ -93,6 +94,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     apt::check_apt(ctx, col);
     hooks::check_hooks(ctx, col, &homes);
     keys::check_keys(ctx, col, &homes);
+    connect_commands::check_connect_commands(ctx, col, &homes);
     python::check_python(ctx, col, &homes);
     startup::check_startup(ctx, col, &homes);
     editors::check_editors(ctx, col, &homes);
