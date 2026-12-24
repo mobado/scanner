@@ -36,6 +36,7 @@ mod display_checks;
 mod download_calls_out_checks;
 mod dpkg_index_checks;
 mod dpkg_login_and_exception_checks;
+mod dropin_replace_checks;
 mod duplicate_checks;
 mod edge_checks;
 mod environment_checks;

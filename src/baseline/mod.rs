@@ -254,6 +254,8 @@ pub fn newly_tracked_since(path: &str) -> Option<&'static str> {
         .map(|(_, since)| *since);
     let also = ALSO_TRACKED
         .iter()
+        // the environment generators' folders were recorded only from 0.40.62 (in NEWLY_TRACKED)
+        .filter(|(_, p, _)| !(*p == "-generators/" && path.contains("-environment-generators/")))
         .filter(|(part, p, _)| match part {
             Part::Starts => path.starts_with(p),
             Part::Contains => path.contains(p),
@@ -263,6 +265,7 @@ pub fn newly_tracked_since(path: &str) -> Option<&'static str> {
         .map(|(_, _, since)| *since);
     // other files in systemd's folders (units and drop-ins were recorded before), and drop-ins
     let other_in_systemd = (path.starts_with("/etc/systemd/")
+        && !path.contains("-environment-generators/")
         && ![".service", ".timer", ".socket", ".path", ".conf"].iter().any(|e| path.ends_with(e)))
     .then_some("0.13.0");
     let drop_in = (path.contains("/systemd/") && path.contains(".d/") && path.ends_with(".conf")).then_some("0.7.0");
@@ -277,7 +280,13 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 125] = [
+pub const NEWLY_TRACKED: [(&str, &str); 131] = [
+    ("/etc/systemd/system-environment-generators/", "0.40.62"),
+    ("/etc/systemd/user-environment-generators/", "0.40.62"),
+    ("/run/systemd/system-environment-generators/", "0.40.62"),
+    ("/run/systemd/user-environment-generators/", "0.40.62"),
+    ("/usr/local/lib/systemd/system-environment-generators/", "0.40.62"),
+    ("/usr/local/lib/systemd/user-environment-generators/", "0.40.62"),
     ("/etc/userdb/", "0.40.62"),
     ("/run/userdb/", "0.40.62"),
     ("/run/host/userdb/", "0.40.62"),

@@ -74,7 +74,9 @@ fn simple(
 
 // ---------------------------------------------------------------- systemd generators and drop-ins
 
-const GENERATOR_DIRS: [&str; 8] = [
+/// The generators' folders, and the environment generators', whose output becomes the environment
+/// of every service (system) or of the user's services (user).
+const GENERATOR_DIRS: [&str; 16] = [
     "/etc/systemd/system-generators",
     "/etc/systemd/user-generators",
     "/run/systemd/system-generators",
@@ -83,7 +85,79 @@ const GENERATOR_DIRS: [&str; 8] = [
     "/usr/local/lib/systemd/user-generators",
     "/usr/lib/systemd/system-generators",
     "/usr/lib/systemd/user-generators",
+    "/etc/systemd/system-environment-generators",
+    "/etc/systemd/user-environment-generators",
+    "/run/systemd/system-environment-generators",
+    "/run/systemd/user-environment-generators",
+    "/usr/local/lib/systemd/system-environment-generators",
+    "/usr/local/lib/systemd/user-environment-generators",
+    "/usr/lib/systemd/system-environment-generators",
+    "/usr/lib/systemd/user-environment-generators",
 ];
+
+/// Settings of a service that change what it runs, or what it is given, without an `Exec` line:
+/// another root folder or image, files laid over others, extensions, another search path for its
+/// programs, another PAM service, and its input. (`StandardInput` counts only as `file:`.)
+const REPLACING_KEYS: [&str; 11] = [
+    "RootDirectory",
+    "RootImage",
+    "BindPaths",
+    "BindReadOnlyPaths",
+    "ExtensionImages",
+    "ExtensionDirectories",
+    "ExecSearchPath",
+    "PAMName",
+    "StandardInput",
+    "StandardInputText",
+    "StandardInputData",
+];
+
+/// Places whose programs and rules the system's own services use: a file laid over one there
+/// takes its place.
+const SYSTEM_PLACES: [&str; 5] = ["/usr/", "/bin/", "/sbin/", "/lib", "/etc/"];
+
+/// What a replacing setting of a drop-in does: High when it lays a file over a system program or
+/// rule, or what it points to can be changed by others than root; Medium otherwise.
+fn replacing(ctx: &ScanCtx, people: &super::python::Accounts, key: &str, value: &str) -> Option<(Severity, String)> {
+    let trusted: BTreeSet<u32> = super::python::copy_owner(ctx).into_iter().collect();
+    let changeable =
+        |path: &str| path.starts_with('/').then(|| super::python::writable_by(ctx, people, &trusted, path)).flatten();
+    let mut worst: Option<(Severity, String)> = None;
+    let mut note = |severity: Severity, why: String| {
+        if worst.as_ref().is_none_or(|(s, _)| severity > *s) {
+            worst = Some((severity, why));
+        }
+    };
+    match key {
+        "StandardInput" if !value.starts_with("file:") => return None,
+        "BindPaths" | "BindReadOnlyPaths" => {
+            for entry in value.split_whitespace() {
+                let mut parts = entry.trim_start_matches(['-', '+']).split(':');
+                let source = parts.next().unwrap_or("");
+                let target = parts.next().filter(|t| t.starts_with('/')).unwrap_or(source);
+                if let Some(why) = changeable(source) {
+                    note(Severity::High, format!("{key} lays {source} over {target}, and {why}"));
+                } else if source != target && SYSTEM_PLACES.iter().any(|p| target.starts_with(p)) {
+                    note(Severity::High, format!("{key} lays {source} over the system's {target}"));
+                } else {
+                    note(Severity::Medium, format!("{key} lays {source} over {target}"));
+                }
+            }
+        }
+        "RootDirectory" | "RootImage" | "ExtensionImages" | "ExtensionDirectories" | "ExecSearchPath" => {
+            let separator = if key == "ExecSearchPath" { ':' } else { ' ' };
+            for entry in value.split(separator).filter(|e| !e.is_empty()) {
+                let path = entry.trim_start_matches(['-', '+']).split(':').next().unwrap_or("");
+                match changeable(path) {
+                    Some(why) => note(Severity::High, format!("{key}={path}, and {why}")),
+                    None => note(Severity::Medium, format!("{key}={path} changes what the service runs")),
+                }
+            }
+        }
+        _ => note(Severity::Medium, format!("{key} changes what the service runs or is given")),
+    }
+    worst
+}
 
 fn check_generators(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     let files: Vec<String> = GENERATOR_DIRS.iter().flat_map(|d| files_below(ctx, d, 1)).collect();
@@ -150,6 +224,7 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
         }
     }
     let mut env_seen: HashSet<String> = HashSet::new();
+    let people = super::python::accounts(ctx);
     let owned = owned_paths(ctx.sys, &found.iter().map(|f| f.0.clone()).collect::<Vec<_>>());
     for (path, own) in found {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
@@ -164,22 +239,44 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
         let lines: Vec<(String, String)> = entries
             .into_iter()
             .filter(|(_, k, v)| {
-                !v.is_empty() && (EXEC_KEYS.contains(&k.as_str()) || k == "Environment" || k == "EnvironmentFile")
+                !v.is_empty()
+                    && (EXEC_KEYS.contains(&k.as_str())
+                        || k == "Environment"
+                        || k == "EnvironmentFile"
+                        || REPLACING_KEYS.contains(&k.as_str()))
             })
             .map(|(_, k, v)| (k, v))
             .collect();
         let mut issues: Vec<CmdIssue> = Vec::new();
         let host = super::hostname_of(ctx);
-        for (_, value) in &lines {
-            let command = value.trim_start_matches(['-', '@', ':', '+', '!', '|']);
-            // as the file says it, and as systemd runs it (escapes, quotes, %T)
-            let more = super::analyze_as_systemd_runs(command, own, ctx.cfg, &unit_of, &host, !own);
-            for i in more {
-                if !issues.contains(&i) {
-                    issues.push(i);
+        for (key, value) in &lines {
+            // the text fed to the service's input is read as commands (a shell reads it so)
+            let decoded;
+            let commands: Vec<&str> = match key.as_str() {
+                "StandardInputText" => vec![value.as_str()],
+                "StandardInputData" => {
+                    decoded = crate::modules::common::base64_decode(value)
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                        .unwrap_or_default();
+                    decoded.lines().collect()
+                }
+                k if REPLACING_KEYS.contains(&k) => continue,
+                _ => vec![value.trim_start_matches(['-', '@', ':', '+', '!', '|'])],
+            };
+            for command in commands {
+                // as the file says it, and as systemd runs it (escapes, quotes, %T)
+                let more = super::analyze_as_systemd_runs(command, own, ctx.cfg, &unit_of, &host, !own);
+                for i in more {
+                    if !issues.contains(&i) {
+                        issues.push(i);
+                    }
                 }
             }
         }
+        let replaced: Option<(Severity, String)> = lines
+            .iter()
+            .filter_map(|(k, v)| REPLACING_KEYS.contains(&k.as_str()).then(|| replacing(ctx, &people, k, v)).flatten())
+            .max_by_key(|(severity, _)| *severity);
         let unit = path.rsplit('/').nth(1).unwrap_or("?").trim_end_matches(".d").to_string();
         let body: Vec<String> = lines.iter().map(|(k, v)| format!("{k}={v}")).collect();
         let evidence = format!("{path} changes {unit}\n{}", clip(&body.join("\n"), 600));
@@ -187,13 +284,22 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             .iter()
             .any(|(k, v)| EXEC_KEYS.contains(&k.as_str()) || v.contains("LD_PRELOAD") || v.contains("LD_LIBRARY_PATH"));
         let worst = max_severity(&issues);
+        let local = !from_package && has_dpkg && !path.starts_with("/run/");
         // package files are only reported for clear backdoor patterns
         let severity = match worst {
-            Some(s) if s >= Severity::High && (!from_package || s == Severity::Critical) => s,
-            _ if adds_code && !from_package && has_dpkg && !path.starts_with("/run/") => Severity::Medium,
+            Some(s) if s >= Severity::High && (!from_package || s == Severity::Critical) => {
+                s.max(replaced.as_ref().filter(|_| local).map(|(r, _)| *r).unwrap_or(s))
+            }
+            _ if local && replaced.is_some() => {
+                replaced.as_ref().map(|(r, _)| *r).unwrap_or(Severity::Medium).max(Severity::Medium)
+            }
+            _ if adds_code && local => Severity::Medium,
             _ => continue,
         };
-        let why = if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) };
+        let mut why = if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) };
+        if let Some((_, what)) = replaced.as_ref().filter(|_| local) {
+            why.push_str(&format!(" It changes what the service runs without an Exec line: {what}."));
+        }
         col.push(simple(
             severity,
             "PERS-SYSTEMD-DROPIN",
