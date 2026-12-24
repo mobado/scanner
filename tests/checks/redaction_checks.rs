@@ -109,6 +109,16 @@ fn scan_with(processes: &[(&str, &[&str])]) -> scanner::report::Report {
         write(root, exe, "#!/bin/sh\n");
         process(root, 4000 + i as u32, exe, cmdline);
     }
+    // the evidence shows when a file was changed: the same time in every scan, so that two scans
+    // made a second apart compare equal
+    let fixed = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for file in ["/etc/passwd", "/etc/machine-id", "/var/spool/cron/crontabs/root", "/proc/uptime"] {
+        fs::File::options()
+            .write(true)
+            .open(root.join(file.trim_start_matches('/')))
+            .and_then(|f| f.set_modified(fixed))
+            .expect("set the time");
+    }
     let opts = ScanOptions { modules: vec![ModuleId::Persistence, ModuleId::ProcAudit], ..ScanOptions::default() };
     run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {})
 }
