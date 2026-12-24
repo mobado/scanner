@@ -103,6 +103,7 @@ mod scanner_dialogs_checks;
 mod sched_table_checks;
 mod session_checks;
 mod shell_files_checks;
+mod shell_start_checks;
 mod specifier_checks;
 mod sshd_include_checks;
 mod start_path_checks;

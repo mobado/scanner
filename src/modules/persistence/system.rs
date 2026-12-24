@@ -499,7 +499,7 @@ pub fn check_pam(ctx: &ScanCtx, col: &mut Collector) {
 
 /// Commands that ask for a password: an alias or a shell function of the same name runs instead of
 /// them, and sees the password typed.
-const REPLACED_COMMANDS: [&str; 4] = ["sudo", "su", "ssh", "passwd"];
+const REPLACED_COMMANDS: [&str; 9] = ["sudo", "su", "ssh", "passwd", "pkexec", "doas", "run0", "scp", "gpg"];
 
 /// The commands of [`REPLACED_COMMANDS`] that a line of a shell file defines a function for:
 /// `sudo() {`, `sudo () {`, `function sudo {`, `function su() {`, also after a `;`, and every name
@@ -537,6 +537,108 @@ fn replacing_functions(line: &str) -> Vec<&'static str> {
     out
 }
 
+/// Hidden folders of a home that programs install their commands in, and that are put first in the
+/// search path for that reason (`~/.local/bin`, `~/.cargo/bin` …).
+const USUAL_HIDDEN_BINS: [&str; 18] = [
+    ".local/bin",
+    ".cargo/bin",
+    ".bun/bin",
+    ".deno/bin",
+    ".npm-global/bin",
+    ".yarn/bin",
+    ".pyenv/bin",
+    ".pyenv/shims",
+    ".rbenv/bin",
+    ".rbenv/shims",
+    ".nvm",
+    ".sdkman",
+    ".dotnet/tools",
+    ".poetry/bin",
+    ".volta/bin",
+    ".config/composer/vendor/bin",
+    ".local/share/pnpm",
+    ".juliaup/bin",
+];
+
+/// A word of a start file with `$HOME`, `${HOME}` and `~` written out as the home folder, and
+/// without quotes.
+fn with_home(word: &str, home: &str) -> String {
+    let word = word.trim_matches(|c| c == '"' || c == '\'');
+    let word = word.replace("${HOME}", home).replace("$HOME", home);
+    match word.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+        _ => word,
+    }
+}
+
+/// Does the path have a hidden folder that is not one of [`USUAL_HIDDEN_BINS`] of the home?
+fn odd_hidden(path: &str, home: &str) -> bool {
+    let inside = path.strip_prefix(home).and_then(|r| r.strip_prefix('/'));
+    if inside.is_some_and(|rest| {
+        USUAL_HIDDEN_BINS.iter().any(|usual| rest == *usual || rest.starts_with(&format!("{usual}/")))
+    }) {
+        return false;
+    }
+    path.split('/').any(|part| part.starts_with('.') && part != "." && part != "..")
+}
+
+/// What a line of a start file does to the shell besides its commands: a hidden folder, or one
+/// that others can change, put before the system's in the search path; a command run before every
+/// command (`trap … DEBUG`); a hidden file outside the home folder read as part of the start file.
+fn shell_line_extras(ctx: &ScanCtx, people: &super::python::Accounts, line: &str, home: &str) -> Vec<CmdIssue> {
+    let mut out = Vec::new();
+    for part in line.split(';').map(str::trim) {
+        let part = part.strip_prefix("export ").map(str::trim_start).unwrap_or(part);
+        if let Some(value) = part.strip_prefix("PATH=") {
+            let value = value.trim_matches(|c| c == '"' || c == '\'');
+            // the folders before the old search path come first
+            for folder in value.split(':').take_while(|f| !matches!(*f, "$PATH" | "${PATH}")) {
+                let folder = with_home(folder, home);
+                if folder.contains('$') || folder.is_empty() {
+                    continue;
+                }
+                let trusted: BTreeSet<u32> = super::python::copy_owner(ctx).into_iter().collect();
+                if let Some(why) = folder
+                    .starts_with('/')
+                    .then(|| super::python::writable_by(ctx, people, &trusted, &folder))
+                    .flatten()
+                {
+                    if !folder.starts_with(&format!("{home}/")) {
+                        out.push(CmdIssue {
+                            severity: Severity::High,
+                            reason: format!("puts {folder}, which others can change, first in the search path: {why}"),
+                        });
+                        continue;
+                    }
+                }
+                if odd_hidden(&folder, home) {
+                    out.push(CmdIssue {
+                        severity: Severity::Medium,
+                        reason: format!("puts the hidden folder {folder} first in the search path"),
+                    });
+                }
+            }
+        }
+        if part.starts_with("trap ") && part.split_whitespace().next_back() == Some("DEBUG") {
+            out.push(CmdIssue {
+                severity: Severity::Medium,
+                reason: "runs a command before every command typed (trap … DEBUG)".into(),
+            });
+        }
+        let sourced = part.strip_prefix(". ").or_else(|| part.strip_prefix("source "));
+        if let Some(file) = sourced.and_then(|rest| rest.split_whitespace().next()) {
+            let file = with_home(file, home);
+            if file.starts_with('/') && !file.starts_with(&format!("{home}/")) && odd_hidden(&file, home) {
+                out.push(CmdIssue {
+                    severity: Severity::High,
+                    reason: format!("reads the hidden file {file}, outside the home folder, as part of the start file"),
+                });
+            }
+        }
+    }
+    out
+}
+
 pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     let mut files: Vec<String> = crate::modules::common::SYSTEM_SHELL_FILES.map(String::from).to_vec();
     for n in ctx.sys.dir_names("/etc/profile.d") {
@@ -547,9 +649,12 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
             files.push(format!("{home}/{f}"));
         }
     }
+    let people = super::python::accounts(ctx);
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);
+        // the home folder the file is in, for `~` and `$HOME` ("/" for the system's files)
+        let home = homes.iter().map(|(_, _, h)| h.as_str()).find(|h| path.starts_with(&format!("{h}/"))).unwrap_or("/");
         let mut issues: Vec<CmdIssue> = Vec::new();
         let mut lines = Vec::new();
         for line in text.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')) {
@@ -572,6 +677,7 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
                     reason: format!("shell function that replaces {name}"),
                 });
             }
+            found.extend(shell_line_extras(ctx, &people, line, home));
             if path == "/etc/environment" && line.contains("LD_PRELOAD") {
                 found.push(CmdIssue { severity: Severity::Critical, reason: "LD_PRELOAD in /etc/environment".into() });
             }
