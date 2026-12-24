@@ -17,3 +17,5 @@ Follow [AGENTS.md](AGENTS.md). In short:
 * A rule of the `desktop_session` module that is added or made stricter must also pass the
   desktop false-alarm test, `sh scripts/offline-lab/as-scanlab.sh clean --desktop all`, before
   it is released.
+* When the checks and the lab are clean, push, tag and release without waiting for the
+  person's yes, and report afterwards (AGENTS.md, "Releasing without waiting for a yes").

@@ -61,6 +61,28 @@ installed (CI checks this), and before a release that changes the administrator 
 window or the polkit policy, run `sh scripts/offline-lab/as-scanlab.sh helper --desktop all`
 (docs/development.md). A broken release is withdrawn by marking it as a pre-release on GitHub.
 
+## Releasing without waiting for a yes
+
+The person has said (0.40.61) that a release needs no yes of theirs when the checks and the lab
+are clean. Then push, tag and release directly, and report afterwards:
+
+* Clean means: `cargo fmt --check`, both clippy runs and `cargo test --locked` pass, the lab's
+  Python tests pass, and every lab run the change needs (above, and the ones the person asked
+  for) ends with its test passed and no ALARM, on the package built from the commit that is
+  tagged.
+* The tag goes on that commit. Later commits may be tagged instead only when they change
+  nothing in `src/`, `packaging/`, `Cargo.toml` or `Cargo.lock`.
+* Check that `origin/main` is what the branch was made from, bring the branch to `main` without
+  rewriting commits (fast-forward), push `main`, and only when that push succeeded create and
+  push the tag `v<version>`. Never move or remove a pushed tag.
+* Follow CI until the release and the apt repository are done, and compare the published
+  package's SHA-256 with the one the lab tested.
+* If CI fails on something that is not the scanner's fault (a timing test, the network): run
+  only the failed job again, at most three times. Any other failure, an ALARM, or anything that
+  does not match: stop and tell the person.
+* The report afterwards lists the commit per item, the lab results, new exceptions and the
+  package's SHA-256.
+
 ## The lab
 
 * The lab is run as the user `scanlab` with `sh scripts/offline-lab/as-scanlab.sh`, never under
