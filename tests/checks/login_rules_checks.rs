@@ -1272,8 +1272,8 @@ fn an_administrator_added_by_a_file_of_no_package_is_low_and_debians_sudoers_is_
     write(dir.path(), "/etc/sudoers.d/anna", "anna ALL=(ALL:ALL) ALL\n");
     let found = rules(dir.path());
     assert!(found.contains(&("PERS-SUDO-ADMIN".to_string(), Severity::Low)), "{found:?}");
-    // a group, as Debian's own rule for sudo, is not a named user
-    assert_eq!(sudo_line("%admins ALL=(ALL:ALL) ALL"), []);
+    // a group other than Debian's groups of administrators is Low (0.40.63); before, it was quiet
+    assert_eq!(sudo_line("%admins ALL=(ALL:ALL) ALL"), [("PERS-SUDO-ADMIN".to_string(), Severity::Low)]);
     // Debian 13's own /etc/sudoers
     let debian = "Defaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\nDefaults\tuse_pty\nroot\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n";
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1391,4 +1391,106 @@ fn a_sudo_line_with_nopasswd_or_authenticate_that_cannot_be_read_is_medium() {
         let found = sudo_file(&format!("{line}\n"));
         assert!(!found.iter().any(|(_, s)| *s >= Severity::Medium), "{line}: {found:?}");
     }
+}
+
+#[test]
+fn more_sudo_lines_that_give_root_without_a_password_are_at_least_medium() {
+    let mut lines: Vec<String> = [
+        // a trailing slash is every program in the folder
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/",
+        // a regular expression (sudo 1.9.10 and later)
+        "anna ALL=(ALL) NOPASSWD: ^/usr/bin/(id|x)$",
+        // an IPv6 host in the second list
+        "anna ALL=NOPASSWD: /bin/ls : fe80::1,ALL=NOPASSWD: ALL",
+        // aliases that negate each other: A is !!ALL
+        "Cmnd_Alias A=!B:B=!ALL\nanna ALL=(ALL) NOPASSWD: A",
+        "anna ALL=(ALL) NOPASSWD: sudoedit /etc/*",
+        // an editor or a pager starts a shell whatever file it is given
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/vim /etc/hosts",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/less /var/log/x",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for program in [
+        "systemd-run",
+        "runuser",
+        "setpriv",
+        "chroot",
+        "nsenter",
+        "unshare",
+        "usermod",
+        "useradd",
+        "visudo",
+        "passwd",
+        "chpasswd",
+        "modprobe",
+        "insmod",
+        "make",
+        "watch",
+        "flock",
+        "run-parts",
+        "tmux",
+        "screen",
+        "ssh",
+        "tcpdump",
+        "pip",
+        "curl",
+        "wget",
+    ] {
+        lines.push(format!("anna ALL=(ALL) NOPASSWD: /usr/bin/{program}"));
+    }
+    for line in lines {
+        let found = sudo_file(&format!("{line}\n"));
+        assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{line}: {found:?}");
+    }
+}
+
+#[test]
+fn setenv_without_blanks_is_high() {
+    for line in ["anna ALL=(ALL) NOPASSWD:SETENV:/usr/bin/id", "anna ALL=(ALL) SETENV:ALL"] {
+        let found = sudo_file(&format!("{line}\n"));
+        assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-ENV" && *s == Severity::High), "{line}: {found:?}");
+    }
+}
+
+#[test]
+fn every_user_or_an_unusual_group_made_administrator_is_found() {
+    let found = sudo_file("ALL ALL=(ALL) ALL\n");
+    assert!(found.contains(&("PERS-SUDO-ADMIN".to_string(), Severity::Medium)), "{found:?}");
+    let found = sudo_file("%users ALL=(ALL) ALL\n");
+    assert!(found.contains(&("PERS-SUDO-ADMIN".to_string(), Severity::Low)), "{found:?}");
+    // Debian's own groups of administrators
+    for line in ["%sudo ALL=(ALL:ALL) ALL", "%admin ALL=(ALL) ALL", "%wheel ALL=(ALL) ALL", "root ALL=(ALL:ALL) ALL"] {
+        assert_eq!(sudo_file(&format!("{line}\n")), [], "{line}");
+    }
+}
+
+#[test]
+fn aliases_deeper_than_the_scanner_follows_are_said_and_cheap() {
+    // 70 levels: the scanner follows 64 and says so
+    let mut text = String::new();
+    for i in 0..70 {
+        text.push_str(&format!("Cmnd_Alias A{i}=A{}\n", i + 1));
+    }
+    text.push_str("Cmnd_Alias A70=/bin/ls\nanna ALL=(ALL) NOPASSWD: A0\n");
+    let found = sudo_file(&text);
+    assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{found:?}");
+    // 60 levels down to ALL are followed to the end
+    let mut text = String::new();
+    for i in 0..60 {
+        text.push_str(&format!("Cmnd_Alias B{i}=B{}\n", i + 1));
+    }
+    text.push_str("Cmnd_Alias B60=ALL\nanna ALL=(ALL) NOPASSWD: B0\n");
+    assert!(worst_sudo(&text) >= Some(Severity::Medium));
+    // each alias names the next one twice: 2^40 ways down, and it still ends at once
+    let mut text = String::new();
+    for i in 0..40 {
+        text.push_str(&format!("Cmnd_Alias C{i}=C{n},C{n}\n", n = i + 1));
+    }
+    text.push_str("Cmnd_Alias C40=/bin/ls\nanna ALL=(ALL) NOPASSWD: C0\n");
+    let start = std::time::Instant::now();
+    let found = sudo_file(&text);
+    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{found:?}");
 }

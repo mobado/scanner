@@ -983,11 +983,11 @@ fn sudo_finding(rule: &'static str, severity: Severity, path: &str, lineno: usiz
     let program = if path.ends_with("doas.conf") { "doas" } else { "sudo" };
     let title = match rule {
         "PERS-SUDO-NOPASSWD" => format!("{program} without a password in {path}"),
-        "PERS-SUDO-ADMIN" => format!("{program} makes a named user an administrator in {path}"),
+        "PERS-SUDO-ADMIN" => format!("{program} makes users administrators in {path}"),
         _ => format!("{program} lets the caller shape commands run as root in {path}"),
     };
     let description = if rule == "PERS-SUDO-ADMIN" {
-        format!("The line {what}. That is how a person is usually given sudo, so check only that you know the user: Debian makes administrators members of the group sudo instead.")
+        format!("The line {what}. That is how a person is usually given sudo, so check only that you know who it names: Debian makes administrators members of the group sudo instead.")
     } else {
         format!("The line {what}. Attackers add such lines to keep root.")
     };

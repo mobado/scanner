@@ -45,7 +45,7 @@ const DIGESTS: [&str; 4] = ["sha224", "sha256", "sha384", "sha512"];
 
 /// Programs that give root to whoever may run them as root with any arguments: an editor, a pager
 /// or a file tool can start a shell or write any file (GTFOBins lists the ways).
-const EASILY_ROOT: [&str; 52] = [
+const EASILY_ROOT: [&str; 77] = [
     "vi",
     "vim",
     "vim.basic",
@@ -98,7 +98,58 @@ const EASILY_ROOT: [&str; 52] = [
     "nmap",
     "openssl",
     "script",
+    "systemd-run",
+    "runuser",
+    "setpriv",
+    "chroot",
+    "nsenter",
+    "unshare",
+    "usermod",
+    "useradd",
+    "visudo",
+    "passwd",
+    "chpasswd",
+    "modprobe",
+    "insmod",
+    "make",
+    "watch",
+    "flock",
+    "run-parts",
+    "tmux",
+    "screen",
+    "ssh",
+    "tcpdump",
+    "pip",
+    "pip3",
+    "curl",
+    "wget",
 ];
+
+/// Editors and pagers start a shell from within whatever file they are given (`:!sh`, `!sh`).
+const SHELL_FROM_WITHIN: [&str; 18] = [
+    "vi",
+    "vim",
+    "vim.basic",
+    "vim.tiny",
+    "nvim",
+    "view",
+    "rvim",
+    "ex",
+    "nano",
+    "pico",
+    "ed",
+    "emacs",
+    "less",
+    "more",
+    "most",
+    "pg",
+    "man",
+    "mg",
+];
+
+/// How deep aliases are followed, and how many are looked up for one command in all.
+const ALIAS_DEPTH: usize = 64;
+const ALIAS_LOOKUPS: usize = 4096;
 
 /// Split `text` at each `sep` that is not escaped with `\`, not in double quotes and not in
 /// parentheses (`(root : wheel)`).
@@ -352,6 +403,7 @@ fn alias_name(word: &str) -> bool {
 struct Command {
     text: String,
     nopasswd: bool,
+    setenv: bool,
     any_root_folder: bool,
 }
 
@@ -361,9 +413,20 @@ struct Command {
 fn commands(rest: &str) -> (Vec<Command>, bool) {
     // the lists: a `:` that follows a tag or a digest belongs to it, any other ends the list, and
     // the hosts up to the next `=` begin the next one
+    // (the hosts may hold `:` themselves, `fe80::1`)
     let mut lists: Vec<String> = Vec::new();
     let mut cur = String::new();
+    let mut hosts: Option<String> = None;
     for piece in split_list(rest, ':') {
+        if let Some(mut h) = hosts.take() {
+            h.push(':');
+            h.push_str(&piece);
+            match top_equals(&h) {
+                Some(at) => cur = h[at + 1..].to_string(),
+                None => hosts = Some(h),
+            }
+            continue;
+        }
         let last =
             cur.trim_end().split(|c: char| c.is_whitespace() || matches!(c, ',' | ')' | ':')).next_back().unwrap_or("");
         if cur.is_empty() || TAGS.contains(&last) || DIGESTS.contains(&last) {
@@ -373,14 +436,17 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
             cur.push_str(&piece);
         } else {
             lists.push(std::mem::take(&mut cur));
-            cur = piece.split_once('=').map(|(_, after)| after.to_string()).unwrap_or_default();
+            match top_equals(&piece) {
+                Some(at) => cur = piece[at + 1..].to_string(),
+                None => hosts = Some(piece),
+            }
         }
     }
     lists.push(cur);
     let mut out = Vec::new();
     let mut tagged = false;
     for list in lists {
-        let (mut nopasswd, mut any_root_folder) = (false, false);
+        let (mut nopasswd, mut setenv, mut any_root_folder) = (false, false, false);
         for item in split_list(&list, ',') {
             let mut item = item.trim();
             loop {
@@ -398,6 +464,8 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
                             tagged = true;
                         }
                         "PASSWD" => nopasswd = false,
+                        "SETENV" => setenv = true,
+                        "NOSETENV" => setenv = false,
                         _ => {}
                     }
                     item = after.trim_start();
@@ -417,29 +485,57 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
             if item.is_empty() || negated {
                 continue;
             }
-            out.push(Command { text: item.to_string(), nopasswd, any_root_folder });
+            out.push(Command { text: item.to_string(), nopasswd, setenv, any_root_folder });
         }
     }
     (out, tagged)
 }
 
-/// The commands an alias stands for, through other aliases, at most 64 deep, each alias once:
-/// aliases that name each other end there.
-fn expand(command: &str, aliases: &HashMap<String, String>, seen: &mut BTreeSet<String>, out: &mut Vec<String>) {
-    let name = command.trim();
-    match aliases.get(name) {
-        Some(list) if alias_name(name) && seen.len() < 64 && seen.insert(name.to_string()) => {
-            for item in split_list(list, ',') {
-                let (negated, item) = negation(&item);
-                let item = item.trim();
-                if !item.is_empty() && !negated {
-                    expand(item, aliases, seen, out);
-                }
-            }
+/// What an alias stands for: the items it reaches that are not negated, and whether the scanner
+/// stopped before the end (deeper than `ALIAS_DEPTH`, or more than `ALIAS_LOOKUPS` lookups).
+#[derive(Default)]
+struct Expansion {
+    out: Vec<String>,
+    lookups: usize,
+    cut: bool,
+}
+
+/// The items an alias stands for, through other aliases. A negated item inside a negated alias
+/// counts (`A=!B`, `B=!ALL` is `ALL`); an alias that leads back to itself ends there.
+fn expand_into(
+    name: &str,
+    aliases: &HashMap<String, String>,
+    negated: bool,
+    path: &mut Vec<String>,
+    ex: &mut Expansion,
+) {
+    let name = name.trim();
+    let Some(list) = aliases.get(name).filter(|_| alias_name(name)) else {
+        if !negated && !name.is_empty() {
+            ex.out.push(name.to_string());
         }
-        Some(_) => {}
-        None => out.push(name.to_string()),
+        return;
+    };
+    if path.iter().any(|p| p == name) {
+        return;
     }
+    if path.len() >= ALIAS_DEPTH || ex.lookups >= ALIAS_LOOKUPS {
+        ex.cut = true;
+        return;
+    }
+    ex.lookups += 1;
+    path.push(name.to_string());
+    for item in split_list(list, ',') {
+        let (inner, item) = negation(&item);
+        expand_into(item, aliases, negated != inner, path, ex);
+    }
+    path.pop();
+}
+
+fn expand(name: &str, aliases: &HashMap<String, String>) -> Expansion {
+    let mut ex = Expansion::default();
+    expand_into(name, aliases, false, &mut Vec::new(), &mut ex);
+    ex
 }
 
 /// Does this command give root: `ALL`, a shell or an interpreter (any version of it, `python3.13`)?
@@ -469,6 +565,19 @@ fn why_root(ctx: &ScanCtx, people: &Accounts, command: &str, any_root_folder: bo
     }
     if program.contains(['*', '?', '[']) {
         return Some(format!("runs any program that {program} matches"));
+    }
+    if program.ends_with('/') {
+        return Some(format!("runs any program in {program}"));
+    }
+    if program.starts_with('^') {
+        return Some(format!("runs any program that the regular expression {program} matches"));
+    }
+    // `""` is no arguments at all: a pager without a file has nothing to show
+    if SHELL_FROM_WITHIN.contains(&name) && args != [r#""""#] {
+        return Some(format!("runs {name}, which starts a shell from within whatever file it is given"));
+    }
+    if name == "sudoedit" && args.iter().any(|a| a.contains(['*', '?', '['])) {
+        return Some(format!("edits as root any file that {} matches", args.join(" ")));
     }
     // no arguments written means any arguments; `""` means none
     let any_arguments = args.is_empty() || args.iter().any(|a| a.contains(['*', '?', '[']));
@@ -543,12 +652,21 @@ pub(super) fn judge(ctx: &ScanCtx, lines: Lines, unowned: &BTreeSet<String>) -> 
                 if has_word(text, "NOPASSWD") && !tagged {
                     said.push(unread());
                 }
+                let mut setenv = false;
                 for command in all_commands {
-                    let mut all = Vec::new();
-                    expand(&command.text, &commands_of, &mut BTreeSet::new(), &mut all);
+                    let Expansion { out: mut all, cut, .. } = expand(&command.text, &commands_of);
                     // an alias that leads nowhere (it names itself) is still a rule, of nothing known
                     if all.is_empty() {
                         all.push(command.text.clone());
+                    }
+                    setenv |= command.setenv;
+                    if cut && command.nopasswd {
+                        free = Some((
+                            Severity::Medium,
+                            format!(
+                                "runs commands as root without a password, through aliases deeper than {ALIAS_DEPTH} levels or more than {ALIAS_LOOKUPS} lookups, which the scanner did not follow to the end"
+                            ),
+                        ));
                     }
                     for one in all {
                         if command.nopasswd {
@@ -574,14 +692,34 @@ pub(super) fn judge(ctx: &ScanCtx, lines: Lines, unowned: &BTreeSet<String>) -> 
                     }
                 }
                 said.extend(free.map(|(severity, what)| ("PERS-SUDO-NOPASSWD", severity, what)));
-                if admin && unowned.contains(path) && names_a_user(users, &users_of) {
+                let who = rule_user_items(users, &users_of);
+                if admin && who.iter().any(|u| u == "ALL") {
                     said.push((
                         "PERS-SUDO-ADMIN",
-                        Severity::Low,
-                        "makes a named user an administrator, in a file no package installed".into(),
+                        Severity::Medium,
+                        "makes every user an administrator (ALL), with their own password".into(),
                     ));
+                } else if admin && unowned.contains(path) {
+                    if names_a_user(&who) {
+                        said.push((
+                            "PERS-SUDO-ADMIN",
+                            Severity::Low,
+                            "makes a named user an administrator, in a file no package installed".into(),
+                        ));
+                    }
+                    if let Some(group) = who.iter().find_map(|u| unusual_group(u)) {
+                        said.push((
+                            "PERS-SUDO-ADMIN",
+                            Severity::Low,
+                            format!(
+                                "makes the members of the group {group} administrators, in a file no package installed"
+                            ),
+                        ));
+                    }
                 }
-                if text.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "SETENV:" || w == "SETENV") {
+                if setenv
+                    || text.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "SETENV:" || w == "SETENV")
+                {
                     said.push((
                         "PERS-SUDO-ENV",
                         Severity::High,
@@ -622,13 +760,28 @@ fn rule_users(head: &str) -> String {
     out
 }
 
-/// Does a rule's user list name a person, not only groups (`%sudo`) and root? Through user aliases.
-fn names_a_user(head: &str, aliases: &HashMap<String, String>) -> bool {
+/// The users a rule's head names, through user aliases, without the negated ones.
+fn rule_user_items(head: &str, aliases: &HashMap<String, String>) -> Vec<String> {
     let mut all = Vec::new();
-    for user in split_top(&rule_users(head), ',') {
-        expand(user.trim(), aliases, &mut BTreeSet::new(), &mut all);
+    for user in split_list(&rule_users(head), ',') {
+        let (negated, user) = negation(&user);
+        if !negated {
+            all.extend(expand(user, aliases).out);
+        }
     }
-    all.iter().any(|u| !(u.is_empty() || u.starts_with(['%', '+', '!']) || u == "ALL" || u == "root" || u == "#0"))
+    all
+}
+
+/// Does a rule's user list name a person, not only groups (`%sudo`) and root?
+fn names_a_user(who: &[String]) -> bool {
+    who.iter().any(|u| !(u.is_empty() || u.starts_with(['%', '+', '!']) || u == "ALL" || u == "root" || u == "#0"))
+}
+
+/// A group of the user list other than Debian's groups of administrators (`%users`, not `%sudo`).
+fn unusual_group(user: &str) -> Option<&str> {
+    let group = user.strip_prefix('%')?;
+    let group = group.strip_prefix(':').unwrap_or(group);
+    (!["sudo", "admin", "wheel"].contains(&group)).then_some(group)
 }
 
 /// What the settings of a `Defaults` line give away.
@@ -829,8 +982,9 @@ mod tests {
         assert_eq!(rule_users("anna, bo ALL"), "anna,bo");
         assert_eq!(rule_users("anna ,bo host1, host2"), "anna,bo");
         let none = HashMap::new();
-        assert!(!names_a_user("root ALL", &none) && !names_a_user("%sudo ALL", &none));
-        assert!(names_a_user("anna ALL", &none));
+        let who = |head| rule_user_items(head, &none);
+        assert!(!names_a_user(&who("root ALL")) && !names_a_user(&who("%sudo ALL")));
+        assert!(names_a_user(&who("anna ALL")));
         assert_eq!(texts("(root) NOPASSWD:SETENV: /usr/bin/zsh"), [("/usr/bin/zsh".into(), true)]);
     }
 
@@ -856,12 +1010,8 @@ mod tests {
         for (name, list) in alias_definitions("X = Y, /bin/ls : Y = ALL") {
             aliases.insert(name, list);
         }
-        let mut out = Vec::new();
-        expand("X", &aliases, &mut BTreeSet::new(), &mut out);
-        assert_eq!(out, ["ALL", "/bin/ls"]);
+        assert_eq!(expand("X", &aliases).out, ["ALL", "/bin/ls"]);
         aliases.insert("Y".into(), "X".into());
-        let mut out = Vec::new();
-        expand("X", &aliases, &mut BTreeSet::new(), &mut out);
-        assert_eq!(out, ["/bin/ls"]);
+        assert_eq!(expand("X", &aliases).out, ["/bin/ls"]);
     }
 }
