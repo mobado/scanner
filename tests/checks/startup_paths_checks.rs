@@ -90,3 +90,89 @@ fn systemds_own_provision_file_is_left_to_the_package_checks() {
     write(other.path(), "/usr/lib/tmpfiles.d/provision.conf", text);
     assert!(!tmpfiles(&scan(other.path())).is_empty());
 }
+
+/// The PERS-TMPFILES findings for one file of tmpfiles lines in /etc/tmpfiles.d.
+fn tmpfiles_of(text: &str) -> Vec<(Severity, String)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/tmpfiles.d/evil.conf", text);
+    tmpfiles(&scan(dir.path()))
+}
+
+#[test]
+fn a_tmpfiles_line_is_read_as_systemd_reads_it() {
+    // each was tried with systemd-tmpfiles 257 (--dry-run --create): it writes in /etc/sudoers.d,
+    // /etc/cron.d, /root/.ssh or /run/systemd/system
+    for line in [
+        "f /etc/sudoers.d//zz 0440 root root - x",
+        "f /etc/./sudoers.d/a 0440 root root - x",
+        "\"f\" /etc/sudoers.d/q 0440 root root - x",
+        "\\x66 /etc/sudoers.d/hex - - - - x",
+        "\\146 /etc/sudoers.d/oct - - - - x",
+        "\\u0066 /etc/sudoers.d/uni - - - - x",
+        "f \"/etc/sudo\\x65rs.d/esc\" - - - - x",
+        "'f+' '/etc/sudoers.d/sq' - - - - x",
+        "f /etc/sud\"oers.d/mid\" - - - - x",
+        "f /etc\\x2fsudoers.d/slash - - - - x",
+        "f //etc//sudoers.d/dbl - - - - x",
+        "f\t/etc/sudoers.d/tab - - - - x",
+        "f /etc/sudoers.d/a\\sb - - - - x",
+        "f /tmp/../etc/cron.d/up - - - - x",
+        "f %h/.ssh/authorized_keys - - - - ssh-ed25519 AAAA",
+        "f %t/systemd/system/x.service - - - - [Service]",
+    ] {
+        let found = tmpfiles_of(&format!("{line}\n"));
+        assert!(found.iter().any(|(s, _)| *s == Severity::High), "{line}: {found:?}");
+    }
+    // and these it does not carry out (an unknown escape, an open quote, a NUL), or not there
+    for line in [
+        "f /etc/sudoers.d/\\q - - - - x",
+        "f \"/etc/sudoers.d/unterminated - - - - x",
+        "f /etc/sudoers.d/nul\\x00x - - - - x",
+        "  # f /etc/sudoers.d/comment - - - - x",
+        "f /etc/sudoers.d/../../tmp/x - - - - x",
+    ] {
+        assert_eq!(tmpfiles_of(&format!("{line}\n")), [], "{line}");
+    }
+}
+
+#[test]
+fn every_place_where_root_keeps_its_rules_and_logins_is_guarded() {
+    for path in [
+        "/etc/sudoers",
+        "/etc/sudoers.d/x",
+        "/etc/pam.d/common-auth",
+        "/etc/passwd",
+        "/etc/shadow",
+        "/etc/ld.so.preload",
+        "/etc/profile.d/x.sh",
+        "/etc/udev/rules.d/99-x.rules",
+        "/run/systemd/system/x.service",
+        "/etc/systemd/system/x.service",
+        "/etc/cron.d/x",
+        "/root/.ssh/authorized_keys",
+        "/root/.bashrc",
+        "/root/.bash_profile",
+        "/root/.bash_login",
+        "/root/.bash_logout",
+        "/root/.profile",
+        "/root/.zshrc",
+        "/root/.zshenv",
+        "/root/.zprofile",
+        "/root/.zlogin",
+        "/root/.zlogout",
+    ] {
+        let found = tmpfiles_of(&format!("w+ {path} - - - - x\n"));
+        assert!(found.iter().any(|(s, e)| *s == Severity::High && e.contains(path)), "{path}: {found:?}");
+    }
+    // names that only begin the same are not
+    for path in [
+        "/etc/sudoers.bak",
+        "/etc/passwd-",
+        "/etc/profile.dx/x",
+        "/run/systemd/systemx",
+        "/root/notes.txt",
+        "/etc/udevx",
+    ] {
+        assert_eq!(tmpfiles_of(&format!("w+ {path} - - - - x\n")), [], "{path}");
+    }
+}
