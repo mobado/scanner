@@ -131,3 +131,31 @@ fn a_link_to_a_folder_others_change_is_judged_by_where_it_leads() {
     assert_eq!(level(&report, bind), Some(Severity::High));
     assert_eq!(level(&report, rooted), Some(Severity::High));
 }
+
+#[test]
+fn mount_images_whole_system_folders_and_runtime_drop_ins_are_judged() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    computer(root);
+    let image = "/etc/systemd/system/a.service.d/10-img.conf";
+    write(root, image, "[Service]\nMountImages=/srv/x.raw:/srv/mnt\n");
+    let image_over = "/etc/systemd/system/b.service.d/10-img.conf";
+    write(root, image_over, "[Service]\nMountImages=/srv/x.raw:/usr/sbin\n");
+    // a folder laid over the whole of /etc or /usr
+    let etc = "/etc/systemd/system/c.service.d/10-bind.conf";
+    write(root, etc, "[Service]\nBindPaths=/opt/e:/etc\n");
+    let usr = "/etc/systemd/system/d.service.d/10-bind.conf";
+    write(root, usr, "[Service]\nBindReadOnlyPaths=/opt/u:/usr/\n");
+    // the same settings in the runtime folder, which no package fills
+    let run = "/run/systemd/system/e.service.d/10-bind.conf";
+    write(root, run, "[Service]\nBindPaths=/opt/e:/etc\n");
+    let run_root = "/run/systemd/system/f.service.d/10-root.conf";
+    write(root, run_root, "[Service]\nRootDirectory=/srv/other\n");
+    let report = scan(root);
+    assert_eq!(level(&report, image), Some(Severity::Medium));
+    assert_eq!(level(&report, image_over), Some(Severity::High));
+    assert_eq!(level(&report, etc), Some(Severity::High));
+    assert_eq!(level(&report, usr), Some(Severity::High));
+    assert_eq!(level(&report, run), Some(Severity::High));
+    assert_eq!(level(&report, run_root), Some(Severity::Medium));
+}

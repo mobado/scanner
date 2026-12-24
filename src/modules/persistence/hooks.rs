@@ -98,9 +98,10 @@ const GENERATOR_DIRS: [&str; 16] = [
 /// Settings of a service that change what it runs, or what it is given, without an `Exec` line:
 /// another root folder or image, files laid over others, extensions, another search path for its
 /// programs, another PAM service, and its input. (`StandardInput` counts only as `file:`.)
-const REPLACING_KEYS: [&str; 11] = [
+const REPLACING_KEYS: [&str; 12] = [
     "RootDirectory",
     "RootImage",
+    "MountImages",
     "BindPaths",
     "BindReadOnlyPaths",
     "ExtensionImages",
@@ -130,14 +131,17 @@ fn replacing(ctx: &ScanCtx, people: &super::python::Accounts, key: &str, value: 
     };
     match key {
         "StandardInput" if !value.starts_with("file:") => return None,
-        "BindPaths" | "BindReadOnlyPaths" => {
+        "BindPaths" | "BindReadOnlyPaths" | "MountImages" => {
             for entry in value.split_whitespace() {
                 let mut parts = entry.trim_start_matches(['-', '+']).split(':');
                 let source = parts.next().unwrap_or("");
                 let target = parts.next().filter(|t| t.starts_with('/')).unwrap_or(source);
+                // a system place, or a folder above one (`/etc`, `/usr/`, `/`)
+                let folder = format!("{}/", target.trim_end_matches('/'));
+                let system = SYSTEM_PLACES.iter().any(|p| folder.starts_with(p) || p.starts_with(&folder));
                 if let Some(why) = changeable(source) {
                     note(Severity::High, format!("{key} lays {source} over {target}, and {why}"));
-                } else if source != target && SYSTEM_PLACES.iter().any(|p| target.starts_with(p)) {
+                } else if source != target && system {
                     note(Severity::High, format!("{key} lays {source} over the system's {target}"));
                 } else {
                     note(Severity::Medium, format!("{key} lays {source} over {target}"));
@@ -285,19 +289,22 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
             .any(|(k, v)| EXEC_KEYS.contains(&k.as_str()) || v.contains("LD_PRELOAD") || v.contains("LD_LIBRARY_PATH"));
         let worst = max_severity(&issues);
         let local = !from_package && has_dpkg && !path.starts_with("/run/");
+        // what no package explains: the runtime folder is no excuse for a setting that replaces
+        // what the service runs (systemd's own runtime drop-ins set none of them)
+        let local_replaced = !from_package && has_dpkg;
         // package files are only reported for clear backdoor patterns
         let severity = match worst {
             Some(s) if s >= Severity::High && (!from_package || s == Severity::Critical) => {
-                s.max(replaced.as_ref().filter(|_| local).map(|(r, _)| *r).unwrap_or(s))
+                s.max(replaced.as_ref().filter(|_| local_replaced).map(|(r, _)| *r).unwrap_or(s))
             }
-            _ if local && replaced.is_some() => {
+            _ if local_replaced && replaced.is_some() => {
                 replaced.as_ref().map(|(r, _)| *r).unwrap_or(Severity::Medium).max(Severity::Medium)
             }
             _ if adds_code && local => Severity::Medium,
             _ => continue,
         };
         let mut why = if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) };
-        if let Some((_, what)) = replaced.as_ref().filter(|_| local) {
+        if let Some((_, what)) = replaced.as_ref().filter(|_| local_replaced) {
             why.push_str(&format!(" It changes what the service runs without an Exec line: {what}."));
         }
         col.push(simple(
