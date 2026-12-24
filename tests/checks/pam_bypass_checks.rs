@@ -416,3 +416,24 @@ fn the_control_words_are_read_whatever_their_case_as_libpam_does() {
     let bare = common_auth_with("default=1 ");
     assert_eq!(worst(&with("/etc/pam.d/common-auth", &bare)), Some(Severity::Critical), "{bare:?}");
 }
+
+#[test]
+fn a_module_in_brackets_is_read_as_the_module_as_libpam_does() {
+    // tried against Debian 13's libpam: every word of a line may stand in brackets
+    let plain = with("/etc/pam.d/login", "auth sufficient pam_localuser.so\n@include common-auth\n");
+    assert_eq!(worst(&plain), Some(Severity::Critical));
+    for line in [
+        "auth sufficient [pam_localuser.so]",
+        "auth sufficient [pam_localuser.so] debug",
+        "auth [sufficient] [pam_localuser.so]",
+        "[auth] sufficient pam_localuser.so",
+        "auth [success=done default=done][pam_localuser.so]",
+    ] {
+        let report = with("/etc/pam.d/login", &format!("{line}\n@include common-auth\n"));
+        assert_eq!(judged(&report), judged(&plain), "{line}");
+    }
+    // the text in brackets is the module's name as it stands: with a space in it, libpam finds
+    // no module, and a wrong password stays out
+    let spaced = with("/etc/pam.d/login", "auth sufficient [pam_localuser.so ]\n@include common-auth\n");
+    assert_eq!(bypass(&spaced), []);
+}

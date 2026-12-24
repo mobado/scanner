@@ -95,9 +95,37 @@ fn pam_token(text: &str) -> Option<(&str, &str)> {
     (end > 0).then(|| (&text[..end], &text[end..]))
 }
 
-/// (type, control, module, arguments) from a PAM line, read as libpam reads it (`_pam_StrTok`): a
-/// control in brackets runs to the first `]` (`\]` stands for `]`), whatever spaces it holds, and
-/// the module may follow the `]` directly. The six control words are given back in small letters
+/// One word of a PAM line as libpam's `_pam_StrTok` reads it, and what follows it: a word that
+/// begins with `[` runs to the first `]` (`\]` stands for `]`), whatever spaces it holds, without
+/// the brackets, and the next word may follow the `]` directly. This holds for the type, the
+/// control and the module alike.
+fn pam_word(text: &str) -> Option<(String, &str)> {
+    let text = text.trim_start();
+    let Some(inner) = text.strip_prefix('[') else {
+        return pam_token(text).map(|(word, rest)| (word.to_string(), rest));
+    };
+    let mut word = String::new();
+    let mut end = inner.len();
+    let mut chars = inner.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' if inner[i + 1..].starts_with(']') => {
+                word.push(']');
+                chars.next();
+            }
+            ']' => {
+                end = i + 1;
+                break;
+            }
+            c => word.push(c),
+        }
+    }
+    Some((word, &inner[end..]))
+}
+
+/// (type, control, module, arguments) from a PAM line, read as libpam reads it: each of the first
+/// three words by `pam_word`, so any of them may stand in brackets (`auth sufficient
+/// [pam_permit.so]` is `pam_permit.so`). The six control words are given back in small letters
 /// (libpam reads `SUFFICIENT` as `sufficient`); any other control that parses (`pam_control_pairs`),
 /// with brackets or without, written plainly, `[success=1 default=ignore]`; one that does not, in
 /// brackets as it stands.
@@ -106,30 +134,8 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
     if t.is_empty() || t.starts_with('#') || t.starts_with('@') {
         return None;
     }
-    let (ty, rest) = pam_token(t)?;
-    let rest = rest.trim_start();
-    let (text, rest) = if let Some(inner) = rest.strip_prefix('[') {
-        let mut text = String::new();
-        let mut end = inner.len();
-        let mut chars = inner.char_indices();
-        while let Some((i, c)) = chars.next() {
-            match c {
-                '\\' if inner[i + 1..].starts_with(']') => {
-                    text.push(']');
-                    chars.next();
-                }
-                ']' => {
-                    end = i + 1;
-                    break;
-                }
-                c => text.push(c),
-            }
-        }
-        (text, &inner[end..])
-    } else {
-        let (control, rest) = pam_token(rest)?;
-        (control.to_string(), rest)
-    };
+    let (ty, rest) = pam_word(t)?;
+    let (text, rest) = pam_word(rest)?;
     // libpam compares the six words without regard to case (`strcasecmp`), in brackets or not;
     // anything else is read as `value=action` pairs, also without brackets
     let control = match PAM_CONTROL_WORDS.iter().find(|word| word.eq_ignore_ascii_case(&text)) {
@@ -144,7 +150,7 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
             None => format!("[{text}]"),
         },
     };
-    let (module, rest) = pam_token(rest)?;
+    let (module, rest) = pam_word(rest)?;
     let mut args: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut depth = 0i32;
@@ -169,7 +175,7 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
     if !cur.is_empty() {
         args.push(cur);
     }
-    Some((ty.trim_start_matches('-').to_lowercase(), control, module.to_string(), args))
+    Some((ty.trim_start_matches('-').to_lowercase(), control, module, args))
 }
 
 pub const PAM_DIRS: [&str; 4] = [

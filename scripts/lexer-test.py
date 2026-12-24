@@ -27,6 +27,9 @@ scanner assumes (checked in tests/checks/login_rules_checks.rs) and what to expe
 * PAM, control words in any case: `SUFFICIENT`, `Sufficient`, `REQUIRED` and `REQUISITE` are the
   words in small letters (0 where they let a wrong password in, 7 for Debian's stack in capitals),
   and `default=1` without brackets is read as `[default=1]` (0).
+* PAM, any word in brackets: the type, the control and the module may each stand in brackets
+  (`auth sufficient [pam_localuser.so]` lets a wrong password in: 0); a space inside the brackets
+  is part of the module's name, which then is not found (7).
 
 Nothing here changes the computer: visudo -c -f only parses a file of ours, and libpam is given a
 service file from a private folder (pam_start_confdir) with only pam_permit, pam_deny and pam_debug
@@ -209,4 +212,18 @@ case_cases = {
 }
 print("\n== PAM, control words in any case (the number after each is what to expect)")
 for name, (text, expected) in case_cases.items():
+    print(f"-- {name}: {pam_run(name, text, me)}   expect {expected}")
+
+# libpam reads every word of a line by _pam_StrTok: the type, the control and the module may each
+# stand in brackets, and the text inside is the word as it stands
+bracket_word_cases = {
+    "module_in_brackets": ("auth sufficient [pam_localuser.so]\n" + DEBIAN, 0),
+    "module_in_brackets_with_argument": ("auth sufficient [pam_permit.so] debug\nauth required pam_deny.so\n", 0),
+    "control_word_in_brackets": ("auth [sufficient] [pam_localuser.so]\n" + DEBIAN, 0),
+    "type_in_brackets": ("[auth] sufficient pam_localuser.so\n" + DEBIAN, 0),
+    "module_right_after_pairs": ("auth [success=done default=done][pam_localuser.so]\n" + DEBIAN, 0),
+    "module_with_a_space_in_brackets": ("auth sufficient [pam_localuser.so ]\n" + DEBIAN, 7),
+}
+print("\n== PAM, any word in brackets (the number after each is what to expect)")
+for name, (text, expected) in bracket_word_cases.items():
     print(f"-- {name}: {pam_run(name, text, me)}   expect {expected}")
