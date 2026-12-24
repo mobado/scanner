@@ -788,6 +788,24 @@ class Comparison(unittest.TestCase):
         spec.loader.exec_module(compare)
         self.assertTrue(callable(compare.libpam()))
 
+    def test_its_work_is_in_a_folder_only_root_can_change(self):
+        # as root the scanner writes no report below /tmp, which others can change
+        self.assertIn('tempfile.mkdtemp(prefix="compare-", dir="/root")', self.script.read_text())
+
+    def test_only_a_command_after_nopasswd_spares_the_password(self):
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        spares = compare.spares_a_password
+        self.assertTrue(spares("    (ALL) NOPASSWD: ALL"))
+        self.assertTrue(spares("    (root) NOPASSWD: SETENV: /bin/ls *"))
+        self.assertTrue(spares("    (ALL : ALL) PASSWD: /usr/bin/id, NOPASSWD: /bin/true"))
+        self.assertTrue(spares("Matching Defaults entries for anna:\n    !authenticate, env_reset"))
+        self.assertFalse(spares("    (bo) NOPASSWD: !/bin/ls"))
+        self.assertFalse(spares("    (root) NOPASSWD: SETENV: !/bin/ls"))
+        self.assertFalse(spares("    (ALL) NOPASSWD: !/bin/ls, PASSWD: ALL"))
+        self.assertFalse(spares("    (ALL : ALL) ALL"))
+
     def test_a_case_is_made_again_from_its_seed_and_number(self):
         for kind in ("pam", "sudo"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")

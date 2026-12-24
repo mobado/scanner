@@ -204,6 +204,28 @@ def sudo_case(seed, k):
     return "\n".join(lines) + "\n"
 
 
+def spares_a_password(listed):
+    """Does `sudo -l -U anna` show a setting or a rule that spares her the password? `!authenticate`
+    among the settings, or a command after `NOPASSWD:` (until a `PASSWD:`) that is not a
+    negation: `NOPASSWD: !/bin/ls` alone allows nothing."""
+    if "!authenticate" in listed:
+        return True
+    for line in listed.splitlines():
+        if "NOPASSWD:" not in line:
+            continue
+        free = False
+        for word in line.replace(",", " , ").split():
+            if word == "NOPASSWD:":
+                free = True
+            elif word == "PASSWD:":
+                free = False
+            elif word.endswith(":") and word[:-1].isupper() or word in (",",) or word.startswith("("):
+                continue
+            elif free and not word.startswith("!") and (word.startswith("/") or word in ("ALL", "sudoedit")):
+                return True
+    return False
+
+
 def in_lab():
     """Only in the lab machine: the lexer test's disc is mounted, and this runs as root."""
     try:
@@ -266,7 +288,9 @@ STAGE = ["setup"]
 
 def run_lab(seed, cases, scanner):
     note("compare-seed", seed)
-    work = tempfile.mkdtemp(prefix="compare-")
+    # in a folder only root can change: as root the scanner writes no report where others can
+    # change the folders above it (/tmp)
+    work = tempfile.mkdtemp(prefix="compare-", dir="/root")
     root = os.path.join(work, "root")
     for folder in ["etc/pam.d", "etc/sudoers.d", MODULE_DIR.lstrip("/")]:
         os.makedirs(os.path.join(root, folder), exist_ok=True)
@@ -307,7 +331,7 @@ def run_lab(seed, cases, scanner):
         got = subprocess.run(["runuser", "-u", "anna", "--", "timeout", "20", "sudo", "-n", "-k", "/usr/bin/whoami"],
                              capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
         listed = subprocess.run(["timeout", "20", "sudo", "-l", "-U", "anna"], capture_output=True, text=True).stdout
-        spared = "NOPASSWD" in listed or "!authenticate" in listed
+        spared = spares_a_password(listed)
         sudo_truth[k] = (got == "root", spared)
         os.remove(rule)
 
