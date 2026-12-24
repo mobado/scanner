@@ -464,33 +464,67 @@ fn rights_and_accounts(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
 fn inline_code(tokens: &[&str], lower: &str) -> Vec<(Severity, String)> {
     let mut out: Vec<(Severity, String)> = Vec::new();
     let mut push = |severity: Severity, reason: String| out.push((severity, reason));
-    let inline_interp = [
-        ("python", "-c"),
-        ("python3", "-c"),
-        ("perl", "-e"),
-        ("ruby", "-e"),
-        ("php", "-r"),
-        ("node", "-e"),
-        ("nodejs", "-e"),
-        ("lua", "-e"),
+    // (interpreter, flag of the code, flags whose value follows, in the same word or the next,
+    // flags whose value is the rest of the same word only, flags after which no option follows)
+    let inline_interp: [(&str, &str, &str, &str, &str); 8] = [
+        ("python", "-c", "WXQ", "", "m"),
+        ("python3", "-c", "WXQ", "", "m"),
+        ("perl", "-e", "", "IMmdDxil0CV", ""),
+        ("ruby", "-e", "rICEF", "WTK0", ""),
+        ("php", "-r", "cdz", "", "f"),
+        ("node", "-e", "rC", "", ""),
+        ("nodejs", "-e", "rC", "", ""),
+        ("lua", "-e", "l", "", ""),
     ];
-    // the flag also among other short options and with the code right after it: `-Ic`, `-c'import …'`
-    let has_flag = |flag: &str| {
-        let letter = flag.chars().nth(1).unwrap_or('c');
-        tokens.iter().any(|t| {
-            t.strip_prefix('-')
-                .filter(|o| !o.starts_with('-'))
-                .is_some_and(|o| o.chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c == letter))
-        })
+    let is_interp = |t: &str, interp: &str| {
+        let b = crate::procinfo::basename(t);
+        b == interp || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
     };
-    for (interp, flag) in inline_interp {
-        if tokens.iter().any(|t| {
-            let b = crate::procinfo::basename(t);
-            b == interp || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
-        }) && has_flag(flag)
-        {
+    // the flag among the interpreter's own options, which end at its first other argument (the
+    // script, whose own options follow): also among other short options and with the code right
+    // after it (`-Ic`, `-c'import …'`)
+    let has_flag = |at: usize, flag: &str, value: &str, attached: &str, last: &str| {
+        let letter = flag.chars().nth(1).unwrap_or('c');
+        let mut i = at + 1;
+        while let Some(t) = tokens.get(i) {
+            i += 1;
+            if *t == "--" || !t.starts_with('-') || *t == "-" {
+                return false;
+            }
+            if t.starts_with("--") {
+                continue;
+            }
+            for (k, c) in t.char_indices().skip(1) {
+                if c == letter {
+                    return true;
+                }
+                if last.contains(c) {
+                    return false;
+                }
+                if attached.contains(c) {
+                    break;
+                }
+                if value.contains(c) {
+                    if k + c.len_utf8() == t.len() {
+                        i += 1;
+                    }
+                    break;
+                }
+                if !c.is_ascii_alphanumeric() {
+                    break;
+                }
+            }
+        }
+        false
+    };
+    // `pty` as a word of its own, not in `empty`
+    let pty = lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == "pty");
+    for (interp, flag, value, attached, last) in inline_interp {
+        let found =
+            tokens.iter().enumerate().any(|(at, t)| is_interp(t, interp) && has_flag(at, flag, value, attached, last));
+        if found {
             if lower.contains("socket")
-                || lower.contains("pty")
+                || pty
                 || lower.contains("subprocess")
                 || lower.contains("connect")
                 || lower.contains("child_process")

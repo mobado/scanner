@@ -157,3 +157,37 @@ fn downloaded_data_that_is_not_run_is_not_critical() {
         assert_ne!(worst(command), Some(Severity::Critical), "{command}: {:?}", reasons(command));
     }
 }
+
+#[test]
+fn a_script_s_own_arguments_are_not_inline_code() {
+    // the flags after the script belong to it: no reverse shell, no inline code at all
+    for cmd in [
+        "python3 /usr/bin/app -c /etc/app/socket.conf",
+        "node /opt/app/server.js -e production --connect db",
+        "perl /usr/share/x/connect.pl -e 5",
+        "python3 /opt/app/run.py --connect db -vc",
+        // a value-taking flag's value is no script and no code
+        "python3 -W ignore /opt/app/run.py -c socket",
+        "python3 -X dev /opt/app/run.py -c socket",
+        "python3 -m http.server -c socket",
+        "ruby -r json /opt/app/x.rb -e connect",
+        "node -r dotenv/config /opt/app/x.js -e connect",
+    ] {
+        assert!(
+            !reasons(cmd).iter().any(|r| r.contains("inline") || r.contains("reverse shell")),
+            "{cmd}: {:?}",
+            reasons(cmd)
+        );
+    }
+    // a word that only holds pty is no terminal
+    assert!(worst("python3 -c 'print(\"empty\")'") < Some(Severity::Critical));
+    for cmd in [
+        "python3 -Ic 'import socket'",
+        "python3 -c 'import pty; pty.spawn(\"/bin/sh\")'",
+        "python3 -W ignore -c 'import socket'",
+        "perl -e 'use Socket'",
+        "ruby -rsocket -e 'TCPSocket.new(1)'",
+    ] {
+        assert_eq!(worst(cmd), Some(Severity::Critical), "{cmd}: {:?}", reasons(cmd));
+    }
+}
