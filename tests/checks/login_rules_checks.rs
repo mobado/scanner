@@ -1146,3 +1146,32 @@ fn a_rule_for_a_user_id_is_a_rule_and_not_a_comment() {
     let found = rules(include.path());
     assert!(has(&found, "PERS-SUDO-INCLUDE") && found.contains(&wanted), "{found:?}");
 }
+
+#[test]
+fn include_and_substack_in_any_case_are_followed() {
+    // libpam reads INCLUDE and Substack as include and substack (tried on Debian 13)
+    for (word, outside) in
+        [("INCLUDE", "/tmp/b"), ("Include", "/tmp/b"), ("SUBSTACK", "/tmp/b"), ("[include]", "/tmp/b")]
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/etc/pam.d/sshd", &format!("auth {word} {outside}\nauth required pam_unix.so\n"));
+        write(root, outside, "auth sufficient pam_permit.so\n");
+        let found = rules(root);
+        // check_pam points out the include outside /etc/pam.d, and the included file is read
+        assert!(has(&found, "PERS-PAM-INCLUDE"), "{word}: {found:?}");
+        assert!(has_pam_backdoor(&found), "{word}: {found:?}");
+    }
+    // the stack evaluation follows it too: a wrong password gets in through an included file
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/pam.d/evil", "auth sufficient pam_permit.so\n");
+    write(root, "/etc/pam.d/login", "auth INCLUDE evil\nauth required pam_unix.so\n");
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    assert!(
+        report.findings.iter().any(|f| f.rule == "PERS-PAM-BYPASS" && f.title.contains("login")),
+        "{:?}",
+        report.findings.iter().map(|f| (&f.rule, &f.title)).collect::<Vec<_>>()
+    );
+}
