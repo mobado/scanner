@@ -83,6 +83,28 @@ are clean. Then push, tag and release directly, and report afterwards:
 * The report afterwards lists the commit per item, the lab results, new exceptions and the
   package's SHA-256.
 
+## Working through an action list
+
+The person sends work as an action list (`atgardslista-…md`). One list is one release:
+
+* The list stays out of the repository: it describes gaps that are not closed yet.
+* Confirm each item in the code before changing anything. If it does not hold, change nothing
+  and say why in the final report.
+* Test first, then the fix: one commit per item, in the list's order. Push nothing until all is
+  done. An item stuck after two attempts is left out of the release, with the reason, and the
+  next one is taken.
+* Every new rule is quiet on a clean Debian 13; one that cannot be made quiet is left out, not
+  put in an exception list to get done.
+* Then raise the version once, build the package from the last commit and run the lab once on
+  it (`clean --desktop all`, `nightly`, `helper --desktop all`, `lexers`, one machine at a time).
+  A failed lab test whose cause needs no change to the scanner is run again alone. When all of
+  it is clean, release as in "Releasing without waiting for a yes" and write the final report
+  the list asks for.
+* Stop and wait for the person only on an ALARM, a sudo password, the signing key, a push that
+  would have to be forced, or a protection or test that would have to be removed. The lab also
+  refuses to run while a newer kernel is installed than the one running: the person has to
+  restart the computer first.
+
 ## The lab
 
 * The lab is run as the user `scanlab` with `sh scripts/offline-lab/as-scanlab.sh`, never under

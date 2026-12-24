@@ -803,6 +803,23 @@ module names, changed system files and login record gaps.
 * A scan is a short moment: the password wallet is only heard while the scanner listens, and a
   program that read a password file and closed it before the scan leaves nothing open. A program
   that ends right after asking the wallet may not be identified.
+* **Places left out on purpose** (0.40.62), because they are rare, belong to other programs, or
+  could not be read without guessing:
+  * SSH: options given on the command line (`ssh -o ProxyCommand=…`); `Include` is followed for
+    file names (with `*` and `?`), not for `Match` conditions. OpenVPN's commands are judged
+    whatever `script-security` allows; wg-quick files outside `/etc/wireguard` (given by path)
+    are not read. NetworkManager runs no `PostUp` or `up` commands, so its connections are not
+    judged for them.
+  * Mail and logs: `~/.procmailrc`, Sieve scripts, Postfix's `pipe` services in `master.cf`,
+    Exim's own routers in `exim4.conf`, rsyslog files reached by `include()` from other
+    folders, and syslog-ng's `program()` destinations.
+  * tmux's `source-file`, gdb's `source` and auto-loaded scripts (`*-gdb.py`), and cargo's
+    settings inside a project (`<project>/.cargo/config.toml`) and its `[env]`.
+  * Command links: only `/etc/alternatives`, `/usr/bin` and `/usr/sbin` are followed; a link
+    whose final file belongs to a package but was changed is told by the package checks, not
+    here.
+  * sudo: the rules are judged line by line, not per user, so `Defaults:bo !authenticate`
+    counts as a password turned off whoever it names.
 * A **baseline** only shows change. If the machine was already compromised when it was made,
   the intrusion looks normal – which is why it is not saved automatically when the first scan
   has critical or high findings.

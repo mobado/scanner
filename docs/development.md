@@ -30,6 +30,14 @@ only `pam_permit`, `pam_deny` and `pam_debug`) how they read comments, `\` conti
 tags, controls in brackets and the errors they name, which the PAM and sudoers checks assume. It reads files of its own in a private
 temporary folder and changes nothing on the computer.
 
+The lab's lexer test (`sh scripts/offline-lab/as-scanlab.sh lexers`) also runs
+`scripts/offline-lab/guest-compare.py` in its machine: 3000 random PAM services and 3000 random
+sudo files, made from a seed it prints, judged by that machine's libpam and sudo and by the
+scanner. The summary says `compare-pam` and `compare-sudo` passed when the scanner missed none,
+with the numbers of missed cases and false alarms. The script refuses to run outside the lab
+machine; `python3 -I scripts/offline-lab/guest-compare.py --print pam --seed N --case K` prints
+a case again without running anything, so that a missed one can become an ordinary test.
+
 ## Withdrawing a broken release
 
 Every release reaches the apt repository as soon as CI has built it. If one turns out to be
