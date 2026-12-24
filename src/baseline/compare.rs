@@ -265,13 +265,16 @@ fn compare_capabilities(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
     }
 }
 
-/// Programs added to a home folder, its download folders or `~/.local/bin` since the baseline,
+/// Programs added to a home folder, its download folders, `~/.local/bin` or `~/bin` since the baseline,
 /// and compiled programs that changed. Packed programs are High and listed first.
 fn compare_home_programs(base: &Baseline, inv: &Inventory, src: &str, out: &mut Vec<Finding>) {
     let (Some(old), Some(new)) = (&base.home_programs, &inv.home_programs) else { return };
     let packed = |what: &str| what.contains("packed with UPX");
+    // a baseline older than 0.40.62 did not record ~/bin: what is there is not new to it
+    let without_home_bin = older_than(&base.scanner_version, HOME_BIN_SINCE);
     let mut news: Vec<(&String, &String, bool)> = new
         .iter()
+        .filter(|(path, _)| !(without_home_bin && in_home_bin(path)))
         .filter_map(|(path, now)| match old.get(path) {
             None => Some((path, now, false)),
             Some(before) => (before != now && now.starts_with("ELF")).then_some((path, now, true)),

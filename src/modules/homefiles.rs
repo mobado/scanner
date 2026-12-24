@@ -323,7 +323,8 @@ fn disguised(path: &str, entry: &DirEntry) -> Finding {
 const PROGRAMS: usize = 5000;
 const PROGRAM_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Record every program directly in a home folder, its download folders and `~/.local/bin`, so that
+/// Record every program directly in a home folder, its download folders, `~/.local/bin` and `~/bin`
+/// (since 0.40.62, [`crate::baseline::HOME_BIN_SINCE`]), so that
 /// the baseline can show new ones: compiled programs and scripts that may be run.
 fn record_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[String]) {
     record_programs_with(ctx, col, homes, PROGRAM_BYTES);
@@ -337,7 +338,7 @@ pub fn record_programs_with(ctx: &ScanCtx, col: &mut Collector, homes: &[String]
         let (mut hashed, mut unhashed) = (0u64, 0usize);
         // the limit is per home folder, so that one crowded home cannot leave the others unrecorded
         let (mut recorded, mut left_out) = (0usize, 0usize);
-        let mut places = vec![(home.clone(), 1), (format!("{home}/.local/bin"), 1)];
+        let mut places = vec![(home.clone(), 1), (format!("{home}/.local/bin"), 1), (format!("{home}/bin"), 1)];
         places.extend(download_folders(ctx, home).into_iter().map(|folder| (folder, 3)));
         for (folder, depth) in places {
             for entry in files(ctx, &folder, depth) {

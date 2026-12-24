@@ -478,6 +478,99 @@ fn check_unowned_units(ctx: &ScanCtx, col: &mut Collector, owned: &HashSet<Strin
     }
 }
 
+/// Where the links that start at `path` lead, followed inside the computer looked at (at most 8).
+fn leads_to(ctx: &ScanCtx, path: &str) -> String {
+    let mut at = tidy(path);
+    for _ in 0..8 {
+        let Some(target) = ctx.sys.read_link(&at) else { break };
+        at = tidy(&ctx.sys.resolve_link_target(&at, &target));
+    }
+    at
+}
+
+/// System commands that a program of the same name earlier in the search path stands in for:
+/// `/usr/local/bin` comes before `/usr/bin` for everyone, and Debian's `.profile` puts `~/bin` and
+/// `~/.local/bin` first of all. Those that take a password (or a passphrase) are High, the others,
+/// which can hide or change what is shown or done, Medium.
+const SHADOWED_COMMANDS: [(&str, Severity); 18] = [
+    ("sudo", Severity::High),
+    ("su", Severity::High),
+    ("ssh", Severity::High),
+    ("scp", Severity::High),
+    ("passwd", Severity::High),
+    ("pkexec", Severity::High),
+    ("doas", Severity::High),
+    ("run0", Severity::High),
+    ("gpg", Severity::High),
+    ("login", Severity::High),
+    ("apt", Severity::Medium),
+    ("dpkg", Severity::Medium),
+    ("systemctl", Severity::Medium),
+    ("ps", Severity::Medium),
+    ("ls", Severity::Medium),
+    ("ss", Severity::Medium),
+    ("lsof", Severity::Medium),
+    ("scanner", Severity::Medium),
+];
+
+/// The folders where the system's own commands are.
+const SYSTEM_COMMAND_FOLDERS: [&str; 4] = ["/usr/bin", "/usr/sbin", "/bin", "/sbin"];
+
+/// Programs and links that take the name of a system command in a folder that comes before the
+/// system's folders in the search path: a `sudo` there reads the password typed for the real one.
+/// A link to the system's own program is that program, and gives nothing. Only the fixed names are
+/// looked up, so the number of files read does not depend on what the folders hold.
+pub fn check_command_shadows(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
+    let mut folders: Vec<String> = LOCAL_FOLDERS.map(String::from).to_vec();
+    for (_, _, home) in homes {
+        folders.push(format!("{home}/.local/bin"));
+        folders.push(format!("{home}/bin"));
+    }
+    folders.sort();
+    folders.dedup();
+    for folder in folders {
+        for (name, severity) in SHADOWED_COMMANDS {
+            let path = format!("{folder}/{name}");
+            let Ok(meta) = ctx.sys.symlink_metadata(&path) else { continue };
+            let link = meta.file_type().is_symlink();
+            // where the links lead, inside the computer looked at
+            let target = if link { leads_to(ctx, &path) } else { path.clone() };
+            let Ok(found) = ctx.sys.metadata(&target) else { continue };
+            if !found.is_file() || !crate::perms::executable(found.mode()) {
+                continue;
+            }
+            let system = SYSTEM_COMMAND_FOLDERS.iter().any(|dir| {
+                ctx.sys
+                    .metadata(format!("{dir}/{name}"))
+                    .is_ok_and(|real| real.dev() == found.dev() && real.ino() == found.ino())
+            });
+            if system {
+                continue;
+            }
+            let what = if link {
+                format!("link to {target}")
+            } else {
+                programs::at(ctx.sys, &path).map(|f| f.line()).unwrap_or_else(|| "file".into())
+            };
+            let password = if severity == Severity::High {
+                "It is run in place of the real one, so it sees the password typed for it, and can then start the real one so that nothing looks wrong."
+            } else {
+                "It is run in place of the real one, so it can hide files, processes or connections, or do something else besides."
+            };
+            col.push(
+                Finding::new(severity, MODULE, "PERS-COMMAND-SHADOW", format!("A program takes the name of the command {name}: {path}"))
+                    .path(&path)
+                    .evidence(format!("{path}: {what}\nowner UID {}, mode {}", meta.uid(), crate::perms::octal(found.mode())))
+                    .about([format!("{path} {what}")])
+                    .description(format!("{folder} comes before the system's folders in the search path, so typing {name} runs this program instead of the system's. {password} Remove it unless you put it there yourself."))
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(&path))
+                    .verify(Verify::cmd("file -L").arg(&path))
+                    .verify(Verify::cmd("dpkg -S").arg(&target).fixed("2>/dev/null || echo 'not from any package'")),
+            );
+        }
+    }
+}
+
 /// Record the contents of /usr/local/bin and /usr/local/sbin, so that the baseline shows new files.
 fn record_local_programs(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = BTreeMap::new();

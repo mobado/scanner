@@ -128,6 +128,22 @@ pub const RECORDED_KINDS: [(&str, &str); 6] = [
     ("apt-trust", "0.40.14"),
 ];
 
+/// The first version that records the programs in `~/bin` with the other programs of a home folder.
+pub const HOME_BIN_SINCE: &str = "0.40.62";
+
+/// Is `path` a program directly in `bin` of a home folder (`/home/<name>/bin/<file>` or
+/// `/root/bin/<file>`), which a baseline older than [`HOME_BIN_SINCE`] did not record?
+pub fn in_home_bin(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    matches!(parts.as_slice(), ["", "home", name, "bin", file] if !name.is_empty() && !file.is_empty())
+        || matches!(parts.as_slice(), ["", "root", "bin", file] if !file.is_empty())
+}
+
+/// Did the baseline made by `version` leave out what `since` began to record?
+pub fn older_than(version: &str, since: &str) -> bool {
+    numbers(version) < numbers(since)
+}
+
 /// Is the file new to a baseline made by `version` only because that version did not record it? By
 /// its reasons that is so only if every one is newer than that version: a cron file that a unit also
 /// reads with `EnvironmentFile=` is still recorded for where it is, and new there is new.
