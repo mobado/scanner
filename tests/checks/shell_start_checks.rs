@@ -76,3 +76,30 @@ fn a_function_or_alias_for_more_commands_that_take_a_password_is_found() {
         }
     }
 }
+
+/// anna's `.bashrc` holding `text`, scanned: (processor time, the reasons told).
+fn bashrc_cost(text: &str) -> (std::time::Duration, String) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/home/anna/.bashrc", text);
+    let (took, report) = crate::cpu::cpu_of(|| scan(root));
+    let why = report.findings.iter().filter(|f| f.rule == "PERS-SHELLRC").map(|f| f.description.clone()).collect();
+    (took, why)
+}
+
+#[test]
+fn a_very_long_search_path_is_judged_up_to_a_cap_said_and_cheap() {
+    // one line of 20 000 hidden folders: 200 are judged, and the cap is said
+    let folders: Vec<String> = (0..20_000).map(|i| format!("$HOME/.h{i}")).collect();
+    let (_, why) = bashrc_cost(&format!("export PATH={}:$PATH\n", folders.join(":")));
+    assert!(why.contains("more than 200 folders"), "{}", &why[..why.len().min(400)]);
+    // the same folder many times is judged once
+    let (took, _) = bashrc_cost(&format!("export PATH={}:$PATH\n", vec!["/srv/x"; 50_000].join(":")));
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+    // many lines, each with its own reason: twice the lines is about twice the time
+    let lines = |n: usize| (0..n).map(|i| format!("export PATH=$HOME/.h{i}:$PATH\n")).collect::<String>();
+    let (half, _) = bashrc_cost(&lines(3000));
+    let (full, _) = bashrc_cost(&lines(6000));
+    assert!(crate::cpu::grows_linearly(half, full), "{half:?} for 3000 lines, {full:?} for 6000");
+}

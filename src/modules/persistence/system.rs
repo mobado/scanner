@@ -585,23 +585,43 @@ fn odd_hidden(path: &str, home: &str) -> bool {
 /// What a line of a start file does to the shell besides its commands: a hidden folder, or one
 /// that others can change, put before the system's in the search path; a command run before every
 /// command (`trap … DEBUG`); a hidden file outside the home folder read as part of the start file.
-fn shell_line_extras(ctx: &ScanCtx, people: &super::python::Accounts, line: &str, home: &str) -> Vec<CmdIssue> {
+/// At most this many folders of one search path are judged.
+const PATH_FOLDERS: usize = 200;
+
+fn shell_line_extras(
+    ctx: &ScanCtx,
+    people: &super::python::Accounts,
+    trusted: &BTreeSet<u32>,
+    line: &str,
+    home: &str,
+) -> Vec<CmdIssue> {
     let mut out = Vec::new();
     for part in line.split(';').map(str::trim) {
         let part = part.strip_prefix("export ").map(str::trim_start).unwrap_or(part);
         if let Some(value) = part.strip_prefix("PATH=") {
             let value = value.trim_matches(|c| c == '"' || c == '\'');
             // the folders before the old search path come first
+            // each folder once, and at most PATH_FOLDERS of them
+            let mut judged: HashSet<&str> = HashSet::new();
             for folder in value.split(':').take_while(|f| !matches!(*f, "$PATH" | "${PATH}")) {
+                if !judged.insert(folder) {
+                    continue;
+                }
+                if judged.len() > PATH_FOLDERS {
+                    out.push(CmdIssue {
+                        severity: Severity::Medium,
+                        reason: format!(
+                            "sets a search path of more than {PATH_FOLDERS} folders; the scanner judged the first {PATH_FOLDERS}"
+                        ),
+                    });
+                    break;
+                }
                 let folder = with_home(folder, home);
                 if folder.contains('$') || folder.is_empty() {
                     continue;
                 }
-                let trusted: BTreeSet<u32> = super::python::copy_owner(ctx).into_iter().collect();
-                if let Some(why) = folder
-                    .starts_with('/')
-                    .then(|| super::python::writable_by(ctx, people, &trusted, &folder))
-                    .flatten()
+                if let Some(why) =
+                    folder.starts_with('/').then(|| super::python::writable_by(ctx, people, trusted, &folder)).flatten()
                 {
                     if !folder.starts_with(&format!("{home}/")) {
                         out.push(CmdIssue {
@@ -650,12 +670,14 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
         }
     }
     let people = super::python::accounts(ctx);
+    let trusted: BTreeSet<u32> = super::python::copy_owner(ctx).into_iter().collect();
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         record(ctx, col, &path);
         // the home folder the file is in, for `~` and `$HOME` ("/" for the system's files)
         let home = homes.iter().map(|(_, _, h)| h.as_str()).find(|h| path.starts_with(&format!("{h}/"))).unwrap_or("/");
         let mut issues: Vec<CmdIssue> = Vec::new();
+        let mut told: HashSet<(Severity, String)> = HashSet::new();
         let mut lines = Vec::new();
         for line in text.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             // files in a home folder naturally mention that folder
@@ -677,7 +699,7 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
                     reason: format!("shell function that replaces {name}"),
                 });
             }
-            found.extend(shell_line_extras(ctx, &people, line, home));
+            found.extend(shell_line_extras(ctx, &people, &trusted, line, home));
             if path == "/etc/environment" && line.contains("LD_PRELOAD") {
                 found.push(CmdIssue { severity: Severity::Critical, reason: "LD_PRELOAD in /etc/environment".into() });
             }
@@ -685,7 +707,7 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
                 lines.push(line.to_string());
             }
             for i in found {
-                if !issues.contains(&i) {
+                if told.insert((i.severity, i.reason.clone())) {
                     issues.push(i);
                 }
             }
