@@ -247,10 +247,14 @@ def libpam():
     return lets_in
 
 
-def scan(scanner, root):
-    out = os.path.join(root, "..", "report.json")
-    subprocess.run([scanner, "--cli", "--no-sudo", "--no-auto-baseline", "--root", root, "--modules", "persistence",
-                    "--json", "-o", out], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800, check=False)
+def scan(scanner, root, out):
+    """One scan of the made-up root, as the lab's own scans run (with the system whitelist). Its
+    exit status and whether the report came are noted, in numbers and fixed words."""
+    done = subprocess.run([scanner, "--cli", "--no-sudo", "--no-auto-baseline", "--config", "/etc/scanner/whitelist.toml",
+                           "--root", root, "--modules", "persistence", "--json", "-o", out],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1800, check=False)
+    note("compare-scan-exit", done.returncode)
+    note("compare-report", "present" if os.path.isfile(out) else "missing")
     with open(out) as f:
         report = json.load(f)
     return report["findings"] if isinstance(report, dict) else report
@@ -308,7 +312,7 @@ def run_lab(seed, cases, scanner):
         os.remove(rule)
 
     STAGE[0] = "scan"
-    findings = scan(scanner, root)
+    findings = scan(scanner, root, os.path.join(work, "report.json"))
     STAGE[0] = "compare"
     named = set()
     for f in findings:
