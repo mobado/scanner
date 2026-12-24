@@ -264,6 +264,30 @@ rule ids at Medium and above of each scan; `summary-<desktop>.txt` holds one des
 `clean --desktop all` before it is released.** Making the six machines takes several hours the
 first time.
 
+## The test of the nightly service
+
+```sh
+sh scripts/offline-lab/as-scanlab.sh nightly
+```
+
+It runs `scanner-diff.service` as systemd runs it, with its sandbox and its limits, in a fresh
+main machine without a network, and needs the version before this one in `dist/` as well (the
+next lower version, by `sort -V`; it is copied to `/opt/scanner-lab/previous.deb`):
+
+1. From a clean state (`/var/lib/scanner`, `/var/log/scanner` and `/var/cache/scanner` emptied)
+   the service runs twice. The first run must save the baseline, the second compare with it.
+2. Then the state is emptied again, the version before this one is installed (`apt-get install
+   --allow-downgrades`, from the disc) and runs once, making a baseline of its own; this version
+   is installed over it and runs again, with that old baseline.
+
+Each run must end with 0 or 1 (nothing, or a High finding), clear its mark
+(`/var/lib/scanner/scan-running`), leave a report that is whole JSON and a summary of a complete
+scan; the runs after a baseline was made must say that they compared with it. Only fixed lines
+come back (`LAB: nightly check NAME passed|failed`, and each run's exit status and the two
+versions as notes); `summary.txt` lists every check, and the test passes (exit 0) only when all
+of them passed. Run it before a release that changes the nightly service, the baseline or how a
+report is saved.
+
 ## The test of the administrator helper
 
 ```sh

@@ -640,6 +640,36 @@ def lexer_lines(folder):
     return out, "lexer test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
 
 
+# the checks of the nightly service test, in order (guest-detonate.sh, NIGHTLY_TEST)
+NIGHTLY_CHECKS = ["first-ends", "first-mark-cleared", "first-report", "first-complete", "first-baseline",
+                  "second-ends", "second-mark-cleared", "second-report", "second-complete", "second-compared",
+                  "previous-installs", "old-ends", "old-baseline",
+                  "upgrade-installs", "upgraded-ends", "upgraded-mark-cleared", "upgraded-report", "upgraded-complete", "upgraded-compared"]
+NIGHTLY_LINE = re.compile(rb"^LAB: nightly check (" + b"|".join(c.encode() for c in NIGHTLY_CHECKS) + rb") (passed|failed)\r?$", re.M)
+# what it notes: each run's exit status, and the two versions (fixed words)
+NIGHTLY_NOTE = re.compile(rb"^LAB: nightly note ((?:first|second|old|upgraded)-status) ([0-9]{1,3}|none)\r?$|"
+                          rb"^LAB: nightly note ((?:previous|upgraded)-version) ([0-9][0-9A-Za-z.+~-]{0,40})\r?$", re.M)
+
+
+def nightly_lines(folder):
+    """One line per check of the nightly service test, passed or failed, its notes, and the closing line."""
+    runs = [p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)] if (folder / "raw").is_dir() else []
+    log = regular(runs[0] / "console.log") or b"" if len(runs) == 1 else b""
+    said = {}
+    for name, outcome in NIGHTLY_LINE.findall(log):
+        said[name.decode()] = said.get(name.decode(), True) and outcome == b"passed"
+    out, failed = [], []
+    for check in NIGHTLY_CHECKS:
+        passed = said.get(check, False)
+        out.append(f"nightly {check}: {'passed' if passed else 'failed'}")
+        if not passed:
+            failed.append(check)
+    for first, status, second, version in NIGHTLY_NOTE.findall(log):
+        key, value = (first, status) if first else (second, version)
+        out.append(f"note {key.decode()}: {value.decode()}")
+    return out, "nightly test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
+
+
 def main():
     args = sys.argv[1:]
     header = ["# Summary of an offline lab run, made by as-scanlab.sh from values it could check.",
@@ -647,6 +677,11 @@ def main():
     if args[:1] == ["--lexers"]:
         folder = pathlib.Path(args[1])
         lines, closing = lexer_lines(folder)
+        (folder / "summary.txt").write_text("\n".join(header + lines + [closing]) + "\n")
+        return 0 if closing.endswith("passed") else 1
+    if args[:1] == ["--nightly"]:
+        folder = pathlib.Path(args[1])
+        lines, closing = nightly_lines(folder)
         (folder / "summary.txt").write_text("\n".join(header + lines + [closing]) + "\n")
         return 0 if closing.endswith("passed") else 1
     if args[:1] == ["--helper"]:

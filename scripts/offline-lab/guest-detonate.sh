@@ -102,6 +102,92 @@ session_started() {
     return 1
 }
 
+# The test of the nightly service (NIGHTLY_TEST in the options): scanner-diff.service as systemd
+# runs it, with its sandbox and its limits. The first run saves the baseline, the second compares
+# with it. Then the version before this one (previous.deb) is installed, from a clean state, and
+# makes a baseline of its own; this version (scanner.deb) is installed over it and runs again,
+# with that baseline. Only fixed lines come out: "LAB: nightly check NAME passed|failed" and
+# "LAB: nightly note NAME VALUE" (an exit status, a version).
+if [ -n "${NIGHTLY_TEST:-}" ]; then
+    check() { if [ "$2" = yes ]; then echo "LAB: nightly check $1 passed"; else echo "LAB: nightly check $1 failed"; fi; }
+    holds() { if "$@"; then echo yes; else echo no; fi; }
+    # what the service keeps between runs, all of it, as on a computer where it never ran
+    fresh() { rm -rf /var/lib/scanner/* /var/log/scanner/* /var/cache/scanner/*; }
+    # the newest report is whole JSON (and, with "compared", says it was compared with a baseline);
+    # the summary says the scan was complete
+    report_is() {
+        python3 -I - "$1" <<'PY'
+import glob, json, os, sys
+reports = sorted(glob.glob("/var/log/scanner/report-*.json"), key=os.path.getmtime)
+try:
+    report = json.load(open(reports[-1]))
+    ok = isinstance(report, dict) and (sys.argv[1] != "compared" or report.get("baseline_compared") is not None)
+except Exception:
+    ok = False
+sys.exit(0 if ok else 1)
+PY
+    }
+    complete() {
+        python3 -I - <<'PY'
+import json, sys
+try:
+    summary = json.load(open("/var/cache/scanner/last-summary"))
+    ok = summary.get("incomplete") is False and summary.get("verdict") in ("ok", "notice", "attention", "alarm")
+except Exception:
+    ok = False
+sys.exit(0 if ok else 1)
+PY
+    }
+    # one run of the service, named NAME: it ends (0 or 1: nothing or a High finding), clears its
+    # mark, leaves a report and a summary of a complete scan
+    nightly() {
+        rm -f /var/log/scanner/report-*.json
+        systemctl reset-failed scanner-diff.service 2>/dev/null
+        systemctl start scanner-diff.service
+        status=$(systemctl show -p ExecMainStatus --value scanner-diff.service)
+        case "$status" in "" | *[!0-9]*) status=none ;; esac
+        echo "LAB: nightly note $1-status $status"
+        case "$status" in 0 | 1) check "$1-ends" yes ;; *) check "$1-ends" no ;; esac
+        check "$1-mark-cleared" "$(holds test ! -e /var/lib/scanner/scan-running)"
+    }
+    version() { dpkg-query -W -f='${Version}' scanner 2>/dev/null; }
+    systemctl stop scanner-diff.timer 2>/dev/null
+    fresh
+    nightly first
+    check first-report "$(holds report_is any)"
+    check first-complete "$(holds complete)"
+    check first-baseline "$(holds test -s /var/lib/scanner/baseline.json)"
+    nightly second
+    check second-report "$(holds report_is any)"
+    check second-complete "$(holds complete)"
+    check second-compared "$(holds report_is compared)"
+    # the upgrade: the version before this one, from a clean state, then this one over it
+    fresh
+    if apt-get install -y --allow-downgrades /run/lab/previous.deb >/dev/null 2>&1; then
+        check previous-installs yes
+        echo "LAB: nightly note previous-version $(version)"
+    else
+        check previous-installs no
+    fi
+    systemctl stop scanner-diff.timer 2>/dev/null
+    nightly old
+    check old-baseline "$(holds test -s /var/lib/scanner/baseline.json)"
+    if apt-get install -y /run/lab/scanner.deb >/dev/null 2>&1; then
+        check upgrade-installs yes
+        echo "LAB: nightly note upgraded-version $(version)"
+    else
+        check upgrade-installs no
+    fi
+    systemctl stop scanner-diff.timer 2>/dev/null
+    nightly upgraded
+    check upgraded-report "$(holds report_is any)"
+    check upgraded-complete "$(holds complete)"
+    check upgraded-compared "$(holds report_is compared)"
+    echo "LAB: done"
+    finish
+    exit 0
+fi
+
 # The test of how sudo reads its rules (LEXER_TEST in the options): one file at a time in
 # /etc/sudoers.d, then `sudo -l -U anna` as root says what sudo made of it. The scanner's sudoers
 # check assumes these readings (a comment that ends in a backslash continues nothing, a rule that

@@ -1069,6 +1069,43 @@ def lexer_test(work, desktop):
         print(f"  {name.decode()}: {outcome.decode()}")
 
 
+def nightly_test(work, deb, previous):
+    """The nightly service as systemd runs it, in a fresh main machine without a network: see
+    guest-detonate.sh, NIGHTLY_TEST. The scanner of the machine runs scanner-diff.service twice;
+    then `previous` (the version before it) is installed and makes a baseline, `deb` (the scanner of
+    the machine) is installed over it and runs again. Only the console log comes back; its fixed
+    lines say which checks passed."""
+    images = images_of(work)
+    if not (images / "golden.qcow2").exists():
+        stop("prepare the main machine first: prepare --desktop none")
+    for package in (deb, previous):
+        if not package.is_file():
+            stop(f"{package} is not there")
+    check_host()
+    result = next_result_folder(work)
+    result.mkdir(parents=True)
+    run = pathlib.Path(tempfile.mkdtemp(prefix="run-", dir=work))
+    try:
+        options = run / "options"
+        options.write_text("NIGHTLY_TEST=1\nWAIT=0\nRUN_AS=anna\nONLY=any\n")
+        iso(run / "sample.iso", "SAMPLE", [("options", options), ("scanner.deb", deb.resolve()), ("previous.deb", previous.resolve())])
+        box = sandbox(images, run)
+        check_isolation(box)
+        same_as_built(images, ["base.qcow2", "system.qcow2", "golden.qcow2"])
+        subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", "/images/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
+        print("scanner-diff.service twice, and after an upgrade from the version before, without a network …")
+        subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", "5400",
+                        *box, *MACHINE, "-nic", "none",
+                        "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
+                        "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
+                        "-serial", "file:/run-dir/console.log", "-serial", "file:/run-dir/unused.b64"], check=False)
+        log = clean_log(run / "console.log", result / "console.log") if (run / "console.log").exists() else b""
+    finally:
+        shutil.rmtree(run, ignore_errors=True)
+    for name, outcome in re.findall(rb"LAB: nightly check ([a-z-]+) (passed|failed)", log):
+        print(f"  {name.decode()}: {outcome.decode()}")
+
+
 class Parser(argparse.ArgumentParser):
     """What was typed wrong is not repeated: someone who reads "key" as "your key" has put the
     Auth-Key there, and it should not be shown on the screen again."""
@@ -1130,7 +1167,10 @@ def main():
     helped.add_argument("--settle", type=int, default=60, help="seconds to wait once the session is up")
     lexed = commands.add_parser("lexer-test", help="how sudo reads its rules (sudo -l -U), in a machine without a network")
     lexed.add_argument("--desktop", choices=HELPER_DESKTOPS, default="xfce", help="the machine to use (it has sudo and an administrator)")
-    for command in (go, many, honest, screens, helped, lexed):
+    nightly = commands.add_parser("nightly-test", help="the nightly service, twice and after an upgrade, in a machine without a network")
+    nightly.add_argument("--deb", type=pathlib.Path, required=True, help="the scanner of the main machine")
+    nightly.add_argument("--previous", type=pathlib.Path, required=True, help="the version before it")
+    for command in (go, many, honest, screens, helped, lexed, nightly):
         command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
@@ -1143,7 +1183,7 @@ def main():
         if not RUN_NAME.fullmatch(args.run_name):
             parser.error("--run-name takes letters, digits and - (at most 40)")
         RUN["name"] = args.run_name
-    if args.command in ("run", "series", "clean", "desktop-clean", "helper-test", "lexer-test"):
+    if args.command in ("run", "series", "clean", "desktop-clean", "helper-test", "lexer-test", "nightly-test"):
         # before anything is downloaded or touched
         check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
@@ -1165,6 +1205,8 @@ def main():
     elif args.command == "lexer-test":
         check_host()
         lexer_test(work, args.desktop)
+    elif args.command == "nightly-test":
+        nightly_test(work, args.deb, args.previous)
     elif args.command == "desktop-clean":
         check_host()
         desktop_clean(work, list(dict.fromkeys(args.desktop)), max(30, min(args.settle, 900)))

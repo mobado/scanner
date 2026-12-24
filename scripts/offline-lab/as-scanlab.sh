@@ -14,6 +14,10 @@
 #                                                       the window as an administrator and as not one
 #   sh scripts/offline-lab/as-scanlab.sh lexers         how sudo reads its rules (sudo -l -U), in the
 #                                                       xfce test machine, without a network
+#   sh scripts/offline-lab/as-scanlab.sh nightly        the nightly service (scanner-diff.service) as
+#                                                       systemd runs it, twice, and after an upgrade
+#                                                       from the version before this one (the next
+#                                                       lower one in dist/) with its baseline
 #   sh scripts/offline-lab/as-scanlab.sh update         only bring the lab up to date
 #   sh scripts/offline-lab/as-scanlab.sh rebuild        after an ALARM about the test machine's
 #                                                       images that you have looked into: build it
@@ -67,6 +71,7 @@ case "${1:-}" in
 update) mode=update ;;
 rebuild) mode=rebuild ;;
 status) mode=status ;;
+nightly) mode=nightly ;;
 lexers)
     mode=lexers
     desktops=xfce
@@ -114,7 +119,7 @@ again)
 *)
     count=${1:-1}
     case "$count" in
-    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, clean, helper, lexers, again SHA256" ;;
+    *[!0-9]* | "") fail "give a number of samples, such as 1, or one of: update, clean, helper, lexers, nightly, again SHA256" ;;
     esac
     ;;
 esac
@@ -131,6 +136,7 @@ clean) what="false-alarm test${only:+ ($only)}" ;;
 desktop) what="desktop false-alarm test: $desktops" ;;
 helper) what="helper test: $desktops" ;;
 lexers) what="sudo rules test" ;;
+nightly) what="nightly service test" ;;
 update) what="bringing the lab up to date" ;;
 rebuild) what="building the test machine again from a new Debian image" ;;
 *) what=$mode ;;
@@ -454,6 +460,12 @@ update_lab() {
         place "$here/$f" "$f"
     done
     place "$deb" "$deb_name"
+    if [ "$mode" = nightly ]; then
+        # the version before this one: the next lower in dist/ (sort -V), for the upgrade
+        previous=$(ls "$app"/dist/scanner_*_amd64.deb 2>/dev/null | sort -V | grep -vxF "$deb" | tail -n 1 || true)
+        [ -n "$previous" ] || fail "the nightly test also needs the version before this one in dist/"
+        place "$previous" previous.deb
+    fi
     for old in "$install"/scanner_*_amd64.deb; do
         if [ -e "$old" ] && [ "$old" != "$install/$deb_name" ]; then
             rm -f "$old"
@@ -597,6 +609,8 @@ bring_back() {
     summarized=0
     if [ "$mode" = lexers ]; then
         python3 -I "$here/summarize.py" --lexers "$back" || summarized=$?
+    elif [ "$mode" = nightly ]; then
+        python3 -I "$here/summarize.py" --nightly "$back" || summarized=$?
     elif [ "$mode" = helper ]; then
         python3 -I "$here/summarize.py" --helper "$(printf '%s' "$desktops" | tr ' ' ',')" "$back" || summarized=$?
     elif [ "$mode" = desktop ]; then
@@ -663,6 +677,11 @@ if [ "$mode" = again ]; then
     max=1
     tell_status running "running: $what"
     as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" run "$work/samples/$again.zip" || status=$?
+elif [ "$mode" = nightly ]; then
+    max=1
+    tell_status running "running: $what"
+    as_lab python3 -I "$install/lab.py" --work "$work" --images "$images" --image-record "$images_record" --run-name "$name" \
+        nightly-test --deb "$install/$deb_name" --previous "$install/previous.deb" || status=$?
 elif [ "$mode" = lexers ]; then
     max=1
     prepare_machine desktop-xfce xfce
@@ -728,7 +747,8 @@ check_lab_user
 check_images
 tell_status running "bringing the reports back"
 bring_back
-if { [ "$mode" = clean ] || [ "$mode" = desktop ] || [ "$mode" = helper ] || [ "$mode" = lexers ]; } && [ "$status" = 0 ]; then
+if { [ "$mode" = clean ] || [ "$mode" = desktop ] || [ "$mode" = helper ] || [ "$mode" = lexers ] || [ "$mode" = nightly ]; } &&
+    [ "$status" = 0 ]; then
     status=$summarized
 fi
 exit "$status"

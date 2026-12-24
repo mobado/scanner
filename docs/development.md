@@ -26,8 +26,8 @@ pointing to `/tmp`, a cron file, a deleted running binary in `/tmp`, a SUID copy
 removes everything afterwards. It refuses to run without the flag and warns on physical hardware.
 
 `python3 -I scripts/lexer-test.py` asks sudo (`visudo -c -f`) and libpam (`pam_start_confdir`, with
-only `pam_permit` and `pam_deny`) how they read comments, `\` continuations, `NOPASSWD` tags and
-`[success=N]` jumps, which the PAM and sudoers checks assume. It reads files of its own in a private
+only `pam_permit`, `pam_deny` and `pam_debug`) how they read comments, `\` continuations, `NOPASSWD`
+tags, controls in brackets and the errors they name, which the PAM and sudoers checks assume. It reads files of its own in a private
 temporary folder and changes nothing on the computer.
 
 ## Withdrawing a broken release
@@ -45,6 +45,14 @@ broken:
 3. Fix the problem in a new version and release that. Computers that already installed the
    broken version get the new one with their next update; apt does not go back to an older
    version by itself.
+
+## Testing the nightly service
+
+`sh scripts/offline-lab/as-scanlab.sh nightly` runs `scanner-diff.service` as systemd runs it in
+a lab machine without a network: twice from a clean state (the first run saves the baseline, the
+second compares with it), then after an upgrade from the version before this one, with that
+version's baseline. It needs both `.deb` files in `dist/`. See
+[scripts/offline-lab/README.md](../scripts/offline-lab/README.md#the-test-of-the-nightly-service).
 
 ## Testing the administrator helper on real desktops
 

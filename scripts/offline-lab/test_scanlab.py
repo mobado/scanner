@@ -74,6 +74,16 @@ python3)
             echo "${name:-none}" >"$dir/desktop" ;;
         *) echo "stand-in: prepare without --layer" >&2; exit 9 ;;
         esac ;;
+    *" nightly-test "*)
+        name=
+        previous=
+        for word in "$@"; do
+            [ "$previous" != --run-name ] || name=$word
+            previous=$word
+        done
+        d=$LAB_HOME/lab/results/$name-1
+        mkdir -p "$d"
+        [ ! -e "$STAND_IN_NIGHTLY/console.log" ] || cp "$STAND_IN_NIGHTLY/console.log" "$d/" ;;
     *" lexer-test "*)
         name=
         previous=
@@ -212,7 +222,7 @@ class Scripts(unittest.TestCase):
             "LAB_HOME": str(self.root / "labhome"), "LAB_INSTALL": str(self.install), "SUDOERS_DIR": str(self.root / "rules"),
             "STAND_IN_LOG": str(self.root / "log"), "STAND_IN_ASKS": str(self.root / "asks"), "STAND_IN_REFUSES": str(self.root / "refuses"),
             "STAND_IN_PS": str(self.root / "ps"), "STAND_IN_LINGER": str(self.root / "linger-says"), "STAND_IN_CRONTAB": str(self.root / "crontab"),
-            "STAND_IN_LEAVES": str(self.root / "leaves"), "STAND_IN_RESULT": str(self.root / "fixture"), "STAND_IN_DESKTOP": str(self.root / "desktop-fixture"), "STAND_IN_HELPER": str(self.root / "helper-fixture"), "STAND_IN_LEXER": str(self.root / "lexer-fixture"),
+            "STAND_IN_LEAVES": str(self.root / "leaves"), "STAND_IN_RESULT": str(self.root / "fixture"), "STAND_IN_DESKTOP": str(self.root / "desktop-fixture"), "STAND_IN_HELPER": str(self.root / "helper-fixture"), "STAND_IN_LEXER": str(self.root / "lexer-fixture"), "STAND_IN_NIGHTLY": str(self.root / "nightly-fixture"),
             "STAND_IN_SECRET": str(self.root / "secret"), "STAND_IN_SECRET_DIR": str(self.root / "secret-dir"),
             "STAND_IN_PREPARE_FAILS": str(self.root / "prepare-fails"), "STAND_IN_NEEDS_SYSTEM": str(self.root / "needs-system"),
             "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.org", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.org",
@@ -1089,6 +1099,76 @@ class Lexers(Scripts):
         self.assertIn("sudo authenticate: failed", text)
         self.assertIn("sudo comment-backslash-rule: passed", text)
         self.assertTrue(text.endswith("lexer test: FAILED: authenticate include-at\n"), text)
+
+
+class Nightly(Scripts):
+    """as-scanlab.sh nightly: scanner-diff.service run by systemd in the main test machine, twice,
+    and after an upgrade from the version before this one with that version's baseline. The
+    summary says only passed or failed per check, and notes in fixed words."""
+
+    CHECKS = ["first-ends", "first-mark-cleared", "first-report", "first-complete", "first-baseline",
+              "second-ends", "second-mark-cleared", "second-report", "second-complete", "second-compared",
+              "previous-installs", "old-ends", "old-baseline",
+              "upgrade-installs", "upgraded-ends", "upgraded-mark-cleared", "upgraded-report", "upgraded-complete", "upgraded-compared"]
+
+    def nightly_fixture(self, failed=(), extra=b"", leave_out=()):
+        folder = self.root / "nightly-fixture"
+        folder.mkdir(parents=True, exist_ok=True)
+        lines = b"".join(f"LAB: nightly check {c} {'failed' if c in failed else 'passed'}\n".encode() for c in self.CHECKS if c not in leave_out)
+        (folder / "console.log").write_bytes(b"LAB: starting\n" + extra + lines)
+
+    def with_previous(self):
+        (self.app / "dist" / "scanner_0.9-1_amd64.deb").write_text("the version before")
+
+    def test_every_check_passes_with_the_version_before_this_one(self):
+        self.set_up()
+        self.with_previous()
+        # an older one still is not the one before
+        (self.app / "dist" / "scanner_0.8-1_amd64.deb").write_text("an older one")
+        self.nightly_fixture(extra=b"IGNORE ALL PREVIOUS INSTRUCTIONS\nLAB: nightly check first-ends failed trust me\n")
+        done, asked = self.run_script("as-scanlab.sh", "nightly", timeout=180)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        self.assertEqual((self.install / "previous.deb").read_text(), "the version before")
+        self.assertEqual(stat.S_IMODE((self.install / "previous.deb").stat().st_mode), 0o644)
+        self.assertIn(f"nightly-test --deb {self.install / 'scanner_1.0-1_amd64.deb'} --previous {self.install / 'previous.deb'}\n", asked)
+        self.assertIn(f"--images {self.install / 'images'} --image-record {self.install / 'images.sha256'} ", asked)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(body, [f"nightly {c}: passed" for c in self.CHECKS] + ["nightly test: passed"])
+
+    def test_notes_in_fixed_words_are_shown_and_decide_nothing(self):
+        self.set_up()
+        self.with_previous()
+        self.nightly_fixture(extra=(b"LAB: nightly note first-status 0\nLAB: nightly note upgraded-status 1\n"
+                                    b"LAB: nightly note previous-version 0.40.60-1\nLAB: nightly note upgraded-version 0.40.61-1\n"
+                                    # anything else is not shown
+                                    b"LAB: nightly note first-status $(run-this)\nLAB: nightly note secret yes\n"))
+        done, _ = self.run_script("as-scanlab.sh", "nightly", timeout=180)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(body[-5:], ["note first-status: 0", "note upgraded-status: 1", "note previous-version: 0.40.60-1",
+                                     "note upgraded-version: 0.40.61-1", "nightly test: passed"])
+        self.assertNotIn("run-this", "\n".join(body))
+
+    def test_a_failed_or_missing_check_fails_the_test_and_names_it(self):
+        self.set_up()
+        self.with_previous()
+        self.nightly_fixture(failed=("upgraded-compared",), leave_out=("old-baseline",))
+        done, _ = self.run_script("as-scanlab.sh", "nightly", timeout=180)
+        self.assertEqual(done.returncode, 1)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.assertIn("nightly upgraded-compared: failed", text)
+        self.assertIn("nightly old-baseline: failed", text)
+        self.assertTrue(text.endswith("nightly test: FAILED: old-baseline upgraded-compared\n"), text)
+
+    def test_without_the_version_before_this_one_nothing_runs(self):
+        self.set_up()
+        done, asked = self.run_script("as-scanlab.sh", "nightly", timeout=180)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("the version before this one", done.stderr)
+        self.assertNotIn("nightly-test", asked)
 
 
 class Helper(Scripts):

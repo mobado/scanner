@@ -383,6 +383,49 @@ class Closing(unittest.TestCase):
         self.assertNotIn("\x07", saved)
         self.assertIn("LAB: starting\n", saved)
 
+    def test_the_nightly_test_runs_both_versions_without_a_network_on_the_checked_machine(self):
+        images = self.work / "images"
+        images.mkdir()
+        for name in ["base.qcow2", "system.qcow2", "golden.qcow2"]:
+            (images / name).write_bytes(name.encode())
+            (images / name).chmod(0o444)
+        record = self.work / "images.sha256"
+        record.write_text("".join(f"{lab.sha256(images / n)}  {n}\n" for n in ["base.qcow2", "system.qcow2", "golden.qcow2"]))
+        self.pretend(lab, "IMAGES", {"dir": images, "record": record})
+        deb, previous = self.work / "new.deb", self.work / "previous.deb"
+        deb.write_bytes(b"new")
+        previous.write_bytes(b"old")
+        ran, discs = [], []
+
+        def run(command, **kwargs):
+            ran.append(command)
+            if "-serial" in command:
+                folder = pathlib.Path(command[command.index("/run-dir") - 1])
+                (folder / "console.log").write_bytes(b"LAB: nightly check first-ends passed\n")
+
+        self.pretend(lab.subprocess, "run", run)
+        self.pretend(lab, "iso", lambda target, label, files: discs.append((label, {n: pathlib.Path(p).read_bytes() for n, p in files})))
+        self.pretend(lab, "check_isolation", lambda box: None)
+        self.pretend(lab, "check_host", lambda: None)
+        _, printed = self.quietly(lab.nightly_test, self.work, deb, previous)
+        self.assertIn("first-ends: passed", printed)
+        machine = ran[-1]
+        self.assertEqual(machine[machine.index("-nic") + 1], "none")
+        self.assertNotIn("-netdev", machine)
+        self.assertEqual(ran[-2][ran[-2].index("-b") + 1], "/images/golden.qcow2")
+        label, files = discs[-1]
+        self.assertEqual(label, "SAMPLE")
+        self.assertEqual((files["scanner.deb"], files["previous.deb"]), (b"new", b"old"))
+        self.assertIn(b"NIGHTLY_TEST=1\n", files["options"])
+        # an image that is not what the record says: nothing starts
+        (images / "system.qcow2").chmod(0o644)
+        (images / "system.qcow2").write_bytes(b"changed")
+        (images / "system.qcow2").chmod(0o444)
+        ran.clear()
+        lab.shutil.rmtree(self.work / "results")
+        self.assertRaisesRegex(SystemExit, "changed between two runs", self.quietly, lab.nightly_test, self.work, deb, previous)
+        self.assertFalse([c for c in ran if "-serial" in c])
+
     def test_the_scanner_layer_is_made_without_a_network_on_the_checked_desktop_layer(self):
         images = self.work / "images"
         (images / "desktop-kde").mkdir(parents=True)
