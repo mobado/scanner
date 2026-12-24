@@ -522,16 +522,43 @@ pub const FORMAT_VERSION: u32 = 1;
 /// The time limit of a module may be set from one minute to half an hour.
 pub const MODULE_TIME_RANGE: (u64, u64) = (60, 1800);
 
-/// Simple glob: '*' matches any characters except '/'.
+/// Simple glob: '*' matches any characters except '/'. In time in proportion to the lengths: the
+/// pattern and the text are matched part by part between the `/`, which `*` does not cross.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
-    fn rec(p: &[u8], t: &[u8]) -> bool {
-        match p.first() {
-            None => t.is_empty(),
-            Some(b'*') => (0..=t.len()).take_while(|i| *i == 0 || t[i - 1] != b'/').any(|i| rec(&p[1..], &t[i..])),
-            Some(c) => t.first() == Some(c) && rec(&p[1..], &t[1..]),
+    // without making strings: the file system walk asks this for every file it meets
+    let (mut parts, mut texts) = (pattern.split('/'), text.split('/'));
+    loop {
+        match (parts.next(), texts.next()) {
+            (None, None) => return true,
+            (Some(p), Some(t)) if wildcard_match(p.as_bytes(), t.as_bytes(), None) => {}
+            _ => return false,
         }
     }
-    rec(pattern.as_bytes(), text.as_bytes())
+}
+
+/// `*` (any run) and, when `any_one` is given, that character for exactly one, matched with two
+/// pointers: on a mismatch the last `*` takes one more character, so it takes time in proportion
+/// to the lengths times the number of `*`, never exponential.
+pub fn wildcard_match<T: PartialEq + Copy + From<u8>>(pattern: &[T], text: &[T], any_one: Option<T>) -> bool {
+    let star = T::from(b'*');
+    let (mut p, mut t) = (0, 0);
+    let mut back: Option<(usize, usize)> = None;
+    while t < text.len() {
+        if p < pattern.len() && pattern[p] == star {
+            back = Some((p, t));
+            p += 1;
+        } else if p < pattern.len() && (pattern[p] == text[t] || Some(pattern[p]) == any_one) {
+            p += 1;
+            t += 1;
+        } else if let Some((sp, st)) = back {
+            p = sp + 1;
+            t = st + 1;
+            back = Some((sp, st + 1));
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == star)
 }
 
 mod approvals;

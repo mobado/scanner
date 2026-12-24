@@ -129,5 +129,6 @@ mod verify_tip_checks;
 mod watch_changes_and_desktop_file_checks;
 mod watch_checks;
 mod watch_helper_and_guard_checks;
+mod wildcard_time_checks;
 mod window_checks;
 mod window_whitelist_checks;

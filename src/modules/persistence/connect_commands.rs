@@ -157,17 +157,9 @@ fn ssh_includes(ctx: &ScanCtx, text: &str, base: &str, home: &str) -> Vec<String
 
 /// `*` and `?` as ssh matches file names.
 fn wildcard(pattern: &str, name: &str) -> bool {
-    fn rec(p: &[char], n: &[char]) -> bool {
-        match p.split_first() {
-            None => n.is_empty(),
-            Some(('*', rest)) => (0..=n.len()).any(|i| rec(rest, &n[i..])),
-            Some(('?', rest)) => !n.is_empty() && rec(rest, &n[1..]),
-            Some((c, rest)) => n.first() == Some(c) && rec(rest, &n[1..]),
-        }
-    }
     let p: Vec<char> = pattern.chars().collect();
     let n: Vec<char> = name.chars().collect();
-    !name.starts_with('.') && rec(&p, &n)
+    !name.starts_with('.') && crate::config::wildcard_match(&p, &n, Some('?'))
 }
 
 /// The commands of a wg-quick file: `#` starts a comment anywhere on a line, as wg-quick reads it,
@@ -344,5 +336,25 @@ pub(crate) fn check_connect_commands(ctx: &ScanCtx, col: &mut Collector, homes: 
                 .verify(Verify::cmd("grep -n -i -E --").arg(s.pattern).arg(path))
                 .verify(Verify::cmd("dpkg -S").arg(path)),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wildcard;
+
+    #[test]
+    fn twenty_stars_against_255_characters_take_under_a_millisecond() {
+        let name = "a".repeat(255);
+        let pattern = "*a".repeat(20) + "b";
+        let started = std::time::Instant::now();
+        assert!(!wildcard(&pattern, &name));
+        assert!(started.elapsed() < std::time::Duration::from_millis(1), "{:?}", started.elapsed());
+        assert!(wildcard("*.conf", "x.conf"));
+        assert!(wildcard("a?c*", "abcdef"));
+        assert!(!wildcard("a?c", "ac"));
+        assert!(!wildcard("*", ".hidden"));
+        assert!(wildcard("*a*", "banana"));
+        assert!(!wildcard("*x*", "banana"));
     }
 }
