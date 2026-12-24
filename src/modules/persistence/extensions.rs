@@ -67,6 +67,23 @@ pub(super) fn check_extensions(ctx: &ScanCtx, col: &mut Collector) {
     for Kind { name: kind, folders, service, over, release } in KINDS {
         let on = switched_on(ctx, service);
         let laid = over.iter().any(|place| mounted.iter().any(|m| m == place));
+        // a layer that lies there now while no folder holds an extension: loaded, then removed
+        let empty = folders.iter().all(|folder| ctx.sys.dir_names(folder).is_empty());
+        let explained = crate::exceptions::LAYER_EXPLAINED_BY.iter().any(|p| ctx.sys.symlink_metadata(p).is_ok());
+        if empty && !explained {
+            for place in over.iter().filter(|place| mounted.iter().any(|m| m == *place)) {
+                col.push(
+                    Finding::new(Severity::High, MODULE, "PERS-SYSEXT", format!("A layer lies over {place}, and no {kind} is installed"))
+                        .path(place)
+                        .evidence(format!("{place}: an overlay in the mount table
+none of {} holds a {kind}", folders.join(", ")))
+                        .about([format!("{place} layer without {kind}")])
+                        .description(format!("Files are laid over {place} as a {kind} lays them, but the folders such files are kept in are empty. That is what a {kind} looks like that was loaded and then deleted to hide it: its programs still take the place of the system's until the next start or `{} unmerge`. A live system or a container would explain it, and this is neither.", service.trim_end_matches(".service")))
+                        .verify(Verify::cmd("findmnt").arg(place))
+                        .verify(Verify::cmd(if kind.starts_with("system") { "systemd-sysext status" } else { "systemd-confext status" })),
+                );
+            }
+        }
         for folder in folders {
             let names = ctx.sys.dir_names(folder);
             let left = names.len().saturating_sub(SHOWN);

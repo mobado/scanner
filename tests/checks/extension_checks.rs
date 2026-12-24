@@ -84,3 +84,34 @@ fn an_extension_laid_over_usr_now_is_high() {
     );
     assert_eq!(extensions(&scan(root)), [("/var/lib/extensions/x.raw".to_string(), Severity::High)]);
 }
+
+const SYSEXT_OVER_USR: &str = "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n90 22 0:50 / /usr ro,relatime shared:40 - overlay sysext ro,lowerdir=/run/systemd/sysext/meta/usr:/usr\n";
+
+#[test]
+fn a_layer_left_over_usr_after_its_extension_was_removed_is_high() {
+    // loaded, then its file deleted: the files still lie over /usr, and no folder shows them
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/proc/1/mountinfo", SYSEXT_OVER_USR);
+    let found = extensions(&scan(root));
+    assert_eq!(found, [("/usr".to_string(), Severity::High)]);
+    // the same over /etc, for a configuration extension
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(
+        dir.path(),
+        "/proc/1/mountinfo",
+        "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n91 22 0:51 / /etc ro - overlay confext ro,lowerdir=/run/systemd/confext/meta/etc:/etc\n",
+    );
+    assert_eq!(extensions(&scan(dir.path())), [("/etc".to_string(), Severity::High)]);
+    // a live system and a container lay their own layers: quiet
+    for marker in ["/run/live/medium/x", "/.dockerenv", "/run/.containerenv", "/run/systemd/container"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/proc/1/mountinfo", SYSEXT_OVER_USR);
+        write(dir.path(), marker, "");
+        assert_eq!(extensions(&scan(dir.path())), [], "{marker}");
+    }
+    // an overlay only on / (how live systems and containers start) is no layer over /usr
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/proc/1/mountinfo", "22 1 0:30 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/b\n");
+    assert_eq!(extensions(&scan(dir.path())), []);
+}
