@@ -1175,3 +1175,131 @@ fn include_and_substack_in_any_case_are_followed() {
         report.findings.iter().map(|f| (&f.rule, &f.title)).collect::<Vec<_>>()
     );
 }
+
+/// What a sudoers file gives: the rule ids with their severities.
+fn sudo_file(text: &str) -> Vec<(String, Severity)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", text);
+    rules(dir.path()).into_iter().filter(|(r, _)| r.starts_with("PERS-SUDO")).collect()
+}
+
+fn worst_sudo(text: &str) -> Option<Severity> {
+    sudo_file(text).into_iter().map(|(_, s)| s).max()
+}
+
+#[test]
+fn sudo_settings_and_rules_that_give_root_without_the_password_are_at_least_medium() {
+    // each was accepted by visudo, and gave root without the right password with the real sudo
+    for text in [
+        "Defaults exempt_group=users\n",
+        "Defaults ! authenticate\n",
+        "Defaults !!!authenticate\n",
+        "Defaults pam_service=own_file\n",
+        "Defaults pam_login_service=own_file\n",
+        "Cmnd_Alias X=ALL\nanna ALL=(ALL) NOPASSWD: X\n",
+        "anna ALL=(ALL) NOPASSWD: X\nCmnd_Alias X=ALL\n",
+        "Cmnd_Alias X=Y\nCmnd_Alias Y=/bin/sh\nanna ALL=(ALL) NOPASSWD: X\n",
+        "Cmnd_Alias A=/bin/ls : B=ALL\nanna ALL=NOPASSWD: B\n",
+        "anna ALL=NOPASSWD: /bin/ls : ALL=NOPASSWD: ALL\n",
+        "anna ALL = (root) NOPASSWD: /bin/ls, (ALL:ALL) ALL\n",
+    ] {
+        assert!(worst_sudo(text) >= Some(Severity::Medium), "{text:?}: {:?}", sudo_file(text));
+    }
+    // a second list after `:` starts without the tags of the first; a PASSWD tag asks again
+    for text in ["anna ALL=NOPASSWD: /bin/ls : ALL= ALL\n", "anna ALL = (root) NOPASSWD: /bin/ls, PASSWD: ALL\n"] {
+        assert_eq!(worst_sudo(text), Some(Severity::Low), "{text:?}: {:?}", sudo_file(text));
+    }
+    // aliases that name each other end, and give no more than what they hold
+    let cycle = "Cmnd_Alias X=Y\nCmnd_Alias Y=X\nanna ALL=(ALL) NOPASSWD: X\n";
+    assert_eq!(worst_sudo(cycle), Some(Severity::Low), "{:?}", sudo_file(cycle));
+    // the double negation is no negation
+    assert_eq!(worst_sudo("Defaults !!authenticate\n"), None);
+}
+
+#[test]
+fn nopasswd_for_a_program_that_easily_gives_root_a_wildcard_or_a_file_others_change_is_medium() {
+    for line in [
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/vim",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/less",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/find",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/tar",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/tee",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/cp",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/systemctl",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/less /var/log/*",
+        "anna ALL=(ALL) NOPASSWD: /usr/bin/*",
+        "anna ALL=(ALL) CHROOT=* NOPASSWD: /bin/ls",
+    ] {
+        let found = sudo_line(line);
+        assert!(found.contains(&("PERS-SUDO-NOPASSWD".to_string(), Severity::Medium)), "{line}: {found:?}");
+    }
+    // a program the user can change
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", "anna ALL=(ALL) NOPASSWD: /opt/tool/run\n");
+    write(dir.path(), "/opt/tool/run", "#!/bin/sh\n");
+    fs::set_permissions(dir.path().join("opt/tool"), fs::Permissions::from_mode(0o777)).expect("chmod");
+    let found = rules(dir.path());
+    assert!(found.contains(&("PERS-SUDO-NOPASSWD".to_string(), Severity::Medium)), "{found:?}");
+    // the same program with fixed arguments is not as good as a shell
+    for line in
+        ["anna ALL=(ALL) NOPASSWD: /usr/bin/systemctl restart nginx", "anna ALL=(ALL) NOPASSWD: /usr/bin/less \"\""]
+    {
+        let levels: Vec<Severity> = sudo_line(line).iter().map(|(_, s)| *s).collect();
+        assert_eq!(levels, [Severity::Low], "{line}");
+    }
+}
+
+#[test]
+fn sudo_plugins_search_paths_and_chroots_in_defaults_are_judged() {
+    // a group plugin is loaded as root, as a plugin of sudo.conf is
+    let found = sudo_line("Defaults group_plugin=\"/tmp/x.so\"");
+    assert!(found.contains(&("PERS-SUDO-PLUGIN".to_string(), Severity::High)), "{found:?}");
+    assert_eq!(sudo_line("Defaults group_plugin=\"group_file.so /etc/sudo.group\""), []);
+    // a folder everyone can write to in the search path of commands run as root
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", "Defaults secure_path=\"/tmp:/usr/bin\"\n");
+    fs::create_dir_all(dir.path().join("tmp")).expect("mkdir");
+    fs::set_permissions(dir.path().join("tmp"), fs::Permissions::from_mode(0o1777)).expect("chmod");
+    let found = rules(dir.path());
+    assert!(found.contains(&("PERS-SUDO-ENV".to_string(), Severity::High)), "{found:?}");
+    // the user chooses the root folder of the command
+    assert!(sudo_line("Defaults runchroot=*").iter().any(|(_, s)| *s >= Severity::Medium));
+}
+
+#[test]
+fn an_administrator_added_by_a_file_of_no_package_is_low_and_debians_sudoers_is_quiet() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers.d/anna", "anna ALL=(ALL:ALL) ALL\n");
+    let found = rules(dir.path());
+    assert!(found.contains(&("PERS-SUDO-ADMIN".to_string(), Severity::Low)), "{found:?}");
+    // a group, as Debian's own rule for sudo, is not a named user
+    assert_eq!(sudo_line("%admins ALL=(ALL:ALL) ALL"), []);
+    // Debian 13's own /etc/sudoers
+    let debian = "Defaults\tenv_reset\nDefaults\tmail_badpass\nDefaults\tsecure_path=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\nDefaults\tuse_pty\nroot\tALL=(ALL:ALL) ALL\n%sudo\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", debian);
+    write(dir.path(), "/etc/sudoers.d/README", "# nothing\n");
+    for folder in ["usr/local/sbin", "usr/local/bin", "usr/sbin", "usr/bin", "sbin", "bin"] {
+        fs::create_dir_all(dir.path().join(folder)).expect("mkdir");
+    }
+    let found: Vec<_> = rules(dir.path()).into_iter().filter(|(r, _)| r.starts_with("PERS-SUDO")).collect();
+    assert_eq!(found, []);
+}
+
+#[test]
+fn doas_without_a_password_is_judged_as_sudo_is() {
+    let doas = |text: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/doas.conf", text);
+        rules(dir.path()).into_iter().filter(|(r, _)| r.starts_with("PERS-SUDO")).collect::<Vec<_>>()
+    };
+    assert!(doas("permit nopass anna\n").contains(&("PERS-SUDO-NOPASSWD".to_string(), Severity::Medium)));
+    assert!(doas("permit nopass :wheel as root cmd /bin/sh\n")
+        .contains(&("PERS-SUDO-NOPASSWD".to_string(), Severity::Medium)));
+    let levels: Vec<Severity> = doas("permit nopass anna cmd /usr/sbin/reboot\n").iter().map(|(_, s)| *s).collect();
+    assert_eq!(levels, [Severity::Low]);
+    assert!(doas("permit keepenv anna\n").contains(&("PERS-SUDO-ENV".to_string(), Severity::High)));
+    assert!(doas("permit setenv { LD_PRELOAD } anna\n").contains(&("PERS-SUDO-ENV".to_string(), Severity::High)));
+    // with the password, and a comment, nothing
+    assert_eq!(doas("# permit nopass anna\npermit persist :wheel\n"), []);
+}

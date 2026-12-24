@@ -612,7 +612,7 @@ def helper_lines(folder, desktops):
 
 # the checks of the sudo test, in order (guest-detonate.sh, LEXER_TEST)
 LEXER_CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-continued", "nopasswd-space", "nopasswd-tags",
-                "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule"]
+                "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule", "wrong-password-is-refused", "exempt-group", "authenticate-with-a-space", "authenticate-twice-negated", "pam-service", "cmnd-alias", "alias-through-alias", "second-list", "second-list-own-tags", "passwd-tag-asks-again"]
 LEXER_LINE = re.compile(rb"^LAB: lexer check (" + b"|".join(c.encode() for c in LEXER_CHECKS) + rb") (passed|failed)\r?$", re.M)
 
 

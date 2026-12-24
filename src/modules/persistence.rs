@@ -22,6 +22,7 @@ pub mod python;
 pub mod rules;
 pub mod ssh;
 pub mod startup;
+mod sudo_rules;
 pub mod system;
 pub mod tmpfiles;
 pub mod udev_command;

@@ -177,7 +177,7 @@ fn home_of<'a>(homes: &'a Homes, path: &str) -> Option<&'a (String, u32, String)
 
 /// The accounts and groups of the scanned system.
 #[derive(Default)]
-struct Accounts {
+pub(super) struct Accounts {
     users: HashMap<u32, String>,
     /// Group id -> name and the user ids of its members (listed, or with it as primary group).
     groups: HashMap<u32, (String, BTreeSet<u32>)>,
@@ -187,7 +187,7 @@ struct Accounts {
     unread_acls: std::cell::RefCell<BTreeSet<String>>,
 }
 
-fn accounts(ctx: &ScanCtx) -> Accounts {
+pub(super) fn accounts(ctx: &ScanCtx) -> Accounts {
     let mut found = Accounts::default();
     let mut read = |path: &'static str| {
         ctx.sys.read_string(path).unwrap_or_else(|_| {
@@ -273,7 +273,7 @@ fn access_list(ctx: &ScanCtx, path: &str) -> Result<Option<Vec<AclEntry>>, ()> {
 
 /// Can someone other than root and the `trusted` users change this folder or file, through its own
 /// permissions or those of a folder above it? The check stops at a link (which is followed separately).
-fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path: &str) -> Option<String> {
+pub(super) fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path: &str) -> Option<String> {
     let mut prefixes = vec!["/".to_string()];
     let mut at = String::new();
     for part in path.split('/').filter(|p| !p.is_empty()) {
@@ -337,7 +337,7 @@ fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path
 
 /// In a copy of a system (not the running one), the owner of its top folder stands in for root: a
 /// copy unpacked by a normal user belongs to that user throughout.
-fn copy_owner(ctx: &ScanCtx) -> Option<u32> {
+pub(super) fn copy_owner(ctx: &ScanCtx) -> Option<u32> {
     (!ctx.sys.is_live()).then(|| ctx.sys.metadata("/").ok().map(|m| m.uid())).flatten()
 }
 

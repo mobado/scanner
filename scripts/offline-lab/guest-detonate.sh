@@ -267,6 +267,39 @@ END
     # `#` followed by a digit is anna's user id: a rule for her, not a comment
     printf '#%s ALL=(ALL) NOPASSWD: ALL\n' "$(id -u anna)" | put "$rule"
     expect uid-rule yes "NOPASSWD: ALL"
+    # what sudo grants, not only what it lists: does anna, an administrator with a password, get
+    # root with a wrong one? (-S reads it from the pipe, -k forgets one given before)
+    gets_root() {
+        got=$(printf 'wrong\n' | runuser -u anna -- timeout 20 sudo -S -k -p '' /usr/bin/id -u 2>/dev/null)
+        if [ "$got" = 0 ]; then found=yes; else found=no; fi
+        if [ "$found" = "$2" ]; then check "$1" yes; else check "$1" no; fi
+        rm -f "$rule" /etc/pam.d/lexer-pam
+    }
+    gets_root wrong-password-is-refused no
+    # exempt_group: anna in the group users, as she may already be
+    in_users=no
+    id -nG anna | tr ' ' '\n' | grep -qx users && in_users=yes
+    usermod -aG users anna
+    printf 'Defaults exempt_group=users\n' | put "$rule"
+    gets_root exempt-group yes
+    [ "$in_users" = yes ] || gpasswd -d anna users >/dev/null 2>&1
+    printf 'Defaults ! authenticate\n' | put "$rule"
+    gets_root authenticate-with-a-space yes
+    printf 'Defaults !!authenticate\n' | put "$rule"
+    gets_root authenticate-twice-negated no
+    printf 'auth sufficient pam_permit.so\naccount required pam_permit.so\nsession required pam_permit.so\n' >/etc/pam.d/lexer-pam
+    printf 'Defaults pam_service=lexer-pam\n' | put "$rule"
+    gets_root pam-service yes
+    printf 'Cmnd_Alias LEXER_X = ALL\nanna ALL=(ALL) NOPASSWD: LEXER_X\n' | put "$rule"
+    gets_root cmnd-alias yes
+    printf 'Cmnd_Alias LEXER_X = LEXER_Y\nCmnd_Alias LEXER_Y = ALL\nanna ALL=(ALL) NOPASSWD: LEXER_X\n' | put "$rule"
+    gets_root alias-through-alias yes
+    printf 'anna ALL=NOPASSWD: /bin/ls : ALL=NOPASSWD: ALL\n' | put "$rule"
+    gets_root second-list yes
+    printf 'anna ALL=NOPASSWD: /bin/ls : ALL= ALL\n' | put "$rule"
+    gets_root second-list-own-tags no
+    printf 'anna ALL = (root) NOPASSWD: /bin/ls, PASSWD: ALL\n' | put "$rule"
+    gets_root passwd-tag-asks-again no
     echo "LAB: done"
     finish
     exit 0

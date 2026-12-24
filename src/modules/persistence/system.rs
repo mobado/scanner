@@ -754,121 +754,11 @@ fn sudo_include(line: &str) -> Option<(bool, String)> {
     }
 }
 
-/// Variables that make a program run as root load code of the caller's choice.
-const SUDO_CODE_VARIABLES: [&str; 8] = ["LD_", "BASH_ENV", "PYTHON", "PERL", "RUBY", "NODE_OPTIONS", "IFS", "ENV"];
-
-/// The commands of a rule's list (after `NOPASSWD:`) that run without a password: each item of the
-/// comma list on its own, with its tags and its user to run as (`(root)`) taken away, up to a
-/// `PASSWD:` tag, after which the password is asked again.
-fn without_password(list: &str) -> impl Iterator<Item = &str> {
-    let mut asked = false;
-    list.split(',').filter_map(move |item| {
-        let mut item = item.trim();
-        loop {
-            if let Some(after) = item.strip_prefix('(').and_then(|r| r.split_once(')')).map(|(_, a)| a.trim()) {
-                item = after;
-                continue;
-            }
-            match item.split_once(':') {
-                Some((tag, after)) if !tag.is_empty() && tag.chars().all(|c| c.is_ascii_uppercase() || c == '_') => {
-                    let tag = tag.trim();
-                    if tag == "PASSWD" {
-                        asked = true;
-                    } else if tag == "NOPASSWD" {
-                        asked = false;
-                    }
-                    item = after.trim();
-                }
-                _ => break,
-            }
-        }
-        (!asked && !item.is_empty()).then_some(item)
-    })
-}
-
 /// Programs that run whatever they are given: as good as `ALL` in a sudo rule.
-const SUDO_AS_GOOD_AS_ALL: [&str; 22] = [
+pub(super) const SUDO_AS_GOOD_AS_ALL: [&str; 22] = [
     "sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "busybox", "env", "su", "sudo", "python",
     "perl", "ruby", "php", "node", "nodejs", "lua", "tclsh",
 ];
-
-/// Does this command of a sudo rule give root: `ALL`, a shell or an interpreter (any version of it,
-/// `python3.13`, `perl5.40`)?
-fn gives_root(command: &str) -> bool {
-    let program = command.split_whitespace().next().unwrap_or("");
-    if program == "ALL" {
-        return true;
-    }
-    let name = program.rsplit('/').next().unwrap_or(program);
-    let bare = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    SUDO_AS_GOOD_AS_ALL.contains(&bare)
-}
-
-/// What a `Defaults` or rule line of a sudoers file gives away: (rule id, severity, what it does).
-fn sudo_line_issues(line: &str) -> Vec<(&'static str, Severity, &'static str)> {
-    let mut out = Vec::new();
-    let t = line.trim();
-    if let Some(at) = t.find("NOPASSWD") {
-        // sudo accepts spaces before the colon (`NOPASSWD : ALL`) and more tags after it
-        // (`NOPASSWD:SETENV: ALL`): take the tags away before comparing with ALL
-        let rest = t[at + "NOPASSWD".len()..].trim_start();
-        let rest = rest.strip_prefix(':').unwrap_or(rest).trim();
-        out.push((
-            "PERS-SUDO-NOPASSWD",
-            if without_password(rest).any(gives_root) { Severity::Medium } else { Severity::Low },
-            "runs commands as root without a password",
-        ));
-    }
-    let is_defaults = t.starts_with("Defaults");
-    if is_defaults && t.contains("!authenticate") {
-        out.push((
-            "PERS-SUDO-NOPASSWD",
-            Severity::Medium,
-            "turns the password off (!authenticate), for everyone it names",
-        ));
-    }
-    if is_defaults && t.contains("!env_reset") {
-        out.push((
-            "PERS-SUDO-ENV",
-            Severity::High,
-            "keeps the caller's whole environment (!env_reset) in commands run as root",
-        ));
-    }
-    // each setting of the line on its own: `env_keep -= "X", env_keep += "LD_PRELOAD"` is two; a
-    // wildcard (`*`, `LD*`, `PY*`) keeps every variable it matches
-    if is_defaults
-        && t.split(',').any(|part| {
-            (part.contains("env_keep") || part.contains("env_check"))
-                && !part.contains("-=")
-                && part.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '*')).any(|w| {
-                    match w.split_once('*') {
-                        Some((before, _)) => {
-                            SUDO_CODE_VARIABLES.iter().any(|v| v.starts_with(before) || before.starts_with(v))
-                        }
-                        None => SUDO_CODE_VARIABLES.iter().any(|v| w.starts_with(v)),
-                    }
-                })
-        })
-    {
-        out.push(("PERS-SUDO-ENV", Severity::High, "keeps a variable that loads code into commands run as root"));
-    }
-    // `Defaults setenv`: as SETENV on every rule of those it names
-    if is_defaults && t.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "setenv") {
-        out.push((
-            "PERS-SUDO-ENV",
-            Severity::High,
-            "lets the user set the environment of commands run as root (Defaults setenv)",
-        ));
-    }
-    if !is_defaults && t.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == "SETENV:" || w == "SETENV") {
-        out.push((
-            "PERS-SUDO-ENV",
-            Severity::High,
-            "lets the user set the environment of commands run as root (SETENV)",
-        ));
-    }
-    out
-}
 
 fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/sudoers".to_string()];
@@ -876,6 +766,7 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
     let mut known: HashSet<String> = files.iter().cloned().collect();
     let listed = files.len();
     let mut seen = BTreeSet::new();
+    let mut lines: Vec<(String, usize, String)> = Vec::new();
     let mut at = 0;
     let mut cut = false;
     while at < files.len() {
@@ -930,32 +821,88 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
             if sudo_comment(&line) || line.trim().is_empty() {
                 continue;
             }
-            for (rule, severity, what) in sudo_line_issues(&line) {
-                if !seen.insert((rule, line.trim().to_string())) {
-                    continue;
-                }
-                col.push(
-                    Finding::new(
-                        severity,
-                        MODULE,
-                        rule,
-                        if rule == "PERS-SUDO-NOPASSWD" {
-                            format!("sudo without a password in {path}")
-                        } else {
-                            format!("sudo keeps the caller's environment in {path}")
-                        },
-                    )
-                    .path(&path)
-                    .evidence(format!("{path}:{lineno}: {}", line.trim()))
-                    .about([format!("{path}: {}", line.trim())])
-                    .description(format!("The line {what}. Attackers add such lines to keep root."))
-                    .verify("sudo -l -U <user>")
-                    .verify(Verify::cmd("cat").arg(&path)),
-                );
-            }
+            lines.push((path.clone(), lineno, line));
         }
     }
+    // the files no package installed (all of them, where there is no package list to ask)
+    let read: Vec<String> =
+        lines.iter().map(|(path, _, _)| path.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let unowned: BTreeSet<String> = if ctx.sys.exists("/var/lib/dpkg/status") {
+        let owned = crate::pkgverify::owned_paths(ctx.sys, &read);
+        read.into_iter().filter(|p| !owned.contains(p)).collect()
+    } else {
+        read.into_iter().collect()
+    };
+    for (index, (rule, severity, what)) in super::sudo_rules::judge(ctx, super::sudo_rules::Lines(&lines), &unowned) {
+        let (path, lineno, line) = &lines[index];
+        if !seen.insert((rule, line.trim().to_string(), what.clone())) {
+            continue;
+        }
+        if rule == "PERS-SUDO-PLUGIN" {
+            plugin_finding(ctx, col, path, *lineno, line.trim(), &walked(ctx, &what));
+            continue;
+        }
+        col.push(sudo_finding(rule, severity, path, *lineno, line.trim(), &what));
+    }
     check_sudo_conf(ctx, col);
+    check_doas(ctx, col);
+}
+
+/// A `group_plugin` of sudoers, which sudo loads as root as it does the plugins of sudo.conf: High
+/// when the file is outside the system's folders, or no installed package lists it.
+fn plugin_finding(ctx: &ScanCtx, col: &mut Collector, path: &str, lineno: usize, line: &str, file: &str) {
+    let system = ["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"];
+    let outside = !system.iter().any(|d| file.starts_with(d));
+    let unowned = !outside
+        && ctx.sys.exists(file)
+        && ctx.sys.exists("/var/lib/dpkg/status")
+        && !crate::pkgverify::owned_paths(ctx.sys, &[file.to_string()]).contains(file);
+    if outside || unowned {
+        col.push(
+            Finding::new(Severity::High, MODULE, "PERS-SUDO-PLUGIN", format!("sudo loads {file}, which no package provides"))
+                .path(path)
+                .evidence(format!("{path}:{lineno}: {line}"))
+                .about([format!("{path}: {line}")])
+                .description("The group_plugin of sudoers is loaded by sudo as root at every sudo run, and this one is a file outside the system's own folders, or one that no installed package lists.")
+                .verify(Verify::cmd("cat").arg(path))
+                .verify(Verify::cmd("dpkg -S").arg(file)),
+        );
+    }
+}
+
+/// A finding of a line of sudo's or doas's rules.
+fn sudo_finding(rule: &'static str, severity: Severity, path: &str, lineno: usize, line: &str, what: &str) -> Finding {
+    let program = if path.ends_with("doas.conf") { "doas" } else { "sudo" };
+    let title = match rule {
+        "PERS-SUDO-NOPASSWD" => format!("{program} without a password in {path}"),
+        "PERS-SUDO-ADMIN" => format!("{program} makes a named user an administrator in {path}"),
+        _ => format!("{program} lets the caller shape commands run as root in {path}"),
+    };
+    let description = if rule == "PERS-SUDO-ADMIN" {
+        format!("The line {what}. That is how a person is usually given sudo, so check only that you know the user: Debian makes administrators members of the group sudo instead.")
+    } else {
+        format!("The line {what}. Attackers add such lines to keep root.")
+    };
+    Finding::new(severity, MODULE, rule, title)
+        .path(path)
+        .evidence(format!("{path}:{lineno}: {line}"))
+        .about([format!("{path}: {line}")])
+        .description(description)
+        .verify(if program == "doas" { "doas -C /etc/doas.conf" } else { "sudo -l -U <user>" })
+        .verify(Verify::cmd("cat").arg(path))
+}
+
+/// `/etc/doas.conf`, OpenDoas's rules (Debian's opendoas installs none): `permit nopass`,
+/// `keepenv` and `setenv` judged as sudo's.
+fn check_doas(ctx: &ScanCtx, col: &mut Collector) {
+    let path = "/etc/doas.conf";
+    let Ok(text) = ctx.sys.read_string_max(path, 1024 * 1024) else { return };
+    record(ctx, col, path);
+    for (lineno, line) in sudo_lines(&text, false) {
+        for (rule, severity, what) in super::sudo_rules::judge_doas(ctx, &line) {
+            col.push(sudo_finding(rule, severity, path, lineno, line.trim(), &what));
+        }
+    }
 }
 
 /// `/etc/sudo.conf` names the programs sudo loads as root at every run: `Plugin name file` and
