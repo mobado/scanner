@@ -571,6 +571,97 @@ pub fn check_command_shadows(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) 
     }
 }
 
+/// The folders whose links stand for the system's commands.
+const COMMAND_LINK_FOLDERS: [&str; 3] = ["/etc/alternatives", "/usr/bin", "/usr/sbin"];
+/// The most entries read in one of [`COMMAND_LINK_FOLDERS`].
+const COMMAND_LINKS: usize = 20_000;
+
+/// Where `path` leads with every link on the way followed, folders too, inside the computer looked
+/// at, as `realpath` does; `None` after 40 links (a loop).
+fn real_place(ctx: &ScanCtx, path: &str) -> Option<String> {
+    let mut todo: std::collections::VecDeque<String> =
+        path.split('/').filter(|p| !p.is_empty()).map(String::from).collect();
+    let mut done = String::new();
+    let mut followed = 0;
+    while let Some(part) = todo.pop_front() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            done.truncate(done.rfind('/').unwrap_or(0));
+            continue;
+        }
+        let next = format!("{done}/{part}");
+        let Some(target) = ctx.sys.read_link(&next) else {
+            done = next;
+            continue;
+        };
+        followed += 1;
+        if followed > 40 {
+            return None;
+        }
+        for p in target.split('/').filter(|p| !p.is_empty()).rev() {
+            todo.push_front(p.to_string());
+        }
+        if target.starts_with('/') {
+            done.clear();
+        }
+    }
+    Some(if done.is_empty() { "/".into() } else { done })
+}
+
+/// Links among the system's commands (`/etc/alternatives`, `/usr/bin`, `/usr/sbin`) whose final
+/// file no package installed: `sudo` or `vi` then runs that file instead. High when it lies in a
+/// temporary folder, a home folder or a place others than root can change; Low otherwise.
+pub fn check_command_links(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
+    if ctx.sys.dir_names("/var/lib/dpkg/info").is_empty() {
+        return;
+    }
+    let mut found: Vec<(String, String)> = Vec::new();
+    for dir in COMMAND_LINK_FOLDERS {
+        let mut names = ctx.sys.dir_names(dir);
+        names.sort();
+        for name in capped(ctx.sys, names.into_iter(), COMMAND_LINKS, dir) {
+            let path = format!("{dir}/{name}");
+            if !ctx.sys.symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                continue;
+            }
+            let Some(target) = real_place(ctx, &path) else { continue };
+            if ctx.sys.metadata(&target).is_ok_and(|m| m.is_file()) {
+                found.push((path, target));
+            }
+        }
+    }
+    let targets: Vec<String> = found.iter().map(|(_, t)| t.clone()).collect();
+    let owned = owners(ctx.sys, &targets, Check::Recorded);
+    let people = super::python::accounts(ctx);
+    let trusted: std::collections::BTreeSet<u32> = super::python::copy_owner(ctx).into_iter().collect();
+    for (path, target) in found.into_iter().filter(|(_, t)| !owned.contains_key(t)) {
+        let temporary = ctx.cfg.temp_dirs.iter().find(|d| target.starts_with(&format!("{d}/")));
+        let home = homes.iter().map(|(_, _, h)| h).find(|h| target.starts_with(&format!("{h}/")));
+        let (severity, why) = if let Some(d) = temporary {
+            (Severity::High, format!("it lies in the temporary folder {d}"))
+        } else if let Some(h) = home {
+            (Severity::High, format!("it lies in the home folder {h}"))
+        } else if let Some(who) = super::python::writable_by(ctx, &people, &trusted, &target) {
+            (Severity::High, who)
+        } else {
+            (Severity::Low, "only root can change it".to_string())
+        };
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        col.push(
+            Finding::new(severity, MODULE, "PERS-COMMAND-SHADOW", format!("A system command leads to a file of no package: {path}"))
+                .path(&path)
+                .evidence(format!("{path} -> {target}\n{target}: no package installed it; {why}"))
+                .about([format!("{path} -> {target}")])
+                .description(format!("Running {name} runs {target} through this link, and no package installed that file. Software installed by hand can do this; malware does it to stand in for a system command and see what is typed to it, such as a password. Point the link back to the package's program (update-alternatives --config or reinstall the package) unless you made it yourself."))
+                .verify(Verify::cmd("ls -l").arg(&path))
+                .verify(Verify::cmd("readlink -f").arg(&path))
+                .verify(Verify::cmd("dpkg -S").arg(&target).fixed("2>/dev/null || echo 'not from any package'")),
+        );
+    }
+}
+
 /// Record the contents of /usr/local/bin and /usr/local/sbin, so that the baseline shows new files.
 fn record_local_programs(ctx: &ScanCtx, col: &mut Collector) {
     let mut found = BTreeMap::new();

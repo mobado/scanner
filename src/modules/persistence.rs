@@ -85,6 +85,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     system::check_pam(ctx, col);
     system::check_shell_files(ctx, col, &homes);
     startup::check_command_shadows(ctx, col, &homes);
+    startup::check_command_links(ctx, col, &homes);
     system::check_accounts(ctx, col, accounts);
     userdb::check_userdb(ctx, col);
     extra::check_udev(ctx, col);
