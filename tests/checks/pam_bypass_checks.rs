@@ -388,3 +388,31 @@ fn a_failure_is_tried_as_every_error_the_control_names() {
         assert!(pam_notes(&report).is_empty(), "{:?}", pam_notes(&report));
     }
 }
+
+/// The findings without the line's own text, to compare two ways of writing the same line.
+fn judged(report: &Report) -> Vec<(Severity, String)> {
+    bypass(report).into_iter().map(|(severity, title, _)| (severity, title)).collect()
+}
+
+#[test]
+fn the_control_words_are_read_whatever_their_case_as_libpam_does() {
+    // tried against Debian 13's libpam: `SUFFICIENT`, `Requisite`, `REQUIRED` … are the same words
+    let lower = with("/etc/pam.d/login", "auth sufficient pam_localuser.so\n@include common-auth\n");
+    assert_eq!(worst(&lower), Some(Severity::Critical));
+    for word in ["SUFFICIENT", "Sufficient", "sUfFiCiEnT"] {
+        let report = with("/etc/pam.d/login", &format!("auth {word} pam_localuser.so\n@include common-auth\n"));
+        assert_eq!(judged(&report), judged(&lower), "{word}");
+    }
+    // required, requisite and optional: pam_permit alone, in capitals, lets everyone in
+    for word in ["REQUIRED", "Requisite", "OPTIONAL"] {
+        let report = with("/etc/pam.d/other", &format!("auth {word} pam_permit.so\n"));
+        assert!(!bypass(&report).is_empty(), "{word}");
+    }
+    // Debian's own lines in capitals are still Debian's lines: quiet
+    let capitals = COMMON_AUTH.replace("requisite", "REQUISITE").replace("required", "Required");
+    assert_eq!(bypass(&with("/etc/pam.d/common-auth", &capitals)), []);
+    // what is not one of the words is read as pairs, with or without brackets: libpam takes
+    // `default=1` on its own as `[default=1]`
+    let bare = common_auth_with("default=1 ");
+    assert_eq!(worst(&with("/etc/pam.d/common-auth", &bare)), Some(Severity::Critical), "{bare:?}");
+}

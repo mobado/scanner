@@ -85,6 +85,9 @@ pub fn pam_control_pairs(text: &str) -> Option<Vec<(&'static str, String)>> {
     }
 }
 
+/// The controls libpam knows by name; any other control is a list of `value=action` pairs.
+const PAM_CONTROL_WORDS: [&str; 6] = ["required", "requisite", "sufficient", "optional", "include", "substack"];
+
 /// One word of a PAM line and what follows it.
 fn pam_token(text: &str) -> Option<(&str, &str)> {
     let text = text.trim_start();
@@ -94,8 +97,10 @@ fn pam_token(text: &str) -> Option<(&str, &str)> {
 
 /// (type, control, module, arguments) from a PAM line, read as libpam reads it (`_pam_StrTok`): a
 /// control in brackets runs to the first `]` (`\]` stands for `]`), whatever spaces it holds, and
-/// the module may follow the `]` directly. A control that parses (`pam_control_pairs`) is given
-/// back written plainly, `[success=1 default=ignore]`; one that does not, as it stands.
+/// the module may follow the `]` directly. The six control words are given back in small letters
+/// (libpam reads `SUFFICIENT` as `sufficient`); any other control that parses (`pam_control_pairs`),
+/// with brackets or without, written plainly, `[success=1 default=ignore]`; one that does not, in
+/// brackets as it stands.
 pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>)> {
     let t = line.trim();
     if t.is_empty() || t.starts_with('#') || t.starts_with('@') {
@@ -103,7 +108,7 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
     }
     let (ty, rest) = pam_token(t)?;
     let rest = rest.trim_start();
-    let (control, rest) = if let Some(inner) = rest.strip_prefix('[') {
+    let (text, rest) = if let Some(inner) = rest.strip_prefix('[') {
         let mut text = String::new();
         let mut end = inner.len();
         let mut chars = inner.char_indices();
@@ -120,7 +125,16 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
                 c => text.push(c),
             }
         }
-        let control = match pam_control_pairs(&text) {
+        (text, &inner[end..])
+    } else {
+        let (control, rest) = pam_token(rest)?;
+        (control.to_string(), rest)
+    };
+    // libpam compares the six words without regard to case (`strcasecmp`), in brackets or not;
+    // anything else is read as `value=action` pairs, also without brackets
+    let control = match PAM_CONTROL_WORDS.iter().find(|word| word.eq_ignore_ascii_case(&text)) {
+        Some(word) => word.to_string(),
+        None => match pam_control_pairs(&text) {
             Some(pairs) => {
                 format!(
                     "[{}]",
@@ -128,11 +142,7 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
                 )
             }
             None => format!("[{text}]"),
-        };
-        (control, &inner[end..])
-    } else {
-        let (control, rest) = pam_token(rest)?;
-        (control.to_string(), rest)
+        },
     };
     let (module, rest) = pam_token(rest)?;
     let mut args: Vec<String> = Vec::new();

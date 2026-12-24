@@ -24,6 +24,9 @@ scanner assumes (checked in tests/checks/login_rules_checks.rs) and what to expe
   login through (0); `service_err=done` ends the stack with that error (3); Debian's line and the
   sss profile's (`new_authtok_reqd=done`) do not (7). `new_authtok_reqd=1` does (0), but a module
   gives that only after the right password, so the scanner does not count it.
+* PAM, control words in any case: `SUFFICIENT`, `Sufficient`, `REQUIRED` and `REQUISITE` are the
+  words in small letters (0 where they let a wrong password in, 7 for Debian's stack in capitals),
+  and `default=1` without brackets is read as `[default=1]` (0).
 
 Nothing here changes the computer: visudo -c -f only parses a file of ours, and libpam is given a
 service file from a private folder (pam_start_confdir) with only pam_permit, pam_deny and pam_debug
@@ -193,3 +196,17 @@ error_cases = {
 print("\n== PAM, every error a control names (the number after each is what to expect)")
 for name, (control, error, expected) in error_cases.items():
     print(f"-- {name}: {pam_run(name, with_error(control, error), me)}   expect {expected}")
+
+# libpam compares the control words without regard to case (strcasecmp), and reads any other
+# control as pairs, with brackets or without
+case_cases = {
+    "sufficient_in_capitals": ("auth SUFFICIENT pam_localuser.so\n" + DEBIAN, 0),
+    "sufficient_mixed_case": ("auth Sufficient pam_localuser.so\n" + DEBIAN, 0),
+    "required_in_capitals_permit": ("auth REQUIRED pam_permit.so\n", 0),
+    "requisite_in_capitals_deny": ("auth REQUISITE pam_deny.so\nauth required pam_permit.so\n", 7),
+    "pairs_without_brackets": (with_control("default=1 "), 0),
+    "debian_in_capitals": (DEBIAN.replace("requisite", "REQUISITE").replace("required", "Required"), 7),
+}
+print("\n== PAM, control words in any case (the number after each is what to expect)")
+for name, (text, expected) in case_cases.items():
+    print(f"-- {name}: {pam_run(name, text, me)}   expect {expected}")
