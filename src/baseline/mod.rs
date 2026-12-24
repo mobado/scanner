@@ -520,7 +520,6 @@ impl Baseline {
     /// renamed over it), and the one it replaces is kept as `<name>.bak`, so an interrupted or
     /// damaged write never leaves no usable baseline behind.
     pub fn save(&self, path: &Path) -> Result<String, ScanError> {
-        use sha2::{Digest, Sha256};
         let json =
             crate::display::json(&serde_json::to_string_pretty(self).map_err(|e| ScanError::Baseline(e.to_string()))?);
         if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
@@ -529,7 +528,7 @@ impl Baseline {
             crate::saving::save(&backup, &old).map_err(|e| ScanError::io(&backup, e))?;
         }
         crate::saving::save(path, json.as_bytes()).map_err(|e| ScanError::io(path, e))?;
-        Ok(format!("{:x}", Sha256::digest(json.as_bytes())))
+        Ok(crate::sys::sha256_bytes(json.as_bytes()))
     }
 
     /// Read a baseline, checking that it is one the scanner could have written: at most
@@ -543,7 +542,6 @@ impl Baseline {
     /// nightly watch makes of the file), so that a caller can tell whether it is the file that was
     /// looked at before.
     pub fn load_hashed(path: &Path) -> Result<(Baseline, String), ScanError> {
-        use sha2::{Digest, Sha256};
         use std::io::Read;
         use std::os::unix::fs::MetadataExt;
         let shown = path.display();
@@ -595,7 +593,7 @@ impl Baseline {
         if b.entries() > MOST_ENTRIES {
             return Err(refuse(format!("holds {} entries, more than any machine has ({MOST_ENTRIES})", b.entries())));
         }
-        Ok((b, format!("{:x}", Sha256::digest(&bytes))))
+        Ok((b, crate::sys::sha256_bytes(&bytes)))
     }
 
     /// How many entries it holds in all.

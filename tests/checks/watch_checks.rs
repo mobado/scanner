@@ -165,7 +165,7 @@ fn what_the_nightly_scan_writes_to_the_baseline_itself_is_no_change() {
     // the run records verified apt upgrades in the baseline: what it wrote is known
     let written_text = "{\"upgraded\": true}";
     write(&w.baseline, written_text);
-    let written = format!("{:x}", Sha256::digest(written_text.as_bytes()));
+    let written = Sha256::digest(written_text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
     assert!(while_running(&w, &snapshot, Some(&written)).is_empty());
     record(&w, &snapshot, Some(&written)).expect("record");
     assert!(check(&w).0.is_empty(), "the next night compares with what the run wrote");
@@ -197,7 +197,10 @@ fn only_the_nightly_scan_keeps_the_automatic_baseline() {
     let path = dir.path().join("b.json");
     let digest = base.save(&path).expect("save");
     use sha2::{Digest, Sha256};
-    assert_eq!(digest, format!("{:x}", Sha256::digest(fs::read(&path).expect("read"))));
+    assert_eq!(
+        digest,
+        Sha256::digest(fs::read(&path).expect("read")).iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
 }
 
 #[test]

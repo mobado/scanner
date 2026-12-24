@@ -21,7 +21,6 @@ use crate::config::Config;
 use crate::finding::Finding;
 use crate::verify::Verify;
 use crate::Severity;
-use sha2::{Digest, Sha256};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -115,13 +114,13 @@ fn read(path: &Path) -> Option<String> {
 
 /// SHA-256 of a text, as hex: of the whitelist as the watch reads it.
 pub fn text_digest(text: &str) -> String {
-    format!("{:x}", Sha256::digest(text.as_bytes()))
+    crate::sys::sha256_bytes(text.as_bytes())
 }
 
 /// SHA-256 of the file as the nightly run records it, or "none" when it cannot be read.
 pub fn digest(path: &Path) -> String {
     match read_bytes(path) {
-        Ok(bytes) => format!("{:x}", Sha256::digest(&bytes)),
+        Ok(bytes) => crate::sys::sha256_bytes(&bytes),
         Err(_) => NONE.to_string(),
     }
 }
