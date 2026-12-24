@@ -17,6 +17,7 @@ pub mod extra;
 pub mod history;
 pub mod hooks;
 pub mod keys;
+mod mail_log;
 pub mod packages;
 mod pam_eval;
 pub mod pycode;
@@ -96,6 +97,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     hooks::check_hooks(ctx, col, &homes);
     keys::check_keys(ctx, col, &homes);
     connect_commands::check_connect_commands(ctx, col, &homes);
+    mail_log::check_mail_and_log_programs(ctx, col, &homes);
     python::check_python(ctx, col, &homes);
     startup::check_startup(ctx, col, &homes);
     editors::check_editors(ctx, col, &homes);

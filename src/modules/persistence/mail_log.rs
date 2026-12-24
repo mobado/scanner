@@ -1,0 +1,300 @@
+//! Mail and log services that hand what they get to a program: `|program` in `/etc/aliases`
+//! (and the files it includes with `:include:`) and in `~/.forward`, `pipe` in an Exim filter, and
+//! rsyslog's `omprog` (`action(type="omprog" binary="…")`, `$ActionOMProgBinary`) and its old `^`
+//! action. Such a program runs again with every mail or log line that reaches it. A file that a
+//! package ships unchanged is quiet.
+
+use super::{record, MODULE};
+use crate::finding::{Finding, Severity};
+use crate::modules::common::{analyze_command, analyze_user_command, capped, clip, max_severity, reasons, CmdIssue};
+use crate::modules::{Collector, ScanCtx};
+use crate::pkgverify::{verify_paths, Verdict};
+use crate::verify::Verify;
+use std::time::SystemTime;
+
+/// The most that is read of one file: aliases, a forward file, an rsyslog file.
+const FILE_BYTES: u64 = 1024 * 1024;
+/// The most files that `:include:` lines are followed to.
+const INCLUDED: usize = 20;
+/// The most rsyslog files read from `/etc/rsyslog.d`.
+const RSYSLOG_FILES: usize = 500;
+
+/// The alias files that the mail servers of Debian read (Exim, Postfix, OpenSMTPD; Sendmail's).
+const ALIAS_FILES: [&str; 2] = ["/etc/aliases", "/etc/mail/aliases"];
+
+/// The places a mail address list splits at: commas and line ends outside quotes.
+fn addresses(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                current.push(c);
+            }
+            ',' | '\n' if !quoted => out.push(std::mem::take(&mut current)),
+            c => current.push(c),
+        }
+    }
+    out.push(current);
+    out.into_iter().map(|a| a.trim().to_string()).filter(|a| !a.is_empty()).collect()
+}
+
+/// The program an address hands mail to: `|program` or `"|program"`.
+fn piped(address: &str) -> Option<String> {
+    let a = address.trim();
+    let a = a.strip_prefix('"').and_then(|a| a.strip_suffix('"')).unwrap_or(a);
+    let command = a.strip_prefix('|')?.trim();
+    (!command.is_empty()).then(|| command.to_string())
+}
+
+/// The entries of an alias file, continuation lines (which start with a blank) joined to theirs:
+/// the line number each began on and its addresses. Comment lines are skipped.
+fn alias_entries(text: &str) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim_start().starts_with('#') || line.trim().is_empty() {
+            continue;
+        }
+        match out.last_mut() {
+            Some((_, entry)) if line.starts_with([' ', '\t']) => {
+                entry.push('\n');
+                entry.push_str(line);
+            }
+            _ => out.push((i + 1, line.to_string())),
+        }
+    }
+    out.into_iter().filter_map(|(n, e)| e.split_once(':').map(|(_, rest)| (n, rest.to_string()))).collect()
+}
+
+/// A command found in a file: the line number, the line shown and the command alone.
+type Found = (usize, String, String);
+
+/// The programs of an alias file, and the files its `:include:` lines name.
+fn alias_programs(text: &str) -> (Vec<Found>, Vec<String>) {
+    let (mut found, mut included) = (Vec::new(), Vec::new());
+    for (line, entry) in alias_entries(text) {
+        for address in addresses(&entry) {
+            if let Some(file) = address.strip_prefix(":include:") {
+                included.push(file.trim().to_string());
+            } else if let Some(command) = piped(&address) {
+                found.push((line, entry.trim().to_string(), command));
+            }
+        }
+    }
+    (found, included)
+}
+
+/// The programs of a list of addresses: a forward file or a file that aliases include. An Exim
+/// filter (its first line `# Exim filter`) names its programs with `pipe "…"`.
+fn listed_programs(text: &str) -> Vec<Found> {
+    let exim = text.lines().next().is_some_and(|l| l.trim().to_ascii_lowercase().starts_with("# exim filter"));
+    let mut found = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if exim {
+            let words = quoted_words(t);
+            for pair in words.windows(2).filter(|w| w[0] == "pipe") {
+                found.push((i + 1, t.to_string(), pair[1].clone()));
+            }
+            continue;
+        }
+        if t.starts_with('#') {
+            continue;
+        }
+        found.extend(addresses(t).iter().filter_map(|a| piped(a)).map(|c| (i + 1, t.to_string(), c)));
+    }
+    found
+}
+
+/// Words split at blanks, with `"…"` and `'…'` kept together (and their quotes dropped).
+fn quoted_words(text: &str) -> Vec<String> {
+    let (mut out, mut word, mut quote, mut started) = (Vec::new(), String::new(), None, false);
+    for c in text.chars() {
+        match (quote, c) {
+            (None, ' ' | '\t') if started => {
+                out.push(std::mem::take(&mut word));
+                started = false;
+            }
+            (None, ' ' | '\t') => {}
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (Some(q), c) if c == q => quote = None,
+            (_, c) => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        out.push(word);
+    }
+    out
+}
+
+/// The parameters of an rsyslog `action(…)`: names in lower case, values without their quotes.
+fn parameters(inside: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = inside;
+    while let Some(eq) = rest.find('=') {
+        let name = rest[..eq].split_whitespace().next_back().unwrap_or("").to_ascii_lowercase();
+        let after = rest[eq + 1..].trim_start();
+        let Some(q) = after.chars().next().filter(|c| *c == '"' || *c == '\'') else {
+            rest = after;
+            continue;
+        };
+        let Some(end) = after[1..].find(q) else { break };
+        out.push((name, after[1..end + 1].to_string()));
+        rest = &after[end + 2..];
+    }
+    out
+}
+
+/// The programs an rsyslog file runs: `action(type="omprog" binary="…")` (over several lines too,
+/// names in any case), `$ActionOMProgBinary`, and the old `^program` action.
+fn rsyslog_programs(text: &str) -> Vec<Found> {
+    let mut found = Vec::new();
+    let lines: Vec<&str> = text.lines().collect();
+    let kept: Vec<String> =
+        lines.iter().map(|l| if l.trim_start().starts_with('#') { String::new() } else { l.to_string() }).collect();
+    let joined = kept.join("\n");
+    let lower = joined.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("action").map(|a| a + from) {
+        from = at + "action".len();
+        let rest = &joined[from..];
+        let Some(open) = rest.strip_prefix(|c: char| c.is_whitespace()).unwrap_or(rest).trim_start().strip_prefix('(')
+        else {
+            continue;
+        };
+        let start = joined.len() - open.len();
+        let mut quote = None;
+        let end = open
+            .char_indices()
+            .find(|(_, c)| {
+                match (quote, *c) {
+                    (None, '"' | '\'') => quote = Some(*c),
+                    (Some(q), c) if c == q => quote = None,
+                    (None, ')') => return true,
+                    _ => {}
+                }
+                false
+            })
+            .map_or(open.len(), |(i, _)| i);
+        let params = parameters(&open[..end]);
+        let omprog = params.iter().any(|(n, v)| n == "type" && v.eq_ignore_ascii_case("omprog"));
+        if let Some((_, binary)) = params.iter().find(|(n, _)| n == "binary").filter(|_| omprog) {
+            let line = joined[..at].matches('\n').count() + 1;
+            let shown = joined[at..start + end + 1].split_whitespace().collect::<Vec<_>>().join(" ");
+            found.push((line, shown, binary.clone()));
+        }
+        from = start + end;
+    }
+    for (i, line) in kept.iter().enumerate() {
+        let t = line.trim();
+        let mut words = t.splitn(2, char::is_whitespace);
+        let first = words.next().unwrap_or("");
+        let rest = words.next().unwrap_or("").trim();
+        if first.eq_ignore_ascii_case("$actionomprogbinary") && !rest.is_empty() {
+            found.push((i + 1, t.to_string(), rest.to_string()));
+        } else if !first.starts_with(['$', ':']) && !t.contains('(') {
+            // the old selector line: `facility.level  ^program;template`
+            if let Some(program) = rest.strip_prefix('^') {
+                let program = program.split(';').next().unwrap_or("").trim();
+                if !program.is_empty() {
+                    found.push((i + 1, t.to_string(), program.to_string()));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// One file to judge: what it is, who the program runs as, and what was found in it.
+struct Place {
+    path: String,
+    service: &'static str,
+    own: bool,
+    found: Vec<Found>,
+}
+
+pub(crate) fn check_mail_and_log_programs(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
+    let mut places: Vec<Place> = Vec::new();
+    let mut included = Vec::new();
+    for path in ALIAS_FILES {
+        let Ok(text) = ctx.sys.read_string_max(path, FILE_BYTES) else { continue };
+        record(ctx, col, path);
+        let (found, more) = alias_programs(&text);
+        included.extend(more);
+        places.push(Place { path: path.to_string(), service: "mail server", own: false, found });
+    }
+    included.sort();
+    included.dedup();
+    for path in capped(ctx.sys, included.into_iter(), INCLUDED, "files that mail aliases include") {
+        let Ok(text) = ctx.sys.read_string_max(&path, FILE_BYTES) else { continue };
+        places.push(Place { found: listed_programs(&text), path, service: "mail server", own: false });
+    }
+    for (_, _, home) in homes {
+        let path = format!("{home}/.forward");
+        let Ok(text) = ctx.sys.read_string_max(&path, FILE_BYTES) else { continue };
+        record(ctx, col, &path);
+        places.push(Place { found: listed_programs(&text), path, service: "mail server", own: true });
+    }
+    let mut rsyslog = vec!["/etc/rsyslog.conf".to_string()];
+    let mut names: Vec<String> =
+        ctx.sys.dir_names("/etc/rsyslog.d").into_iter().filter(|n| n.ends_with(".conf")).collect();
+    names.sort();
+    rsyslog.extend(
+        capped(ctx.sys, names.into_iter(), RSYSLOG_FILES, "/etc/rsyslog.d").map(|n| format!("/etc/rsyslog.d/{n}")),
+    );
+    for path in rsyslog {
+        let Ok(text) = ctx.sys.read_string_max(&path, FILE_BYTES) else { continue };
+        record(ctx, col, &path);
+        places.push(Place { found: rsyslog_programs(&text), path, service: "rsyslog", own: false });
+    }
+    places.retain(|p| !p.found.is_empty());
+    let paths: Vec<String> = places.iter().map(|p| p.path.clone()).collect();
+    let verdicts = verify_paths(ctx.sys, &paths, SystemTime::UNIX_EPOCH);
+    for place in places {
+        // a file that a package ships unchanged is the package's own
+        if matches!(verdicts.get(&place.path), Some(Verdict::Upgraded { .. } | Verdict::MatchesButNoUpgrade { .. })) {
+            continue;
+        }
+        report(ctx, col, place);
+    }
+}
+
+/// The finding for the programs of one file: Medium, more when a command looks like a backdoor.
+fn report(ctx: &ScanCtx, col: &mut Collector, place: Place) {
+    let mut issues: Vec<CmdIssue> = Vec::new();
+    let mut lines = Vec::new();
+    for (line, shown, command) in &place.found {
+        let found = if place.own { analyze_user_command(command, ctx.cfg) } else { analyze_command(command, ctx.cfg) };
+        for i in found {
+            if !issues.contains(&i) {
+                issues.push(i);
+            }
+        }
+        lines.push(format!("{line}: {}", clip(shown, 300)));
+    }
+    let severity = max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium);
+    let path = &place.path;
+    let who = match (place.service, place.own) {
+        ("rsyslog", _) => "rsyslog starts it as root and hands it every log line that the rule selects",
+        (_, true) => "The mail server starts it as the owner of the home folder for every mail that arrives",
+        _ => "The mail server starts it for every mail to the address",
+    };
+    let suspicious = if issues.is_empty() { String::new() } else { format!(" Suspicious: {}.", reasons(&issues)) };
+    col.push(
+        Finding::new(severity, MODULE, "PERS-MAIL-LOG-PROGRAM", format!("The {} hands what it gets to a program: {path}", place.service))
+            .path(path)
+            .evidence(format!("{path}\n{}", clip(&lines.join("\n"), 600)))
+            .about(lines.iter().map(|l| format!("{path}:{l}")))
+            .description(format!("{who}. Mailing-list software and mail filters are set up like this; a backdoor placed here runs again whenever mail or a log line arrives, and anyone who can send mail or write to the log can trigger it.{suspicious}"))
+            .verify(Verify::cmd("cat").arg(path))
+            .verify(Verify::cmd("dpkg -S").arg(path).fixed("2>/dev/null || echo 'not from any package'")),
+    );
+}
