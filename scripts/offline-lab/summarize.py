@@ -624,6 +624,7 @@ LEXER_NOTE = re.compile(rb"^LAB: lexer note (sudo-version) ([0-9][0-9A-Za-z.+~-]
                         rb"^LAB: lexer note (userdb-membership) (effective|ineffective)\r?$|"
                         # the comparison of random PAM and sudo files (guest-compare.py): numbers only
                         rb"^LAB: lexer note (compare-seed) ([0-9]{1,10})\r?$|"
+                        rb"^LAB: lexer note (compare-error) (setup|pam|sudo|scan|compare)\r?$|"
                         rb"^LAB: lexer note (compare-(?:pam|sudo)-(?:cases|lets-in|missed|false|missed-case|false-case)) ([0-9]{1,6})\r?$", re.M)
 
 

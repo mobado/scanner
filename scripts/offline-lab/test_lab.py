@@ -777,6 +777,17 @@ class Comparison(unittest.TestCase):
         after = sorted(os.listdir("/etc/pam.d")) if os.path.isdir("/etc/pam.d") else []
         self.assertEqual(before, after)
 
+    def test_libpam_is_found_by_its_name_without_asking_ldconfig(self):
+        # find_library("pam") needs ldconfig or a compiler, which the lab machine may lack, and
+        # then gives None: CDLL(None) is the program itself, without pam_start. Loading the
+        # library runs nothing of it.
+        source = self.script.read_text()
+        self.assertIn('"libpam.so.0"', source)
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        self.assertTrue(callable(compare.libpam()))
+
     def test_a_case_is_made_again_from_its_seed_and_number(self):
         for kind in ("pam", "sudo"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")

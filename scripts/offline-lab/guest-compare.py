@@ -222,7 +222,11 @@ def check(name, passed):
 
 
 def libpam():
-    pam = ctypes.CDLL(ctypes.util.find_library("pam"))
+    # by its name: find_library needs ldconfig or a compiler, which the lab machine may lack
+    try:
+        pam = ctypes.CDLL("libpam.so.0")
+    except OSError:
+        pam = ctypes.CDLL(ctypes.util.find_library("pam") or "libpam.so")
 
     class Conv(ctypes.Structure):
         _fields_ = [("conv", ctypes.c_void_p), ("data", ctypes.c_void_p)]
@@ -252,6 +256,10 @@ def scan(scanner, root):
     return report["findings"] if isinstance(report, dict) else report
 
 
+# where the comparison is, for a note in fixed words if it stops there
+STAGE = ["setup"]
+
+
 def run_lab(seed, cases, scanner):
     note("compare-seed", seed)
     work = tempfile.mkdtemp(prefix="compare-")
@@ -266,6 +274,7 @@ def run_lab(seed, cases, scanner):
     uid = str(subprocess.run(["id", "-u", "anna"], capture_output=True, text=True).stdout.strip())
 
     # PAM: all services at once in /etc/pam.d, then libpam asked about each
+    STAGE[0] = "pam"
     lets_in = libpam()
     pam_truth = {}
     written = []
@@ -281,6 +290,7 @@ def run_lab(seed, cases, scanner):
         os.remove(path)
 
     # sudo: one case at a time in /etc/sudoers.d
+    STAGE[0] = "sudo"
     rule = "/etc/sudoers.d/zz-compare"
     sudo_truth = {}
     for k in range(cases):
@@ -297,7 +307,9 @@ def run_lab(seed, cases, scanner):
         sudo_truth[k] = (got == "root", spared)
         os.remove(rule)
 
+    STAGE[0] = "scan"
     findings = scan(scanner, root)
+    STAGE[0] = "compare"
     named = set()
     for f in findings:
         if f.get("rule") == "PERS-PAM-BYPASS":
@@ -355,7 +367,11 @@ def main():
         print("guest-compare: this runs only in the lab machine (the lexer test), never on your own computer", file=sys.stderr)
         return 2
     seed = args.seed if args.seed is not None else random.SystemRandom().randrange(1, 2**31)
-    run_lab(seed, args.cases, args.scanner)
+    try:
+        run_lab(seed, args.cases, args.scanner)
+    except Exception:
+        note("compare-error", STAGE[0])
+        return 1
     return 0
 
 

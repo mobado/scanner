@@ -1106,15 +1106,16 @@ class Lexers(Scripts):
         self.set_up()
         self.lexer_fixture(extra=(b"LAB: lexer note compare-seed 1234567\nLAB: lexer note compare-pam-cases 3000\n"
                                   b"LAB: lexer note compare-pam-missed 1\nLAB: lexer note compare-pam-missed-case 17\n"
-                                  b"LAB: lexer note compare-sudo-false 4\n"
+                                  b"LAB: lexer note compare-sudo-false 4\nLAB: lexer note compare-error scan\n"
                                   # words, or more than numbers, are not shown
                                   b"LAB: lexer note compare-pam-missed-case anna ALL=(ALL) NOPASSWD: ALL\nLAB: lexer note compare-seed x\n"))
         done, _ = self.run_script("as-scanlab.sh", "lexers", timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         (back,) = [p for p in self.results() if p.is_dir()]
         body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
-        self.assertEqual(body[-6:], ["note compare-seed: 1234567", "note compare-pam-cases: 3000", "note compare-pam-missed: 1",
-                                     "note compare-pam-missed-case: 17", "note compare-sudo-false: 4", "lexer test: passed"])
+        self.assertEqual(body[-7:], ["note compare-seed: 1234567", "note compare-pam-cases: 3000", "note compare-pam-missed: 1",
+                                     "note compare-pam-missed-case: 17", "note compare-sudo-false: 4", "note compare-error: scan",
+                                     "lexer test: passed"])
         self.assertNotIn("NOPASSWD", "\n".join(body))
 
     def test_a_failed_or_missing_check_fails_the_test_and_names_it(self):
