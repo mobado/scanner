@@ -26,7 +26,7 @@ spec.loader.exec_module(summarize)
 HASH = "ab" * 32
 OTHER = "cd" * 32
 FILES = ["as-scanlab.sh", "setup-scanlab.sh", "after-build.sh", "lab-common.sh", "lab.py", "summarize.py",
-         "guest-system.sh", "guest-scanner.sh", "guest-detonate.sh", "lab-detonate.service", "clean-programs.txt"]
+         "guest-system.sh", "guest-scanner.sh", "guest-detonate.sh", "guest-compare.py", "lab-detonate.service", "clean-programs.txt"]
 
 STAND_IN = r"""#!/bin/sh
 printf '%s\n' "$*" >>"$STAND_IN_LOG"
@@ -1048,6 +1048,18 @@ class Status(Scripts):
                 return True
             time.sleep(0.1)
         return False
+
+
+class LabFiles(unittest.TestCase):
+    """Every file lab.py puts on a disc for a machine is copied to the lab by as-scanlab.sh: a
+    missing one stops the run before anything is tested."""
+
+    def test_every_file_lab_py_hands_a_machine_is_copied(self):
+        import re
+        handed = set(re.findall(r'HERE / "([^"]+)"', (HERE / "lab.py").read_text()))
+        listed = re.search(r'^    files="([^"]+)"', (HERE / "as-scanlab.sh").read_text(), re.M).group(1).split()
+        self.assertIn("guest-compare.py", handed)
+        self.assertEqual(sorted(handed - set(listed)), [])
 
 
 class Lexers(Scripts):

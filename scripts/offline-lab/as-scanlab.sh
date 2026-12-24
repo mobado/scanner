@@ -446,7 +446,7 @@ publish_image() {
 
 # The lab and the newest scanner, in a folder only you can write in. Written whole or not at all.
 update_lab() {
-    files="lab.py guest-system.sh guest-scanner.sh guest-detonate.sh lab-detonate.service clean-programs.txt"
+    files="lab.py guest-system.sh guest-scanner.sh guest-detonate.sh guest-compare.py lab-detonate.service clean-programs.txt"
     deb=$(ls "$app"/dist/scanner_*_amd64.deb 2>/dev/null | sort -V | tail -n 1)
     [ -n "$deb" ] || fail "no .deb in dist/: build one with scripts/build-deb.sh"
     deb_name=$(basename "$deb")
