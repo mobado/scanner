@@ -24,6 +24,7 @@ mod command_shadow_checks;
 mod config_versions;
 mod connection_memory_checks;
 mod cpu;
+mod credstore_checks;
 mod crontab_checks;
 mod debsums_place_checks;
 mod debsums_unseen_checks;

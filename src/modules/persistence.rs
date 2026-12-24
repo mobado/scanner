@@ -97,6 +97,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     packages::check_packages(ctx, col);
     record_system_files(ctx, col);
     tmpfiles::check_tmpfiles(ctx, col);
+    tmpfiles::check_credstore(ctx, col);
     history::check_histories(ctx, col, &homes);
     system::check_duplicate_ids(ctx, col, accounts);
     col.inventory.accounts = extra::collect_accounts(ctx, accounts);

@@ -231,3 +231,98 @@ pub fn check_tmpfiles(ctx: &ScanCtx, col: &mut Collector) {
         );
     }
 }
+
+/// systemd's credential stores, in the order its services search them (systemd.exec(5),
+/// `ImportCredential=`), and `/usr/local/lib/credstore`, which later versions search too.
+const CREDSTORES: [&str; 7] = [
+    "/etc/credstore",
+    "/run/credstore",
+    "/usr/local/lib/credstore",
+    "/usr/lib/credstore",
+    "/run/credstore.encrypted",
+    "/etc/credstore.encrypted",
+    "/usr/lib/credstore.encrypted",
+];
+
+/// Credentials that Debian's own services take in at start and that change who logs in as root or
+/// what runs as root: root's SSH keys (systemd-tmpfiles-setup), passwords and accounts
+/// (systemd-sysusers), udev's rules and settings, and the kernel's settings (procps).
+const ROOT_CREDENTIALS: [&str; 5] = ["ssh.authorized_keys.root", "passwd.", "sysusers.", "udev.", "sysctl."];
+
+/// At most this many credentials of one store are told one by one, and each is read up to this size.
+const CREDENTIALS_SHOWN: usize = 50;
+const CREDENTIAL_BYTES: u64 = 1024 * 1024;
+
+/// The credential stores: a `tmpfiles.*` credential is judged as a tmpfiles.d file is (systemd-tmpfiles
+/// carries out its lines as root at boot); the ones that change root's logins or rules are High,
+/// any other Low. Only names, line numbers and the places written are shown, never what a
+/// credential holds: it may be a password or a key.
+pub fn check_credstore(ctx: &ScanCtx, col: &mut Collector) {
+    for store in CREDSTORES {
+        let names = ctx.sys.dir_names(store);
+        let left = names.len().saturating_sub(CREDENTIALS_SHOWN);
+        let encrypted = store.ends_with(".encrypted");
+        for name in names.into_iter().take(CREDENTIALS_SHOWN) {
+            let path = format!("{store}/{name}");
+            if !ctx.sys.metadata(&path).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            if name.starts_with("tmpfiles.") && !encrypted {
+                let text = ctx.sys.read_string_max(&path, CREDENTIAL_BYTES).unwrap_or_default();
+                let found: Vec<String> = text
+                    .lines()
+                    .enumerate()
+                    .filter_map(|(i, line)| {
+                        guarded_change(line).map(|(what, target)| format!("line {}: {what} in {target}", i + 1))
+                    })
+                    .collect();
+                if !found.is_empty() {
+                    col.push(
+                        Finding::new(Severity::High, MODULE, "PERS-TMPFILES", format!("A tmpfiles credential writes where root keeps its rules or keys: {path}"))
+                            .path(&path)
+                            .evidence(format!("{path}\n{}", clip(&found.join("\n"), 800)))
+                            .about([format!("{path} {}", found.join("; "))])
+                            .description("systemd-tmpfiles-setup.service takes the credentials named tmpfiles.* from systemd's credential store and carries out their lines as root at every boot, like the files of tmpfiles.d. A file written this way in the rules of sudo or PAM, the accounts, root's keys or the like gives root, and comes back after it is removed. Debian puts no credentials there. What the file holds is not shown here, since a credential may be a secret.")
+                            .verify(Verify::cmd("ls -l").arg(&path))
+                            .verify(Verify::cmd("sudo cat").arg(&path)),
+                    );
+                    continue;
+                }
+            }
+            let (severity, why) = if name.starts_with("tmpfiles.") {
+                (Severity::Medium, "systemd-tmpfiles carries out its lines as root at every boot")
+            } else if ROOT_CREDENTIALS
+                .iter()
+                .any(|known| name == *known || (known.ends_with('.') && name.starts_with(known)))
+            {
+                (Severity::High, "a service of Debian's takes it in at start, and it changes who logs in as root or what runs as root")
+            } else {
+                (Severity::Low, "a service takes it in when its unit asks for it by name")
+            };
+            col.push(
+                Finding::new(severity, MODULE, "PERS-CREDSTORE", format!("A systemd credential is stored: {path}"))
+                    .path(&path)
+                    .evidence(format!("{path}{}\n{why}", if encrypted { " (encrypted)" } else { "" }))
+                    .about([path.clone()])
+                    .description(format!("systemd hands the files of its credential stores to services that ask for them by name: {why}. Debian puts none there. What the file holds is not shown, since a credential may be a password or a key; remove it unless you put it there yourself."))
+                    .verify(Verify::cmd("ls -l").arg(store))
+                    .verify(Verify::cmd("grep -rl").arg(&name).fixed("/etc/systemd /usr/lib/systemd/system")),
+            );
+        }
+        if left > 0 {
+            col.push(
+                Finding::new(
+                    Severity::Medium,
+                    MODULE,
+                    "PERS-CREDSTORE",
+                    format!("{left} more systemd credentials in {store}"),
+                )
+                .path(store)
+                .evidence(format!("{store}: {left} more than the {CREDENTIALS_SHOWN} shown"))
+                .about([format!("{store} {left} more")])
+                .description(format!("Only the first {CREDENTIALS_SHOWN} of a store are told one by one."))
+                .verify(Verify::cmd("ls -l").arg(store)),
+            );
+        }
+    }
+}
