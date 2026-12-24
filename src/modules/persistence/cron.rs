@@ -62,10 +62,10 @@ pub fn parse_cron_line(line: &str, has_user: bool) -> Option<(String, Option<Str
     if t.is_empty() || t.starts_with('#') {
         return None;
     }
-    let first = t.split_whitespace().next()?;
-    if first.contains('=') && !first.starts_with('@') {
-        return None; // MAILTO=root, SHELL=/bin/sh
+    if cron_variable(t).is_some() {
+        return None; // MAILTO=root, SHELL=/bin/sh, "SHELL"=/bin/sh
     }
+    let first = t.split_whitespace().next()?;
     let n_sched = if first.starts_with('@') { 1 } else { 5 };
     let n = n_sched + usize::from(has_user);
     let mut rest = t;
@@ -97,13 +97,23 @@ pub(crate) fn check_anacrontab(ctx: &ScanCtx, col: &mut Collector) {
     record(ctx, col, path);
     check_perms(ctx, col, path, "PERS-CRON-PERMS", "Anacron file");
     for line in text.lines() {
-        cron_variable_finding(ctx.cfg, col, path, line, false);
         let t = line.trim();
-        if t.is_empty() || t.starts_with('#') || cron_variable(t).is_some() {
+        if t.is_empty() || t.starts_with('#') {
             continue;
         }
-        let words: Vec<&str> = t.splitn(4, char::is_whitespace).collect();
-        let Some(command) = words.get(3).map(|c| c.trim()).filter(|c| !c.is_empty()) else { continue };
+        if let Some(variable) = anacron_variable(t) {
+            variable_finding(ctx.cfg, col, path, line, false, variable);
+            continue;
+        }
+        // period, delay, job name and command, with any number of blanks between them
+        let mut rest = t;
+        for _ in 0..3 {
+            rest = rest.trim_start().split_once(char::is_whitespace).map_or("", |(_, r)| r);
+        }
+        let command = rest.trim();
+        if command.is_empty() {
+            continue;
+        }
         let issues = analyze_command(command, ctx.cfg);
         if let Some(f) = issue_finding(
             "PERS-CRON-CMD",
@@ -194,15 +204,66 @@ pub(crate) fn is_ats_own_line(line: &str) -> bool {
         })
 }
 
-/// `NAME=value` in a crontab (cron allows spaces around the `=`), when the line is one.
+/// A crontab line that sets a variable: (name, value), read as Debian's cron reads it (`load_env`).
+/// The name and the value may each stand in `'` or `"`; blanks around the `=` are skipped, and
+/// so are blanks after an unquoted value. A quoted name that holds `=`, or text after a quoted
+/// value, makes the line no variable (cron then reads it as a job).
 pub fn cron_variable(line: &str) -> Option<(String, String)> {
-    let t = line.trim();
-    if t.starts_with('#') || t.starts_with('@') {
+    let t = line.trim_start();
+    if t.starts_with('#') {
         return None;
     }
-    let (name, value) = t.split_once('=')?;
-    let name = name.trim();
-    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+    let mut chars = t.chars().peekable();
+    let quoted = |chars: &mut std::iter::Peekable<std::str::Chars>| chars.next_if(|c| *c == '\'' || *c == '"');
+    // the name
+    let mut name = String::new();
+    match quoted(&mut chars) {
+        Some(q) => loop {
+            match chars.next()? {
+                c if c == q => break,
+                '=' => return None,
+                c => name.push(c),
+            }
+        },
+        None => {
+            while let Some(c) = chars.next_if(|c| *c != '=' && !c.is_whitespace()) {
+                name.push(c);
+            }
+        }
+    }
+    // blanks, the '=' and blanks
+    while chars.next_if(|c| c.is_whitespace()).is_some() {}
+    chars.next_if_eq(&'=')?;
+    while chars.next_if(|c| c.is_whitespace()).is_some() {}
+    // the value
+    let value = match quoted(&mut chars) {
+        Some(q) => {
+            let mut value = String::new();
+            loop {
+                match chars.next()? {
+                    c if c == q => break,
+                    c => value.push(c),
+                }
+            }
+            if chars.any(|c| !c.is_whitespace()) {
+                return None;
+            }
+            value
+        }
+        None => chars.collect::<String>().trim_end().to_string(),
+    };
+    Some((name, value))
+}
+
+/// An anacrontab line that sets a variable, as anacron reads it: a name of anything but blanks
+/// and `=`, blanks, `=` and the rest. Quotes are part of the name; around the value they are
+/// dropped here, so that the value is judged.
+pub fn anacron_variable(line: &str) -> Option<(String, String)> {
+    let t = line.trim_start();
+    let end = t.find(|c: char| c == '=' || c.is_whitespace())?;
+    let (name, rest) = t.split_at(end);
+    let value = rest.trim_start().strip_prefix('=')?;
+    (!name.is_empty() && !name.starts_with('#'))
         .then(|| (name.to_string(), value.trim().trim_matches(|c| c == '"' || c == '\'').to_string()))
 }
 
@@ -250,7 +311,20 @@ pub fn judge_cron_variable(name: &str, value: &str) -> Option<(Severity, String)
 
 /// A finding for a crontab variable that can run something.
 pub(crate) fn cron_variable_finding(cfg: &Config, col: &mut Collector, path: &str, line: &str, own: bool) {
-    let Some((name, value)) = cron_variable(line) else { return };
+    if let Some(variable) = cron_variable(line) {
+        variable_finding(cfg, col, path, line, own, variable);
+    }
+}
+
+/// The finding for a variable that a cron or anacron line sets, if it is one that can run something.
+fn variable_finding(
+    cfg: &Config,
+    col: &mut Collector,
+    path: &str,
+    line: &str,
+    own: bool,
+    (name, value): (String, String),
+) {
     // cron's own rules (the shell, PATH ...), then what any environment is judged by
     let Some((severity, what)) =
         judge_cron_variable(&name, &value).or_else(|| super::super::secrets::judge_variable(cfg, &name, &value))
