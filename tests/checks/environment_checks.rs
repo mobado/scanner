@@ -215,6 +215,41 @@ fn a_program_that_holds_a_raw_hid_device_is_a_reader_unless_it_is_a_browser_or_k
 }
 
 #[test]
+fn a_raw_hid_reader_is_excused_only_when_it_comes_from_a_package() {
+    // the same names as the browser and the key tool above, from places a person or an intruder
+    // can write to: the name alone excuses nothing
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for (pid, exe, comm) in [
+        (30, "/home/anna/bin/firefox-esr", "firefox-esr"),
+        (31, "/usr/local/bin/firefox-esr", "firefox-esr"),
+        (32, "/tmp/ssh-sk-helper", "ssh-sk-helper"),
+        (33, "/home/anna/.local/bin/pcscd", "pcscd"),
+        (34, "/usr/lib/firefox-esr/firefox-esr", "firefox-esr"),
+    ] {
+        write(root, &format!("/proc/{pid}/status"), &format!("Name:\t{comm}\nUid:\t1000 1000 1000 1000\n"));
+        write(root, &format!("/proc/{pid}/cmdline"), comm);
+        write(root, &format!("/proc/{pid}/maps"), "7f00-7f01 r-xp 0 08:01 1 /usr/lib/x86_64-linux-gnu/libc.so.6\n");
+        symlink(exe, root.join(format!("proc/{pid}/exe"))).expect("link");
+        fs::create_dir_all(root.join(format!("proc/{pid}/fd"))).expect("mkdir");
+        symlink("/dev/hidraw0", root.join(format!("proc/{pid}/fd/7"))).expect("fd");
+    }
+    let report = scan(root, &[ModuleId::DesktopSession]);
+    let mut found: Vec<(Option<u32>, Severity)> =
+        report.findings.iter().filter(|f| f.rule == "PROC-INPUT-READER").map(|f| (f.pid, f.severity)).collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            (Some(30), Severity::High),
+            (Some(31), Severity::High),
+            (Some(32), Severity::High),
+            (Some(33), Severity::High)
+        ]
+    );
+}
+
+#[test]
 fn keyboard_readers_and_session_type() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
