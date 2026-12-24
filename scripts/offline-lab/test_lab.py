@@ -758,5 +758,38 @@ class ImagesBetweenRuns(unittest.TestCase):
         self.assertIn("only its owner can change", self.stopped(["golden.qcow2"]))
 
 
+class Comparison(unittest.TestCase):
+    """guest-compare.py: the random cases come from the seed alone, and outside the lab machine it
+    runs nothing and writes nothing."""
+
+    script = pathlib.Path(__file__).resolve().parent / "guest-compare.py"
+
+    def run_script(self, *args):
+        import subprocess
+        return subprocess.run([sys.executable, "-I", str(self.script), *args], capture_output=True, text=True, timeout=60)
+
+    def test_it_refuses_to_run_outside_the_lab_machine(self):
+        before = sorted(os.listdir("/etc/pam.d")) if os.path.isdir("/etc/pam.d") else []
+        done = self.run_script("--lab", "--cases", "1")
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertIn("only in the lab machine", done.stderr)
+        self.assertEqual(done.stdout, "")
+        after = sorted(os.listdir("/etc/pam.d")) if os.path.isdir("/etc/pam.d") else []
+        self.assertEqual(before, after)
+
+    def test_a_case_is_made_again_from_its_seed_and_number(self):
+        for kind in ("pam", "sudo"):
+            first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
+            again = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
+            other = self.run_script("--print", kind, "--seed", "12345", "--case", "18")
+            self.assertEqual(first.returncode, 0, first.stderr)
+            self.assertEqual(first.stdout, again.stdout)
+            self.assertNotEqual(first.stdout, other.stdout)
+        pam = self.run_script("--print", "pam", "--seed", "12345", "--case", "17").stdout
+        self.assertIn("== /etc/pam.d/fz-0017\n", pam)
+        sudo = self.run_script("--print", "sudo", "--seed", "12345", "--case", "17").stdout
+        self.assertNotIn("FZ0018", sudo)
+
+
 if __name__ == "__main__":
     unittest.main()

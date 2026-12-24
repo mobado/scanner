@@ -1055,7 +1055,8 @@ class Lexers(Scripts):
     summary says only passed or failed per check."""
 
     CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-continued", "nopasswd-space", "nopasswd-tags",
-              "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule", "wrong-password-is-refused", "exempt-group", "authenticate-with-a-space", "authenticate-twice-negated", "pam-service", "cmnd-alias", "alias-through-alias", "second-list", "second-list-own-tags", "passwd-tag-asks-again"]
+              "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule", "wrong-password-is-refused", "exempt-group", "authenticate-with-a-space", "authenticate-twice-negated", "pam-service", "cmnd-alias", "alias-through-alias", "second-list", "second-list-own-tags", "passwd-tag-asks-again",
+              "compare-pam", "compare-sudo"]
 
     def lexer_fixture(self, failed=(), extra=b"", leave_out=()):
         folder = self.root / "lexer-fixture"
@@ -1088,6 +1089,21 @@ class Lexers(Scripts):
         self.assertEqual(body[-5:], ["note sudo-version: 1.9.16p2-3+deb13u5", "note visudo-comment-backslash: separate",
                                      "note userdb-nss: no", "note userdb-membership: ineffective", "lexer test: passed"])
         self.assertNotIn("run-this", "\n".join(body))
+
+    def test_the_comparisons_numbers_are_shown_and_nothing_else_of_them(self):
+        self.set_up()
+        self.lexer_fixture(extra=(b"LAB: lexer note compare-seed 1234567\nLAB: lexer note compare-pam-cases 3000\n"
+                                  b"LAB: lexer note compare-pam-missed 1\nLAB: lexer note compare-pam-missed-case 17\n"
+                                  b"LAB: lexer note compare-sudo-false 4\n"
+                                  # words, or more than numbers, are not shown
+                                  b"LAB: lexer note compare-pam-missed-case anna ALL=(ALL) NOPASSWD: ALL\nLAB: lexer note compare-seed x\n"))
+        done, _ = self.run_script("as-scanlab.sh", "lexers", timeout=180)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
+        self.assertEqual(body[-6:], ["note compare-seed: 1234567", "note compare-pam-cases: 3000", "note compare-pam-missed: 1",
+                                     "note compare-pam-missed-case: 17", "note compare-sudo-false: 4", "lexer test: passed"])
+        self.assertNotIn("NOPASSWD", "\n".join(body))
 
     def test_a_failed_or_missing_check_fails_the_test_and_names_it(self):
         self.set_up()

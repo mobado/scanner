@@ -1051,13 +1051,14 @@ def lexer_test(work, desktop):
     try:
         options = run / "options"
         options.write_text(f"LEXER_TEST=1\nDESKTOP={desktop}\nWAIT=30\nRUN_AS=anna\nONLY=any\n")
-        iso(run / "sample.iso", "SAMPLE", [("options", options)])
+        # the comparison of random PAM and sudo files with libpam and sudo (guest-compare.py)
+        iso(run / "sample.iso", "SAMPLE", [("options", options), ("compare.py", HERE / "guest-compare.py")])
         box = sandbox(images, run)
         check_isolation(box)
         same_as_built(images, ["base.qcow2", f"desktop-{desktop}/system.qcow2", f"desktop-{desktop}/golden.qcow2"])
         subprocess.run([*box, "qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", f"/images/desktop-{desktop}/golden.qcow2", "/run-dir/disk.qcow2"], check=True)
-        print("sudo -l -U on files of rules, without a network …")
-        subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", "1800",
+        print("sudo -l -U on files of rules, and random PAM and sudo files, without a network …")
+        subprocess.run(["prlimit", f"--fsize={LARGEST_FILE}", "--", "timeout", "--kill-after=10", "3600",
                         *box, *MACHINE, *SCREEN, "-nic", "none",
                         "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
                         "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
