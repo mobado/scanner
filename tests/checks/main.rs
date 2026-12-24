@@ -89,6 +89,7 @@ mod ownership_checks;
 mod package_times_checks;
 mod packed_limit_checks;
 mod pam_bypass_checks;
+mod parser_fuzz_checks;
 mod preload_checks;
 mod program_origin_checks;
 mod pycode_checks;

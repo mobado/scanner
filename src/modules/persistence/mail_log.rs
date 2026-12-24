@@ -188,7 +188,9 @@ fn rsyslog_programs(text: &str) -> Vec<Found> {
         let omprog = params.iter().any(|(n, v)| n == "type" && v.eq_ignore_ascii_case("omprog"));
         if let Some((_, binary)) = params.iter().find(|(n, _)| n == "binary").filter(|_| omprog) {
             let line = joined[..at].matches('\n').count() + 1;
-            let shown = joined[at..start + end + 1].split_whitespace().collect::<Vec<_>>().join(" ");
+            // up to the `)`, or to the end of the text when the action is not closed
+            let close = (start + end + 1).min(joined.len());
+            let shown = joined[at..close].split_whitespace().collect::<Vec<_>>().join(" ");
             found.push((line, shown, binary.clone()));
         }
         from = start + end;
