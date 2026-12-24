@@ -276,3 +276,29 @@ fn eight_forms_that_came_out_in_the_clear_are_hidden() {
         assert_eq!(scanner::redact::text(plain), plain);
     }
 }
+
+#[test]
+fn the_whole_value_of_an_environment_variable_is_hidden() {
+    // systemd and docker hand the variable everything after its `=`, commas and all
+    for line in [
+        "Environment=DB_PASSWORD=firstPART1,secondPART2",
+        "Environment=DB_PASSWORD=firstPART1&secondPART2;thirdPART3?fourthPART4",
+        "Environment=\"API_TOKEN=firstPART1,secondPART2\"",
+        "docker run --env=MYSQL_ROOT_PASSWORD=firstPART1,secondPART2 mysql",
+        "docker run -e SECRET_KEY=firstPART1,secondPART2 mysql",
+    ] {
+        let shown = scanner::redact::text(line);
+        assert!(!shown.contains("PART"), "{line:?} -> {shown:?}");
+        assert!(!line.ends_with(" mysql") || shown.ends_with(" mysql"), "{line:?} -> {shown:?}");
+    }
+    let shown = scanner::redact::text("Environment=DB_PASSWORD=ab,cd");
+    assert!(!shown.contains("ab") && !shown.contains("cd"), "{shown}");
+    // other names split at the commas and `&` as before: only the secret one is hidden
+    let shown = scanner::redact::text("mount -o username=bob,password=x1y2z3w4 //srv/share /mnt");
+    assert!(
+        shown.contains("username=bob") && !shown.contains("x1y2z3w4") && shown.ends_with("//srv/share /mnt"),
+        "{shown}"
+    );
+    let shown = scanner::redact::text("curl https://host/api?user=1&token=urlT0KEN33&page=2");
+    assert!(shown.contains("user=1") && shown.contains("page=2") && !shown.contains("urlT0KEN33"), "{shown}");
+}

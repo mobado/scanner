@@ -243,7 +243,8 @@ fn unquoted(word: &str) -> (usize, usize) {
 /// address in it, put in their hidden form; `None` when no pair has a secret name. The pairs are
 /// split at `,`, `&`, `;` and `?` (`username=bob,password=x`, `?user=1&token=x`, `host=h;password=x`),
 /// and the name is read again after each `=` (`Environment=API_TOKEN=x`, `--env=DB_PASSWORD=x`,
-/// `--set=db.password=x`). One pass over the word.
+/// `--set=db.password=x`). The value of a name written as an environment variable's is the rest of
+/// the word (`Environment=DB_PASSWORD=ab,cd`). One pass over the word.
 fn hidden_pairs(core: &str) -> Option<String> {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
@@ -253,13 +254,22 @@ fn hidden_pairs(core: &str) -> Option<String> {
         let mut name_from = 0;
         for (eq, _) in part.match_indices('=') {
             let value = &part[eq + 1..];
-            if !value.is_empty() && !value.starts_with(HIDDEN) && secret_value(&part[name_from..eq], value) {
-                ranges.push((start + eq + 1, end));
+            let name = &part[name_from..eq];
+            if !value.is_empty() && !value.starts_with(HIDDEN) && secret_value(name, value) {
+                // systemd and docker hand a variable everything after its `=`, commas and all (to
+                // the quote that began it, `Environment="DB_PASSWORD=a,b"`)
+                let quote = name.chars().next().filter(|c| matches!(c, '"' | '\''));
+                let to = match quote {
+                    _ if !environment_name(name.trim_start_matches(['"', '\''])) => end,
+                    Some(q) if core.len() > start + eq + 1 && core.ends_with(q) => core.len() - 1,
+                    _ => core.len(),
+                };
+                ranges.push((start + eq + 1, to));
                 break;
             }
             name_from = eq + 1;
         }
-        if end == core.len() {
+        if end == core.len() || ranges.last().is_some_and(|&(_, to)| to + 1 >= core.len()) {
             break;
         }
         start = end + 1;
@@ -279,6 +289,14 @@ fn hidden_pairs(core: &str) -> Option<String> {
     }
     out.push_str(&core[copied..]);
     Some(out)
+}
+
+/// A name written as an environment variable's: capitals, digits and `_`, not beginning with a
+/// digit (`DB_PASSWORD`, `API_TOKEN`).
+fn environment_name(name: &str) -> bool {
+    name.bytes().any(|b| b.is_ascii_uppercase())
+        && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        && !name.starts_with(|c: char| c.is_ascii_digit())
 }
 
 fn words(line: &str, depth: usize) -> String {
