@@ -277,7 +277,14 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 113] = [
+pub const NEWLY_TRACKED: [(&str, &str); 120] = [
+    ("/etc/extensions/", "0.40.62"),
+    ("/run/extensions/", "0.40.62"),
+    ("/var/lib/extensions/", "0.40.62"),
+    ("/run/confexts/", "0.40.62"),
+    ("/var/lib/confexts/", "0.40.62"),
+    ("/usr/lib/confexts/", "0.40.62"),
+    ("/usr/local/lib/confexts/", "0.40.62"),
     ("/etc/network/if-pre-up.d/", "0.40.62"),
     ("/etc/network/if-up.d/", "0.40.62"),
     ("/etc/network/if-down.d/", "0.40.62"),

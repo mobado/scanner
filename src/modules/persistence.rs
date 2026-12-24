@@ -11,6 +11,7 @@
 
 pub mod apt;
 pub mod editors;
+mod extensions;
 pub mod extra;
 pub mod history;
 pub mod hooks;
@@ -86,6 +87,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     extra::check_udev(ctx, col);
     extra::check_keys_and_certificates(ctx, col);
     rules::check_machine_rules(ctx, col, &homes);
+    extensions::check_extensions(ctx, col);
     apt::check_apt(ctx, col);
     hooks::check_hooks(ctx, col, &homes);
     keys::check_keys(ctx, col, &homes);
