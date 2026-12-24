@@ -1343,3 +1343,18 @@ fn anacrontab_fields_are_split_at_any_number_of_blanks_as_anacron_does() {
     let found = rules(dir.path());
     assert!(!found.iter().any(|(r, _)| r.starts_with("PERS-CRON")), "{found:?}");
 }
+
+#[test]
+fn the_same_sudo_line_in_two_files_is_a_finding_in_each() {
+    // a copy in a new file must not hide behind the same line in a file already known
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers.d/known", "Defaults exempt_group=sudo\nanna ALL=(ALL) NOPASSWD: ALL\n");
+    write(dir.path(), "/etc/sudoers.d/zz-new", "Defaults exempt_group=sudo\nanna ALL=(ALL) NOPASSWD: ALL\n");
+    let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+    let report = run_scan(&SysRoot::new(dir.path()), &Config::default(), &opts, &|_| {});
+    for path in ["/etc/sudoers.d/known", "/etc/sudoers.d/zz-new"] {
+        let found =
+            report.findings.iter().filter(|f| f.rule == "PERS-SUDO-NOPASSWD" && f.evidence.starts_with(path)).count();
+        assert_eq!(found, 2, "{path}: {:?}", report.findings.iter().map(|f| &f.evidence).collect::<Vec<_>>());
+    }
+}

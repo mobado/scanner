@@ -941,7 +941,9 @@ fn check_sudo(ctx: &ScanCtx, col: &mut Collector) {
     };
     for (index, (rule, severity, what)) in super::sudo_rules::judge(ctx, super::sudo_rules::Lines(&lines), &unowned) {
         let (path, lineno, line) = &lines[index];
-        if !seen.insert((rule, line.trim().to_string(), what.clone())) {
+        // once per file: the same line in another file is a finding of its own, so that a copy in a
+        // new file does not hide behind one already known
+        if !seen.insert((path.clone(), rule, line.trim().to_string(), what.clone())) {
             continue;
         }
         if rule == "PERS-SUDO-PLUGIN" {
