@@ -34,7 +34,8 @@ const LISTED: usize = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Answer {
     Success,
-    /// An error, as `pam_unix` gives for a wrong password (`auth_err`).
+    /// An error, as `pam_unix` gives for a wrong password (`auth_err`), or any other error that the
+    /// line's control names (`failures`).
     Fail,
     /// `PAM_IGNORE`.
     Ignore,
@@ -50,6 +51,14 @@ impl Answer {
             Answer::Fail => "auth_err",
             Answer::Ignore => "ignore",
             Answer::Unknown => "module_unknown",
+        }
+    }
+
+    /// In words, a failure with the error it stands for when that is not `auth_err`.
+    fn told_as(self, error: &str) -> String {
+        match self {
+            Answer::Fail if error != "auth_err" => format!("fails with {error}"),
+            _ => self.told().to_string(),
         }
     }
 
@@ -225,8 +234,27 @@ fn action_named(word: &str) -> Action {
     }
 }
 
-/// What a control does for each answer (libpam's `_pam_parse_control` and the four keywords).
-fn action(control: &str, answer: Answer) -> Action {
+/// The errors a failing module is tried with: `auth_err` (for every error the control does not
+/// name), then each other error it names. Not `new_authtok_reqd` (a module asks for a new password
+/// only after the right one), and not the values that are no error: `success`, `ignore`,
+/// `module_unknown` and `incomplete` (libpam hands that back to the program, which asks again).
+fn failures(control: &str) -> Vec<&'static str> {
+    const NO_ERROR: [&str; 7] =
+        ["success", "ignore", "module_unknown", "incomplete", "new_authtok_reqd", "default", "auth_err"];
+    let mut names = vec!["auth_err"];
+    if let Some(pairs) = control.strip_prefix('[').and_then(|c| c.strip_suffix(']')).and_then(pam_control_pairs) {
+        for (name, _) in pairs {
+            if !NO_ERROR.contains(&name) && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// What a control does for each answer (libpam's `_pam_parse_control` and the four keywords); a
+/// failure as the error `error` (`auth_err` unless told).
+fn action(control: &str, answer: Answer, error: &str) -> Action {
     let (ok, fail) = match control {
         "required" => (Action::Ok, Action::Bad),
         "requisite" => (Action::Ok, Action::Die),
@@ -241,7 +269,7 @@ fn action(control: &str, answer: Answer) -> Action {
             return pairs
                 .iter()
                 .rev()
-                .find(|(name, _)| *name == answer.key())
+                .find(|(name, _)| *name == if answer == Answer::Fail { error } else { answer.key() })
                 .or_else(|| pairs.iter().find(|(name, _)| *name == "default"))
                 .map(|(_, word)| action_named(word))
                 .unwrap_or(Action::Bad);
@@ -469,18 +497,22 @@ fn run(items: &[Item], entry: States, base: Impression) -> States {
             }
             Item::Module { place, text, control, class } => {
                 for (state, path) in here {
-                    let moves: Vec<(Answer, Action, Impression, Option<usize>)> = class
-                        .answers
-                        .iter()
-                        .map(|&answer| {
-                            let action = action(control, answer);
+                    // a failure as every error the control names; those that do the same are one
+                    let mut moves: Vec<(Answer, &str, Action, Impression, Option<usize>)> = Vec::new();
+                    for &answer in &class.answers {
+                        let errors = if answer == Fail { failures(control) } else { vec![answer.key()] };
+                        for error in errors {
+                            let action = action(control, answer, error);
+                            if moves.iter().any(|m| m.0 == answer && m.2 == action) {
+                                continue;
+                            }
                             let (impression, next) = step(state.impression, answer, action, base, i, items.len());
-                            (answer, action, impression, next)
-                        })
-                        .collect();
+                            moves.push((answer, error, action, impression, next));
+                        }
+                    }
                     // the answer matters only where the ways it can go part
-                    let parts = moves.iter().any(|m| (m.2, m.3) != (moves[0].2, moves[0].3));
-                    for (answer, action, impression, next) in moves {
+                    let parts = moves.iter().any(|m| (m.3, m.4) != (moves[0].3, moves[0].4));
+                    for (answer, error, action, impression, next) in moves {
                         let condition = class.condition.clone().filter(|_| parts);
                         let cause = (matches!(action, Action::Done | Action::Jump(_))
                             || (answer == Success && class.lets_in))
@@ -491,7 +523,11 @@ fn run(items: &[Item], entry: States, base: Impression) -> States {
                             _ => String::new(),
                         };
                         let path = path.then(Step {
-                            text: format!("{place}: {text} → {}{condition_told} → {}", answer.told(), told(action)),
+                            text: format!(
+                                "{place}: {text} → {}{condition_told} → {}",
+                                answer.told_as(error),
+                                told(action)
+                            ),
                             cause,
                             condition,
                             ends: matches!(action, Action::Done | Action::Jump(_)),

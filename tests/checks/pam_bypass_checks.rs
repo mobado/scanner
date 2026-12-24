@@ -344,3 +344,41 @@ fn a_control_in_brackets_is_read_as_libpam_reads_it() {
         assert_eq!(bypass(&with("/etc/pam.d/common-auth", &text)), [], "{text:?}");
     }
 }
+
+#[test]
+fn a_failure_is_tried_as_every_error_the_control_names() {
+    // a module that proves who logs in can fail in more ways than a wrong password: too many tries,
+    // a directory that does not answer, an unknown user. Tried against libpam 1.7 with pam_debug
+    // giving each error (scripts/lexer-test.py).
+    let stack =
+        |line: &str| format!("auth\t{line}\nauth\trequisite\t\t\tpam_deny.so\nauth\trequired\t\t\tpam_permit.so\n");
+    for (line, error) in [
+        ("[success=1 maxtries=1 default=ignore]\tpam_unix.so", "maxtries"),
+        ("[authinfo_unavail=1 default=ignore]\tpam_sss.so", "authinfo_unavail"),
+        ("[success=1 user_unknown=1 default=ignore]\tpam_unix.so nullok", "user_unknown"),
+        ("[success=1 cred_err=1 default=ignore]\tpam_unix.so", "cred_err"),
+        ("[success=1 service_err=1 default=ignore]\tpam_sss.so", "service_err"),
+        ("[success=1 try_again = 1 default=ignore]pam_u2f.so", "try_again"),
+    ] {
+        let report = with("/etc/pam.d/common-auth", &stack(line));
+        assert_eq!(worst(&report), Some(Severity::Critical), "{line}");
+        let (_, _, text) = &bypass(&report)[0];
+        assert!(text.contains(&format!("fails with {error}")), "{line}: {text}");
+    }
+    // not a new password asked for (only after the right one), and not what Debian and the usual
+    // profiles of sssd, fprintd and pam_u2f write
+    for text in [
+        stack("[success=1 new_authtok_reqd=1 default=ignore]\tpam_unix.so"),
+        // `done` on an error ends the stack with that error, which is no success
+        stack("[success=1 service_err=done default=ignore]\tpam_sss.so"),
+        "auth\t[success=2 default=ignore]\tpam_unix.so nullok\nauth\t[success=1 new_authtok_reqd=done default=ignore]\tpam_sss.so use_first_pass\nauth\trequisite\t\t\tpam_deny.so\nauth\trequired\t\t\tpam_permit.so\n".to_string(),
+        "auth required pam_env.so\nauth [success=done authinfo_unavail=ignore user_unknown=ignore default=die] pam_sss.so try_cert_auth\nauth sufficient pam_unix.so nullok\nauth [default=1 ignore=ignore success=ok] pam_usertype.so isregular\nauth sufficient pam_sss.so forward_pass\nauth required pam_deny.so\n".to_string(),
+        "auth [success=done ignore=ignore default=die] pam_fprintd.so\nauth sufficient pam_unix.so nullok\nauth required pam_deny.so\n".to_string(),
+        "auth [success=done new_authtok_reqd=done default=die] pam_u2f.so cue\nauth required pam_deny.so\n".to_string(),
+        "auth required pam_u2f.so nouserok\n@include common-auth-debian\n".replace("@include common-auth-debian\n", COMMON_AUTH),
+    ] {
+        let report = with("/etc/pam.d/common-auth", &text);
+        assert_eq!(bypass(&report), [], "{text}");
+        assert!(pam_notes(&report).is_empty(), "{:?}", pam_notes(&report));
+    }
+}

@@ -19,9 +19,15 @@ scanner assumes (checked in tests/checks/login_rules_checks.rs) and what to expe
   for pam_unix and a wrong password): spaces around `=`, the module right after `]`, and the first
   of two `default`s each let the login through (0); a jump of 0 or one that is too large, names
   or actions in capitals, `\\]`, `okay` and `successx` make the bracket fail to parse (7).
+* PAM, the other errors of a module that proves who logs in (pam_debug gives each one): a jump on
+  `maxtries`, `authinfo_unavail`, `user_unknown`, `cred_err`, `service_err` or `try_again` lets the
+  login through (0); `service_err=done` ends the stack with that error (3); Debian's line and the
+  sss profile's (`new_authtok_reqd=done`) do not (7). `new_authtok_reqd=1` does (0), but a module
+  gives that only after the right password, so the scanner does not count it.
 
 Nothing here changes the computer: visudo -c -f only parses a file of ours, and libpam is given a
-service file from a private folder (pam_start_confdir) with only pam_permit and pam_deny in it.
+service file from a private folder (pam_start_confdir) with only pam_permit, pam_deny and pam_debug
+in it.
 """
 import ctypes
 import ctypes.util
@@ -166,3 +172,24 @@ control_cases = {
 print("\n== PAM controls as libpam reads them (wrong password; the number after each is what to expect)")
 for name, (control, expected) in control_cases.items():
     print(f"-- {name}: {pam_run(name, with_control(control), me)}   expect {expected}")
+
+# pam_debug answers what it is told (auth=maxtries ...) in place of pam_unix, pam_sss or pam_u2f
+def with_error(control, error):
+    return f"auth {control}pam_debug.so auth={error}\nauth requisite pam_deny.so\nauth required pam_permit.so\n"
+
+
+error_cases = {
+    "maxtries_jumps": ("[success=1 maxtries=1 default=ignore] ", "maxtries", 0),
+    "authinfo_unavail_jumps": ("[authinfo_unavail=1 default=ignore] ", "authinfo_unavail", 0),
+    "user_unknown_jumps": ("[success=1 user_unknown=1 default=ignore] ", "user_unknown", 0),
+    "cred_err_jumps": ("[success=1 cred_err=1 default=ignore] ", "cred_err", 0),
+    "service_err_jumps": ("[success=1 service_err=1 default=ignore] ", "service_err", 0),
+    "try_again_jumps": ("[success=1 try_again = 1 default=ignore]", "try_again", 0),
+    "service_err_done": ("[success=1 service_err=done default=ignore] ", "service_err", 3),
+    "debian_maxtries": ("[success=1 default=ignore] ", "maxtries", 7),
+    "sss_profile_authinfo_unavail": ("[success=1 new_authtok_reqd=done default=ignore] ", "authinfo_unavail", 7),
+    "new_authtok_reqd_jumps": ("[success=1 new_authtok_reqd=1 default=ignore] ", "new_authtok_reqd", 0),
+}
+print("\n== PAM, every error a control names (the number after each is what to expect)")
+for name, (control, error, expected) in error_cases.items():
+    print(f"-- {name}: {pam_run(name, with_error(control, error), me)}   expect {expected}")
