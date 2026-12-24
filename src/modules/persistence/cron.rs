@@ -2,6 +2,60 @@
 
 use super::*;
 
+/// A cron command split as cron runs it: what comes before the first `%` that has no `\` before
+/// it is the command, the rest is given to it as its input, each further `%` a new line; `\%` is a
+/// `%` (crontab(5)).
+pub fn cron_command_and_input(cmd: &str) -> (String, String) {
+    let (mut command, mut input) = (String::new(), String::new());
+    let mut in_input = false;
+    let mut chars = cmd.chars().peekable();
+    while let Some(c) = chars.next() {
+        let out = if in_input { &mut input } else { &mut command };
+        match c {
+            '\\' if chars.peek() == Some(&'%') => {
+                out.push('%');
+                chars.next();
+            }
+            '%' if in_input => input.push('\n'),
+            '%' => in_input = true,
+            c => out.push(c),
+        }
+    }
+    (command, input)
+}
+
+/// What a cron command looks like, with its input judged as the code it is when the command is a
+/// shell (each line a command) or an interpreter (as its inline code).
+fn cron_command_issues(cmd: &str, system: bool, cfg: &crate::config::Config) -> Vec<CmdIssue> {
+    let judge = |text: &str| if system { analyze_command(text, cfg) } else { analyze_user_command(text, cfg) };
+    let (command, input) = cron_command_and_input(cmd);
+    let mut issues = judge(&command);
+    if input.trim().is_empty() {
+        return issues;
+    }
+    let program = command.split_whitespace().next().map(crate::procinfo::basename).unwrap_or("");
+    let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let flag = match base {
+        "python" => Some("-c"),
+        "perl" | "ruby" | "node" | "nodejs" | "lua" => Some("-e"),
+        "php" => Some("-r"),
+        _ => None,
+    };
+    let more: Vec<CmdIssue> = match flag {
+        Some(flag) => judge(&format!("{command} {flag} '{}'", input.replace('\n', ";"))),
+        None if ["sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "busybox"].contains(&base) => {
+            input.lines().flat_map(judge).collect()
+        }
+        None => Vec::new(),
+    };
+    for issue in more {
+        if !issues.contains(&issue) {
+            issues.push(issue);
+        }
+    }
+    issues
+}
+
 /// Split a cron line into (schedule, user, command). `None` for comments and variables.
 pub fn parse_cron_line(line: &str, has_user: bool) -> Option<(String, Option<String>, String)> {
     let t = line.trim();
@@ -278,7 +332,7 @@ pub(crate) fn check_cron(ctx: &ScanCtx, col: &mut Collector) {
             } else {
                 more += 1;
             }
-            let issues = if system { analyze_command(&cmd, ctx.cfg) } else { analyze_user_command(&cmd, ctx.cfg) };
+            let issues = cron_command_issues(&cmd, system, ctx.cfg);
             let who = user.clone().unwrap_or_else(|| fname.clone());
             if let Some(f) = issue_finding(
                 "PERS-CRON-CMD",

@@ -20,6 +20,7 @@ mod changelog_archive_checks;
 mod clean_program_checks;
 mod cmdline_cut_checks;
 mod command_analysis_checks;
+mod command_more_checks;
 mod command_shadow_checks;
 mod config_versions;
 mod connection_memory_checks;

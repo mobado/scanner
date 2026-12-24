@@ -319,6 +319,13 @@ pub(super) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String]
 /// file (`python3 tool.py`), a module (`python3 -m json.tool`) or code (`perl -pe '...'`) what comes
 /// in the pipe is data for it, not code.
 pub(super) fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
+    // `busybox sh` and `toybox sh`: the first word is the program busybox plays
+    if matches!(program, "busybox" | "toybox") {
+        return match args.split_first() {
+            Some((applet, rest)) if !applet.starts_with('-') => reads_code_from_stdin(applet, rest),
+            _ => false,
+        };
+    }
     let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     let shells = ["sh", "bash", "dash", "zsh", "ash", "ksh", "mksh", "fish", "csh", "tcsh", "busybox"];
     let interpreters = ["python", "perl", "ruby", "php", "node", "nodejs", "lua", "tclsh", "pwsh"];
@@ -403,6 +410,256 @@ const SEPARATORS: [&str; 5] = ["|", "||", "&&", ";", "&"];
 /// one; then only its beginning is analyzed, and the scan says so as a gap.
 pub const ANALYZED_LINE: usize = 1024 * 1024;
 
+/// Rights set on files, accounts made root or administrators, sudo's rules and root's keys written,
+/// and gawk's network files: (severity, reason) for each found.
+fn rights_and_accounts(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
+    let mut out: Vec<(Severity, String)> = Vec::new();
+    let mut push = |severity: Severity, reason: &str| out.push((severity, reason.to_string()));
+    // gawk's network files: a socket opened as if it were a file
+    if ["/inet/tcp/", "/inet/udp/", "/inet4/", "/inet6/"].iter().any(|n| lower.contains(n)) {
+        push(Severity::Critical, "opens a network connection as a file (gawk /inet/tcp, a reverse shell)");
+    }
+    let written = files_written(cmd);
+    for segment in all_segments(cmd) {
+        let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
+        for mode in modes_set(program, args) {
+            match special_bits(&mode) {
+                (true, _) => push(Severity::High, "sets the SUID bit"),
+                (false, true) => push(Severity::Medium, "sets the SGID bit"),
+                _ => {}
+            }
+        }
+        if program == "setcap"
+            && args.iter().any(|a| {
+                let a = a.to_lowercase();
+                ROOT_CAPABILITIES.iter().any(|cap| a.contains(cap)) || a.starts_with('=')
+            })
+        {
+            push(Severity::High, "gives a program the powers of root (setcap cap_setuid, cap_sys_admin …)");
+        }
+        if let Some(what) = makes_root_account(program, args) {
+            push(Severity::High, what);
+        }
+        for group in groups_added(program, args) {
+            if crate::modules::persistence::extra::PRIVILEGED_GROUPS.contains(&group.as_str()) {
+                push(Severity::High, &format!("adds an account to the group {group}, which is nearly root"));
+            }
+        }
+    }
+    if written.iter().any(|f| f.starts_with("/etc/sudoers")) {
+        if lower.contains("nopasswd") {
+            push(Severity::Critical, "writes a sudo rule without a password");
+        } else {
+            push(Severity::High, "writes sudo's rules");
+        }
+    }
+    if written.iter().any(|f| f.ends_with("authorized_keys") || f.ends_with("authorized_keys2")) {
+        push(Severity::Critical, "adds SSH keys");
+    }
+    out
+}
+
+/// Code given to an interpreter on its command line (`python3 -c`, `perl -e`, `node -e` …), and
+/// whether it opens a connection or a terminal, as a reverse shell does.
+fn inline_code(tokens: &[&str], lower: &str) -> Vec<(Severity, String)> {
+    let mut out: Vec<(Severity, String)> = Vec::new();
+    let mut push = |severity: Severity, reason: String| out.push((severity, reason));
+    let inline_interp = [
+        ("python", "-c"),
+        ("python3", "-c"),
+        ("perl", "-e"),
+        ("ruby", "-e"),
+        ("php", "-r"),
+        ("node", "-e"),
+        ("nodejs", "-e"),
+        ("lua", "-e"),
+    ];
+    // the flag also among other short options and with the code right after it: `-Ic`, `-c'import …'`
+    let has_flag = |flag: &str| {
+        let letter = flag.chars().nth(1).unwrap_or('c');
+        tokens.iter().any(|t| {
+            t.strip_prefix('-')
+                .filter(|o| !o.starts_with('-'))
+                .is_some_and(|o| o.chars().take_while(|c| c.is_ascii_alphabetic()).any(|c| c == letter))
+        })
+    };
+    for (interp, flag) in inline_interp {
+        if tokens.iter().any(|t| {
+            let b = crate::procinfo::basename(t);
+            b == interp || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
+        }) && has_flag(flag)
+        {
+            if lower.contains("socket")
+                || lower.contains("pty")
+                || lower.contains("subprocess")
+                || lower.contains("connect")
+                || lower.contains("child_process")
+                || lower.contains("require(\"net\")")
+                || lower.contains("require('net')")
+                || lower.contains("fsockopen")
+            {
+                push(Severity::Critical, format!("{interp} {flag} with socket/pty (reverse shell pattern)"));
+            } else {
+                push(Severity::Medium, format!("runs inline {interp} code ({flag})"));
+            }
+        }
+    }
+    out
+}
+
+/// The special bits a mode of `chmod`, `install -m` or `mkdir -m` sets: (set-user-ID, set-group-ID).
+/// Octal (`4755`, `04755`, `2775`) or symbolic (`u+s`, `+s`, `ug+s`, `g+s`, `u=rwxs`).
+fn special_bits(mode: &str) -> (bool, bool) {
+    if !mode.is_empty() && mode.chars().all(|c| c.is_ascii_digit() && c < '8') {
+        let digits = mode.trim_start_matches('0');
+        if digits.len() == 4 {
+            let special = digits.as_bytes()[0] - b'0';
+            return (special & 4 != 0, special & 2 != 0);
+        }
+        return (false, false);
+    }
+    let (mut user, mut group) = (false, false);
+    for clause in mode.split(',') {
+        let who: String = clause.chars().take_while(|c| "ugoa".contains(*c)).collect();
+        let rest = &clause[who.len()..];
+        let Some(perms) = rest.strip_prefix('+').or_else(|| rest.strip_prefix('=')) else { continue };
+        if perms.contains('s') {
+            if who.is_empty() || who.contains('u') || who.contains('a') {
+                user = true;
+            }
+            if who.is_empty() || who.contains('g') || who.contains('a') {
+                group = true;
+            }
+        }
+    }
+    (user, group)
+}
+
+/// The modes a command sets: `chmod MODE`, and `install`'s or `mkdir`'s `-m MODE` (not for a
+/// folder made by `install -d`, whose set-group-ID only shares the group).
+fn modes_set(program: &str, args: &[String]) -> Vec<String> {
+    match program {
+        "chmod" => args.iter().filter(|a| !a.starts_with('-') || a.starts_with("-s")).take(1).cloned().collect(),
+        "install" | "mkdir" => {
+            if program == "install" && args.iter().any(|a| a == "-d" || a == "--directory") {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            let mut words = args.iter();
+            while let Some(a) = words.next() {
+                if a == "-m" || a == "--mode" {
+                    out.extend(words.next().cloned());
+                } else if let Some(mode) =
+                    a.strip_prefix("--mode=").or_else(|| a.strip_prefix("-m").filter(|m| !m.is_empty()))
+                {
+                    out.push(mode.to_string());
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Capabilities that are as good as root to the program that has them.
+const ROOT_CAPABILITIES: [&str; 11] = [
+    "cap_setuid",
+    "cap_setgid",
+    "cap_sys_admin",
+    "cap_dac_override",
+    "cap_dac_read_search",
+    "cap_sys_ptrace",
+    "cap_sys_module",
+    "cap_sys_rawio",
+    "cap_chown",
+    "cap_fowner",
+    "all=",
+];
+
+/// The groups an account command adds a user to: `usermod -aG a,b`, `useradd -G a`, `gpasswd -a
+/// user group`, `adduser user group`.
+fn groups_added(program: &str, args: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    match program {
+        "usermod" | "useradd" => {
+            let mut words = args.iter();
+            while let Some(a) = words.next() {
+                let takes_list = a == "--groups" || (a.starts_with('-') && !a.starts_with("--") && a.ends_with('G'));
+                if takes_list {
+                    out.extend(words.next().into_iter().flat_map(|list| list.split(',').map(String::from)));
+                } else if let Some(list) = a.strip_prefix("--groups=") {
+                    out.extend(list.split(',').map(String::from));
+                }
+            }
+        }
+        "gpasswd" => {
+            if let Some(at) = args.iter().position(|a| a == "-a" || a == "--add") {
+                out.extend(args.get(at + 2).cloned());
+            }
+        }
+        "adduser" | "addgroup" => {
+            let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+            if plain.len() == 2 && !args.iter().any(|a| a.starts_with("--")) {
+                out.push(plain[1].clone());
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Does an account command make an account with UID 0, or allow a second account with a UID that
+/// is taken (`-o`)?
+fn makes_root_account(program: &str, args: &[String]) -> Option<&'static str> {
+    if !matches!(program, "useradd" | "usermod" | "adduser") {
+        return None;
+    }
+    let mut words = args.iter().peekable();
+    while let Some(a) = words.next() {
+        let zero = ((a == "-u" || a == "--uid") && words.peek().is_some_and(|v| v.as_str() == "0"))
+            || a == "-u0"
+            || a == "--uid=0";
+        if zero {
+            return Some("makes an account with UID 0, which is root");
+        }
+        if a == "-o" || a == "--non-unique" {
+            return Some("allows a second account with a UID that is taken (-o)");
+        }
+    }
+    None
+}
+
+/// The files a line writes: the word after `>` or `>>`, the files of `tee`, the last word of `cp`,
+/// `mv`, `install` and `ln`, `of=` of `dd`, and the files of `sed -i`.
+fn files_written(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = line;
+    while let Some(at) = rest.find('>') {
+        let after = rest[at + 1..].trim_start_matches('>').trim_start_matches('|');
+        // `2>&1` and `>&2` write no file
+        if !after.starts_with('&') {
+            let word: String =
+                after.trim_start().chars().take_while(|c| !c.is_whitespace() && !";|&<>".contains(*c)).collect();
+            out.push(word.trim_matches(|c| c == '"' || c == '\'').to_string());
+        }
+        rest = &rest[at + 1..];
+    }
+    for segment in all_segments(line) {
+        let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
+        let plain = || args.iter().filter(|a| !a.starts_with('-')).cloned();
+        match program {
+            "tee" => out.extend(plain()),
+            "cp" | "mv" | "install" | "ln" => out.extend(plain().next_back()),
+            "dd" => out.extend(args.iter().filter_map(|a| a.strip_prefix("of=").map(String::from))),
+            "sed" if args.iter().any(|a| a.starts_with("-i") || a.starts_with("--in-place")) => {
+                out.extend(plain().skip(1))
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Assess a command or script line. An empty list means nothing suspicious. A line longer than
 /// [`ANALYZED_LINE`] is analyzed in its first [`ANALYZED_LINE`] bytes, and the rest is noted as not
 /// looked at.
@@ -422,6 +679,14 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
             end
         ));
         &cmd[..end]
+    } else {
+        cmd
+    };
+    // `${IFS}` and `$IFS` stand for a blank, so that `curl${IFS}http://x|sh` is read as written out
+    let spaced;
+    let cmd = if cmd.contains("$IFS") || cmd.contains("${IFS}") {
+        spaced = cmd.replace("${IFS}", " ").replace("$IFS", " ");
+        spaced.as_str()
     } else {
         cmd
     };
@@ -551,23 +816,8 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     } else if downloads {
         add(Severity::Medium, "downloads files (curl/wget)");
     }
-    let inline_interp = [("python", "-c"), ("python3", "-c"), ("perl", "-e"), ("ruby", "-e"), ("php", "-r")];
-    for (interp, flag) in inline_interp {
-        if tokens.iter().any(|t| {
-            let b = crate::procinfo::basename(t);
-            b == interp || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
-        }) && tokens.contains(&flag)
-        {
-            if lower.contains("socket")
-                || lower.contains("pty")
-                || lower.contains("subprocess")
-                || lower.contains("connect")
-            {
-                add(Severity::Critical, &format!("{interp} {flag} with socket/pty (reverse shell pattern)"));
-            } else {
-                add(Severity::Medium, &format!("runs inline {interp} code ({flag})"));
-            }
-        }
+    for (severity, reason) in inline_code(&tokens, &lower) {
+        add(severity, &reason);
     }
     if lower.contains("chmod +s")
         || lower.contains("chmod u+s")
@@ -576,6 +826,9 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         || lower.contains("chmod 6755")
     {
         add(Severity::High, "sets the SUID bit");
+    }
+    for (severity, reason) in rights_and_accounts(cmd, &lower) {
+        add(severity, &reason);
     }
     if cmd.contains("LD_PRELOAD") {
         add(Severity::High, "sets LD_PRELOAD");
