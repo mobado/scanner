@@ -75,3 +75,33 @@ fn credentials_that_change_root_s_logins_or_rules_are_high_and_never_shown() {
         [("PERS-CREDSTORE".to_string(), "/etc/credstore/tmpfiles.extra".to_string(), Severity::Medium)]
     );
 }
+
+#[test]
+fn autologin_and_login_without_a_password_are_high_and_network_settings_medium() {
+    // Debian 13's getty units import agetty.*, login.* and tty.<kind>.<name>.agetty.* / .login.*;
+    // agetty reads agetty.autologin, login reads login.noauth. systemd-networkd imports network.*
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/credstore/agetty.autologin", "root");
+    write(root, "/etc/credstore/login.noauth", "yes");
+    write(root, "/etc/credstore/tty.virtual.tty1.agetty.autologin", "root");
+    write(root, "/etc/credstore/tty.serial.ttyS0.login.noauth", "yes");
+    write(root, "/etc/credstore/network.network.50-x", "[Match]\nName=*\n");
+    // what is only shown on the screen stays Low
+    write(root, "/etc/credstore/login.motd", "hello");
+    assert_eq!(
+        found(&scan(root)),
+        [
+            ("PERS-CREDSTORE".to_string(), "/etc/credstore/agetty.autologin".to_string(), Severity::High),
+            ("PERS-CREDSTORE".to_string(), "/etc/credstore/login.motd".to_string(), Severity::Low),
+            ("PERS-CREDSTORE".to_string(), "/etc/credstore/login.noauth".to_string(), Severity::High),
+            ("PERS-CREDSTORE".to_string(), "/etc/credstore/network.network.50-x".to_string(), Severity::Medium),
+            ("PERS-CREDSTORE".to_string(), "/etc/credstore/tty.serial.ttyS0.login.noauth".to_string(), Severity::High),
+            (
+                "PERS-CREDSTORE".to_string(),
+                "/etc/credstore/tty.virtual.tty1.agetty.autologin".to_string(),
+                Severity::High
+            ),
+        ]
+    );
+}

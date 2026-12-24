@@ -257,7 +257,28 @@ const CREDSTORES: [&str; 7] = [
 /// Credentials that Debian's own services take in at start and that change who logs in as root or
 /// what runs as root: root's SSH keys (systemd-tmpfiles-setup), passwords and accounts
 /// (systemd-sysusers), udev's rules and settings, and the kernel's settings (procps).
-const ROOT_CREDENTIALS: [&str; 5] = ["ssh.authorized_keys.root", "passwd.", "sysusers.", "udev.", "sysctl."];
+/// Also getty's: `agetty.autologin` logs a user in with no password, `login.noauth` lets login skip
+/// it (Debian 13's getty units import `agetty.*` and `login.*`, also as `tty.<kind>.<name>.agetty.*`).
+const ROOT_CREDENTIALS: [&str; 7] =
+    ["ssh.authorized_keys.root", "passwd.", "sysusers.", "udev.", "sysctl.", "agetty.", "login."];
+
+/// What getty only shows on the screen.
+const SHOWN_CREDENTIALS: [&str; 2] = ["login.issue", "login.motd"];
+
+/// Credentials that change the network (systemd-networkd and systemd-network-generator import them).
+const NETWORK_CREDENTIALS: &str = "network.";
+
+/// The name a credential has for the service that takes it: `tty.virtual.tty1.agetty.autologin` is
+/// `agetty.autologin` for getty on tty1.
+fn credential_name(name: &str) -> &str {
+    let Some(rest) = name.strip_prefix("tty.") else { return name };
+    for kind in ["agetty.", "login."] {
+        if let Some(at) = rest.find(&format!(".{kind}")) {
+            return &rest[at + 1..];
+        }
+    }
+    name
+}
 
 /// At most this many credentials of one store are told one by one, and each is read up to this size.
 const CREDENTIALS_SHOWN: usize = 50;
@@ -301,11 +322,15 @@ pub fn check_credstore(ctx: &ScanCtx, col: &mut Collector) {
             }
             let (severity, why) = if name.starts_with("tmpfiles.") {
                 (Severity::Medium, "systemd-tmpfiles carries out its lines as root at every boot")
-            } else if ROOT_CREDENTIALS
-                .iter()
-                .any(|known| name == *known || (known.ends_with('.') && name.starts_with(known)))
+            } else if !SHOWN_CREDENTIALS.contains(&credential_name(&name))
+                && ROOT_CREDENTIALS.iter().any(|known| {
+                    let name = credential_name(&name);
+                    name == *known || (known.ends_with('.') && name.starts_with(known))
+                })
             {
                 (Severity::High, "a service of Debian's takes it in at start, and it changes who logs in as root or what runs as root")
+            } else if name.starts_with(NETWORK_CREDENTIALS) {
+                (Severity::Medium, "systemd-networkd takes it in at start, and it changes the network settings")
             } else {
                 (Severity::Low, "a service takes it in when its unit asks for it by name")
             };
