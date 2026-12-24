@@ -112,3 +112,22 @@ fn environment_generators_are_read_as_generators() {
     assert_eq!(scanner::baseline::newly_tracked_since(path), Some("0.40.62"));
     assert_eq!(scanner::baseline::newly_tracked_since("/etc/systemd/system-generators/x"), Some("0.7.0"));
 }
+
+#[test]
+fn a_link_to_a_folder_others_change_is_judged_by_where_it_leads() {
+    // the link itself lies in a root folder; where it leads everyone can write
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    computer(root);
+    fs::create_dir_all(root.join("srv/open")).expect("mkdir");
+    fs::set_permissions(root.join("srv/open"), fs::Permissions::from_mode(0o777)).expect("chmod");
+    fs::create_dir_all(root.join("srv/links")).expect("mkdir");
+    std::os::unix::fs::symlink("/srv/open", root.join("srv/links/open")).expect("link");
+    let bind = "/etc/systemd/system/ssh.service.d/10-bind.conf";
+    write(root, bind, "[Service]\nBindReadOnlyPaths=/srv/links/open:/srv/b\n");
+    let rooted = "/etc/systemd/system/cron.service.d/10-root.conf";
+    write(root, rooted, "[Service]\nRootDirectory=/srv/links/open\n");
+    let report = scan(root);
+    assert_eq!(level(&report, bind), Some(Severity::High));
+    assert_eq!(level(&report, rooted), Some(Severity::High));
+}

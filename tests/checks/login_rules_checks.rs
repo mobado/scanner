@@ -1494,3 +1494,25 @@ fn aliases_deeper_than_the_scanner_follows_are_said_and_cheap() {
     assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{found:?}");
 }
+
+#[test]
+fn a_sudo_program_or_search_folder_behind_a_link_is_judged_where_the_link_leads() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", "anna ALL=(ALL) NOPASSWD: /usr/local/bin/tool\n");
+    write(dir.path(), "/opt/open/tool", "#!/bin/sh\n");
+    fs::set_permissions(dir.path().join("opt/open"), fs::Permissions::from_mode(0o777)).expect("chmod");
+    fs::create_dir_all(dir.path().join("usr/local/bin")).expect("mkdir");
+    std::os::unix::fs::symlink("/opt/open/tool", dir.path().join("usr/local/bin/tool")).expect("link");
+    let found = rules(dir.path());
+    assert!(found.contains(&("PERS-SUDO-NOPASSWD".to_string(), Severity::Medium)), "{found:?}");
+    // a folder of secure_path that is a link to a folder everyone can write to
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", "Defaults secure_path=\"/usr/local/sbin:/usr/bin\"\n");
+    fs::create_dir_all(dir.path().join("usr/bin")).expect("mkdir");
+    fs::create_dir_all(dir.path().join("var/open")).expect("mkdir");
+    fs::set_permissions(dir.path().join("var/open"), fs::Permissions::from_mode(0o777)).expect("chmod");
+    fs::create_dir_all(dir.path().join("usr/local")).expect("mkdir");
+    std::os::unix::fs::symlink("/var/open", dir.path().join("usr/local/sbin")).expect("link");
+    let found = rules(dir.path());
+    assert!(found.contains(&("PERS-SUDO-ENV".to_string(), Severity::High)), "{found:?}");
+}

@@ -272,8 +272,20 @@ fn access_list(ctx: &ScanCtx, path: &str) -> Result<Option<Vec<AclEntry>>, ()> {
 }
 
 /// Can someone other than root and the `trusted` users change this folder or file, through its own
-/// permissions or those of a folder above it? The check stops at a link (which is followed separately).
+/// permissions or those of a folder above it? Both the way to it as written (up to the first link,
+/// which whoever may write to its folder can replace) and the place where all its links lead.
 pub(super) fn writable_by(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path: &str) -> Option<String> {
+    writable_on_the_way(ctx, accounts, trusted, path).or_else(|| {
+        let target = real_path(ctx, path);
+        (target != path)
+            .then(|| writable_on_the_way(ctx, accounts, trusted, &target))
+            .flatten()
+            .map(|why| format!("{why} ({path} leads to {target})"))
+    })
+}
+
+/// [`writable_by`] for the way as written: the check stops at a link.
+fn writable_on_the_way(ctx: &ScanCtx, accounts: &Accounts, trusted: &BTreeSet<u32>, path: &str) -> Option<String> {
     let mut prefixes = vec!["/".to_string()];
     let mut at = String::new();
     for part in path.split('/').filter(|p| !p.is_empty()) {
