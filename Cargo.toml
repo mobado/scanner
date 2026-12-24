@@ -40,6 +40,9 @@ egui_system_font_provider = { version = "0.37", optional = true, default-feature
 
 [dev-dependencies]
 tempfile = "3"
+# the processor time of a test's thread (CLOCK_THREAD_CPUTIME_ID): what a piece of work costs,
+# whatever else the computer is doing
+rustix = { version = "1", features = ["time"] }
 
 # Keeps the build folder (target/) from growing by many gigabytes: test and debug builds carry
 # only line numbers, and no copies are kept for faster rebuilds.

@@ -4,12 +4,13 @@
 //! own files (in `tests/fixtures/pam-debian13`, copied from an untouched install) must give
 //! nothing. The modules' answers were tried against the real libpam (see the commit message).
 
+use crate::cpu::{cpu_of, grows_linearly};
 use scanner::config::Config;
 use scanner::report::Report;
 use scanner::{run_scan, ModuleId, ScanOptions, Severity, SysRoot};
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pam-debian13");
 
@@ -293,16 +294,21 @@ fn one_cause_gives_one_finding() {
 
 #[test]
 fn a_long_stack_is_worked_through_in_time() {
-    let mut text = String::new();
-    for n in 0..3000 {
-        text.push_str(&format!("auth [success={} default=ignore] pam_succeed_if.so uid >= {n}\n", 1 + n % 3));
-        text.push_str("auth [success=ok default=bad] pam_securetty.so\n");
-    }
-    text.push_str("@include common-auth\n");
-    let began = Instant::now();
-    let report = with("/etc/pam.d/login", &text);
-    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
-    let _ = bypass(&report);
+    let stack = |lines: usize| {
+        let mut text = String::new();
+        for n in 0..lines {
+            text.push_str(&format!("auth [success={} default=ignore] pam_succeed_if.so uid >= {n}\n", 1 + n % 3));
+            text.push_str("auth [success=ok default=bad] pam_securetty.so\n");
+        }
+        text.push_str("@include common-auth\n");
+        text
+    };
+    // in processor time of this thread (the scan's modules run on it), and twice the stack takes
+    // about twice as long
+    let (half, _) = cpu_of(|| bypass(&with("/etc/pam.d/login", &stack(1500))));
+    let (took, _) = cpu_of(|| bypass(&with("/etc/pam.d/login", &stack(3000))));
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(grows_linearly(half, took), "{half:?} for 1500 lines, {took:?} for 3000");
 }
 
 /// Debian's common-auth with another control on the pam_unix line (written as it stands, so a

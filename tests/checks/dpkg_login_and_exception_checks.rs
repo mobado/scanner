@@ -56,14 +56,15 @@ fn thousands_of_equal_preload_entries_read_dpkg_once() {
     let many = vec!["/usr/lib/libhide.so"; 3000].join(":");
     process(root, 40, 0, "/usr/bin/sleep", &format!("LD_PRELOAD={many}\0"));
     let sys = SysRoot::new(root);
-    let started = std::time::Instant::now();
-    let report = run_scan(
-        &sys,
-        &Config::default(),
-        &ScanOptions { modules: vec![ModuleId::ProcAudit], ..ScanOptions::default() },
-        &|_| {},
-    );
-    assert!(started.elapsed().as_secs() < 20);
+    let (took, report) = crate::cpu::cpu_of(|| {
+        run_scan(
+            &sys,
+            &Config::default(),
+            &ScanOptions { modules: vec![ModuleId::ProcAudit], ..ScanOptions::default() },
+            &|_| {},
+        )
+    });
+    assert!(took.as_secs() < 20, "{took:?}");
     assert!(sys.dpkg_index_builds() <= 1, "built {} times", sys.dpkg_index_builds());
     let finding = report.findings.iter().find(|f| f.rule == "PROC-LD-PRELOAD").expect("preload finding");
     assert_eq!(finding.evidence.matches("libhide.so").count(), 1, "entries are judged and shown once");

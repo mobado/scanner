@@ -2,49 +2,50 @@
 //! user writes it. The analysis of one line must take time in proportion to its length, so that such
 //! a line cannot run the nightly scan into its time limit.
 
+use crate::cpu::{cpu_of, grows_linearly};
 use scanner::config::Config;
 use scanner::modules::common::analyze_command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Patterns that a line may repeat, each a trap for a search that starts over at every place.
 const PATTERNS: [&str; 12] =
     ["nc ", "nc -", "$(", "<(", "`", "--password ", "-p", "a|", "' ", "\\x", "sh -c ", "curl "];
 
-fn long(pattern: &str) -> String {
+/// The pattern repeated to `share` of the size (4 MiB, or LONG_LINE_KIB).
+fn long(pattern: &str, share: usize) -> String {
     let size: usize = std::env::var("LONG_LINE_KIB").ok().and_then(|v| v.parse().ok()).unwrap_or(4096);
-    pattern.repeat(size * 1024 / pattern.len())
+    pattern.repeat(size * 1024 / share / pattern.len())
+}
+
+/// The patterns whose line took more than 5 s of processor time, or more than three times as long
+/// as a line of half the length (a search that starts over at every place takes four times as long).
+fn too_slow(work: impl Fn(&str)) -> Vec<String> {
+    let mut slow = Vec::new();
+    for pattern in PATTERNS {
+        let (half, _) = cpu_of(|| work(&long(pattern, 2)));
+        let (took, _) = cpu_of(|| work(&long(pattern, 1)));
+        eprintln!("{pattern:?}: {took:?} (half the length: {half:?})");
+        if took > Duration::from_secs(5) || !grows_linearly(half, took) {
+            slow.push(format!("{pattern:?}: {took:?}, half the length {half:?}"));
+        }
+    }
+    slow
 }
 
 #[test]
 fn a_line_of_4_mib_is_analyzed_in_a_few_seconds() {
     let cfg = Config::default();
-    let mut slow = Vec::new();
-    for pattern in PATTERNS {
-        let line = long(pattern);
-        let began = Instant::now();
-        analyze_command(&line, &cfg);
-        let took = began.elapsed();
-        eprintln!("{pattern:?}: {took:?}");
-        if took > Duration::from_secs(5) {
-            slow.push(format!("{pattern:?}: {took:?}"));
-        }
-    }
+    let slow = too_slow(|line| {
+        analyze_command(line, &cfg);
+    });
     assert!(slow.is_empty(), "too slow: {slow:?}");
 }
 
 #[test]
 fn hiding_secrets_in_a_line_of_4_mib_takes_a_few_seconds() {
-    let mut slow = Vec::new();
-    for pattern in PATTERNS {
-        let line = long(pattern);
-        let began = Instant::now();
-        scanner::redact::text(&line);
-        let took = began.elapsed();
-        eprintln!("{pattern:?}: {took:?}");
-        if took > Duration::from_secs(5) {
-            slow.push(format!("{pattern:?}: {took:?}"));
-        }
-    }
+    let slow = too_slow(|line| {
+        scanner::redact::text(line);
+    });
     assert!(slow.is_empty(), "too slow: {slow:?}");
 }
 
@@ -61,13 +62,11 @@ fn what_is_left_of_a_long_line_is_noted_and_netcat_is_still_found_in_the_part_th
     assert!(scanner::cutshort::take_cut_short().is_empty());
 }
 
-/// How long `work` takes for a text of `kib` KiB made by `make`, and for one twice as long.
+/// The processor time `work` takes for a text of `kib` KiB made by `make`, and for one twice as long.
 fn twice(kib: usize, make: &dyn Fn(usize) -> String, work: &dyn Fn(&str)) -> (Duration, Duration) {
     let time = |size: usize| {
         let text = make(size * 1024);
-        let began = Instant::now();
-        work(&text);
-        began.elapsed()
+        cpu_of(|| work(&text)).0
     };
     // once to warm up, so that the first measure is not the slower one for that reason
     time(kib / 4);

@@ -9,7 +9,7 @@ use scanner::config::Config;
 use scanner::{run_scan, ScanOptions, SysRoot};
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The files of anna's that the scanner parses, and system files any user's package or tool may
 /// put there (a crontab of hers).
@@ -109,9 +109,9 @@ fn scan_hostile(long_ones: usize) {
     for (n, file) in FILES.iter().enumerate() {
         write(root, file, if n % 2 == long_ones { &long } else { &lines });
     }
-    let began = Instant::now();
-    let report = run_scan(&SysRoot::new(root), &Config::default(), &ScanOptions::default(), &|_| {});
-    let took = began.elapsed();
+    // in processor time of this thread, which the scan's modules run on
+    let (took, report) =
+        crate::cpu::cpu_of(|| run_scan(&SysRoot::new(root), &Config::default(), &ScanOptions::default(), &|_| {}));
     let json = serde_json::to_string(&report).expect("json");
     if std::env::var("HOSTILE_SIZES").is_ok() {
         for f in &report.findings {

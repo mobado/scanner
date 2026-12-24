@@ -1,0 +1,27 @@
+//! The processor time of the thread a test runs on. A test of how long a piece of work takes
+//! measures this, not the clock on the wall: the wall clock also counts the time other programs had
+//! the processor (the other tests, a build, the lab's machines), and a test that compares it with a
+//! limit fails on a busy computer. The modules of a scan in these tests run on the test's thread.
+
+use std::time::Duration;
+
+/// The processor time this thread has used so far.
+pub fn thread_cpu() -> Duration {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+    Duration::new(t.tv_sec.unsigned_abs(), t.tv_nsec.unsigned_abs() as u32)
+}
+
+/// What `work` costs in processor time of this thread, and what it gives back.
+pub fn cpu_of<T>(work: impl FnOnce() -> T) -> (Duration, T) {
+    let before = thread_cpu();
+    let out = work();
+    (thread_cpu().saturating_sub(before), out)
+}
+
+/// Whether work that took `small` for some size and `large` for twice that size grows about as the
+/// size does: twice as much is about twice the time for a piece of work in linear time, four times
+/// for one in square time. False when it more than triples. Times under 50 ms for the larger size
+/// are too small to tell apart, and count as linear.
+pub fn grows_linearly(small: Duration, large: Duration) -> bool {
+    large < Duration::from_millis(50) || large < small * 3
+}

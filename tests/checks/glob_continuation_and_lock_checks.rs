@@ -6,11 +6,21 @@ use scanner::modules::persistence::ssh::{glob_name_matches, too_many_stars};
 
 #[test]
 fn a_pattern_with_many_stars_is_decided_at_once() {
-    let name = "a".repeat(255);
-    let started = std::time::Instant::now();
-    assert!(!glob_name_matches("*a*a*a*a*a*a*a*a*a*ab", &name));
-    assert!(glob_name_matches("*a*a*a*a*a*a*a*a*a*a", &name));
-    assert!(started.elapsed().as_millis() < 10, "took {:?}", started.elapsed());
+    // in processor time, a hundred times each: ten times the name takes about ten times as long
+    // (a search that tries every way to place the stars would not end at all)
+    let cost = |length: usize| {
+        let name = "a".repeat(length);
+        crate::cpu::cpu_of(|| {
+            for _ in 0..100 {
+                assert!(!glob_name_matches("*a*a*a*a*a*a*a*a*a*ab", &name));
+                assert!(glob_name_matches("*a*a*a*a*a*a*a*a*a*a", &name));
+            }
+        })
+        .0
+    };
+    let (short, long) = (cost(255), cost(2550));
+    assert!(long < short * 30 + std::time::Duration::from_millis(20), "{short:?} for 255, {long:?} for 2550");
+    assert!(long < std::time::Duration::from_secs(5), "{long:?}");
 }
 
 #[test]
@@ -132,7 +142,8 @@ fn the_whitelist_lock_is_a_file_nobody_else_can_open() {
     assert_eq!(folder.mode() & 0o777, 0o700, "only the owner may enter the folder");
     assert_eq!(file.mode() & 0o777, 0o600, "only the owner may open the file");
     assert_eq!(file.uid(), folder.uid());
-    // a second change waits, then says so
+    // a second change waits, then says so (the wall clock: this is a wait, which takes no processor
+    // time, and a busy computer only makes it longer)
     let started = std::time::Instant::now();
     let again = lock_whitelist_waiting(&lock_dir, std::time::Duration::from_millis(300));
     assert!(again.is_err_and(|why| why.contains("did not finish")));

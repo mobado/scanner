@@ -581,7 +581,14 @@ impl ScannerApp {
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::time::Instant;
+    use std::time::Duration;
+
+    /// The processor time of this thread: what a piece of work costs, whatever else the computer is
+    /// doing (the wall clock also counts the time other programs had the processor).
+    fn thread_cpu() -> Duration {
+        let t = rustix::time::clock_gettime(rustix::time::ClockId::ThreadCPUTime);
+        Duration::new(t.tv_sec.unsigned_abs(), t.tv_nsec.unsigned_abs() as u32)
+    }
 
     /// The list as the window worked it out every frame before (L4): kept here to show that the
     /// new way gives the same list, and to measure the two.
@@ -662,12 +669,12 @@ mod tests {
             assert_eq!(arrange(&r, &texts, &filter, &unfolded), every_frame(&r, &filter, &unfolded), "{search}");
         }
         let filter = ListFilter { shown: [true; 5], module: "all".into(), search: "job1".into(), only_changes: false };
-        let began = Instant::now();
+        let began = thread_cpu();
         let old = every_frame(&r, &filter, &unfolded);
-        let before = began.elapsed();
-        let began = Instant::now();
+        let before = thread_cpu() - began;
+        let began = thread_cpu();
         let new = arrange(&r, &texts, &filter, &unfolded);
-        let after = began.elapsed();
+        let after = thread_cpu() - began;
         assert_eq!(old, new);
         // measured (debug build, 20000 findings of 2 KB): printed with --nocapture
         println!("L4: every frame before {before:?}; once per change of report or filter now {after:?}");
@@ -686,17 +693,17 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1360.0, 860.0));
         let frame = |app: &mut ScannerApp| {
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-            let began = Instant::now();
+            let began = thread_cpu();
             let mut output = ctx.run_ui(input, |ui| app.draw(ui));
             output.textures_delta.clear();
-            began.elapsed()
+            thread_cpu() - began
         };
         // the first frame works the list out; the next ones only draw what is in view
         let first = frame(&mut app);
         let later: Vec<_> = (0..10).map(|_| frame(&mut app)).collect();
         let slowest = later.iter().max().copied().unwrap_or_default();
         println!("L4: 20000 findings drawn: first frame {first:?}, the slowest of the next ten {slowest:?}");
-        assert!(slowest < std::time::Duration::from_millis(250), "{slowest:?}");
+        assert!(slowest < Duration::from_millis(250), "{slowest:?}");
         if let Some(path) = std::env::var_os("SCANNER_L4_PICTURE") {
             let saved = crate::offscreen::save_picture(&ctx, [1360, 860], BG, std::path::Path::new(&path), |ui| {
                 app.draw(ui);

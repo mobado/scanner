@@ -229,9 +229,8 @@ fn a_process_with_very_many_secrets_with_spaces_costs_little_and_shows_none() {
     let known = Known::of([args.as_slice()]);
     assert!(known.is_wide(), "more than {SPACED_PER_PROCESS} must not be searched for one by one");
     let mut text = format!("{} and more", args.join(" "));
-    let began = std::time::Instant::now();
-    known.hide(&mut text);
-    assert!(began.elapsed() < std::time::Duration::from_secs(2));
+    let (took, _) = crate::cpu::cpu_of(|| known.hide(&mut text));
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
     assert!(!text.contains("sesame"), "{}", &text[..200.min(text.len())]);
     // also where a module already hid the first of them
     let mut partly = format!("{} and more", args.join(" "));

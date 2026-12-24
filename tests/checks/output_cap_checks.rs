@@ -4,6 +4,7 @@
 //! the file and the whole unit name in what systemd reads). Each one stops at a limit, and the
 //! report says so. Every file is made up here; nothing on the real system is read.
 
+use crate::cpu::cpu_of;
 use scanner::config::Config;
 use scanner::modules::desktop_session::desktops::{xfconf_properties, XFCONF_DEPTH, XFCONF_OUTPUT};
 use scanner::modules::desktop_session::gvdb::{read_database, KEY_LIMIT, OUTPUT_LIMIT};
@@ -12,7 +13,7 @@ use scanner::report::Report;
 use scanner::{run_scan, ModuleId, ScanOptions, SysRoot};
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MIB: usize = 1024 * 1024;
 /// Far more than any of these takes; the readers before the limits took minutes or ran out of memory.
@@ -81,9 +82,8 @@ fn a_hostile_dconf_database_is_read_within_its_limits_and_the_report_says_so() {
     text.extend_from_slice(b"\0s");
     let big_values = gvdb(16 * MIB, &text, 4, false);
     for data in [&long_keys, &big_values] {
-        let began = Instant::now();
-        let database = read_database(data).expect("a database");
-        assert!(began.elapsed() < IN_TIME, "{:?}", began.elapsed());
+        let (took, database) = cpu_of(|| read_database(data).expect("a database"));
+        assert!(took < IN_TIME, "{took:?}");
         assert!(database.cut);
         let given: usize = database.settings.iter().map(|(k, v)| k.len() + v.text().map_or(0, str::len)).sum();
         assert!(given <= OUTPUT_LIMIT, "{given}");
@@ -106,9 +106,8 @@ fn hostile_xfce_settings_are_read_within_their_limits_and_the_report_says_so() {
     let wide = format!("<property name=\"{}\" type=\"empty\">\n", "w".repeat(MIB))
         + &"<property name=\"b\" value=\"c\"/>\n".repeat(15 * MIB / 32);
     for text in [&deep, &wide] {
-        let began = Instant::now();
-        let (properties, cut) = xfconf_properties(text);
-        assert!(began.elapsed() < IN_TIME, "{:?}", began.elapsed());
+        let (took, (properties, cut)) = cpu_of(|| xfconf_properties(text));
+        assert!(took < IN_TIME, "{took:?}");
         assert!(cut);
         let given: usize = properties.iter().map(|(k, v)| k.len() + v.len()).sum();
         assert!(given <= XFCONF_OUTPUT, "{given}");
@@ -134,10 +133,9 @@ fn hostile_xfce_settings_are_read_within_their_limits_and_the_report_says_so() {
 fn hostile_systemd_specifiers_are_filled_in_within_their_limit_and_the_report_says_so() {
     let name = format!("{}.service", "n".repeat(240));
     let text = "%n".repeat(8 * MIB);
-    let began = Instant::now();
-    let filled = fill_specifiers(&text, &name, "box", true);
-    let seen = systemd_sees_in(&text, &name, "box", true);
-    assert!(began.elapsed() < IN_TIME, "{:?}", began.elapsed());
+    let (took, (filled, seen)) =
+        cpu_of(|| (fill_specifiers(&text, &name, "box", true), systemd_sees_in(&text, &name, "box", true)));
+    assert!(took < IN_TIME, "{took:?}");
     assert!(filled.len() <= FILLED_LIMIT + name.len(), "{}", filled.len());
     assert!(seen.len() <= FILLED_LIMIT + name.len(), "{}", seen.len());
     // %T and %V grow the text too, before the rest is filled in
