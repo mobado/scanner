@@ -86,9 +86,10 @@ pub struct CmdIssue {
 }
 
 /// Every address in `text` with its credentials (`user:password@`) taken out. Only what stands
-/// between `://` and the first `/`, `?` or `#` after it (or a space or a quote) names the server, so
-/// an `@` further on, in a path or a query, is left alone: `http://evil.example/p.pac?x=@wpad.lan`
-/// keeps showing `evil.example`. Each address in the text is read on its own.
+/// between `://` and the first `/`, `\`, `?` or `#` after it (or a space or a quote) names the
+/// server, so an `@` further on, in a path or a query, is left alone: `http://evil.example/p.pac?x=@wpad.lan`
+/// keeps showing `evil.example`. A browser reads `\` as `/` in a web address, so it ends the server
+/// too (`http://evil.example\@wpad.lan`). Each address in the text is read on its own.
 pub fn without_credentials(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -96,7 +97,7 @@ pub fn without_credentials(text: &str) -> String {
         let (head, tail) = rest.split_at(at + 3);
         out.push_str(head);
         let end = tail
-            .find(|c: char| matches!(c, '/' | '?' | '#' | '"' | '<' | '>') || c.is_whitespace())
+            .find(|c: char| matches!(c, '/' | '\\' | '?' | '#' | '"' | '<' | '>') || c.is_whitespace())
             .unwrap_or(tail.len());
         let authority = &tail[..end];
         out.push_str(authority.rfind('@').map_or(authority, |a| &authority[a + 1..]));

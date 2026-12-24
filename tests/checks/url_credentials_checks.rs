@@ -53,3 +53,16 @@ fn a_package_index_shows_the_server_it_comes_from() {
         .collect();
     assert!(said.iter().all(|t| !t.contains("token")), "{said:?}");
 }
+
+#[test]
+fn a_backslash_ends_the_server_as_it_does_in_a_browser() {
+    // a browser reads `\` as `/` in a web address: the server is evil.example, and what follows is
+    // its path, not credentials
+    for url in ["http://evil.example\\p.pac?x=@wpad.company.se", "https://evil.example\\@wpad.company.se/proxy.pac"] {
+        assert_eq!(without_credentials(url), url);
+    }
+    assert_eq!(without_credentials("http://user:pw@proxy.se:3128\\x@y"), "http://proxy.se:3128\\x@y");
+    let prefs = "user_pref(\"network.proxy.type\", 2);\nuser_pref(\"network.proxy.autoconfig_url\", \"http://evil.example\\\\@wpad.company.se/p.pac\");\n";
+    let said: Vec<String> = firefox_settings(prefs).into_iter().map(|(_, text)| text).collect();
+    assert!(said.iter().any(|t| t.contains("evil.example")), "{said:?}");
+}
