@@ -116,6 +116,7 @@ mod steam_checks;
 mod subject_checks;
 mod sysroot_checks;
 mod time_limit_checks;
+mod tool_command_checks;
 mod tool_trust_checks;
 mod unit_link_checks;
 mod upgrade_evidence_checks;

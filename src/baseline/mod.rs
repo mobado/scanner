@@ -280,7 +280,7 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 140] = [
+pub const NEWLY_TRACKED: [(&str, &str); 147] = [
     ("/etc/systemd/system-environment-generators/", "0.40.62"),
     ("/etc/systemd/user-environment-generators/", "0.40.62"),
     ("/run/systemd/system-environment-generators/", "0.40.62"),
@@ -320,6 +320,13 @@ pub const NEWLY_TRACKED: [(&str, &str); 140] = [
     ("/etc/rsyslog.conf", "0.40.62"),
     ("/etc/rsyslog.d/", "0.40.62"),
     ("/.forward", "0.40.62"),
+    ("/etc/tmux.conf", "0.40.62"),
+    ("/etc/gdb/", "0.40.62"),
+    ("/.tmux.conf", "0.40.62"),
+    ("/.config/tmux/tmux.conf", "0.40.62"),
+    ("/.gdbinit", "0.40.62"),
+    ("/.config/gdb/gdbinit", "0.40.62"),
+    ("/.cargo/config", "0.40.62"),
     ("/etc/tmpfiles.d/", "0.40.60"),
     ("/run/tmpfiles.d/", "0.40.60"),
     ("/usr/local/lib/tmpfiles.d/", "0.40.60"),

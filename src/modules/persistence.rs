@@ -28,6 +28,7 @@ pub mod startup;
 mod sudo_rules;
 pub mod system;
 pub mod tmpfiles;
+mod tool_settings;
 pub mod udev_command;
 mod userdb;
 
@@ -101,6 +102,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     python::check_python(ctx, col, &homes);
     startup::check_startup(ctx, col, &homes);
     editors::check_editors(ctx, col, &homes);
+    tool_settings::check_tool_settings(ctx, col, &homes);
     packages::check_packages(ctx, col);
     record_system_files(ctx, col);
     tmpfiles::check_tmpfiles(ctx, col);
