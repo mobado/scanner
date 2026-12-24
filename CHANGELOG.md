@@ -18,8 +18,9 @@ The current series. Older minor versions are kept in [docs/changelog/](docs/chan
 * **Mail and log services that hand what they get to a program** (new rule `PERS-MAIL-LOG-PROGRAM`, Medium and more): `|program` in `/etc/aliases` (and `:include:` files) and `~/.forward`, `pipe` in an Exim filter, rsyslog's `omprog`. `tests/checks/mail_log_program_checks.rs`.
 * **tmpfiles may not write in** `/etc/group`, `/etc/gshadow`, `/etc/ld.so.conf.d`, `/usr/local/bin`, `/usr/local/sbin`, `/etc/credstore` (and `.encrypted`), `/etc/userdb` or `/etc/extensions` (`PERS-TMPFILES`). `tests/checks/startup_paths_checks.rs`.
 * **Commands in tmux, gdb and cargo settings** (new rule `PERS-TOOL-COMMAND`): `run-shell`, `if-shell`, `default-command`; `shell`, `!`, `pipe`, `python`; `runner`, `rustc-wrapper`. Only suspicious ones. `tests/checks/tool_command_checks.rs`.
+* **The same sudo line in two files is a finding in each** (`persistence::system::check_sudo`): a copy in a new file hid behind the same line in a file already known or whitelisted. Found by the lab's comparison with sudo. `tests/checks/login_rules_checks.rs`.
 * **The new places are recorded for the baseline from 0.40.62**, so an upgrade does not report old files as new.
-* **The lab compares random PAM and sudo files with libpam and sudo** (`scripts/offline-lab/guest-compare.py`, in the lexer test): 3000 of each from a printed seed; only in the lab machine.
+* **The lab compares random PAM and sudo files with libpam and sudo** (`scripts/offline-lab/guest-compare.py`, in the lexer test): 3000 of each from a printed seed; only in the lab machine. PAM: no case missed; sudo: the one gap found is fixed above.
 * **Updated:** clap 4.6.10, jiff 1.0.3, sha2 0.11 and md-5 0.11, toml 1.2, toml_edit 0.25.21, softprops/action-gh-release 3.0.6.
 * **Docs:** the places left out on purpose (`docs/CHECKS.md`, "What it cannot see"), and how an action list is worked through (`AGENTS.md`).
 
