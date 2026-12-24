@@ -39,8 +39,11 @@ use std::time::{Duration, Instant};
 pub const ARG: &str = "--module-worker";
 
 /// The most memory a module's process may use (`RLIMIT_DATA`: what it allocates, not the program
-/// or the files it maps). A module that needs more ends, and is reported missing.
-pub const MODULE_MEMORY: u64 = 4 << 30;
+/// or the files it maps). A module that needs more ends, and is reported missing. Well under the
+/// `MemoryMax=2G` of the nightly service and the helper's sandbox, so that a module reaches its own
+/// limit before the kernel kills a process of the unit for memory (and with `OOMPolicy=continue`
+/// the kernel's kill takes only that process too).
+pub const MODULE_MEMORY: u64 = 1 << 30;
 
 /// The most a module's process may send back. More, and nothing of it is taken.
 pub const MODULE_OUTPUT: u64 = 256 << 20;

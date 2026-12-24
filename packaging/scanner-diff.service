@@ -43,8 +43,11 @@ CacheDirectory=scanner
 CacheDirectoryMode=0755
 SuccessExitStatus=1
 # A scan of a hostile tree must not take the computer's memory: it is stopped at 2 GB (not measured
-# on a large machine; a normal scan uses a few hundred MB).
+# on a large machine; a normal scan uses a few hundred MB). Each module runs in a process of its own
+# with at most 1 GiB; when the kernel still kills one for memory, only that module is lost and the
+# scan goes on (systemd's default, OOMPolicy=stop, would stop the whole scan without a report).
 MemoryMax=2G
+OOMPolicy=continue
 Nice=10
 IOSchedulingClass=idle
 

@@ -143,7 +143,7 @@ and unreadable files become notes in the report, never a crash.
 
 Each module runs in a process of its own (`src/scan/worker.rs`): the scanner starts itself again for it,
 hands it the processes read at the start, the accounts, the whitelist and the time left, and takes
-back its findings, notes and inventory. A module may use 4 GiB of memory (`RLIMIT_DATA`), its time
+back its findings, notes and inventory. A module may use 1 GiB of memory (`RLIMIT_DATA`), its time
 limit and the minute of grace after it (then it and what it started are stopped), and may send back
 256 MiB; it writes no core file. A module whose process ends without a result is missing from the
 report, which says that it is incomplete and which module is missing; the other modules' findings

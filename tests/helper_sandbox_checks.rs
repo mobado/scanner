@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// The lines of the nightly service that make it a sandbox.
 fn service_lines() -> Vec<String> {
     let text = fs::read_to_string("packaging/scanner-diff.service").expect("service");
-    const KEYS: [&str; 22] = [
+    const KEYS: [&str; 23] = [
         "ProtectSystem=",
         "ProtectHome=",
         "PrivateTmp=",
@@ -34,6 +34,7 @@ fn service_lines() -> Vec<String> {
         "AmbientCapabilities=",
         "UMask=",
         "MemoryMax=",
+        "OOMPolicy=",
         "RuntimeDirectory=",
         "StateDirectory=",
         "RuntimeDirectoryPreserve=",
@@ -51,6 +52,37 @@ fn the_helper_has_every_protection_of_the_nightly_service() {
             assert!(helper.contains(line), "{} lacks {line} of the nightly service", mode.word());
         }
     }
+}
+
+/// A size as systemd writes it (`2G`, `512M`), in bytes.
+fn bytes(size: &str) -> u64 {
+    let (number, unit) = size.split_at(size.find(|c: char| !c.is_ascii_digit()).unwrap_or(size.len()));
+    let number: u64 = number.parse().expect("number");
+    number
+        << match unit {
+            "" => 0,
+            "K" => 10,
+            "M" => 20,
+            "G" => 30,
+            other => panic!("unit {other}"),
+        }
+}
+
+#[test]
+fn a_module_out_of_memory_takes_only_itself_in_the_service_and_the_sandbox() {
+    // systemd stops the whole unit when the kernel kills a process of it for memory (OOMPolicy=stop,
+    // the default), and the scan with it; with `continue` only the module's process is lost
+    let service = service_lines();
+    assert!(service.contains(&"OOMPolicy=continue".to_string()), "{service:?}");
+    for mode in [Mode::Read, Mode::Change] {
+        let properties = sandbox_properties(mode);
+        assert!(properties.contains(&"OOMPolicy=continue".to_string()), "{}", mode.word());
+        // and a module's process ends at its own limit, well before the memory of the whole
+        let max = properties.iter().find_map(|p| p.strip_prefix("MemoryMax=")).expect("MemoryMax");
+        assert!(scanner::scan::worker::MODULE_MEMORY * 2 <= bytes(max), "{max}");
+    }
+    let max = service.iter().find_map(|p| p.strip_prefix("MemoryMax=")).expect("MemoryMax");
+    assert!(scanner::scan::worker::MODULE_MEMORY * 2 <= bytes(max), "{max}");
 }
 
 #[test]

@@ -46,6 +46,8 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
         "AmbientCapabilities=",
         "UMask=0077",
         "MemoryMax=2G",
+        // a module that the kernel kills for memory is lost, not the whole scan
+        "OOMPolicy=continue",
         // systemd makes these (root only) and keeps them writable
         "StateDirectory=scanner",
         "StateDirectoryMode=0700",

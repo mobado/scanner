@@ -159,3 +159,82 @@ fn without_a_module_program_the_modules_run_in_the_scanners_own_process() {
     // the library's default: a program that uses it says which program runs the modules
     assert_eq!(ScanOptions::default().module_program, None);
 }
+
+/// The sandbox's properties for memory (`MemoryMax=`, `OOMPolicy=`), as `-p` arguments.
+fn sandbox_memory() -> Vec<String> {
+    let properties: Vec<String> = scanner::helper::sandbox_properties(scanner::helper::Mode::Read)
+        .into_iter()
+        .filter(|p| p.starts_with("MemoryMax=") || p.starts_with("OOMPolicy="))
+        .collect();
+    assert_eq!(properties.len(), 2, "{properties:?}");
+    properties
+}
+
+/// This test program again, under `systemd-run --user` with `properties` and no swap, running only
+/// the scan of [`a_scan_whose_module_takes_more_than_the_sandboxs_memory`]. `None`: there is no
+/// user manager to run it under (CI).
+#[allow(clippy::disallowed_methods)] // a test that starts systemd-run and itself
+fn in_a_unit(properties: &[String]) -> Option<(bool, String)> {
+    let probe = std::process::Command::new("systemd-run")
+        .args(["--user", "--quiet", "--wait", "--collect", "true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if !probe.is_ok_and(|s| s.success()) {
+        return None;
+    }
+    let here = std::env::current_exe().expect("this program");
+    let mut command = std::process::Command::new("systemd-run");
+    command.args(["--user", "--quiet", "--wait", "--pipe", "--collect", "-p", "MemorySwapMax=0"]);
+    for property in properties {
+        command.args(["-p", property]);
+    }
+    command.args(["-E", "SCANNER_TEST_IN_A_UNIT=1"]);
+    command.arg(&here).args([
+        "--exact",
+        "a_scan_whose_module_takes_more_than_the_sandboxs_memory",
+        "--ignored",
+        "--nocapture",
+    ]);
+    let done = command.output().expect("systemd-run");
+    let text = String::from_utf8_lossy(&done.stdout).to_string() + &String::from_utf8_lossy(&done.stderr);
+    Some((done.status.success(), text))
+}
+
+#[test]
+#[ignore = "run by a_module_out_of_memory_in_the_sandbox_takes_only_itself, in a unit of its own"]
+fn a_scan_whose_module_takes_more_than_the_sandboxs_memory() {
+    if std::env::var_os("SCANNER_TEST_IN_A_UNIT").is_none() {
+        return;
+    }
+    let max = sandbox_memory().iter().find_map(|p| p.strip_prefix("MemoryMax=").map(str::to_string)).expect("max");
+    let gib: u64 = max.trim_end_matches('G').parse().expect("a size in G");
+    let dir = fixture();
+    let mut opts = in_processes();
+    opts.time.test_stalls = vec![(ModuleId::Updates, Stall::Memory)];
+    // more than the whole unit may have: the kernel kills the module's process for memory
+    opts.time.test_module_memory = Some((gib + 1) << 30);
+    let report = scan(dir.path(), &opts);
+    let others =
+        report.module_status.iter().filter(|s| s.module != ModuleId::Updates.id() && s.outcome != "failed").count();
+    let lost = report.module_status.iter().any(|s| s.module == ModuleId::Updates.id() && s.outcome == "failed");
+    println!("SCAN-RESULT others {others} lost {lost}");
+}
+
+#[test]
+fn a_module_out_of_memory_in_the_sandbox_takes_only_itself() {
+    // with the sandbox's own properties the scan ends, with every other module in the report
+    let Some((ended, text)) = in_a_unit(&sandbox_memory()) else {
+        eprintln!("no systemd user manager here: the scan in a unit of its own is tried where there is one");
+        return;
+    };
+    let others = ModuleId::ALL.len() - 1;
+    assert!(ended && text.contains(&format!("SCAN-RESULT others {others} lost true")), "{text}");
+    // with systemd's default the whole unit is stopped, and nothing is reported
+    let stop: Vec<String> = sandbox_memory()
+        .into_iter()
+        .map(|p| if p.starts_with("OOMPolicy=") { "OOMPolicy=stop".into() } else { p })
+        .collect();
+    let (ended, text) = in_a_unit(&stop).expect("the same user manager");
+    assert!(!ended && !text.contains("SCAN-RESULT"), "{text}");
+}
