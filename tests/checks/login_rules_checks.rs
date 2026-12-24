@@ -1358,3 +1358,37 @@ fn the_same_sudo_line_in_two_files_is_a_finding_in_each() {
         assert_eq!(found, 2, "{path}: {:?}", report.findings.iter().map(|f| &f.evidence).collect::<Vec<_>>());
     }
 }
+
+#[test]
+fn sudo_lines_that_0_40_61_found_are_found_again() {
+    // each gave root without a password with the real sudo (Ubuntu 24.04); 0.40.61 found it and
+    // 0.40.62 did not, or only as Low. In the Defaults lines anna also has `ALL=(ALL) ALL`.
+    for line in [
+        "\"x=y\",anna ALL=(ALL) NOPASSWD: ALL",
+        "x\\=y,anna ALL=(ALL) NOPASSWD: ALL",
+        "Defaults: anna !authenticate",
+        "Defaults:bo, anna !authenticate",
+        "Defaults:bo , anna !authenticate",
+        "Defaults!/bin/ls, /usr/bin/id !authenticate",
+        "Defaults! /usr/bin/id !authenticate",
+        "anna ALL=(ALL) NOPASSWD: !!ALL",
+        "anna ALL=(ALL) NOPASSWD: /bin/echo \", ALL",
+        "anna ALL=(ALL) NOPASSWD: /bin/echo (, ALL",
+    ] {
+        let text = format!("anna ALL=(ALL) ALL\n{line}\n");
+        assert!(worst_sudo(&text) >= Some(Severity::Medium), "{line}: {:?}", sudo_file(&text));
+    }
+}
+
+#[test]
+fn a_sudo_line_with_nopasswd_or_authenticate_that_cannot_be_read_is_medium() {
+    for line in ["anna ALL NOPASSWD ALL", "Defaults authenticate=\"!", "%% NOPASSWD:"] {
+        let found = sudo_file(&format!("{line}\n"));
+        assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{line}: {found:?}");
+    }
+    // what is read and gives nothing stays quiet
+    for line in ["anna ALL=(ALL) NOPASSWD: !/bin/ls", "Defaults !!authenticate", "Defaults authenticate"] {
+        let found = sudo_file(&format!("{line}\n"));
+        assert!(!found.iter().any(|(_, s)| *s >= Severity::Medium), "{line}: {found:?}");
+    }
+}

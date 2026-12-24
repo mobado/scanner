@@ -135,6 +135,126 @@ fn split_top(text: &str, sep: char) -> Vec<String> {
     out
 }
 
+/// Split a rule's lists at each `sep` the way sudo's lexer does: a `\` escapes the next character,
+/// and double quotes and parentheses count only where an item begins (`"x=y"`, `(root : wheel)`).
+/// In a command's arguments they are ordinary characters (`/bin/echo ", ALL` is two commands).
+fn split_list(text: &str, sep: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let (mut quoted, mut depth, mut fresh) = (false, 0usize, true);
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                cur.push(c);
+                cur.extend(chars.next());
+                fresh = false;
+            }
+            '"' if quoted => {
+                quoted = false;
+                cur.push(c);
+            }
+            '"' if fresh && depth == 0 => {
+                quoted = true;
+                fresh = false;
+                cur.push(c);
+            }
+            '(' if fresh && !quoted && depth == 0 => {
+                depth = 1;
+                cur.push(c);
+            }
+            ')' if depth > 0 && !quoted => {
+                depth = 0;
+                fresh = true;
+                cur.push(c);
+            }
+            c if c == sep && !quoted && depth == 0 => {
+                out.push(std::mem::take(&mut cur));
+                fresh = true;
+            }
+            c => {
+                if !quoted && depth == 0 {
+                    fresh = matches!(c, ',' | ':' | '=') || (fresh && (c == '!' || c.is_whitespace()));
+                }
+                cur.push(c);
+            }
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Where the first `=` is that is not escaped with `\` and not in double quotes (`"x=y",anna ALL=…`).
+fn top_equals(text: &str) -> Option<usize> {
+    let mut quoted = false;
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '=' if !quoted => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The settings after the scope of `Defaults:anna`, `Defaults!/bin/ls` …: the scope is a list,
+/// blanks may stand around its commas and after the sign (`Defaults:bo , anna`), and an item may be
+/// quoted or hold escaped characters.
+fn after_scope(rest: &str) -> &str {
+    let bytes = rest.as_bytes();
+    let mut at = 1;
+    let blanks = |mut at: usize| {
+        while bytes.get(at).is_some_and(u8::is_ascii_whitespace) {
+            at += 1;
+        }
+        at
+    };
+    loop {
+        at = blanks(at);
+        let mut quoted = false;
+        while let Some(&b) = bytes.get(at) {
+            match b {
+                b'\\' => at += 1,
+                b'"' => quoted = !quoted,
+                b',' if !quoted => break,
+                b if b.is_ascii_whitespace() && !quoted => break,
+                _ => {}
+            }
+            at += 1;
+        }
+        at = blanks(at.min(bytes.len()));
+        if bytes.get(at) == Some(&b',') {
+            at += 1;
+        } else {
+            return rest.get(at..).unwrap_or("");
+        }
+    }
+}
+
+/// Is an item negated? An odd number of `!`, with or without blanks between, negates; an even
+/// number does not (`!!ALL` is `ALL`). The item without them.
+fn negation(item: &str) -> (bool, &str) {
+    let mut rest = item.trim_start();
+    let mut bangs = 0;
+    while let Some(after) = rest.strip_prefix('!') {
+        bangs += 1;
+        rest = after.trim_start();
+    }
+    (bangs % 2 == 1, rest)
+}
+
+/// Does `word` stand in `text` as a word of its own (not in `NOPASSWD_CMDS`)?
+fn has_word(text: &str, word: &str) -> bool {
+    text.match_indices(word).any(|(at, _)| {
+        let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !text[..at].ends_with(part) && !text[at + word.len()..].starts_with(part)
+    })
+}
+
 /// A setting of a `Defaults` line: its name, whether it is turned off (an odd number of `!`, with
 /// or without spaces), the operator and the value without quotes.
 struct Setting {
@@ -185,11 +305,12 @@ fn kind(line: &str) -> Option<Kind<'_>> {
     if let Some(rest) = t.strip_prefix("Defaults") {
         // a scope right after the word (`Defaults:anna`, `Defaults!/bin/ls`), then the settings
         let rest = if rest.starts_with([':', '@', '>', '!']) {
-            rest.find(char::is_whitespace).map(|at| &rest[at..]).unwrap_or("")
+            after_scope(rest)
         } else if rest.starts_with(char::is_whitespace) {
             rest
         } else {
-            return Some(Kind::Rule(t.split_once('=')?.0, t.split_once('=')?.1));
+            let at = top_equals(t)?;
+            return Some(Kind::Rule(t[..at].trim(), &t[at + 1..]));
         };
         return Some(Kind::Defaults(rest.trim()));
     }
@@ -198,7 +319,7 @@ fn kind(line: &str) -> Option<Kind<'_>> {
             return Some(Kind::Alias(word, rest.trim()));
         }
     }
-    let at = t.find('=')?;
+    let at = top_equals(t)?;
     Some(Kind::Rule(t[..at].trim(), &t[at + 1..]))
 }
 
@@ -236,13 +357,13 @@ struct Command {
 
 /// The commands of a rule (what follows the first `=`): each list after `:` starts over with no
 /// tags and no options; within a list a tag holds until another changes it (`PASSWD:` asks again).
-/// Negated commands (`!/bin/su`) give nothing and are left out.
-fn commands(rest: &str) -> Vec<Command> {
+/// Negated commands (`!/bin/su`) give nothing and are left out. Also whether a `NOPASSWD:` tag was read.
+fn commands(rest: &str) -> (Vec<Command>, bool) {
     // the lists: a `:` that follows a tag or a digest belongs to it, any other ends the list, and
     // the hosts up to the next `=` begin the next one
     let mut lists: Vec<String> = Vec::new();
     let mut cur = String::new();
-    for piece in split_top(rest, ':') {
+    for piece in split_list(rest, ':') {
         let last =
             cur.trim_end().split(|c: char| c.is_whitespace() || matches!(c, ',' | ')' | ':')).next_back().unwrap_or("");
         if cur.is_empty() || TAGS.contains(&last) || DIGESTS.contains(&last) {
@@ -257,9 +378,10 @@ fn commands(rest: &str) -> Vec<Command> {
     }
     lists.push(cur);
     let mut out = Vec::new();
+    let mut tagged = false;
     for list in lists {
         let (mut nopasswd, mut any_root_folder) = (false, false);
-        for item in split_top(&list, ',') {
+        for item in split_list(&list, ',') {
             let mut item = item.trim();
             loop {
                 if let Some(after) = item.strip_prefix('(').and_then(|r| r.split_once(')')).map(|(_, a)| a.trim()) {
@@ -271,7 +393,10 @@ fn commands(rest: &str) -> Vec<Command> {
                 let after_tag = after.trim_start().strip_prefix(':');
                 if let (true, Some(after)) = (TAGS.contains(&word), after_tag) {
                     match word {
-                        "NOPASSWD" => nopasswd = true,
+                        "NOPASSWD" => {
+                            nopasswd = true;
+                            tagged = true;
+                        }
                         "PASSWD" => nopasswd = false,
                         _ => {}
                     }
@@ -288,13 +413,14 @@ fn commands(rest: &str) -> Vec<Command> {
                 }
                 break;
             }
-            if item.is_empty() || item.starts_with('!') {
+            let (negated, item) = negation(item);
+            if item.is_empty() || negated {
                 continue;
             }
             out.push(Command { text: item.to_string(), nopasswd, any_root_folder });
         }
     }
-    out
+    (out, tagged)
 }
 
 /// The commands an alias stands for, through other aliases, at most 64 deep, each alias once:
@@ -303,9 +429,10 @@ fn expand(command: &str, aliases: &HashMap<String, String>, seen: &mut BTreeSet<
     let name = command.trim();
     match aliases.get(name) {
         Some(list) if alias_name(name) && seen.len() < 64 && seen.insert(name.to_string()) => {
-            for item in split_top(list, ',') {
+            for item in split_list(list, ',') {
+                let (negated, item) = negation(&item);
                 let item = item.trim();
-                if !item.is_empty() && !item.starts_with('!') {
+                if !item.is_empty() && !negated {
                     expand(item, aliases, seen, out);
                 }
             }
@@ -365,6 +492,17 @@ fn keeps_code_variable(value: &str) -> bool {
     })
 }
 
+/// A line that names `NOPASSWD` or `authenticate` in a way this reader cannot follow: sudo may
+/// read it as a rule without a password.
+fn unread() -> Said {
+    (
+        "PERS-SUDO-NOPASSWD",
+        Severity::Medium,
+        "names NOPASSWD or authenticate in a line that could not be read; sudo may run commands without a password"
+            .into(),
+    )
+}
+
 /// The lines of the sudoers files, in the order sudo reads them: (file, line number, text).
 pub(super) struct Lines<'a>(pub &'a [(String, usize, String)]);
 
@@ -390,11 +528,22 @@ pub(super) fn judge(ctx: &ScanCtx, lines: Lines, unowned: &BTreeSet<String>) -> 
     for (index, (path, _, text)) in lines.0.iter().enumerate() {
         let mut said: Vec<Said> = Vec::new();
         match kind(text) {
-            Some(Kind::Defaults(rest)) => said.extend(judge_settings(ctx, &people, rest)),
+            Some(Kind::Defaults(rest)) => {
+                said.extend(judge_settings(ctx, &people, rest));
+                // `authenticate` named, but not read as a plain setting of that name
+                let read = settings(rest).iter().any(|s| s.name == "authenticate" && s.op.is_empty());
+                if has_word(text, "authenticate") && !read {
+                    said.push(unread());
+                }
+            }
             Some(Kind::Rule(users, rest)) => {
                 let mut free: Option<(Severity, String)> = None;
                 let mut admin = false;
-                for command in commands(rest) {
+                let (all_commands, tagged) = commands(rest);
+                if has_word(text, "NOPASSWD") && !tagged {
+                    said.push(unread());
+                }
+                for command in all_commands {
                     let mut all = Vec::new();
                     expand(&command.text, &commands_of, &mut BTreeSet::new(), &mut all);
                     // an alias that leads nowhere (it names itself) is still a rule, of nothing known
@@ -440,7 +589,12 @@ pub(super) fn judge(ctx: &ScanCtx, lines: Lines, unowned: &BTreeSet<String>) -> 
                     ));
                 }
             }
-            _ => {}
+            Some(Kind::Alias(..)) => {}
+            None => {
+                if has_word(text, "NOPASSWD") || has_word(text, "authenticate") {
+                    said.push(unread());
+                }
+            }
         }
         let mut kept: Vec<Said> = Vec::new();
         for one in said {
@@ -649,7 +803,7 @@ mod tests {
     use super::*;
 
     fn texts(rest: &str) -> Vec<(String, bool)> {
-        commands(rest).into_iter().map(|c| (c.text, c.nopasswd)).collect()
+        commands(rest).0.into_iter().map(|c| (c.text, c.nopasswd)).collect()
     }
 
     #[test]
@@ -666,7 +820,7 @@ mod tests {
             texts("(ALL) NOPASSWD: /bin/echo a\\:b, ALL"),
             [("/bin/echo a\\:b".into(), true), ("ALL".into(), true)]
         );
-        assert!(commands("(ALL) CHROOT=* NOPASSWD: /bin/ls")[0].any_root_folder);
+        assert!(commands("(ALL) CHROOT=* NOPASSWD: /bin/ls").0[0].any_root_folder);
     }
 
     #[test]
