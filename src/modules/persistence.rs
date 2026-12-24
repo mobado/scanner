@@ -27,6 +27,7 @@ mod sudo_rules;
 pub mod system;
 pub mod tmpfiles;
 pub mod udev_command;
+mod userdb;
 
 mod cron;
 mod ldso;
@@ -84,6 +85,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     system::check_shell_files(ctx, col, &homes);
     startup::check_command_shadows(ctx, col, &homes);
     system::check_accounts(ctx, col, accounts);
+    userdb::check_userdb(ctx, col);
     extra::check_udev(ctx, col);
     extra::check_keys_and_certificates(ctx, col);
     rules::check_machine_rules(ctx, col, &homes);

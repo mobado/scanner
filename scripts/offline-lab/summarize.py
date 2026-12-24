@@ -618,7 +618,9 @@ LEXER_LINE = re.compile(rb"^LAB: lexer check (" + b"|".join(c.encode() for c in 
 
 # what the sudo test notes: the version of sudo and how visudo read one case (fixed words)
 LEXER_NOTE = re.compile(rb"^LAB: lexer note (sudo-version) ([0-9][0-9A-Za-z.+~-]{0,40})\r?$|"
-                        rb"^LAB: lexer note (visudo-comment-backslash) (separate|joined)\r?$", re.M)
+                        rb"^LAB: lexer note (visudo-comment-backslash) (separate|joined)\r?$|"
+                        rb"^LAB: lexer note (userdb-nss) (yes|no)\r?$|"
+                        rb"^LAB: lexer note (userdb-membership) (effective|ineffective)\r?$", re.M)
 
 
 def lexer_lines(folder):
@@ -634,8 +636,8 @@ def lexer_lines(folder):
         out.append(f"sudo {check}: {'passed' if passed else 'failed'}")
         if not passed:
             failed.append(check)
-    for first, version, second, reading in LEXER_NOTE.findall(log):
-        key, value = (first, version) if first else (second, reading)
+    for groups in LEXER_NOTE.findall(log):
+        key, value = next((groups[i], groups[i + 1]) for i in range(0, len(groups), 2) if groups[i])
         out.append(f"note {key.decode()}: {value.decode()}")
     return out, "lexer test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
 

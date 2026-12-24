@@ -300,6 +300,15 @@ END
     gets_root second-list-own-tags no
     printf 'anna ALL = (root) NOPASSWD: /bin/ls, PASSWD: ALL\n' | put "$rule"
     gets_root passwd-tag-asks-again no
+    # does a userdb membership count on this Debian (libnss-systemd, nsswitch.conf asking systemd)?
+    # A note in fixed words: the scanner's PERS-USERDB is High only where it does
+    if grep -Eq '^(passwd|group):.*[[:space:]]systemd' /etc/nsswitch.conf; then nss=yes; else nss=no; fi
+    echo "LAB: lexer note userdb-nss $nss"
+    mkdir -p /etc/userdb
+    : >/etc/userdb/bo:sudo.membership
+    if id -nG bo 2>/dev/null | tr ' ' '\n' | grep -qx sudo; then member=effective; else member=ineffective; fi
+    rm -f /etc/userdb/bo:sudo.membership
+    echo "LAB: lexer note userdb-membership $member"
     echo "LAB: done"
     finish
     exit 0

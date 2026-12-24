@@ -1078,14 +1078,15 @@ class Lexers(Scripts):
     def test_notes_in_fixed_words_are_shown_and_decide_nothing(self):
         self.set_up()
         self.lexer_fixture(extra=(b"LAB: lexer note sudo-version 1.9.16p2-3+deb13u5\nLAB: lexer note visudo-comment-backslash separate\n"
+                                  b"LAB: lexer note userdb-nss no\nLAB: lexer note userdb-membership ineffective\nLAB: lexer note userdb-nss perhaps\n"
                                   # anything else is not shown
                                   b"LAB: lexer note sudo-version $(run-this)\nLAB: lexer note secret yes\n"))
         done, _ = self.run_script("as-scanlab.sh", "lexers", timeout=180)
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         (back,) = [p for p in self.results() if p.is_dir()]
         body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
-        self.assertEqual(body[-3:], ["note sudo-version: 1.9.16p2-3+deb13u5", "note visudo-comment-backslash: separate",
-                                     "lexer test: passed"])
+        self.assertEqual(body[-5:], ["note sudo-version: 1.9.16p2-3+deb13u5", "note visudo-comment-backslash: separate",
+                                     "note userdb-nss: no", "note userdb-membership: ineffective", "lexer test: passed"])
         self.assertNotIn("run-this", "\n".join(body))
 
     def test_a_failed_or_missing_check_fails_the_test_and_names_it(self):

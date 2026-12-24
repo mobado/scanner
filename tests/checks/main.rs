@@ -114,6 +114,7 @@ mod tool_trust_checks;
 mod unit_link_checks;
 mod upgrade_evidence_checks;
 mod url_credentials_checks;
+mod userdb_checks;
 mod vanished_checks;
 mod vendor_script_checks;
 mod verify_quoting;

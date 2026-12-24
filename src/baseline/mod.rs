@@ -277,7 +277,12 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 120] = [
+pub const NEWLY_TRACKED: [(&str, &str); 125] = [
+    ("/etc/userdb/", "0.40.62"),
+    ("/run/userdb/", "0.40.62"),
+    ("/run/host/userdb/", "0.40.62"),
+    ("/usr/local/lib/userdb/", "0.40.62"),
+    ("/usr/lib/userdb/", "0.40.62"),
     ("/etc/extensions/", "0.40.62"),
     ("/run/extensions/", "0.40.62"),
     ("/var/lib/extensions/", "0.40.62"),
