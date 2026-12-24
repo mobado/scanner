@@ -79,3 +79,36 @@ fn without_systemd_in_nsswitch_the_files_change_nothing_and_are_low() {
         ]
     );
 }
+
+#[test]
+fn a_link_is_judged_unless_it_leads_to_a_judged_file_beside_it_and_the_cap_is_said() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    computer(root, "systemd");
+    fs::create_dir_all(root.join("etc/userdb")).expect("mkdir");
+    // a membership is its name: what the link leads to does not matter
+    std::os::unix::fs::symlink("/dev/null", root.join("etc/userdb/anna:sudo.membership")).expect("link");
+    // an account read from elsewhere
+    write(root, "/opt/x/evil.json", r#"{"userName":"evil","uid":0}"#);
+    std::os::unix::fs::symlink("/opt/x/evil.json", root.join("etc/userdb/evil.user")).expect("link");
+    // systemd's own way: `UID.user` beside `NAME.user`, which is judged once
+    write(root, "/etc/userdb/bo.user", r#"{"userName":"bo","uid":1001}"#);
+    std::os::unix::fs::symlink("bo.user", root.join("etc/userdb/1001.user")).expect("link");
+    assert_eq!(
+        found(&scan(root)),
+        [
+            ("/etc/userdb/anna:sudo.membership".to_string(), Severity::High),
+            ("/etc/userdb/bo.user".to_string(), Severity::Medium),
+            ("/etc/userdb/evil.user".to_string(), Severity::High),
+        ]
+    );
+    // more files than are read: said
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    computer(root, "systemd");
+    for i in 0..501 {
+        write(root, &format!("/run/userdb/u{i:03}:audio.membership"), "");
+    }
+    let json = serde_json::to_string(&scan(root)).expect("json");
+    assert!(json.contains("/run/userdb stopped at its limit of 500"), "the cap is not said");
+}

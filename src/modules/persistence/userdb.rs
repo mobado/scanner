@@ -74,13 +74,24 @@ fn judge(ctx: &ScanCtx, path: &str, name: &str) -> Option<(Severity, String)> {
 pub(super) fn check_userdb(ctx: &ScanCtx, col: &mut Collector) {
     let counts = read_by_nss(ctx);
     for dir in USERDB_DIRS {
-        for name in ctx.sys.dir_names(dir).into_iter().take(USERDB_FILES) {
+        let names: Vec<String> =
+            crate::modules::common::capped(ctx.sys, ctx.sys.dir_names(dir).into_iter(), USERDB_FILES, dir).collect();
+        for name in &names {
             let path = format!("{dir}/{name}");
-            // `UID.user` and `GID.group` are links to the named file, which is judged itself
-            if ctx.sys.symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-                continue;
+            // `UID.user` and `GID.group` are links to the named file beside them, which is judged
+            // itself; a link anywhere else is judged as the file it is
+            if let Some(target) = ctx.sys.read_link(&path) {
+                let beside = target.strip_prefix(&format!("{dir}/")).unwrap_or(&target);
+                let judged_beside = !beside.contains('/')
+                    && names.iter().any(|n| n == beside)
+                    && ctx.sys.symlink_metadata(format!("{dir}/{beside}")).is_ok_and(|m| m.is_file())
+                    && [".user", ".group"].iter().any(|kind| beside.ends_with(kind));
+                if judged_beside {
+                    continue;
+                }
             }
-            let Some((severity, what)) = judge(ctx, &path, &name) else { continue };
+            let name = name.as_str();
+            let Some((severity, what)) = judge(ctx, &path, name) else { continue };
             record(ctx, col, &path);
             let (severity, state) = if counts {
                 (severity, "nsswitch.conf asks systemd, so every program that looks accounts up sees this")
