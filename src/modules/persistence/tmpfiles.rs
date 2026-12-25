@@ -77,7 +77,8 @@ fn changes(kind: &str) -> Option<&'static str> {
         "L" => "makes a link",
         "d" | "D" | "v" | "q" | "Q" => "makes a folder",
         "p" | "c" | "b" => "makes a special file",
-        "z" | "Z" => "sets owner and mode",
+        "z" | "Z" | "m" => "sets owner and mode",
+        "e" => "sets owner and mode and cleans the folder",
         "t" | "T" | "h" | "H" | "a" | "A" => "sets attributes or access rules",
         _ => return None,
     })
@@ -222,10 +223,32 @@ pub fn guarded_change(line: &str) -> Option<(&'static str, String)> {
         return Some((changes(kind)?, path));
     }
     let above = GUARDED.iter().any(|g| path == "/" || g.starts_with(&format!("{path}/")));
-    if above {
-        return Some((whole_folder(kind)?, path));
+    if !above {
+        return None;
     }
-    None
+    if let Some(what) = whole_folder(kind) {
+        return Some((what, path));
+    }
+    match kind.trim_end_matches(['+', '!', '-', '=', '~', '^']) {
+        // attributes and access rules on the folder (`a+ /etc - - - - u:1000:rwx`)
+        "a" | "A" | "t" | "T" | "h" | "H" => Some(("sets attributes or access rules", path)),
+        // making or adjusting the folder is common (`d /run 0755 root root`); only one that opens it
+        // to others or gives it to another owner reaches the guarded place
+        "d" | "D" | "e" | "v" | "q" | "Q" | "m" if opens(&words) => Some(("opens the folder to others", path)),
+        _ => None,
+    }
+}
+
+/// Does a tmpfiles line give a folder write access to its group or others (`0777`, `0775`), or an
+/// owner or group other than root? A mode with `~` only masks the bits there are.
+fn opens(words: &[String]) -> bool {
+    let mode = words.get(2).map(String::as_str).unwrap_or("-");
+    let masked = mode.starts_with('~') || mode.trim_start_matches(':').starts_with('~');
+    let bits = u32::from_str_radix(mode.trim_start_matches([':', '~']), 8).ok();
+    let writable = !masked && bits.is_some_and(|b| b & 0o022 != 0);
+    let not_root =
+        |word: Option<&String>| word.is_some_and(|w| !matches!(w.as_str(), "-" | "root" | "0" | ":root" | ":0"));
+    writable || not_root(words.get(3)) || not_root(words.get(4))
 }
 
 pub fn check_tmpfiles(ctx: &ScanCtx, col: &mut Collector) {

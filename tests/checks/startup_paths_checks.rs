@@ -229,3 +229,34 @@ fn the_account_lists_the_loaders_folder_the_local_programs_and_the_credential_pl
     // since 0.40.65 all of /usr is guarded, so a name beside /usr/local/bin is in it too
     assert!(!tmpfiles_of("f+ /usr/local/binx/y - - - - x\n").is_empty());
 }
+
+#[test]
+fn a_tmpfiles_line_that_opens_a_folder_above_or_a_guarded_file_is_high() {
+    // each gave mode 0777 (or the access rule) in the real systemd-tmpfiles; 0.40.65 gave nothing
+    for line in [
+        "d /etc 0777 root root -",
+        "D /etc 0777 root root -",
+        "e /etc 0777 root root -",
+        "v /etc 0777 root root -",
+        "m /etc 0777 root root -",
+        "m /etc/shadow 0666 root root -",
+        "e /etc/sudoers.d 0777 root root -",
+        "a+ /etc - - - - u:1000:rwx",
+        "d /etc 0755 anna root -",
+        "q /root 0755 root users -",
+        "h /etc - - - - +i",
+    ] {
+        let found = tmpfiles_of(&format!("{line}\n"));
+        assert!(found.iter().any(|(s, _)| *s == Severity::High), "{line}: {found:?}");
+    }
+    // making or adjusting such a folder as root, without opening it, is common and quiet
+    for line in [
+        "d /run 0755 root root -",
+        "d /etc 0755 root root -",
+        "m /etc ~0777 root root -",
+        "v /var - - - -",
+        "D /run/x 0777 root root -",
+    ] {
+        assert_eq!(tmpfiles_of(&format!("{line}\n")), [], "{line}");
+    }
+}
