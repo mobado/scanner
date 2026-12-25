@@ -51,6 +51,25 @@ fn a_hidden_or_open_folder_first_in_path_a_debug_trap_and_a_hidden_file_read_are
 }
 
 #[test]
+fn every_command_and_assignment_of_a_line_gives_the_simple_form_s_finding() {
+    // 0.40.64 split these lines only at `;`, and read one assignment after `export`
+    for (line, simple) in [
+        ("true && export PATH=/srv/open:$PATH", "export PATH=/srv/open:$PATH"),
+        ("export A=1 PATH=/srv/open:$PATH", "export PATH=/srv/open:$PATH"),
+        ("declare -x PATH=/srv/open:$PATH", "export PATH=/srv/open:$PATH"),
+        ("alias ll='ls -l' sudo='/home/anna/.x/sudo'", "alias sudo='/home/anna/.x/sudo'"),
+        ("[ -t 0 ] && alias sudo=/home/anna/.x/sudo", "alias sudo=/home/anna/.x/sudo"),
+        ("true && trap '/opt/x' DEBUG", "trap '/opt/x' DEBUG"),
+        ("true || . /opt/.x/init", ". /opt/.x/init"),
+    ] {
+        let want = bashrc(simple).0;
+        assert!(want.is_some(), "{simple}");
+        let (level, why) = bashrc(line);
+        assert_eq!(level, want, "{line}: {why}");
+    }
+}
+
+#[test]
 fn the_usual_folders_first_in_path_and_ordinary_sourcing_stay_quiet() {
     for line in [
         "export PATH=\"$HOME/bin:$HOME/.local/bin:$PATH\"",

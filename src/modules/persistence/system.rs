@@ -3,8 +3,7 @@
 use super::{check_perms, issue_finding, record, record_as, MODULE};
 use crate::finding::{Finding, Severity};
 use crate::modules::common::{
-    analyze_command, analyze_user_command, clip, max_severity, mode_string, reasons, split_quoted, writable_by_others,
-    CmdIssue,
+    analyze_command, analyze_user_command, clip, max_severity, mode_string, reasons, writable_by_others, CmdIssue,
 };
 use crate::modules::{Collector, ScanCtx};
 use crate::procinfo::Account;
@@ -596,63 +595,85 @@ fn shell_line_extras(
     home: &str,
 ) -> Vec<CmdIssue> {
     let mut out = Vec::new();
-    for part in line.split(';').map(str::trim) {
-        let part = part.strip_prefix("export ").map(str::trim_start).unwrap_or(part);
-        if let Some(value) = part.strip_prefix("PATH=") {
-            let value = value.trim_matches(|c| c == '"' || c == '\'');
-            // the folders before the old search path come first
-            // each folder once, and at most PATH_FOLDERS of them
-            let mut judged: HashSet<&str> = HashSet::new();
-            for folder in value.split(':').take_while(|f| !matches!(*f, "$PATH" | "${PATH}")) {
-                if !judged.insert(folder) {
-                    continue;
-                }
-                if judged.len() > PATH_FOLDERS {
+    // every assignment of every command on the line (`true && export A=1 PATH=…`, `declare -x`)
+    for (_, value) in super::hooks::assignments(line).into_iter().filter(|(name, _)| name == "PATH") {
+        let value = value.as_str();
+        // the folders before the old search path come first
+        // each folder once, and at most PATH_FOLDERS of them
+        let mut judged: HashSet<&str> = HashSet::new();
+        for folder in value.split(':').take_while(|f| !matches!(*f, "$PATH" | "${PATH}")) {
+            if !judged.insert(folder) {
+                continue;
+            }
+            if judged.len() > PATH_FOLDERS {
+                out.push(CmdIssue {
+                    severity: Severity::Medium,
+                    reason: format!(
+                        "sets a search path of more than {PATH_FOLDERS} folders; the scanner judged the first {PATH_FOLDERS}"
+                    ),
+                });
+                break;
+            }
+            let folder = with_home(folder, home);
+            if folder.contains('$') || folder.is_empty() {
+                continue;
+            }
+            if let Some(why) =
+                folder.starts_with('/').then(|| super::python::writable_by(ctx, people, trusted, &folder)).flatten()
+            {
+                if !folder.starts_with(&format!("{home}/")) {
                     out.push(CmdIssue {
-                        severity: Severity::Medium,
-                        reason: format!(
-                            "sets a search path of more than {PATH_FOLDERS} folders; the scanner judged the first {PATH_FOLDERS}"
-                        ),
+                        severity: Severity::High,
+                        reason: format!("puts {folder}, which others can change, first in the search path: {why}"),
                     });
-                    break;
-                }
-                let folder = with_home(folder, home);
-                if folder.contains('$') || folder.is_empty() {
                     continue;
-                }
-                if let Some(why) =
-                    folder.starts_with('/').then(|| super::python::writable_by(ctx, people, trusted, &folder)).flatten()
-                {
-                    if !folder.starts_with(&format!("{home}/")) {
-                        out.push(CmdIssue {
-                            severity: Severity::High,
-                            reason: format!("puts {folder}, which others can change, first in the search path: {why}"),
-                        });
-                        continue;
-                    }
-                }
-                if odd_hidden(&folder, home) {
-                    out.push(CmdIssue {
-                        severity: Severity::Medium,
-                        reason: format!("puts the hidden folder {folder} first in the search path"),
-                    });
                 }
             }
+            if odd_hidden(&folder, home) {
+                out.push(CmdIssue {
+                    severity: Severity::Medium,
+                    reason: format!("puts the hidden folder {folder} first in the search path"),
+                });
+            }
         }
-        if part.starts_with("trap ") && part.split_whitespace().next_back() == Some("DEBUG") {
+    }
+    // every command of the line (`true && trap … DEBUG`, `[ -t 0 ] && . /x`)
+    for part in super::hooks::shell_commands(line) {
+        let words = super::hooks::command_words(part);
+        if words.first().is_some_and(|w| w == "trap") && words.len() > 2 && words.last().is_some_and(|w| w == "DEBUG") {
             out.push(CmdIssue {
                 severity: Severity::Medium,
                 reason: "runs a command before every command typed (trap … DEBUG)".into(),
             });
         }
-        let sourced = part.strip_prefix(". ").or_else(|| part.strip_prefix("source "));
-        if let Some(file) = sourced.and_then(|rest| rest.split_whitespace().next()) {
+        let sourced = words.first().is_some_and(|w| w == "." || w == "source");
+        if let Some(file) = words.get(1).filter(|_| sourced) {
             let file = with_home(file, home);
             if file.starts_with('/') && !file.starts_with(&format!("{home}/")) && odd_hidden(&file, home) {
                 out.push(CmdIssue {
                     severity: Severity::High,
                     reason: format!("reads the hidden file {file}, outside the home folder, as part of the start file"),
                 });
+            }
+        }
+    }
+    out
+}
+
+/// Aliases that take the place of a command that takes a password, in every command of the line
+/// and every word of each `alias` (`[ -t 0 ] && alias ll='ls -l' sudo=/x`).
+fn replacing_aliases(line: &str) -> Vec<CmdIssue> {
+    let mut out = Vec::new();
+    for command in super::hooks::shell_commands(line) {
+        let words = super::hooks::command_words(command);
+        if words.first().is_none_or(|w| w != "alias") {
+            continue;
+        }
+        for target in &words[1..] {
+            if let Some(name) =
+                REPLACED_COMMANDS.iter().find(|n| target.strip_prefix(**n).is_some_and(|r| r.starts_with('=')))
+            {
+                out.push(CmdIssue { severity: Severity::High, reason: format!("alias that replaces {name}") });
             }
         }
     }
@@ -689,15 +710,7 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
             let own = path.starts_with("/home/") || path.starts_with("/root/");
             let judged = if own { analyze_user_command(line, ctx.cfg) } else { analyze_command(line, ctx.cfg) };
             let mut found: Vec<CmdIssue> = judged.into_iter().filter(|i| i.severity >= Severity::High).collect();
-            let words = split_quoted(line);
-            if words.first().map(|w| w == "alias").unwrap_or(false) {
-                let target = words.get(1).map(|s| s.as_str()).unwrap_or("");
-                if let Some(name) =
-                    REPLACED_COMMANDS.iter().find(|n| target.strip_prefix(**n).is_some_and(|r| r.starts_with('=')))
-                {
-                    found.push(CmdIssue { severity: Severity::High, reason: format!("alias that replaces {name}") });
-                }
-            }
+            found.extend(replacing_aliases(line));
             for name in replacing_functions(line) {
                 found.push(CmdIssue {
                     severity: Severity::High,

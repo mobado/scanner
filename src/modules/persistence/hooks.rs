@@ -441,7 +441,7 @@ pub fn shell_commands(line: &str) -> Vec<&str> {
 }
 
 /// The words of one shell command, quotes taken away (a quoted blank stays in its word).
-fn command_words(command: &str) -> Vec<String> {
+pub fn command_words(command: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut started = false;
