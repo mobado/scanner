@@ -62,15 +62,70 @@ fn interface_commands(text: &str) -> Vec<(usize, String, String)> {
         }
     }
     joined.extend(pending);
+    // a `mapping` stanza's `script` runs too (until the next stanza begins)
+    let mut mapping = false;
     joined
         .into_iter()
         .filter_map(|(lineno, line)| {
             let t = line.trim();
-            let (word, command) = t.split_once(char::is_whitespace)?;
-            (RUN.contains(&word) && !t.starts_with('#')).then(|| (lineno, t.to_string(), command.trim().to_string()))
+            let (word, command) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+            if STANZAS.contains(&word) || word.starts_with("allow-") {
+                mapping = word == "mapping";
+            }
+            let runs = RUN.contains(&word) || (mapping && word == "script");
+            (runs && !t.starts_with('#') && !command.trim().is_empty())
+                .then(|| (lineno, t.to_string(), command.trim().to_string()))
         })
         .collect()
 }
+
+/// The words that begin a stanza of `/etc/network/interfaces` (and `allow-*`).
+const STANZAS: [&str; 8] =
+    ["iface", "mapping", "auto", "source", "source-directory", "rename", "no-auto-down", "no-scripts"];
+
+/// The files a file of interfaces settings takes in: `source` (a path that may hold `*` and `?`
+/// in its last part) and `source-directory` (the files of a folder whose names are letters, digits,
+/// `_` and `-`, as run-parts takes them). A relative path is beside the file.
+fn interface_sources(ctx: &ScanCtx, path: &str, text: &str) -> Vec<String> {
+    let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+        let rest = rest.trim();
+        if rest.is_empty() || !matches!(word, "source" | "source-directory") {
+            continue;
+        }
+        let target = if rest.starts_with('/') { rest.to_string() } else { format!("{dir}/{rest}") };
+        if word == "source-directory" {
+            let mut names: Vec<String> = ctx
+                .sys
+                .dir_names(&target)
+                .into_iter()
+                .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .collect();
+            names.sort();
+            out.extend(names.into_iter().map(|n| format!("{target}/{n}")));
+        } else if let Some((folder, pattern)) = target.rsplit_once('/').filter(|(_, p)| p.contains(['*', '?'])) {
+            let p: Vec<char> = pattern.chars().collect();
+            let mut names: Vec<String> = ctx
+                .sys
+                .dir_names(folder)
+                .into_iter()
+                .filter(|n| {
+                    !n.starts_with('.') && crate::config::wildcard_match(&p, &n.chars().collect::<Vec<_>>(), Some('?'))
+                })
+                .collect();
+            names.sort();
+            out.extend(names.into_iter().map(|n| format!("{folder}/{n}")));
+        } else {
+            out.push(target);
+        }
+    }
+    out
+}
+
+/// The most files of interfaces settings read, with what they take in.
+const INTERFACE_FILES: usize = 200;
 
 /// The commands ifupdown runs from this file, if it is `/etc/network/interfaces` or one of
 /// `interfaces.d`: (the line, the command).
@@ -85,14 +140,37 @@ fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
     files.extend(
         ctx.sys.dir_names("/etc/network/interfaces.d").into_iter().map(|n| format!("/etc/network/interfaces.d/{n}")),
     );
-    for path in files {
+    // the files in order, then what each takes in; each once
+    let mut queue: std::collections::VecDeque<(String, bool)> = files.into_iter().map(|f| (f, true)).collect();
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some((path, own)) = queue.pop_front() {
+        if !seen.insert(super::system::walked(ctx, &path)) {
+            continue;
+        }
+        if seen.len() > INTERFACE_FILES {
+            col.note(format!(
+                "The network interfaces settings take in more than {INTERFACE_FILES} files; the scanner read the first {INTERFACE_FILES}."
+            ));
+            break;
+        }
         let Ok(text) = ctx.sys.read_string_max(&path, 1024 * 1024) else { continue };
-        record(ctx, col, &path);
+        // interfaces and interfaces.d are recorded; a file they take in from elsewhere is only read
+        if own {
+            record(ctx, col, &path);
+        }
+        queue.extend(interface_sources(ctx, &path, &text).into_iter().map(|f| (f, false)));
         let mut issues: Vec<CmdIssue> = Vec::new();
         let mut lines = Vec::new();
         for (lineno, line, command) in interface_commands(&text) {
-            let found: Vec<CmdIssue> =
+            let mut found: Vec<CmdIssue> =
                 analyze_command(&command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+            // a mapping script is a program of its own: what it holds is judged too
+            if line.starts_with("script") {
+                let script = command.split_whitespace().next().unwrap_or("");
+                if let Ok(body) = ctx.sys.read_string_max(script, 1024 * 1024) {
+                    found.extend(script_issues(ctx, &body, false).0);
+                }
+            }
             if found.is_empty() {
                 continue;
             }
