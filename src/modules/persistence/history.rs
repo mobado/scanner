@@ -88,12 +88,11 @@ pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)>
             return medium(r);
         }
     }
-    if lower.contains("chmod +s")
-        || lower.contains("chmod u+s")
-        || lower.contains("chmod 4755")
-        || lower.contains("chmod 4777")
-    {
-        return medium("sets the SUID bit");
+    // the mode as chmod reads it (04755, 6755, ug+s, u+xs …), not the text
+    match crate::modules::common::special_modes(command) {
+        (true, _) => return medium("sets the SUID bit"),
+        (false, true) => return medium("sets the SGID bit"),
+        _ => {}
     }
     if lower.contains("history -c") {
         return medium("clears the command history");

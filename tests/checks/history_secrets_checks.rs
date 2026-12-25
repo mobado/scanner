@@ -47,3 +47,41 @@ fn a_history_finding_does_not_carry_the_secret_in_its_evidence_or_its_subjects()
         assert!(!everything.contains(secret), "{secret} is in the report");
     }
 }
+
+#[test]
+fn a_suid_or_sgid_mode_typed_in_any_spelling_is_found() {
+    // 0.40.64 matched four spellings of the text and missed these
+    let found = |typed: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let write = |abs: &str, text: &str| {
+            let p = root.join(abs.trim_start_matches('/'));
+            fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+            fs::write(p, text).expect("write");
+        };
+        write("/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+        write("/root/.bash_history", &format!("{typed}\n"));
+        let opts = ScanOptions { modules: vec![ModuleId::Persistence], ..ScanOptions::default() };
+        let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+        report
+            .findings
+            .iter()
+            .any(|f| f.rule == "PERS-HISTORY" && (f.evidence.contains("SUID") || f.evidence.contains("SGID")))
+    };
+    for typed in [
+        "chmod 04755 /tmp/sh",
+        "chmod 6755 /tmp/sh",
+        "chmod 2755 /tmp/sh",
+        "chmod ug+s /tmp/sh",
+        "chmod a+s /tmp/sh",
+        "chmod u+xs /tmp/sh",
+        "chmod -R 4750 /opt/x",
+        "chmod u+s /tmp/sh",
+    ] {
+        assert!(found(typed), "{typed}");
+    }
+    // modes without the bits are nothing
+    for typed in ["chmod 755 /opt/x", "chmod 0644 a", "chmod u+x run.sh", "chmod g-s dir", "echo chmod 4755"] {
+        assert!(!found(typed), "{typed}");
+    }
+}

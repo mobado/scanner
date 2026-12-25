@@ -777,6 +777,21 @@ fn special_bits(mode: &str) -> (bool, bool) {
     (user, group)
 }
 
+/// Whether a command line sets the set-user-ID or the set-group-ID bit (`chmod 04755`, `ug+s`,
+/// `install -m 6755` …), read from each command's mode, not from the text: (SUID, SGID).
+pub(crate) fn special_modes(cmd: &str) -> (bool, bool) {
+    let (mut suid, mut sgid) = (false, false);
+    for segment in all_segments(cmd) {
+        let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
+        for mode in modes_set(program, args) {
+            let (u, g) = special_bits(&mode);
+            suid |= u;
+            sgid |= g;
+        }
+    }
+    (suid, sgid)
+}
+
 /// The modes a command sets: `chmod MODE`, and `install`'s or `mkdir`'s `-m MODE` (not for a
 /// folder made by `install -d`, whose set-group-ID only shares the group).
 fn modes_set(program: &str, args: &[String]) -> Vec<String> {
