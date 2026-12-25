@@ -82,14 +82,71 @@ struct Class {
     condition: Option<String>,
     /// A success of this module is a cause worth naming (not a keyring that unlocks after the password).
     lets_in: bool,
+    /// The one error a failure of this module is (pam_debug's `auth=perm_denied`); else every error
+    /// the control names is tried.
+    error: Option<&'static str>,
 }
 
 fn class(answers: &[Answer], lets_in: bool) -> Class {
-    Class { answers: answers.to_vec(), condition: None, lets_in }
+    Class { answers: answers.to_vec(), condition: None, lets_in, error: None }
 }
 
 fn conditional(answers: &[Answer], condition: String) -> Class {
-    Class { answers: answers.to_vec(), condition: Some(condition), lets_in: true }
+    Class { answers: answers.to_vec(), condition: Some(condition), lets_in: true, error: None }
+}
+
+/// The values a PAM module may return, by the names libpam and pam_debug give them.
+const PAM_RETURNS: [&str; 32] = [
+    "success",
+    "open_err",
+    "symbol_err",
+    "service_err",
+    "system_err",
+    "buf_err",
+    "perm_denied",
+    "auth_err",
+    "cred_insufficient",
+    "authinfo_unavail",
+    "user_unknown",
+    "maxtries",
+    "new_authtok_reqd",
+    "acct_expired",
+    "session_err",
+    "cred_unavail",
+    "cred_expired",
+    "cred_err",
+    "no_module_data",
+    "conv_err",
+    "authtok_err",
+    "authtok_recover_err",
+    "authtok_lock_busy",
+    "authtok_disable_aging",
+    "try_again",
+    "ignore",
+    "abort",
+    "authtok_expired",
+    "module_unknown",
+    "bad_item",
+    "conv_again",
+    "incomplete",
+];
+
+/// What pam_debug answers in auth: the value of its first `auth=` argument when that names a
+/// return value (pam_debug(8)), else success.
+fn pam_debug(args: &[String]) -> Class {
+    let named = args
+        .iter()
+        .find_map(|a| a.strip_prefix("auth="))
+        .and_then(|value| PAM_RETURNS.iter().find(|name| **name == value).copied())
+        .unwrap_or("success");
+    match named {
+        "success" => class(&[Success], true),
+        "ignore" => class(&[Ignore], false),
+        "module_unknown" => class(&[Unknown], false),
+        // libpam hands this back to the program at once: the stack goes no further
+        "incomplete" => class(&[], false),
+        error => Class { error: Some(error), ..class(&[Fail], false) },
+    }
 }
 
 /// Modules that prove who someone is (a password, a fingerprint, a key, a code): they fail for
@@ -167,11 +224,12 @@ fn classify(module: &str, args: &[String], service: &str) -> Option<Class> {
         m if NO_AUTH.contains(&m) => class(&[Unknown], false),
         m if NEUTRAL.contains(&m) => class(&[Ignore], false),
         m if AFTER_THE_PASSWORD.contains(&m) => class(&[Success, Ignore], false),
-        "pam_permit" | "pam_debug" | "pam_stress" | "pam_localuser" | "pam_shells" | "pam_securetty" => {
-            class(&[Success], true)
-        }
+        "pam_debug" => pam_debug(args),
+        "pam_permit" | "pam_stress" | "pam_localuser" | "pam_shells" | "pam_securetty" => class(&[Success], true),
         "pam_echo" => class(&[Success, Ignore], true),
-        "pam_deny" | "pam_filter" | "pam_selinux" => class(&[Fail], false),
+        // pam_deny answers auth_err and nothing else
+        "pam_deny" => Class { error: Some("auth_err"), ..class(&[Fail], false) },
+        "pam_filter" | "pam_selinux" => class(&[Fail], false),
         "pam_nologin" => class(&[Ignore, Fail], false),
         "pam_faillock" if has("authfail") => class(&[Fail, Ignore], false),
         "pam_faillock" => class(&[Success], true),
@@ -279,6 +337,9 @@ fn action(control: &str, answer: Answer, error: &str) -> Action {
     };
     match answer {
         Answer::Success => ok,
+        // pam(5): each keyword takes new_authtok_reqd as success (`ok`, `done` for sufficient),
+        // though libpam keeps it as the status, so it is no success in the end
+        Answer::Fail if error == "new_authtok_reqd" => ok,
         Answer::Ignore if matches!(control, "required" | "requisite") => Action::Ignore,
         _ => fail,
     }
@@ -498,7 +559,11 @@ fn run(items: &[Item], entry: States, base: Impression) -> States {
                     // a failure as every error the control names; those that do the same are one
                     let mut moves: Vec<(Answer, &str, Action, Impression, Option<usize>)> = Vec::new();
                     for &answer in &class.answers {
-                        let errors = if answer == Fail { failures(control) } else { vec![answer.key()] };
+                        let errors = match (answer, class.error) {
+                            (Fail, Some(error)) => vec![error],
+                            (Fail, None) => failures(control),
+                            _ => vec![answer.key()],
+                        };
                         for error in errors {
                             let action = action(control, answer, error);
                             if moves.iter().any(|m| m.0 == answer && m.2 == action) {

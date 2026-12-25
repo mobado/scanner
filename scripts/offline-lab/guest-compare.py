@@ -70,6 +70,8 @@ PAM_MODULES = [
     ("pam_nonexistent.so", False),
 ]
 PAM_KEYWORDS = ["required", "requisite", "sufficient", "optional"]
+PAM_DEBUG_ANSWERS = ["success", "success", "auth_err", "ignore", "module_unknown", "perm_denied", "new_authtok_reqd",
+                     "incomplete", "maxtries", "user_unknown", "authinfo_unavail", "bogus", "AUTH_ERR"]
 PAM_VALUES = ["success", "auth_err", "ignore", "module_unknown", "default", "new_authtok_reqd",
               "perm_denied", "maxtries", "user_unknown", "authinfo_unavail", "cred_insufficient", "service_err"]
 PAM_ACTIONS = ["ignore", "ok", "done", "bad", "die", "reset", "1", "2", "3", "1", "2"]
@@ -114,6 +116,10 @@ def pam_module(rng):
         name = f"[{name}]"
     if rng.random() < 0.15:
         name += " " + rng.choice(["debug", "quiet", "use_first_pass", "x=1"])
+    # pam_debug answers its first auth= (success when it names no return value)
+    if "pam_debug" in name and rng.random() < 0.7:
+        for _ in range(rng.choice([1, 1, 1, 2])):
+            name += " " + rng.choice(["auth=", "auth=", "cred="]) + rng.choice(PAM_DEBUG_ANSWERS)
     return name
 
 

@@ -497,3 +497,38 @@ fn a_module_in_brackets_is_read_as_the_module_as_libpam_does() {
     let spaced = with("/etc/pam.d/login", "auth sufficient [pam_localuser.so ]\n@include common-auth\n");
     assert_eq!(bypass(&spaced), []);
 }
+
+#[test]
+fn pam_debug_answers_what_its_auth_argument_names() {
+    // libpam 1.7 with these stacks (pam_start_confdir): which let anna in. pam_debug answers the
+    // value of its first `auth=` (success when it names none); 0.40.64 took every pam_debug as success
+    for (text, lets_in) in [
+        ("auth sufficient pam_debug.so\nauth required pam_deny.so\n", true),
+        ("auth sufficient pam_debug.so auth=success\nauth required pam_deny.so\n", true),
+        ("auth sufficient pam_debug.so auth=bogus\nauth required pam_deny.so\n", true),
+        ("auth sufficient pam_debug.so auth=auth_err\nauth required pam_deny.so\n", false),
+        ("auth sufficient pam_debug.so auth=perm_denied auth=success\nauth required pam_deny.so\n", false),
+        ("auth sufficient pam_debug.so cred=success auth=ignore\nauth required pam_deny.so\n", false),
+        ("auth [perm_denied=done default=die] pam_debug.so auth=perm_denied\n", false),
+        // an error taken as `ok` stays the status, as new_authtok_reqd does
+        ("auth [perm_denied=ok default=die] pam_debug.so auth=perm_denied\nauth required pam_permit.so\n", false),
+        ("auth [perm_denied=1 default=die] pam_debug.so auth=perm_denied\nauth required pam_deny.so\nauth required pam_permit.so\n", true),
+        ("auth [auth_err=ignore default=die] pam_debug.so auth=auth_err\nauth required pam_permit.so\n", true),
+        ("auth required pam_debug.so auth=ignore\nauth required pam_permit.so\n", true),
+        // an unknown value (in capitals) is success
+        ("auth [user_unknown=reset default=die] pam_debug.so auth=user_unknown\nauth sufficient pam_debug.so auth=AUTH_ERR\n", true),
+        ("auth [ignore=ok default=bad] pam_debug.so auth=ignore\nauth optional pam_debug.so auth=auth_err\n", false),
+        ("auth [module_unknown=ok default=die] pam_debug.so auth=module_unknown\nauth required pam_permit.so\n", false),
+        // new_authtok_reqd is ok to the keywords, but stays the status: no success in the end
+        ("auth optional pam_debug.so auth=new_authtok_reqd\nauth sufficient pam_debug.so\n", false),
+        ("auth sufficient pam_debug.so auth=new_authtok_reqd\nauth required pam_permit.so\n", false),
+        // pam_deny fails with auth_err alone, not with every error the control names
+        ("auth required pam_permit.so\nauth [service_err=1 default=die] pam_deny.so\nauth required pam_deny.so\n", false),
+        // incomplete goes back to the program at once
+        ("auth optional pam_debug.so auth=incomplete\nauth sufficient pam_permit.so\n", false),
+    ] {
+        let report = with("/etc/pam.d/fz-debug", text);
+        let found = bypass(&report).iter().any(|(_, title, _)| names(title, "fz-debug"));
+        assert_eq!(found, lets_in, "{text}");
+    }
+}
