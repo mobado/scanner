@@ -69,16 +69,29 @@ pub(super) fn check_extensions(ctx: &ScanCtx, col: &mut Collector) {
         let laid = over.iter().any(|place| mounted.iter().any(|m| m == place));
         // a layer that lies there now while no folder holds an extension: loaded, then removed
         let empty = folders.iter().all(|folder| ctx.sys.dir_names(folder).is_empty());
-        let explained = crate::exceptions::LAYER_EXPLAINED_BY.iter().any(|p| ctx.sys.symlink_metadata(p).is_ok());
-        if empty && !explained {
+        // a file that would explain it, named and not trusted: anyone with root can make it
+        let explained = crate::exceptions::LAYER_EXPLAINED_BY.iter().find(|p| ctx.sys.symlink_metadata(p).is_ok());
+        if empty {
             for place in over.iter().filter(|place| mounted.iter().any(|m| m == *place)) {
+                let service_name = service.trim_end_matches(".service");
+                let (severity, evidence, why) = match explained {
+                    Some(file) => (
+                        Severity::Low,
+                        format!("{place}: an overlay in the mount table\nnone of {} holds a {kind}\n{file} is there, which a live system or a container has", folders.join(", ")),
+                        format!("{file} is there, which a live system or a container has and which would explain the layer; anyone with root can also make that file, so check that this computer is one"),
+                    ),
+                    None => (
+                        Severity::High,
+                        format!("{place}: an overlay in the mount table\nnone of {} holds a {kind}", folders.join(", ")),
+                        "A live system or a container would explain it, and this is neither".to_string(),
+                    ),
+                };
                 col.push(
-                    Finding::new(Severity::High, MODULE, "PERS-SYSEXT", format!("A layer lies over {place}, and no {kind} is installed"))
+                    Finding::new(severity, MODULE, "PERS-SYSEXT", format!("A layer lies over {place}, and no {kind} is installed"))
                         .path(place)
-                        .evidence(format!("{place}: an overlay in the mount table
-none of {} holds a {kind}", folders.join(", ")))
+                        .evidence(evidence)
                         .about([format!("{place} layer without {kind}")])
-                        .description(format!("Files are laid over {place} as a {kind} lays them, but the folders such files are kept in are empty. That is what a {kind} looks like that was loaded and then deleted to hide it: its programs still take the place of the system's until the next start or `{} unmerge`. A live system or a container would explain it, and this is neither.", service.trim_end_matches(".service")))
+                        .description(format!("Files are laid over {place} as a {kind} lays them, but the folders such files are kept in are empty. That is what a {kind} looks like that was loaded and then deleted to hide it: its programs still take the place of the system's until the next start or `{service_name} unmerge`. {why}."))
                         .verify(Verify::cmd("findmnt").arg(place))
                         .verify(Verify::cmd(if kind.starts_with("system") { "systemd-sysext status" } else { "systemd-confext status" })),
                 );

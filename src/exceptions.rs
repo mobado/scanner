@@ -422,4 +422,6 @@ pub const PAM_ROOTOK_HIGH: [&str; 2] = ["sudo", "sudo-i"];
 /// Files whose presence explains a layer (an overlay) over `/usr`, `/opt` or `/etc` without an
 /// extension in systemd's folders: a live system (live-boot keeps its medium in `/run/live`) and
 /// a container (Docker, Podman, and systemd's own mark of any container).
+/// They lower the finding to Low and are named in it; they do not silence it, since anyone with
+/// root can make such a file.
 pub const LAYER_EXPLAINED_BY: [&str; 4] = ["/run/live", "/.dockerenv", "/run/.containerenv", "/run/systemd/container"];

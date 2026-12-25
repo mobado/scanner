@@ -103,12 +103,21 @@ fn a_layer_left_over_usr_after_its_extension_was_removed_is_high() {
         "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n91 22 0:51 / /etc ro - overlay confext ro,lowerdir=/run/systemd/confext/meta/etc:/etc\n",
     );
     assert_eq!(extensions(&scan(dir.path())), [("/etc".to_string(), Severity::High)]);
-    // a live system and a container lay their own layers: quiet
-    for marker in ["/run/live/medium/x", "/.dockerenv", "/run/.containerenv", "/run/systemd/container"] {
+    // a live system and a container lay their own layers: Low, naming the file that explains it
+    // (anyone with root can make that file, so it does not silence the finding, 0.40.64)
+    for (marker, named) in [
+        ("/run/live/medium/x", "/run/live"),
+        ("/.dockerenv", "/.dockerenv"),
+        ("/run/.containerenv", "/run/.containerenv"),
+        ("/run/systemd/container", "/run/systemd/container"),
+    ] {
         let dir = tempfile::tempdir().expect("tempdir");
         write(dir.path(), "/proc/1/mountinfo", SYSEXT_OVER_USR);
         write(dir.path(), marker, "");
-        assert_eq!(extensions(&scan(dir.path())), [], "{marker}");
+        let report = scan(dir.path());
+        assert_eq!(extensions(&report), [("/usr".to_string(), Severity::Low)], "{marker}");
+        let finding = report.findings.iter().find(|f| f.rule == "PERS-SYSEXT").expect("finding");
+        assert!(finding.evidence.contains(named), "{}", finding.evidence);
     }
     // an overlay only on / (how live systems and containers start) is no layer over /usr
     let dir = tempfile::tempdir().expect("tempdir");
