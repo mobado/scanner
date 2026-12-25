@@ -426,11 +426,9 @@ impl Context<'_> {
                 reading.stopped.get_or_insert_with(|| format!("it has more than {LINES} auth lines"));
                 break;
             }
+            // a `-` line whose module is not installed only keeps libpam from logging it: the line
+            // stays in the stack and answers module_unknown, as any line of a missing module does
             let present = self.module_present(&module);
-            if trimmed.starts_with('-') && !present {
-                // libpam leaves out a `-` line whose module is not installed
-                continue;
-            }
             let name = crate::procinfo::basename(&module).trim_end_matches(".so").to_string();
             let class = if !present {
                 class(&[Unknown], false)

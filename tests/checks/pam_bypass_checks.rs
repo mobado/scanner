@@ -273,10 +273,32 @@ fn other_the_vendor_folder_substacks_and_dash_lines_are_read_as_libpam_reads_the
     assert!(!bypass(&report).iter().any(|(_, title, _)| names(title, "login")), "{:?}", bypass(&report));
     write(dir.path(), "/etc/pam.d/login", "auth substack evil\nauth optional pam_env.so\n");
     assert!(bypass(&scan(dir.path())).iter().any(|(_, title, _)| names(title, "login")));
-    // a `-` line of a module that is not installed is skipped; one that is, is read
+    // a `-` line of a module that is not installed answers module_unknown (tried against libpam
+    // 1.7: the `-` only keeps it out of the log); one that is, is read
     let gone = with("/etc/pam.d/login", "-auth sufficient pam_gone.so\n@include common-auth\n");
     assert_eq!(bypass(&gone), []);
     assert!(pam_notes(&gone).is_empty(), "{:?}", pam_notes(&gone));
+    // found by the lab's comparison with libpam (case 1056 of seed 1966245923): its jump counts
+    let jumps = with(
+        "/etc/pam.d/login",
+        "-auth [default=1] pam_gone.so\nauth requisite pam_deny.so\nauth required pam_permit.so\n",
+    );
+    assert_eq!(worst(&jumps), Some(Severity::Critical), "{:?}", bypass(&jumps));
+    let found = with(
+        "/etc/pam.d/login",
+        "-auth \\\n\t [service_err= 3 \t default= 2 \t perm_denied=2]  pam_nonexistent.so\n\
+         auth \t [ authinfo_unavail\t=3 service_err=bad user_unknown = 2 ]pam_debug.so\n\
+         AUTH  optional \t [pam_deny.so] quiet\n\
+         AUTH requisite /usr/lib/x86_64-linux-gnu/security/pam_debug.so x=1\n",
+    );
+    assert!(!bypass(&found).is_empty());
+    for text in [
+        "auth required pam_permit.so\n-auth [default=die] pam_gone.so\n",
+        "auth required pam_permit.so\n-auth requisite pam_gone.so\n",
+        "auth required pam_permit.so\n-auth [module_unknown=die default=ignore] pam_gone.so\n",
+    ] {
+        assert_eq!(bypass(&with("/etc/pam.d/login", text)), [], "{text}");
+    }
     let there = with("/etc/pam.d/login", "-auth sufficient pam_permit.so\n@include common-auth\n");
     assert_eq!(worst(&there), Some(Severity::Critical));
 }
