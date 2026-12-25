@@ -50,6 +50,18 @@ fn the_settings_are_the_names_and_values_apt_config_dump_gives() {
     assert_eq!(apt_settings("Dir::Bin::gzip /opt/x extra;"), []);
     assert_eq!(apt_settings("Dir::Bin::gzip /o\"p t\"/x;"), [("Dir::Bin::gzip".to_string(), "/op t/x".to_string())]);
     assert_eq!(apt_settings("Zzz\n\"/opt/x\";"), [("Zzz".to_string(), "/opt/x".to_string())]);
+    // a quote inside a `/* */` comment opens nothing (the lab's random apt comparison found these)
+    let pair = |k: &str, v: &str| vec![(k.to_string(), v.to_string())];
+    assert_eq!(
+        apt_settings("/*\" x */ \"APT\"::Updat::Post-Invoke-Success:: \"/opt/hk00926\";"),
+        pair("APT::Updat::Post-Invoke-Success", "/opt/hk00926")
+    );
+    assert_eq!(
+        apt_settings("/* x\" */ \"DPkg\" { Pre%2dInstall-Pkgs /opt/hk2478; };"),
+        pair("DPkg::Pre-Install-Pkgs", "/opt/hk2478")
+    );
+    assert_eq!(apt_settings("/* \" */ Zz \"a/*b\";"), pair("Zz", "a/*b"));
+    assert_eq!(apt_settings("/* x\n\" */ Zz \"1\";"), pair("Zz", "1"));
 }
 
 #[test]
@@ -75,4 +87,19 @@ fn a_hook_or_a_program_in_another_spelling_is_found() {
             report.findings.iter().map(|f| &f.rule).collect::<Vec<_>>()
         );
     }
+}
+
+#[test]
+fn an_empty_hook_or_program_runs_nothing_and_is_quiet() {
+    // apt skips an empty hook and takes its own program for an empty Dir::Bin name
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+    write(dir.path(), "/var/lib/dpkg/status", "");
+    write(dir.path(), "/etc/apt/apt.conf.d/99x", "DPkg::Post-Invoke { \"\"; };\nDir::Bin::gzip \"\";\n");
+    let report = scan(dir.path());
+    assert!(
+        !report.findings.iter().any(|f| f.rule.starts_with("PERS-APT")),
+        "{:?}",
+        report.findings.iter().map(|f| &f.rule).collect::<Vec<_>>()
+    );
 }

@@ -376,19 +376,21 @@ pub fn parse_apt_conf(text: &str) -> (Vec<(String, String)>, Vec<String>) {
                 break;
             }
         }
-        // comments over lines
+        // comments over lines; a quote inside such a comment opens nothing,
+        // as apt-config shows
         let mut fragment = String::new();
         let mut chars = line.chars().peekable();
+        let mut in_quote = false;
         while let Some(c) = chars.next() {
-            if c == '"' {
-                in_quote = !in_quote;
-            }
             if in_comment {
                 if c == '*' && chars.peek() == Some(&'/') {
                     in_comment = false;
                     chars.next();
                 }
                 continue;
+            }
+            if c == '"' {
+                in_quote = !in_quote;
             }
             if !in_quote && c == '/' && chars.peek() == Some(&'*') {
                 in_comment = true;
@@ -699,6 +701,13 @@ fn outside_system_folders(ctx: &ScanCtx, value: &str) -> bool {
     !["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"].iter().any(|d| real.starts_with(d))
 }
 
+/// apt runs no empty hook and takes its own program for an empty program name.
+fn runs_nothing(key: &str, value: &str) -> bool {
+    let lower = key.to_ascii_lowercase();
+    value.is_empty() && ["invoke", "pre-install-pkgs"].iter().any(|w| lower.contains(w))
+        || value.is_empty() && ["dir::bin", "apt::compressor::"].iter().any(|w| lower.starts_with(w))
+}
+
 /// apt.conf can run commands before and after every update (`DPkg::Post-Invoke { "..."; };`) and say
 /// which programs apt runs (`Dir::Bin::dpkg`). apt's names are not case sensitive.
 fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
@@ -711,7 +720,7 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
         let mut issues: Vec<CmdIssue> = Vec::new();
         let mut hooks = Vec::new();
         let mut suspicious = Vec::new();
-        for (key, value) in apt_settings(text) {
+        for (key, value) in apt_settings(text).into_iter().filter(|(k, v)| !runs_nothing(k, v)) {
             let lower = key.to_ascii_lowercase();
             if lower.contains("invoke") || lower.contains("pre-install-pkgs") && !lower.contains("tools::options") {
                 let line = format!("{key} \"{value}\"");

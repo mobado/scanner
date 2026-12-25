@@ -1,4 +1,5 @@
-"""Random PAM stacks and sudo rules, judged by the real libpam and sudo and by the scanner.
+"""Random PAM stacks, sudo rules, account lines and apt settings, judged by the real libpam, sudo,
+glibc and apt and by the scanner.
 
 Runs in the lab machine only (the lexer test, guest-detonate.sh), as root: it writes service files
 into /etc/pam.d and rules into /etc/sudoers.d of that machine, which is thrown away afterwards. It
@@ -26,11 +27,23 @@ characters or words put in, taken out or changed. Only those that `visudo -c` ac
 until 3000 are; each is judged by sudo alone, as above, and its number is the number of the
 changed line it was made from.
 
+passwd: one line per case, made up from the ways glibc reads an account (blanks, `+` and `-` before
+an id, four to nine fields, blanks before the line, `+name` lines of NIS). All are put in one file,
+which glibc reads in a mount namespace of its own (the machine's /etc/passwd stays as it is); the
+UID each name has to glibc (`pwd`) is compared with the one the scanner's inventory gives it. Any
+difference fails, and a name that is root to glibc and not to the scanner is missed.
+
+apt: one apt.conf.d file per case, a hook or a program setting spelled as apt allows (a name quoted
+whole or in parts or with `%xx`, a value with or without quotes, lists, blocks, comments) and
+changed in up to two places. `apt-config dump` reads each alone; a case where apt accepts the file
+and sets a hook (`…Invoke…`, `Pre-Install-Pkgs`) or a program (`Dir::Bin::…`) to /opt/hk is a hook.
+Missed: the scanner's PERS-APT-HOOK or PERS-APT-BIN says nothing about that file.
+
 Only fixed lines come out ("LAB: lexer check compare-pam passed|failed", "LAB: lexer note
 compare-… NUMBER"). The cases are made from the seed alone, so a case that a run names by its
 number is printed again, without running anything, by
 
-    python3 -I guest-compare.py --print pam|sudo|mut --seed N --case K
+    python3 -I guest-compare.py --print pam|sudo|mut|passwd|apt --seed N --case K
 """
 import argparse
 import ctypes
@@ -246,6 +259,10 @@ MUT_BASES = [
     "Cmnd_Alias FZC = ALL\nanna ALL=(ALL) NOPASSWD: FZC",
     "Cmnd_Alias FZC = !/bin/ls, ALL\nanna ALL=(ALL) NOPASSWD: FZC",
     "anna ALL=(ALL) NOPASSWD: /bin/echo x, ALL",
+    # a continued line, a quote before a comment sign, an alias line of more than one part (0.40.65)
+    "anna ALL=(ALL) CWD=/tmp\\\nNOPASSWD: ALL",
+    "anna ALL=(ALL) NOPASSWD: /bin/echo \", ALL# x",
+    "Cmnd_Alias FZC = /bin/\"ls : FZC_B = ALL\nanna ALL=(ALL) NOPASSWD: FZC_B",
 ]
 MUT_CHARACTERS = [" ", "!", "!!", "#", "\"", "(", ")", ",", ":", "=", "\\", "*", "x", "%", "@", "\t", "é", "^", "/"]
 MUT_WORDS = ["ALL", "NOPASSWD:", "PASSWD:", "SETENV:", "!", "anna", "bo", "root", "(ALL)", ",", ":", "#1000", "!ALL"]
@@ -302,6 +319,94 @@ def spares_a_password(listed):
                 program = False
                 if free and not word.startswith("!") and (word.startswith(("/", "^")) or word in ("ALL", "sudoedit")):
                     return True
+    return False
+
+
+# ids as glibc may read them, and as it does not (`0x0`, past 32 bits, a blank after the number)
+PW_IDS = ["0", "0", "0", " 0", "\t0", "-0", "+0", "00", "000", "0x0", "0 ", "- 0", "+-0", "", "1000", "1000", "-1",
+          "4294967295", "4294967296", "18446744073709551616", "1e3", "07", " +0", "-00"]
+PW_LEADS = ["", "", "", "", " ", "\t", "  "]
+
+
+def passwd_case(seed, k):
+    """The account line of case K, for the name pwK (or +pwK and -pwK, NIS's)."""
+    rng = random.Random(f"passwd-{seed}-{k}")
+    name = f"pw{k:04d}"
+    if rng.random() < 0.06:
+        name = rng.choice("+-") + name
+        if rng.random() < 0.5:
+            return rng.choice(PW_LEADS) + name
+    fields = [name, rng.choice(["x", "x", "", "*", "!"]), rng.choice(PW_IDS), rng.choice(PW_IDS), "",
+              rng.choice(["/root", "/home/x", ""]), rng.choice(["/bin/bash", "/bin/sh", ""])]
+    count = rng.choice([3, 4, 4, 5, 6, 7, 7, 7, 7, 8, 9])
+    fields += ["more"] * max(0, count - 7)
+    return rng.choice(PW_LEADS) + ":".join(fields[:count])
+
+
+# apt's hook and program settings, and the folder each value is in
+APT_HOOKS = ["APT::Update::Pre-Invoke", "APT::Update::Post-Invoke-Success", "DPkg::Post-Invoke", "DPkg::Pre-Invoke",
+             "DPkg::Pre-Install-Pkgs", "Dir::Bin::gzip", "Dir::Bin::dpkg", "Acquire::Retries"]
+APT_CHANGES = ["\"", ";", "{", "}", ":", "::", "%", "%2d", " ", "\n", "/", "#", "//", "\t"]
+
+
+def apt_word(rng, word):
+    """A name or value spelled as apt also reads it: quoted whole or in parts, or with `%xx`."""
+    pick = rng.random()
+    if pick < 0.2:
+        return f'"{word}"'
+    if pick < 0.35 and "::" in word:
+        parts = word.split("::")
+        at = rng.randrange(len(parts))
+        parts[at] = f'"{parts[at]}"'
+        return "::".join(parts)
+    if pick < 0.5:
+        return "".join(f"%{ord(c):02x}" if c in "-/ " and rng.random() < 0.5 else c for c in word)
+    return word
+
+
+def apt_case(seed, k):
+    """The apt.conf.d file of case K: a hook or program setting for /opt/hkK in one of apt's forms."""
+    rng = random.Random(f"apt-{seed}-{k}")
+    name = rng.choice(APT_HOOKS)
+    value = f"/opt/hk{k:05d}" + rng.choice(["", "", " --x", ";true"])
+    quoted = rng.random() < 0.6 or " " in value or ";" in value
+    shown = f'"{value}"' if quoted else apt_word(rng, value)
+    form = rng.randrange(5)
+    if form == 0:
+        text = f"{apt_word(rng, name)} {shown};"
+    elif form == 1:
+        text = f"{apt_word(rng, name)} {{ {shown}; }};"
+    elif form == 2:
+        text = f"{apt_word(rng, name)}:: {shown};"
+    else:
+        parent, leaf = name.rsplit("::", 1)
+        inner = f"{apt_word(rng, leaf)}{'::' if form == 4 else ''} {shown};"
+        text = f"{apt_word(rng, parent)} {{ {inner} }};"
+    text = rng.choice(["", "// a comment\n", "/* x */ ", "Acquire::Retries \"3\";\n"]) + text
+    for _ in range(rng.choice([0, 0, 1, 1, 2])):
+        at = rng.randint(0, len(text))
+        if rng.random() < 0.7:
+            text = text[:at] + rng.choice(APT_CHANGES) + text[at:]
+        elif at < len(text):
+            text = text[:at] + text[at + 1:]
+    return text + "\n"
+
+
+def apt_hook(dump, base=()):
+    """Does `apt-config dump` set, to a value that is not empty, a name the scanner's apt checks judge
+    (a hook, Dir::Bin… or APT::Compressor::…::Binary)? Empty values are the dump's parent nodes; the
+    lines of `base` (the dump with no file at all: apt's own defaults) are not the file's."""
+    base = set(base)
+    for line in dump.splitlines():
+        if line in base:
+            continue
+        key, _, value = line.partition(" ")
+        lower = key.rstrip(":").lower()
+        named = ("invoke" in lower or ("pre-install-pkgs" in lower and "tools::options" not in lower)
+                 or lower.startswith("dir::bin")
+                 or (lower.startswith("apt::compressor::") and lower.endswith("::binary")))
+        if named and value not in ('"";', ""):
+            return True
     return False
 
 
@@ -439,8 +544,51 @@ def run_lab(seed, cases, scanner):
         mut_truth[k] = (got == "root", spares_a_password(listed))
         os.remove(rule)
 
+    # passwd: all lines in one file, read by glibc in a mount namespace of its own
+    STAGE[0] = "passwd"
+    other = os.path.join(work, "other")
+    os.makedirs(os.path.join(other, "etc/apt/apt.conf.d"), exist_ok=True)
+    os.makedirs(os.path.join(other, "var/lib/dpkg"), exist_ok=True)
+    open(os.path.join(other, "var/lib/dpkg/status"), "w").close()
+    lines = ["root:x:0:0:root:/root:/bin/bash"] + [passwd_case(seed, k) for k in range(cases)]
+    with open(os.path.join(other, "etc/passwd"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    shutil.copy("/etc/group", os.path.join(other, "etc/group"))
+    ask = ("import json, pwd\nprint(json.dumps({p.pw_name: p.pw_uid & 0xffffffff for p in pwd.getpwall()}))")
+    said = subprocess.run(["unshare", "-m", "sh", "-c", 'mount --bind "$0" /etc/passwd && exec python3 -I -c "$1"',
+                           os.path.join(other, "etc/passwd"), ask], capture_output=True, text=True, timeout=120, check=False)
+    glibc = json.loads(said.stdout or "{}")
+    names = [f"{lead}pw{k:04d}" for k in range(cases) for lead in ["", "+", "-"]]
+    passwd_truth = {name: glibc.get(name) for name in names if name in glibc or not name.startswith(("+", "-"))}
+
+    # apt: one file per case, read by apt-config alone
+    STAGE[0] = "apt"
+    empty = os.path.join(work, "no-parts")
+    os.makedirs(empty, exist_ok=True)
+    alone = os.path.join(work, "apt-case.conf")
+    with open(alone, "w") as f:
+        f.write(f'Dir::Etc::Parts "{empty}";\n')
+    base = subprocess.run(["apt-config", "dump"], env={"APT_CONFIG": alone, "PATH": "/usr/bin:/bin"},
+                          capture_output=True, text=True, timeout=20, check=False).stdout.splitlines()
+    apt_truth = {}
+    for k in range(cases):
+        text = apt_case(seed, k)
+        with open(os.path.join(other, "etc/apt/apt.conf.d", f"a{k:05d}"), "w") as f:
+            f.write(text)
+        with open(alone, "w") as f:
+            f.write(f'Dir::Etc::Parts "{empty}";\n' + text)
+        dumped = subprocess.run(["apt-config", "dump"], env={"APT_CONFIG": alone, "PATH": "/usr/bin:/bin"},
+                                capture_output=True, text=True, timeout=20, check=False)
+        # None: apt refuses the whole file (a syntax error), so a hook in it is neither missed nor false
+        apt_truth[k] = apt_hook(dumped.stdout, base) if dumped.returncode == 0 and "\nE: " not in "\n" + dumped.stderr else None
+
     STAGE[0] = "scan"
     findings = scan(scanner, root, os.path.join(work, "report.json"))
+    other_report = os.path.join(work, "other.json")
+    other_findings = scan(scanner, other, other_report)
+    with open(other_report) as f:
+        whole = json.load(f)
+    scanner_uids = {a.get("name"): a.get("uid") for a in (whole.get("inventory", {}).get("accounts", []) if isinstance(whole, dict) else [])}
     STAGE[0] = "compare"
     named = set()
     for f in findings:
@@ -460,6 +608,11 @@ def run_lab(seed, cases, scanner):
         elif f.get("rule", "").startswith("PERS-SUDO") and "/etc/sudoers.d/m" in path:
             k = int(path.rsplit("/m", 1)[1])
             mut_worst[k] = max(mut_worst.get(k, 0), level)
+    apt_named = set()
+    for f in other_findings:
+        path = f.get("path") or ""
+        if f.get("rule") in ("PERS-APT-HOOK", "PERS-APT-BIN") and "/etc/apt/apt.conf.d/a" in path:
+            apt_named.add(int(path.rsplit("/a", 1)[1]))
     shutil.rmtree(work, ignore_errors=True)
 
     pam_missed = [k for k in range(cases) if pam_truth[k] and f"fz-{k:04d}" not in named]
@@ -471,10 +624,19 @@ def run_lab(seed, cases, scanner):
                   if (root_free and mut_worst.get(k, -1) < 2) or (spared and k not in mut_worst)]
     mut_false = [k for k, (root_free, spared) in mut_truth.items()
                  if not spared and not root_free and mut_worst.get(k, -1) >= 2]
+    # passwd: the case number of each name; root to glibc and not to the scanner is missed, any
+    # other difference counts as false
+    number = {name: int(name.lstrip("+-")[2:]) for name in passwd_truth}
+    passwd_missed = sorted({number[n] for n, uid in passwd_truth.items() if uid == 0 and scanner_uids.get(n) != 0})
+    passwd_false = sorted({number[n] for n, uid in passwd_truth.items() if scanner_uids.get(n) != uid} - set(passwd_missed))
+    apt_missed = [k for k, hook in apt_truth.items() if hook and k not in apt_named]
+    apt_false = [k for k, hook in apt_truth.items() if hook is False and k in apt_named]
     note("compare-mut-tried", tried)
     for kind, truth, missed, false in [("pam", [pam_truth[k] for k in range(cases)], pam_missed, pam_false),
                                        ("sudo", [v[0] for v in sudo_truth.values()], sudo_missed, sudo_false),
-                                       ("mut", [v[0] for v in mut_truth.values()], mut_missed, mut_false)]:
+                                       ("mut", [v[0] for v in mut_truth.values()], mut_missed, mut_false),
+                                       ("passwd", [uid == 0 for uid in passwd_truth.values()], passwd_missed, passwd_false),
+                                       ("apt", [v is True for v in apt_truth.values()], apt_missed, apt_false)]:
         note(f"compare-{kind}-cases", len(truth))
         note(f"compare-{kind}-lets-in", sum(truth))
         note(f"compare-{kind}-missed", len(missed))
@@ -483,14 +645,15 @@ def run_lab(seed, cases, scanner):
             note(f"compare-{kind}-missed-case", k)
         for k in false[:40]:
             note(f"compare-{kind}-false-case", k)
-        # no cases run is a failure, not a pass
-        check(f"compare-{kind}", not missed and len(truth) >= (cases if kind != "mut" else min(cases, 3000)))
+        # no cases run is a failure, not a pass; for passwd any difference fails
+        enough = len(truth) >= (cases if kind != "mut" else min(cases, 3000))
+        check(f"compare-{kind}", not missed and enough and not (kind == "passwd" and false))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lab", action="store_true", help="run the comparison (in the lab machine only)")
-    parser.add_argument("--print", choices=["pam", "sudo", "mut"], help="print one case and run nothing")
+    parser.add_argument("--print", choices=["pam", "sudo", "mut", "passwd", "apt"], help="print one case and run nothing")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--case", type=int, default=0)
     parser.add_argument("--cases", type=int, default=3000)
@@ -504,6 +667,10 @@ def main():
                 print(f"== /etc/pam.d/{name}\n{text}", end="")
         elif args.print == "mut":
             print(mut_case(args.seed, args.case), end="")
+        elif args.print == "passwd":
+            print(passwd_case(args.seed, args.case))
+        elif args.print == "apt":
+            print(apt_case(args.seed, args.case), end="")
         else:
             print(sudo_case(args.seed, args.case), end="")
         return 0

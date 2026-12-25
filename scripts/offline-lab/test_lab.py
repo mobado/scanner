@@ -837,8 +837,35 @@ class Comparison(unittest.TestCase):
         self.assertGreater(len(set(cases)), 1500)
         self.assertTrue(any("NOPASSWD" in c for c in cases) and any("authenticate" in c for c in cases))
 
+    def test_the_account_lines_hold_the_spellings_glibc_takes_and_refuses(self):
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        lines = [compare.passwd_case(1, k) for k in range(3000)]
+        text = "\n".join(lines)
+        for marker in [":x: 0:", ":-0:", ":+0:", ":0x0:", ":4294967296:", "\tpw", " pw", "+pw", "-pw"]:
+            self.assertIn(marker, text)
+        # four fields, and more than seven
+        self.assertTrue(any(line.count(":") == 3 for line in lines) and any(line.count(":") > 6 for line in lines))
+        self.assertTrue(all(f"pw{k:04d}" in line for k, line in enumerate(lines)))
+
+    def test_the_apt_cases_spell_hooks_as_apt_allows_and_apt_config_decides(self):
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        text = "".join(compare.apt_case(1, k) for k in range(3000))
+        for marker in ['"DPkg::Post-Invoke"', "%2d", ':: "/opt/hk', "{ ", "/* x */", "Dir::Bin"]:
+            self.assertIn(marker, text)
+        self.assertTrue(compare.apt_hook('DPkg::Post-Invoke:: "/opt/hk00001";\n'))
+        self.assertTrue(compare.apt_hook('Dir::Bin::gzip "/opt/hk00002";\n'))
+        self.assertFalse(compare.apt_hook('Acquire::Retries "/opt/hk00003";\nDPkg::Post-Invoke "";\n'))
+        # apt's own defaults (the dump with no file) are not the file's
+        self.assertFalse(compare.apt_hook('Dir::Bin::dpkg "/usr/bin/dpkg";\n', ['Dir::Bin::dpkg "/usr/bin/dpkg";']))
+        self.assertTrue(compare.apt_hook('APT::Compressor::gzip::Binary "/opt/x";\n'))
+        self.assertFalse(compare.apt_hook('DPkg::Tools::Options::/opt/hk1 "";\n'.replace("Tools", "Pre-Install-Pkgs::Tools")))
+
     def test_a_case_is_made_again_from_its_seed_and_number(self):
-        for kind in ("pam", "sudo", "mut"):
+        for kind in ("pam", "sudo", "mut", "passwd", "apt"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             again = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             other = self.run_script("--print", kind, "--seed", "12345", "--case", "18")
