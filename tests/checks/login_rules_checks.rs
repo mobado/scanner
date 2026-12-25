@@ -160,6 +160,29 @@ fn sudo_settings_that_turn_the_password_off_or_keep_the_environment_are_found() 
 }
 
 #[test]
+fn sudo_rules_in_spellings_cvtsudoers_reads_as_no_password_are_found() {
+    // cvtsudoers reads each as a rule that spares anna the password; 0.40.64 found nothing or Low:
+    // a continued line's break is a blank, a quote in a command's arguments opens nothing, and an
+    // alias line is split at `:` as sudo splits it
+    for text in [
+        "anna ALL=(ALL) CWD=/tmp\\\nNOPASSWD: ALL\n",
+        "anna ALL=(ALL) NOPASSWD: /bin/echo \", ALL# x\n",
+        "Cmnd_Alias A=/bin/\"ls:B=ALL\nanna ALL=(ALL) NOPASSWD: B\n",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/passwd", "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n");
+        write(dir.path(), "/etc/sudoers", text);
+        let found = rules(dir.path());
+        assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{text:?}: {found:?}");
+    }
+    // quotes still count in a Defaults value and a user list (cvtsudoers: `a#b`, `%g#h`)
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/sudoers", "Defaults!/bin/ls env_keep=\"a#b\"\n\"%g#h\" ALL=(ALL) NOPASSWD: ALL\n");
+    let found = rules(dir.path());
+    assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{found:?}");
+}
+
+#[test]
 fn sudo_conf_plugins_must_be_files_of_the_system() {
     let dir = tempfile::tempdir().expect("tempdir");
     write(

@@ -900,7 +900,9 @@ fn sudo_lines(text: &str, ids: bool) -> Vec<(usize, String)> {
         if comment {
             out.push((start, part.to_string()));
         } else if let Some(before) = part.strip_suffix('\\') {
+            // sudo reads a continued line's break as a blank (`CWD=/tmp\` then `NOPASSWD: ALL`)
             joined.push_str(before);
+            joined.push(' ');
             pending = Some((start, joined));
         } else {
             joined.push_str(part);

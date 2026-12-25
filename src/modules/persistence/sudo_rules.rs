@@ -245,17 +245,26 @@ fn split_list(text: &str, sep: char) -> Vec<String> {
 }
 
 /// The line without its comment: a `#` begins one wherever it stands (`ALL# note`), unless it is
-/// escaped (`\#`), in double quotes, or followed by a digit (`#1000` is a user id).
+/// escaped (`\#`), in double quotes, or followed by a digit (`#1000` is a user id). In a command's
+/// arguments a double quote is an ordinary character (`/bin/echo ", ALL# x` is the command
+/// `/bin/echo "` and `ALL`, as cvtsudoers shows); they run from a word that begins with `/` or is
+/// `sudoedit` to the next `,` or `:`. A `Defaults` line has no arguments: its quotes always count.
 fn without_comment(text: &str) -> &str {
-    let mut quoted = false;
+    let defaults = text.trim_start().starts_with("Defaults");
+    let (mut quoted, mut in_command, mut word_start) = (false, false, true);
     let mut chars = text.char_indices().peekable();
     while let Some((at, c)) = chars.next() {
+        let starts = word_start;
+        word_start = c.is_whitespace() || matches!(c, '=' | ',' | ':' | ')' | '!');
         match c {
             '\\' => {
                 chars.next();
             }
-            '"' => quoted = !quoted,
+            '"' if quoted || !in_command => quoted = !quoted,
             '#' if !quoted && !chars.peek().is_some_and(|(_, n)| n.is_ascii_digit()) => return &text[..at],
+            ',' | ':' if !quoted => in_command = false,
+            '/' if !quoted && starts && !defaults => in_command = true,
+            's' if !quoted && starts && !defaults && text[at..].starts_with("sudoedit") => in_command = true,
             _ => {}
         }
     }
@@ -413,7 +422,7 @@ fn kind(line: &str) -> Option<Kind<'_>> {
 /// a new name and `=` follow, so that `sha256:…` stays a command.
 fn alias_definitions(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for piece in split_top(text, ':') {
+    for piece in split_list(text, ':') {
         match piece.split_once('=') {
             // an even run of `!` before or after the name, blanks or not, is nothing to sudo
             // (`!! C!! = ALL` is `C`; an odd run is an error that visudo refuses)
