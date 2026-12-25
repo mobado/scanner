@@ -400,7 +400,8 @@ fn kind(line: &str) -> Option<Kind<'_>> {
         return Some(Kind::Defaults(rest.trim()));
     }
     for word in ["User_Alias", "Runas_Alias", "Host_Alias", "Cmnd_Alias", "Cmd_Alias"] {
-        if let Some(rest) = t.strip_prefix(word).filter(|r| r.starts_with(char::is_whitespace)) {
+        // an even run of `!` may follow the word (`Cmnd_Alias!!C = ALL`)
+        if let Some(rest) = t.strip_prefix(word).filter(|r| r.starts_with(|c: char| c.is_whitespace() || c == '!')) {
             return Some(Kind::Alias(word, rest.trim()));
         }
     }
@@ -414,10 +415,10 @@ fn alias_definitions(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for piece in split_top(text, ':') {
         match piece.split_once('=') {
-            // an even run of `!` before or after the name is nothing to sudo (`!!C!! = ALL` is
-            // `C`; an odd run is an error that visudo refuses)
-            Some((name, list)) if alias_name(name.trim().trim_matches('!')) => {
-                out.push((name.trim().trim_matches('!').to_string(), list.to_string()))
+            // an even run of `!` before or after the name, blanks or not, is nothing to sudo
+            // (`!! C!! = ALL` is `C`; an odd run is an error that visudo refuses)
+            Some((name, list)) if alias_name(alias_name_of(name)) => {
+                out.push((alias_name_of(name).to_string(), list.to_string()))
             }
             _ => {
                 if let Some((_, list)) = out.last_mut() {
@@ -428,6 +429,11 @@ fn alias_definitions(text: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// The name in an alias definition, without the blanks and runs of `!` around it.
+fn alias_name_of(name: &str) -> &str {
+    name.trim_matches(|c: char| c == '!' || c.is_whitespace())
 }
 
 /// A name an alias may have: capitals, digits and `_`, beginning with a capital (not `ALL`).

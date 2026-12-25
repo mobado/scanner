@@ -1520,6 +1520,7 @@ fn a_sudo_program_or_search_folder_behind_a_link_is_judged_where_the_link_leads(
 #[test]
 fn sudo_lines_found_by_changed_characters_that_give_root_are_at_least_medium() {
     // each gave root without a password with the real sudo; 0.40.63 said Low or nothing
+    let mut low = Vec::new();
     for line in [
         "anna ALL=(ALL) NOPASSWD: ALL# a comment",
         "anna ALL=(ALL) NOPASSWD: ALL!!",
@@ -1541,10 +1542,40 @@ fn sudo_lines_found_by_changed_characters_that_give_root_are_at_least_medium() {
         "Cmnd_Alias !!C= ALL\nanna ALL=(ALL) NOPASSWD: C",
         "Cmnd_Alias A = /bin/ls : !!!!C!! = ALL\nanna ALL=(ALL) NOPASSWD: C",
         "User_Alias !!U = anna\nU ALL=(ALL) NOPASSWD: ALL",
+        // and right after the alias's word (cases 2338, 9833 and 12258 of seed 1410344478)
+        "Cmnd_Alias!! C = !/bin/ls, ALL\nanna ALL=(ALL) NOPASSWD: C",
+        "Cmnd_Alias!!C = !/bin/ls, ALL\nanna ALL=(ALL) NOPASSWD: C",
+        "Cmnd_Alias !! C !! = ALL\nanna ALL=(ALL) NOPASSWD: C",
+        "User_Alias!!U = anna\nU ALL=(ALL) NOPASSWD: ALL",
+        // an even run of `!` in any other place sudo takes one (each tried with visudo and cvtsudoers)
+        "!!anna ALL=(ALL) NOPASSWD: ALL",
+        "anna !!ALL=(ALL) NOPASSWD: ALL",
+        "anna ALL=(!!ALL) NOPASSWD: ALL",
+        "anna ALL=!!(ALL) NOPASSWD: ALL",
+        "anna ALL=(ALL)!! NOPASSWD: ALL",
+        "anna ALL=(ALL) NOPASSWD:!!ALL",
+        "anna ALL=(ALL) !!NOPASSWD: ALL",
+        "anna!! ALL=(ALL) NOPASSWD: ALL",
+        "anna ALL!!=(ALL) NOPASSWD: ALL",
+        "anna ALL=(ALL:!!ALL) NOPASSWD: ALL",
+        "!!%sudo ALL=(ALL) NOPASSWD: ALL",
+        "anna ALL=(ALL) NOPASSWD: ALL, !!/bin/ls",
+        "Defaults:anna!! !authenticate",
+        "Defaults:!!anna !authenticate",
+        "Defaults>!!root !authenticate",
+        "Defaults!!/bin/ls !authenticate",
+        "Defaults! !!/bin/ls !authenticate",
+        "Runas_Alias!!R = ALL\nanna ALL=(R) NOPASSWD: ALL",
+        "Host_Alias!!H = ALL\nanna H=(ALL) NOPASSWD: ALL",
+        "Defaults exempt_group=!!sudo",
+        "Defaults !!!!exempt_group=sudo",
     ] {
         let text = format!("anna ALL=(ALL) ALL\n{line}\n");
-        assert!(worst_sudo(&text) >= Some(Severity::Medium), "{line}: {:?}", sudo_file(&text));
+        if worst_sudo(&text) < Some(Severity::Medium) {
+            low.push(format!("{line}: {:?}", sudo_file(&text)));
+        }
     }
+    assert!(low.is_empty(), "{low:#?}");
     // a comment is still no rule, and a negated alias of commands stays negated
     for line in ["anna ALL=(ALL) /bin/ls # NOPASSWD: ALL", "Cmnd_Alias A=/bin/ls\nanna ALL=(ALL) NOPASSWD: !A"] {
         let found = sudo_file(&format!("{line}\n"));
