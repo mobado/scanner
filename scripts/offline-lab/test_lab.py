@@ -806,6 +806,24 @@ class Comparison(unittest.TestCase):
         self.assertFalse(spares("    (ALL) NOPASSWD: !/bin/ls, PASSWD: ALL"))
         self.assertFalse(spares("    (ALL : ALL) ALL"))
 
+    def test_the_sudo_cases_hold_the_lines_0_40_62_misread(self):
+        # quotes and escapes in names, blanks and lists after Defaults:, ! and @, several `!`,
+        # IPv6 hosts, quotes and parentheses in arguments, folders and regular expressions, tags
+        # without blanks, and aliases that negate each other: each in a run of 3000 cases
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        for seed in (1, 114422116):
+            text = "".join(compare.sudo_case(seed, k) for k in range(3000))
+            for marker in ['"x=y",anna', "x\\=y,anna", "Defaults: anna", "Defaults:bo , anna", "Defaults:bo, anna",
+                           "Defaults! /usr/bin/whoami", "Defaults!/bin/ls, /usr/bin/whoami", "Defaults@", "!!ALL",
+                           "!!!authenticate", "fe80::1", '/bin/echo ", ALL', "/bin/echo (, ALL", "/usr/bin/,",
+                           "^/usr/bin/", "NOPASSWD:/", "NOPASSWD:SETENV:/", "_C = !FZ", "_C2 = !ALL"]:
+                self.assertIn(marker, text, f"seed {seed}")
+        spares = compare.spares_a_password
+        self.assertTrue(spares("    (ALL) NOPASSWD: ^/usr/bin/(id|whoami)$"))
+        self.assertTrue(spares("    (ALL) NOPASSWD: /usr/bin/"))
+
     def test_a_case_is_made_again_from_its_seed_and_number(self):
         for kind in ("pam", "sudo"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")

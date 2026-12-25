@@ -147,18 +147,36 @@ def pam_case(seed, k):
     return files
 
 
-SUDO_USERS = ["anna", "anna", "%sudo", "%anna", "#UID", "ALL", "bo", "anna, bo", "ALL, !bo", "USERS"]
+# quotes and escapes in names: sudo takes the `=` inside them as part of the name (0.40.62 did not)
+SUDO_USERS = ["anna", "anna", "%sudo", "%anna", "#UID", "ALL", "bo", "anna, bo", "ALL, !bo", "USERS",
+              '"x=y",anna', "x\\=y,anna", '"anna"', 'bo,"anna"']
+# IPv6 addresses hold `:`, which also ends a list of commands
+SUDO_HOSTS = ["ALL"] * 17 + ["otherhost", "fe80::1,ALL", "::1, ALL", "ALL,fe80::1"]
 SUDO_RUNAS = ["", "", "(ALL) ", "(ALL:ALL) ", "(root) ", "(bo) ", "(:sudo) ", "(ALL, !root) "]
 SUDO_TAGS = ["", "", "", "NOPASSWD: ", "NOPASSWD: ", "PASSWD: ", "NOPASSWD:SETENV: ", "SETENV:NOPASSWD: ",
-             "NOPASSWD : ", "NOEXEC: ", "EXEC:NOPASSWD: "]
+             "NOPASSWD : ", "NOEXEC: ", "EXEC:NOPASSWD: ",
+             # tags without blanks before the command
+             "NOPASSWD:", "NOPASSWD:SETENV:", "SETENV:NOPASSWD:", "PASSWD:NOPASSWD:"]
 SUDO_COMMANDS = ["ALL", "ALL", "/bin/ls", "/usr/bin/id", "/bin/true", "!/bin/ls", "sudoedit /etc/motd", "/bin/ls *",
-                 "CMDS", "CMDS2"]
+                 "CMDS", "CMDS2",
+                 # several `!`: an even number is no negation
+                 "!!ALL", "! !ALL", "!!!ALL",
+                 # quotes and parentheses in arguments are ordinary characters to sudo
+                 '/bin/echo ", ALL', "/bin/echo (, ALL", '/bin/echo "a b"',
+                 # a folder is every program in it; `^…$` is a regular expression
+                 "/usr/bin/", "/usr/sbin/", "^/usr/bin/(id|whoami)$", "^/usr/bin/w.*$"]
 SUDO_DEFAULTS = ["Defaults !authenticate", "Defaults:anna !authenticate", "Defaults:bo !authenticate",
                  "Defaults ! authenticate", "Defaults !!authenticate", "Defaults authenticate",
                  "Defaults exempt_group=sudo", "Defaults exempt_group = sudo", "Defaults exempt_group=bo",
                  "Defaults env_reset", "Defaults>root !authenticate", "Defaults>bo !authenticate",
                  "Defaults!/bin/ls !authenticate", "Defaults:%sudo !authenticate", "Defaults:anna authenticate",
-                 "Defaults !authenticate, authenticate", "Defaults authenticate, !authenticate"]
+                 "Defaults !authenticate, authenticate", "Defaults authenticate, !authenticate",
+                 # blanks and lists after Defaults:, Defaults! and Defaults@
+                 "Defaults: anna !authenticate", "Defaults:bo, anna !authenticate", "Defaults:bo , anna !authenticate",
+                 "Defaults:bo,anna !authenticate", 'Defaults:"anna" !authenticate',
+                 "Defaults!/bin/ls, /usr/bin/whoami !authenticate", "Defaults! /usr/bin/whoami !authenticate",
+                 "Defaults!/bin/ls !!authenticate", "Defaults@ALL !authenticate", "Defaults@ otherhost, ALL !authenticate",
+                 "Defaults@otherhost !authenticate", "Defaults !!!authenticate"]
 
 
 def sudo_commands(rng, prefix):
@@ -171,7 +189,7 @@ def sudo_commands(rng, prefix):
 
 def sudo_rule(rng, prefix):
     users = rng.choice(SUDO_USERS).replace("USERS", f"{prefix}_U")
-    host = "ALL" if rng.random() < 0.95 else "otherhost"
+    host = rng.choice(SUDO_HOSTS)
     specs = []
     for _ in range(1 if rng.random() < 0.85 else 2):
         specs.append(f"{host}{rng.choice([' = ', '=', '= '])}{rng.choice(SUDO_RUNAS)}{rng.choice(SUDO_TAGS)}{sudo_commands(rng, prefix)}")
@@ -184,9 +202,10 @@ def sudo_case(seed, k):
     prefix = f"FZ{k:04d}"
     lines = []
     if rng.random() < 0.5:
-        lines.append(f"Cmnd_Alias {prefix}_C = {rng.choice(['ALL', '/bin/ls', '/usr/bin/id, /bin/true', f'{prefix}_C2', '!/bin/ls, ALL'])}")
+        # aliases that negate each other: C = !C2 with C2 = !ALL is ALL
+        lines.append(f"Cmnd_Alias {prefix}_C = {rng.choice(['ALL', '/bin/ls', '/usr/bin/id, /bin/true', f'{prefix}_C2', '!/bin/ls, ALL', f'!{prefix}_C2', f'!!{prefix}_C2'])}")
     if rng.random() < 0.3:
-        lines.append(f"Cmnd_Alias {prefix}_C2 = {rng.choice(['ALL', '/bin/ls', f'{prefix}_C'])}")
+        lines.append(f"Cmnd_Alias {prefix}_C2 = {rng.choice(['ALL', '/bin/ls', f'{prefix}_C', '!ALL', '!/bin/ls'])}")
     if rng.random() < 0.4:
         lines.append(f"User_Alias {prefix}_U = {rng.choice(['anna', 'bo', 'anna, bo', '%sudo'])}")
     for _ in range(rng.randint(0, 2)):
@@ -221,7 +240,7 @@ def spares_a_password(listed):
                 free = False
             elif word.endswith(":") and word[:-1].isupper() or word in (",",) or word.startswith("("):
                 continue
-            elif free and not word.startswith("!") and (word.startswith("/") or word in ("ALL", "sudoedit")):
+            elif free and not word.startswith("!") and (word.startswith(("/", "^")) or word in ("ALL", "sudoedit")):
                 return True
     return False
 
