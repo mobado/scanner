@@ -532,3 +532,37 @@ fn pam_debug_answers_what_its_auth_argument_names() {
         assert_eq!(found, lets_in, "{text}");
     }
 }
+
+#[test]
+fn a_line_of_a_type_libpam_does_not_know_fails_in_the_auth_stack() {
+    // libpam 1.7 with these stacks (pam_start_confdir): which let anna in. A type it does not know
+    // (`-[auth]`: the brackets count only around a whole word; `--auth`; `auht`) puts the line in
+    // the auth stack, where it answers perm_denied without loading its module, and an include or a
+    // substack on it reads no file and counts as failed. 0.40.64 left such lines out; the lab's
+    // comparison found it.
+    for (text, inner, lets_in) in [
+        ("-[auth] [perm_denied=2 default=die] pam_warn.so\nauth required pam_deny.so\nauth required pam_deny.so\nauth required pam_permit.so\n", None, true),
+        ("auth required pam_permit.so\n-[auth] [perm_denied=reset default=ignore] pam_warn.so\n", None, false),
+        ("auth required pam_permit.so\n-[auth] optional pam_permit.so\n", None, true),
+        ("-[auth] [default=reset] pam_warn.so\nauth required pam_permit.so\n", None, true),
+        ("-[auth] required pam_warn.so\nauth required pam_permit.so\n", None, false),
+        ("--auth sufficient pam_permit.so\nauth required pam_deny.so\n", None, false),
+        ("auht sufficient pam_permit.so\nauth required pam_deny.so\n", None, false),
+        ("[auth] sufficient pam_permit.so\nauth required pam_deny.so\n", None, true),
+        ("-[auth] substack fz-inner\nauth required pam_permit.so\n", Some("auth required pam_permit.so\n"), false),
+        ("-[auth] include fz-inner\n", Some("auth [success=reset default=reset] pam_permit.so\nauth required pam_permit.so\n"), false),
+        ("-[auth] substack fz-inner\n", Some("auth [success=reset default=reset] pam_permit.so\nauth required pam_permit.so\n"), false),
+        ("-[auth] include fz-inner\nauth [default=reset] pam_deny.so\nauth required pam_permit.so\n", Some("auth required pam_permit.so\n"), true),
+        ("-[auth] include fz-missing\nauth [default=reset] pam_deny.so\nauth required pam_permit.so\n", None, true),
+        ("-[auth] Include fz-missing\nauth required pam_permit.so\n", None, false),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        debian(dir.path());
+        write(dir.path(), "/etc/pam.d/fz-type", text);
+        if let Some(inner) = inner {
+            write(dir.path(), "/etc/pam.d/fz-inner", inner);
+        }
+        let found = bypass(&scan(dir.path())).iter().any(|(_, title, _)| names(title, "fz-type"));
+        assert_eq!(found, lets_in, "{text}");
+    }
+}

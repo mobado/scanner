@@ -174,7 +174,8 @@ pub fn parse_pam_line(line: &str) -> Option<(String, String, String, Vec<String>
     if !cur.is_empty() {
         args.push(cur);
     }
-    Some((ty.trim_start_matches('-').to_lowercase(), control, module, args))
+    // libpam takes one `-` off the type (`--auth` is a type it does not know)
+    Some((ty.strip_prefix('-').unwrap_or(&ty).to_lowercase(), control, module, args))
 }
 
 pub const PAM_DIRS: [&str; 4] = [

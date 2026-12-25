@@ -95,6 +95,9 @@ fn conditional(answers: &[Answer], condition: String) -> Class {
     Class { answers: answers.to_vec(), condition: Some(condition), lets_in: true, error: None }
 }
 
+/// The types of a PAM line that libpam knows (compared without regard to case).
+const PAM_TYPES: [&str; 4] = ["auth", "account", "session", "password"];
+
 /// The values a PAM module may return, by the names libpam and pam_debug give them.
 const PAM_RETURNS: [&str; 32] = [
     "success",
@@ -464,7 +467,21 @@ impl Context<'_> {
                 continue;
             }
             let Some((ty, control, module, args)) = parse_pam_line(trimmed) else { continue };
-            if ty != "auth" {
+            // libpam puts a line of a type it does not know (`-[auth]`, `--auth`, `auht`) in the
+            // auth stack, the most sensitive, where it answers perm_denied without loading its
+            // module; an include or a substack on such a line reads no file and counts as failed
+            let known = PAM_TYPES.contains(&ty.as_str());
+            if known && ty != "auth" {
+                continue;
+            }
+            let must_fail = Class { error: Some("perm_denied"), ..class(&[Fail], false) };
+            if !known && (control == "include" || control == "substack") {
+                items.push(Item::Module {
+                    place,
+                    text: trimmed.to_string(),
+                    control: "[default=bad]".into(),
+                    class: must_fail,
+                });
                 continue;
             }
             // libpam reads the keywords as they are written: `Required` is no control it knows
@@ -491,7 +508,9 @@ impl Context<'_> {
             // stays in the stack and answers module_unknown, as any line of a missing module does
             let present = self.module_present(&module);
             let name = crate::procinfo::basename(&module).trim_end_matches(".so").to_string();
-            let class = if !present {
+            let class = if !known {
+                must_fail
+            } else if !present {
                 class(&[Unknown], false)
             } else {
                 classify(&name, &args, &self.service).unwrap_or_else(|| {
