@@ -97,9 +97,10 @@ fn a_very_long_search_path_is_judged_up_to_a_cap_said_and_cheap() {
     // the same folder many times is judged once
     let (took, _) = bashrc_cost(&format!("export PATH={}:$PATH\n", vec!["/srv/x"; 50_000].join(":")));
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
-    // many lines, each with its own reason: twice the lines is about twice the time
+    // many lines, each with its own reason: twice the lines is about twice the time (the least of
+    // three runs each)
     let lines = |n: usize| (0..n).map(|i| format!("export PATH=$HOME/.h{i}:$PATH\n")).collect::<String>();
-    let (half, _) = bashrc_cost(&lines(3000));
-    let (full, _) = bashrc_cost(&lines(6000));
+    let cost = |text: &str| (0..3).map(|_| bashrc_cost(text).0).min().unwrap_or_default();
+    let (half, full) = (cost(&lines(3000)), cost(&lines(6000)));
     assert!(crate::cpu::grows_linearly(half, full), "{half:?} for 3000 lines, {full:?} for 6000");
 }

@@ -2,7 +2,7 @@
 //! user writes it. The analysis of one line must take time in proportion to its length, so that such
 //! a line cannot run the nightly scan into its time limit.
 
-use crate::cpu::{cpu_of, grows_linearly};
+use crate::cpu::{best_of_three, cpu_of, grows_linearly};
 use scanner::config::Config;
 use scanner::modules::common::analyze_command;
 use std::time::Duration;
@@ -19,11 +19,13 @@ fn long(pattern: &str, share: usize) -> String {
 
 /// The patterns whose line took more than 5 s of processor time, or more than three times as long
 /// as a line of half the length (a search that starts over at every place takes four times as long).
+/// Each length is measured three times and the least taken: one slow run is no slow search.
 fn too_slow(work: impl Fn(&str)) -> Vec<String> {
     let mut slow = Vec::new();
     for pattern in PATTERNS {
-        let (half, _) = cpu_of(|| work(&long(pattern, 2)));
-        let (took, _) = cpu_of(|| work(&long(pattern, 1)));
+        let (short, full) = (long(pattern, 2), long(pattern, 1));
+        let half = best_of_three(|| work(&short));
+        let took = best_of_three(|| work(&full));
         eprintln!("{pattern:?}: {took:?} (half the length: {half:?})");
         if took > Duration::from_secs(5) || !grows_linearly(half, took) {
             slow.push(format!("{pattern:?}: {took:?}, half the length {half:?}"));

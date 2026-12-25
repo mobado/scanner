@@ -307,9 +307,13 @@ pub fn listen_with(
         }
     });
     let end = Instant::now() + Duration::from_secs(secs);
+    // the listener's output closing before this moment is a listener that could not start; at
+    // the end of its time `timeout` stops it, a moment before `end`
+    let early = end.checked_sub(Duration::from_secs(secs).min(Duration::from_secs(2)) / 2).unwrap_or(end);
     let mut calls: BTreeMap<String, (Option<ProcInfo>, BTreeSet<String>)> = BTreeMap::new();
     // the channel closes early if the listener could not start
     let mut heard_anything = false;
+    let mut ended_early = false;
     while let Some(left) = end.checked_duration_since(Instant::now()) {
         // the module's time may end first (see `deadline`)
         if crate::deadline::passed() {
@@ -325,7 +329,11 @@ pub fn listen_with(
                 heard_anything = true;
                 break;
             }
-            Err(_) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                ended_early = Instant::now() < early;
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
         };
         heard_anything = true;
         let Some((sender, interface, member)) = parse_call(&line) else { continue };
@@ -337,7 +345,9 @@ pub fn listen_with(
             .or_insert_with(|| (caller(ctx, uid, gid, address, sender), BTreeSet::new()));
         entry.1.insert(format!("{interface}.{member}"));
     }
-    let failed = !heard_anything && matches!(child.try_wait(), Ok(Some(_)));
+    // judged by when its output closed, not by whether it has ended by now: on a busy computer
+    // the scanner may look only after `timeout` has stopped it at the end of its time
+    let failed = !heard_anything && ended_early;
     // may be refused (another user's process); `timeout` ends it in any case
     let _ = child.kill();
     let until = Instant::now() + STOP_WAIT;

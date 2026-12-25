@@ -2,7 +2,7 @@
 //! a pattern, and the files it is matched against are a person's own, so a pattern of many `*`
 //! against a long name must not take the scan down. The whitelist's globs are matched the same way.
 
-use crate::cpu::cpu_of;
+use crate::cpu::{best_of_three, cpu_of};
 use scanner::config::{glob_match, Config};
 use scanner::{run_scan, ModuleId, ScanOptions, SysRoot};
 use std::fs;
@@ -27,8 +27,8 @@ fn twenty_stars_against_a_long_name_in_an_ssh_include_take_no_time() {
 fn the_whitelists_globs_are_matched_in_linear_time() {
     let text = "a".repeat(255);
     let pattern = "*a".repeat(20) + "b";
-    let (cpu, hit) = cpu_of(|| glob_match(&pattern, &text));
-    assert!(!hit);
+    assert!(!glob_match(&pattern, &text));
+    let cpu = best_of_three(|| glob_match(&pattern, &text));
     assert!(cpu < Duration::from_millis(1), "{cpu:?}");
     // and still as before: '*' stops at '/', '?' is no wildcard there
     assert!(glob_match("/usr/lib/*/x", "/usr/lib/abc/x"));

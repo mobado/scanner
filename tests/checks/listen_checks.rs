@@ -75,3 +75,40 @@ fn a_listener_that_writes_without_end_and_without_a_line_break_is_stopped_in_tim
     let notes = sys.take_cut_short();
     assert!(notes.iter().any(|n| n.contains("stopped listening")), "{notes:?}");
 }
+
+fn quiet_ctx_listen(secs: u64, script: &str) -> Option<usize> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (cfg, sys) = (Config::default(), SysRoot::new(dir.path()));
+    let ctx = ScanCtx {
+        sys: &sys,
+        cfg: &cfg,
+        deep_pid_scan: false,
+        wallet_watch_secs: 0,
+        privileged: false,
+        processes: &[],
+        accounts: scanner::procinfo::read_accounts(&sys),
+    };
+    listen_with(
+        &ctx,
+        1000,
+        1000,
+        "unix:path=/nonexistent",
+        secs,
+        "/usr/bin/sh".into(),
+        vec!["-c".into(), script.into()],
+    )
+    .map(|heard| heard.len())
+}
+
+#[test]
+fn a_quiet_listener_that_ends_when_its_time_is_up_ran_and_one_that_ends_at_once_did_not() {
+    // `timeout` stops the listener at the end of its time, a moment before the scanner looks: a
+    // listener that heard nothing and was stopped then has run its time, however late the scanner
+    // looks (on a busy computer `timeout` may have ended it and itself by then)
+    assert_eq!(quiet_ctx_listen(2, "exec sleep 100"), Some(0));
+    // the same, made certain: the listener's process has ended long before the scanner looks,
+    // while its output stayed open for nearly all of its time
+    assert_eq!(quiet_ctx_listen(2, "(sleep 1.8) & exit 0"), Some(0));
+    // one that ends at once, saying nothing, could not listen
+    assert_eq!(quiet_ctx_listen(2, "exit 1"), None);
+}

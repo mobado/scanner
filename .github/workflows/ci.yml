@@ -28,6 +28,16 @@ env:
   # the Rust version everything is built and checked with; raise it on purpose, here and in
   # packaging/builder/Dockerfile (a test compares them)
   RUST_VERSION: "1.100.0"
+  # the tests that measure time: run alone, one at a time, after the others, so that the other
+  # tests running beside them on the runner's two processors do not slow them
+  TIMED: >-
+    long_line_checks::
+    listen_checks::a_listener_that_ignores_sigterm_does_not_hang_listen
+    listen_checks::a_quiet_listener_that_ends_when_its_time_is_up
+    wildcard_time_checks::
+    twenty_stars_against_255_characters_take_under_a_millisecond
+    shell_start_checks::a_very_long_search_path
+    login_rules_checks::aliases_deeper_than_the_scanner_follows
 
 jobs:
   deny:
@@ -79,7 +89,13 @@ jobs:
       - name: Clippy (CLI only)
         run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - name: Tests (mocked /proc and systemd files, sandbox self-test)
-        run: cargo test --locked
+        # the tests that measure time run alone in the next step
+        run: |
+          skip=""
+          for t in $TIMED; do skip="$skip --skip $t"; done
+          cargo test --locked -- $skip
+      - name: Tests that measure time, alone (one at a time, each length measured three times)
+        run: cargo test --locked -- --test-threads=1 $TIMED
       - name: Tests of the offline lab's sample fetching (made-up answers, no network)
         run: python3 -I scripts/offline-lab/test_lab.py
       - name: Tests of the offline lab's scripts (a stand-in for the user switch, a temporary folder)
