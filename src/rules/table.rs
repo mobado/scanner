@@ -160,6 +160,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("FS-BROWSER-SETTING", Severity::High),
     ("FS-BROWSER-NATIVE", Severity::Critical),
     ("FS-SECRET-PERMS", Severity::High),
+    ("PERS-GETTY-AUTOLOGIN", Severity::High),
     ("PERS-SYSTEMD-DANGLING", Severity::Low),
     ("PERS-SYSTEMD-EXEC", Severity::Critical),
     ("PERS-SYSTEMD-LOCAL", Severity::High),

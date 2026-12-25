@@ -14,6 +14,7 @@ mod connect_commands;
 pub mod editors;
 mod extensions;
 pub mod extra;
+pub mod getty;
 pub mod history;
 pub mod hooks;
 pub mod keys;
@@ -117,6 +118,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     record_system_files(ctx, col);
     tmpfiles::check_tmpfiles(ctx, col);
     tmpfiles::check_credstore(ctx, col);
+    getty::check_console_autologin(ctx, col);
     history::check_histories(ctx, col, &homes);
     system::check_duplicate_ids(ctx, col, accounts);
     col.inventory.accounts = extra::collect_accounts(ctx, accounts);
