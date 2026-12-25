@@ -869,15 +869,28 @@ fn files_written(line: &str) -> Vec<String> {
             // the file a download is saved as
             "curl" | "wget" => {
                 let long = if program == "curl" { "--output" } else { "--output-document" };
-                let short = if program == "curl" { "-o" } else { "-O" };
+                let target = if program == "curl" { 'o' } else { 'O' };
+                // the short options that take a value, in the rest of the word or the next one
+                let valued = if program == "curl" { "AbcCdDeEFHKmorTuUwxXyYzPQt" } else { "OoaPtTweiBUQlARDIX" };
                 let mut words = args.iter();
                 while let Some(a) = words.next() {
-                    if a == short || a == long {
+                    if a == long {
                         out.extend(words.next().cloned());
                     } else if let Some(file) = a.strip_prefix(&format!("{long}=")) {
                         out.push(file.to_string());
-                    } else if let Some(file) = a.strip_prefix(short).filter(|f| !f.is_empty() && !a.starts_with("--")) {
-                        out.push(file.to_string());
+                    } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
+                        // options together: `-sSLo FILE`, `-qOFILE`
+                        for (at, c) in cluster.char_indices() {
+                            if !valued.contains(c) {
+                                continue;
+                            }
+                            let rest = &cluster[at + c.len_utf8()..];
+                            let value = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
+                            if c == target {
+                                out.extend(value);
+                            }
+                            break;
+                        }
                     }
                 }
             }
