@@ -280,7 +280,10 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 160] = [
+pub const NEWLY_TRACKED: [(&str, &str); 163] = [
+    ("/etc/sysctl.conf", "0.40.65"),
+    ("/etc/sysctl.d/", "0.40.65"),
+    ("/usr/local/lib/sysctl.d/", "0.40.65"),
     ("/usr/lib/firefox-esr/", "0.40.65"),
     ("/usr/lib/firefox/", "0.40.65"),
     ("/opt/firefox/", "0.40.65"),

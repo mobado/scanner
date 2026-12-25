@@ -156,7 +156,7 @@ pub(crate) fn home_dirs(ctx: &ScanCtx, accounts: &[Account]) -> Vec<(String, u32
 /// of one scan must not make them look new or removed in the next.
 fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
     // the last one is run as root by the nightly service, if it exists
-    for path in ["/var/lib/dpkg/diversions", "/etc/modules", crate::names::ALERT_PROGRAM] {
+    for path in ["/var/lib/dpkg/diversions", "/etc/modules", "/etc/sysctl.conf", crate::names::ALERT_PROGRAM] {
         record(ctx, col, path);
     }
     // Firefox's own default settings and the autoconfig script they may name (judged in `browsers`)
@@ -164,6 +164,8 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
         record(ctx, col, &path);
     }
     for dir in [
+        "/etc/sysctl.d",
+        "/usr/local/lib/sysctl.d",
         "/etc/modprobe.d",
         "/run/modprobe.d",
         "/usr/local/lib/modprobe.d",

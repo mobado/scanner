@@ -29,6 +29,7 @@ pub fn parse_modules(text: &str) -> BTreeMap<String, String> {
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_modules(ctx, col);
     check_sysctl(ctx, col);
+    check_sysctl_files(ctx, col);
     check_modprobe_config(ctx, col);
     super::kernelstate::run(ctx, col);
     super::hardware::run(ctx, col);
@@ -121,27 +122,49 @@ fn sysctl(ctx: &ScanCtx, key: &str) -> Option<String> {
     ctx.sys.read_string(format!("/proc/sys/{}", key.replace('.', "/"))).ok().map(|s| s.trim().to_string())
 }
 
-fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
-    let mut report = |sev: Severity, key: &str, value: &str, text: &str| {
-        col.findings.push(
-            Finding::new(sev, MODULE, "KERN-SYSCTL", format!("Dangerous kernel setting: {key}"))
-                .evidence(format!("{key} = {value}"))
-                .description(text)
-                .verify(Verify::cmd("sysctl").arg(key))
-                .verify(
-                    Verify::cmd("grep -rn")
-                        .arg(key)
-                        .fixed("/etc/sysctl.d /etc/sysctl.conf /usr/lib/sysctl.d 2>/dev/null"),
-                ),
-        );
-    };
-    if let Some(v) = sysctl(ctx, "kernel.modprobe") {
-        if !["/sbin/modprobe", "/usr/sbin/modprobe", "/bin/false", "/usr/bin/false", ""].contains(&v.as_str()) {
-            report(Severity::Critical, "kernel.modprobe", &v, "The kernel runs this program as root whenever it needs a module. Changing it is a classic root backdoor and container escape.");
-        }
-    }
-    if let Some(v) = sysctl(ctx, "kernel.core_pattern") {
-        if let Some(program) = v.strip_prefix('|') {
+/// The settings judged by value, with the value that is dangerous: (key, value, severity, why).
+const BAD_VALUES: [(&str, &str, Severity, &str); 6] = [
+    (
+        "kernel.randomize_va_space",
+        "0",
+        Severity::Medium,
+        "Address space randomisation is off, which makes exploits much easier. Debian's default is 2.",
+    ),
+    (
+        "fs.protected_symlinks",
+        "0",
+        Severity::Medium,
+        "Symlink protection is off, allowing attacks through /tmp. Debian's default is 1.",
+    ),
+    ("fs.protected_hardlinks", "0", Severity::Medium, "Hardlink protection is off. Debian's default is 1."),
+    (
+        "kernel.dmesg_restrict",
+        "0",
+        Severity::Low,
+        "Every user can read kernel messages, which helps attackers. Debian's default is 1.",
+    ),
+    (
+        "fs.suid_dumpable",
+        "1",
+        Severity::Low,
+        "Memory dumps of privileged programs are readable, which can leak secrets.",
+    ),
+    (
+        "kernel.unprivileged_bpf_disabled",
+        "0",
+        Severity::Low,
+        "Every user may load eBPF programs; eBPF is used by modern rootkits and exploits. Debian's default is 2.",
+    ),
+];
+
+/// How dangerous a kernel setting's value is, and why; `None` for a harmless one. The same rules
+/// judge what is set now and what a sysctl file sets at the next start.
+pub fn judge_sysctl(cfg: &crate::config::Config, key: &str, value: &str) -> Option<(Severity, &'static str)> {
+    match key {
+        "kernel.modprobe" => (!["/sbin/modprobe", "/usr/sbin/modprobe", "/bin/false", "/usr/bin/false", ""].contains(&value))
+            .then_some((Severity::Critical, "The kernel runs this program as root whenever it needs a module. Changing it is a classic root backdoor and container escape.")),
+        "kernel.core_pattern" => {
+            let program = value.strip_prefix('|')?;
             let known = [
                 "/usr/lib/systemd/systemd-coredump",
                 "/lib/systemd/systemd-coredump",
@@ -151,62 +174,35 @@ fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
                 "/usr/bin/false",
             ];
             let path = program.split_whitespace().next().unwrap_or("");
-            if !known.contains(&path) {
-                let sev = if ctx.cfg.is_temp_path(path) || path.starts_with("/home/") || path.starts_with("/proc/") {
-                    Severity::Critical
-                } else {
-                    Severity::High
-                };
-                report(sev, "kernel.core_pattern", &v, "When any program crashes, the kernel runs this command as root. Container escapes and backdoors set it to their own program.");
+            if known.contains(&path) {
+                return None;
             }
+            let odd = cfg.is_temp_path(path) || path.starts_with("/home/") || path.starts_with("/proc/");
+            Some((if odd { Severity::Critical } else { Severity::High }, "When any program crashes, the kernel runs this command as root. Container escapes and backdoors set it to their own program."))
         }
+        "kernel.hotplug" => (!value.is_empty() && value != "/bin/false")
+            .then_some((Severity::High, "A hotplug helper runs as root on device events; Debian leaves it empty.")),
+        _ => BAD_VALUES.iter().find(|(k, bad, _, _)| *k == key && *bad == value).map(|(_, _, s, why)| (*s, *why)),
     }
-    if let Some(v) = sysctl(ctx, "kernel.hotplug") {
-        if !v.is_empty() && v != "/bin/false" {
-            report(
-                Severity::High,
-                "kernel.hotplug",
-                &v,
-                "A hotplug helper runs as root on device events; Debian leaves it empty.",
-            );
-        }
-    }
-    for (key, bad, sev, text) in [
-        (
-            "kernel.randomize_va_space",
-            "0",
-            Severity::Medium,
-            "Address space randomisation is off, which makes exploits much easier. Debian's default is 2.",
-        ),
-        (
-            "fs.protected_symlinks",
-            "0",
-            Severity::Medium,
-            "Symlink protection is off, allowing attacks through /tmp. Debian's default is 1.",
-        ),
-        ("fs.protected_hardlinks", "0", Severity::Medium, "Hardlink protection is off. Debian's default is 1."),
-        (
-            "kernel.dmesg_restrict",
-            "0",
-            Severity::Low,
-            "Every user can read kernel messages, which helps attackers. Debian's default is 1.",
-        ),
-        (
-            "fs.suid_dumpable",
-            "1",
-            Severity::Low,
-            "Memory dumps of privileged programs are readable, which can leak secrets.",
-        ),
-        (
-            "kernel.unprivileged_bpf_disabled",
-            "0",
-            Severity::Low,
-            "Every user may load eBPF programs; eBPF is used by modern rootkits and exploits. Debian's default is 2.",
-        ),
-    ] {
-        if sysctl(ctx, key).as_deref() == Some(bad) {
-            report(sev, key, bad, text);
-        }
+}
+
+fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
+    let keys =
+        ["kernel.modprobe", "kernel.core_pattern", "kernel.hotplug"].into_iter().chain(BAD_VALUES.iter().map(|b| b.0));
+    for key in keys {
+        let Some(value) = sysctl(ctx, key) else { continue };
+        let Some((severity, why)) = judge_sysctl(ctx.cfg, key, &value) else { continue };
+        col.findings.push(
+            Finding::new(severity, MODULE, "KERN-SYSCTL", format!("Dangerous kernel setting: {key}"))
+                .evidence(format!("{key} = {value}"))
+                .description(why)
+                .verify(Verify::cmd("sysctl").arg(key))
+                .verify(
+                    Verify::cmd("grep -rn")
+                        .arg(key)
+                        .fixed("/etc/sysctl.d /etc/sysctl.conf /usr/lib/sysctl.d 2>/dev/null"),
+                ),
+        );
     }
     if sysctl(ctx, "kernel.yama.ptrace_scope").as_deref() == Some("0") {
         col.findings.push(
@@ -215,6 +211,112 @@ fn check_sysctl(ctx: &ScanCtx, col: &mut Collector) {
                 .description("With ptrace any program of yours can attach to any other of yours, such as the browser or the password wallet, and write code straight into its memory, leaving no file behind. This is Debian's default. To close that way, put the line \"kernel.yama.ptrace_scope = 1\" in a file such as /etc/sysctl.d/90-ptrace.conf and restart (or run sudo sysctl --system). Debuggers still work on programs they start; attaching to one that already runs then needs sudo.")
                 .verify("sysctl kernel.yama.ptrace_scope")
                 .verify("grep -rn ptrace_scope /etc/sysctl.d /etc/sysctl.conf /usr/lib/sysctl.d 2>/dev/null"),
+        );
+    }
+}
+
+/// The folders systemd-sysctl reads, in order of precedence (a file name in an earlier one hides
+/// the same name in a later one). The packages' own `/usr/lib/sysctl.d` is only a name that hides.
+const SYSCTL_DIRS: [&str; 4] = ["/etc/sysctl.d", "/run/sysctl.d", "/usr/local/lib/sysctl.d", "/usr/lib/sysctl.d"];
+/// At most this many sysctl files are read, each up to this size.
+const SYSCTL_FILES: usize = 500;
+const SYSCTL_BYTES: u64 = 1024 * 1024;
+
+/// The settings of a sysctl file: (line number, key, value). A key written with `/` is turned into
+/// the dotted form, as systemd-sysctl does; a leading `-` (ignore a failure) is dropped.
+pub fn sysctl_lines(text: &str) -> Vec<(usize, String, String)> {
+    let mut out = Vec::new();
+    for (at, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim().trim_start_matches('-').trim();
+        let slashed = key.find(['.', '/']).is_some_and(|i| key[i..].starts_with('/'));
+        let key: String = if slashed {
+            key.chars()
+                .map(|c| {
+                    if c == '/' {
+                        '.'
+                    } else if c == '.' {
+                        '/'
+                    } else {
+                        c
+                    }
+                })
+                .collect()
+        } else {
+            key.to_string()
+        };
+        out.push((at + 1, key, value.trim().to_string()));
+    }
+    out
+}
+
+/// The sysctl files that apply, in the order they are applied: systemd-sysctl's by file name, then
+/// `/etc/sysctl.conf` (Debian's `99-sysctl.conf` points at it; `sysctl --system` reads it last).
+fn sysctl_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
+    let mut by_name: BTreeMap<String, String> = BTreeMap::new();
+    for dir in SYSCTL_DIRS {
+        for name in ctx.sys.dir_names(dir).into_iter().filter(|n| n.ends_with(".conf")) {
+            by_name.entry(name.clone()).or_insert_with(|| format!("{dir}/{name}"));
+        }
+    }
+    let mut files: Vec<String> = by_name.into_values().filter(|p| !p.starts_with("/usr/lib/")).collect();
+    files.push("/etc/sysctl.conf".into());
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|p| {
+        let real = ctx.sys.path(p);
+        seen.insert(ctx.sys.canonicalize_real(&real).unwrap_or(real))
+    });
+    if files.len() > SYSCTL_FILES {
+        col.note(format!("Kernel settings: only the first {SYSCTL_FILES} of {} sysctl files were read", files.len()));
+        files.truncate(SYSCTL_FILES);
+    }
+    files
+}
+
+/// Kernel settings that a sysctl file makes at the next start, judged like those set now. Only the
+/// value that applies last counts; an unchanged file of a package says nothing.
+fn check_sysctl_files(ctx: &ScanCtx, col: &mut Collector) {
+    let mut last: BTreeMap<String, (String, usize, String)> = BTreeMap::new();
+    for path in sysctl_files(ctx, col) {
+        let Ok(text) = ctx.sys.read_string_max(&path, SYSCTL_BYTES) else { continue };
+        for (line, key, value) in sysctl_lines(&text) {
+            last.insert(key, (path.clone(), line, value));
+        }
+    }
+    let found: Vec<(String, String, usize, String, Severity, &str)> = last
+        .into_iter()
+        .filter_map(|(key, (path, line, value))| {
+            let (severity, why) = judge_sysctl(ctx.cfg, &key, &value)?;
+            Some((key, path, line, value, severity, why))
+        })
+        .collect();
+    if found.is_empty() {
+        return;
+    }
+    let paths: Vec<String> = found.iter().map(|f| f.1.clone()).collect();
+    let verdicts = crate::pkgverify::verify_paths(ctx.sys, &paths, std::time::SystemTime::UNIX_EPOCH);
+    for (key, path, line, value, severity, why) in found {
+        use crate::pkgverify::Verdict;
+        if matches!(verdicts.get(&path), Some(Verdict::Upgraded { .. } | Verdict::MatchesButNoUpgrade { .. })) {
+            continue;
+        }
+        col.push(
+            Finding::new(
+                severity,
+                MODULE,
+                "KERN-SYSCTL",
+                format!("Dangerous kernel setting at the next start: {key} in {path}"),
+            )
+            .path(&path)
+            .evidence(format!("{path}:{line}: {key} = {value}"))
+            .about([format!("{path}: {key} = {value}")])
+            .description(format!("{why} This file sets it every time the computer starts."))
+            .verify(Verify::cmd("cat").arg(&path))
+            .verify(Verify::cmd("dpkg -S").arg(&path)),
         );
     }
 }
