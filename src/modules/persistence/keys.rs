@@ -63,7 +63,8 @@ pub fn nss_libraries(text: &str) -> Vec<String> {
     text.lines().filter_map(|l| l.trim().strip_prefix("library=")).filter(|v| !v.is_empty()).map(String::from).collect()
 }
 
-/// SSH and OpenVPN settings that load a PKCS#11 or security key library.
+/// SSH and OpenVPN settings that load a PKCS#11 or security key library, and OpenVPN's
+/// `plugin /x.so [arguments]`, which OpenVPN loads and hands every login and key exchange.
 pub fn loaded_libraries(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -72,7 +73,7 @@ pub fn loaded_libraries(text: &str) -> Vec<String> {
             let (key, value) = l.split_once([' ', '\t', '='])?;
             let key = key.to_ascii_lowercase();
             let value = value.trim_start_matches([' ', '=']).trim().trim_matches('"');
-            (["pkcs11provider", "securitykeyprovider", "pkcs11-providers"].contains(&key.as_str())
+            (["pkcs11provider", "securitykeyprovider", "pkcs11-providers", "plugin"].contains(&key.as_str())
                 && !["", "none", "internal"].contains(&value))
             .then(|| value.split_whitespace().next().unwrap_or(value).to_string())
         })
@@ -90,6 +91,8 @@ fn full_path(ctx: &ScanCtx, target: &str, home: &str) -> String {
     [
         concat!("/usr/lib/", crate::multiarch!(), "/pkcs11"),
         concat!("/usr/lib/", crate::multiarch!()),
+        // where OpenVPN looks for a plugin named without a folder
+        concat!("/usr/lib/", crate::multiarch!(), "/openvpn/plugins"),
         "/usr/lib/aarch64-linux-gnu/pkcs11",
         "/usr/bin",
     ]

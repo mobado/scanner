@@ -306,3 +306,42 @@ fn info_level_user_level_context_and_new_addons() {
     let (changes, _) = baseline::compare(&Baseline::from_report(&before), &after.inventory, &after.modules);
     assert_eq!(changes.iter().filter(|f| f.rule == "BASE-ADDON-NEW").count(), 1);
 }
+
+#[test]
+fn an_openvpn_plugin_of_no_package_is_a_key_library_and_the_packages_own_is_quiet() {
+    // 0.40.64 read no `plugin` line
+    assert_eq!(loaded_libraries("client\nplugin /opt/x/p.so arg1\n;plugin /tmp/no.so\n"), vec!["/opt/x/p.so"]);
+    let plugins = concat!("/usr/lib/", scanner::multiarch!(), "/openvpn/plugins");
+    for (line, quiet) in [
+        ("plugin /tmp/.p.so verb".to_string(), false),
+        ("plugin /opt/vpn/auth.so".to_string(), false),
+        ("plugin openvpn-plugin-auth-pam.so login".to_string(), true),
+        (format!("plugin {plugins}/openvpn-plugin-down-root.so \"service x stop\""), true),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+        // a computer with dpkg, where openvpn installed its own plugins
+        write(
+            root,
+            "/var/lib/dpkg/status",
+            "Package: openvpn\nStatus: install ok installed\nVersion: 1\nArchitecture: amd64\n\n",
+        );
+        write(
+            root,
+            "/var/lib/dpkg/info/openvpn.list",
+            &format!("{plugins}/openvpn-plugin-auth-pam.so\n{plugins}/openvpn-plugin-down-root.so\n"),
+        );
+        write(root, &format!("{plugins}/openvpn-plugin-auth-pam.so"), "\x7fELF");
+        write(root, &format!("{plugins}/openvpn-plugin-down-root.so"), "\x7fELF");
+        write(root, "/opt/vpn/auth.so", "\x7fELF");
+        write(root, "/etc/openvpn/client/c.conf", &format!("client\n{line}\n"));
+        let report = scan(root, &[ModuleId::Persistence]);
+        assert_eq!(
+            of(&report, "PERS-KEY-MODULE").is_empty(),
+            quiet,
+            "{line}: {:?}",
+            levels(&report, "PERS-KEY-MODULE")
+        );
+    }
+}
