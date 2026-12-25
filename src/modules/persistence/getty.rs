@@ -29,10 +29,54 @@ const UNIT_FILES: usize = 5000;
 const UNIT_BYTES: u64 = 1024 * 1024;
 
 /// agetty's short options that take a value (`8a:cC:d:Ef:hH:iI:Jl:L::mnNo:pP:r:Rst:Uw`).
-const VALUE_OPTIONS: &str = "aCdfHIlopPrt";
-/// Its long options that take a value, besides `--autologin`.
-const LONG_VALUES: [&str; 10] = [
+const VALUE_OPTIONS: &str = "aCdfHIloPrt";
+/// All its short options, `-V` (version) included.
+const SHORT_OPTIONS: &str = "8acCdEfhHiIJlLmnNopPrRstUwV";
+/// Its long options (util-linux 2.41), and those of them that take a value. getopt takes any
+/// prefix that names one alone (`--auto`, `--autol=root`).
+const LONG_OPTIONS: [&str; 36] = [
+    "8bits",
+    "autologin",
+    "noclear",
     "chdir",
+    "delay",
+    "remote",
+    "local-line",
+    "extract-baud",
+    "help",
+    "issue-file",
+    "show-issue",
+    "flow-control",
+    "host",
+    "noissue",
+    "init-string",
+    "login-program",
+    "login-options",
+    "login-pause",
+    "nice",
+    "nonewline",
+    "noreset",
+    "chroot",
+    "keep-baud",
+    "timeout",
+    "detect-case",
+    "wait-cr",
+    "nohints",
+    "nohostname",
+    "long-hostname",
+    "reload",
+    "version",
+    "erase-chars",
+    "kill-chars",
+    "list-speeds",
+    "skip-login",
+    "noissue-file",
+];
+const LONG_VALUES: [&str; 13] = [
+    "autologin",
+    "chdir",
+    "delay",
+    "host",
     "issue-file",
     "init-string",
     "login-program",
@@ -44,7 +88,72 @@ const LONG_VALUES: [&str; 10] = [
     "kill-chars",
 ];
 
-/// The user `agetty` logs in by itself in one command line, if any.
+/// The long option a name given on the command line stands for: itself, or the one option it is
+/// the start of.
+fn long_option(given: &str) -> Option<&'static str> {
+    if let Some(exact) = LONG_OPTIONS.iter().find(|o| **o == given) {
+        return Some(exact);
+    }
+    let mut starting = LONG_OPTIONS.iter().filter(|o| o.starts_with(given));
+    match (starting.next(), starting.next()) {
+        (Some(one), None) => Some(one),
+        _ => None,
+    }
+}
+
+/// The user one agetty command line logs in by itself: the value of `--autologin`/`-a`, or root
+/// when `-n` (no login prompt) starts another program than `login` with `-l` (`agetty -n -l
+/// /bin/bash tty9` gives a root shell).
+fn agetty_logs_in(args: &[String]) -> Option<String> {
+    let (mut skip_login, mut program) = (false, None::<String>);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--" {
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (given, value) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v.to_string())));
+            // an option agetty does not know, or one start of several, stops it at once
+            let name = long_option(given)?;
+            let value = if value.is_none() && LONG_VALUES.contains(&name) { args.next().cloned() } else { value };
+            match name {
+                "autologin" => return value,
+                "skip-login" => skip_login = true,
+                "login-program" => program = value,
+                _ => {}
+            }
+            continue;
+        }
+        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) else { continue };
+        for (at, c) in cluster.char_indices() {
+            if !SHORT_OPTIONS.contains(c) {
+                return None;
+            }
+            if c == 'L' {
+                // an optional value, only attached
+                break;
+            }
+            if c == 'n' {
+                skip_login = true;
+            }
+            if VALUE_OPTIONS.contains(c) {
+                let rest = &cluster[at + c.len_utf8()..];
+                let value = if rest.is_empty() { args.next().cloned() } else { Some(rest.to_string()) };
+                match c {
+                    'a' => return value,
+                    'l' => program = value,
+                    _ => {}
+                }
+                break;
+            }
+        }
+    }
+    let other = program.filter(|p| crate::procinfo::basename(p) != "login");
+    (skip_login && other.is_some()).then(|| "root".to_string())
+}
+
+/// The user `agetty` logs in by itself in one command line of a unit, if any: agetty run directly,
+/// through a shell (`/bin/sh -c "exec agetty -a root tty1"`) or through `env`.
 pub fn autologin_user(command: &str) -> Option<String> {
     let mut words = split_quoted(command);
     let first = words.first()?.clone();
@@ -54,42 +163,12 @@ pub fn autologin_user(command: &str) -> Option<String> {
         // `@/sbin/agetty getty ...`: the second word is only the name the program sees
         words.remove(1);
     }
-    let program = words.first()?.rsplit('/').next()?;
-    if !matches!(program, "agetty" | "getty") {
-        return None;
-    }
-    let mut args = words[1..].iter();
-    while let Some(arg) = args.next() {
-        if arg == "--" {
-            return None;
-        }
-        if let Some(long) = arg.strip_prefix("--") {
-            let (name, value) = long.split_once('=').map_or((long, None), |(n, v)| (n, Some(v)));
-            if name == "autologin" {
-                return value.map(str::to_string).or_else(|| args.next().cloned());
-            }
-            if value.is_none() && LONG_VALUES.contains(&name) {
-                args.next();
-            }
-            continue;
-        }
-        let Some(cluster) = arg.strip_prefix('-').filter(|c| !c.is_empty()) else { continue };
-        for (at, c) in cluster.char_indices() {
-            if c == 'L' {
-                // an optional value, only attached
-                break;
-            }
-            if VALUE_OPTIONS.contains(c) {
-                let rest = &cluster[at + c.len_utf8()..];
-                let value = if rest.is_empty() { args.next().cloned() } else { Some(rest.to_string()) };
-                if c == 'a' {
-                    return value;
-                }
-                break;
-            }
-        }
-    }
-    None
+    let direct = (crate::procinfo::basename(&words[0]).to_string(), words[1..].to_vec());
+    let rest = command.trim_start().trim_start_matches(|c| "-@:+!".contains(c));
+    std::iter::once(direct)
+        .chain(crate::modules::common::programs_and_arguments(rest))
+        .filter(|(program, _)| matches!(program.as_str(), "agetty" | "getty"))
+        .find_map(|(_, args)| agetty_logs_in(&args))
 }
 
 /// The unit files and drop-ins to read: (path, whether a package may own it).

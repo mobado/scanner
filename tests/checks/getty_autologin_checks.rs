@@ -54,6 +54,22 @@ fn every_way_of_writing_the_autologin_option_is_read() {
         ("/sbin/agetty -la /bin/login tty3", None),
         ("/sbin/agetty --login-program -a tty3", None),
         ("/usr/bin/echo --autologin root", None),
+        // agetty takes a long option by any start that names it alone (0.40.65 missed these)
+        ("/sbin/agetty --auto root tty1", Some("root")),
+        ("/sbin/agetty --autol=root tty1", Some("root")),
+        ("/sbin/agetty --a root tty1", Some("root")),
+        ("/sbin/agetty --lo /bin/login --auto anna tty1", None),
+        // through a shell or env
+        ("/bin/sh -c \"exec agetty -a root tty1\"", Some("root")),
+        ("/usr/bin/env agetty -a root tty9", Some("root")),
+        ("-/bin/bash -c 'sleep 1; /sbin/agetty --autologin anna tty2'", Some("anna")),
+        // no login prompt, and a shell in place of login: root's shell at once
+        ("/sbin/agetty -n -l /bin/bash tty9", Some("root")),
+        ("/sbin/agetty --skip-login --login-program=/bin/sh tty9", Some("root")),
+        ("/sbin/agetty -nl/bin/bash tty9", Some("root")),
+        ("/sbin/agetty -n -l /bin/login tty9", None),
+        ("/sbin/agetty -n tty9", None),
+        ("/sbin/agetty -l /bin/bash tty9", None),
     ] {
         assert_eq!(autologin_user(line).as_deref(), user, "{line}");
     }

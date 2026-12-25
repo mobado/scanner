@@ -398,6 +398,15 @@ fn segment_clone(s: &Segment) -> Segment {
     Segment { words: s.words.clone(), piped: s.piped }
 }
 
+/// Every command of a line, those in quoted words and substitutions too (`sh -c "exec agetty …"`):
+/// the program's name past what only starts it (`exec`, `env`, `sudo` …) and its arguments.
+pub(crate) fn programs_and_arguments(line: &str) -> Vec<(String, Vec<String>)> {
+    all_segments(line)
+        .iter()
+        .filter_map(|s| program_and_arguments(&s.words).map(|(name, args)| (name.to_string(), args.to_vec())))
+        .collect()
+}
+
 /// The program of a command and its arguments, past what only starts it: `sudo`, `env NAME=v`, `nice`,
 /// `exec`, `command`, `nohup`, `setsid`, `doas`, `stdbuf`, `timeout DURATION` and their options.
 pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
