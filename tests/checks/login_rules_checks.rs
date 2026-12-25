@@ -1516,3 +1516,29 @@ fn a_sudo_program_or_search_folder_behind_a_link_is_judged_where_the_link_leads(
     let found = rules(dir.path());
     assert!(found.contains(&("PERS-SUDO-ENV".to_string(), Severity::High)), "{found:?}");
 }
+
+#[test]
+fn sudo_lines_found_by_changed_characters_that_give_root_are_at_least_medium() {
+    // each gave root without a password with the real sudo; 0.40.63 said Low or nothing
+    for line in [
+        "anna ALL=(ALL) NOPASSWD: ALL# a comment",
+        "anna ALL=(ALL) NOPASSWD: ALL!!",
+        "anna ALL=(ALL) NOPASSWD: !!SETENV:ALL",
+        "anna ALL=(ALL) NOPASSWD: /bin/echo =\", ALL",
+        "anna ALL=(ALL) NOPASSWD: /bin/echo=(, ALL",
+        "Defaults@ALL! authenticate",
+        "Defaults!!! authenticate",
+        "Cmnd_Alias A=!B:B=ALL\nanna ALL=(ALL) NOPASSWD: !A",
+        // `#1000` is a user id and `\#` an ordinary character, not comments
+        "#1000 ALL=(ALL) NOPASSWD: ALL",
+        "anna ALL=(ALL) NOPASSWD: /bin/echo \\#, ALL",
+    ] {
+        let text = format!("anna ALL=(ALL) ALL\n{line}\n");
+        assert!(worst_sudo(&text) >= Some(Severity::Medium), "{line}: {:?}", sudo_file(&text));
+    }
+    // a comment is still no rule, and a negated alias of commands stays negated
+    for line in ["anna ALL=(ALL) /bin/ls # NOPASSWD: ALL", "Cmnd_Alias A=/bin/ls\nanna ALL=(ALL) NOPASSWD: !A"] {
+        let found = sudo_file(&format!("{line}\n"));
+        assert!(!found.iter().any(|(_, s)| *s >= Severity::Medium), "{line}: {found:?}");
+    }
+}

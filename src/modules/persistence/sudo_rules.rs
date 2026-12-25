@@ -193,6 +193,8 @@ fn split_list(text: &str, sep: char) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let (mut quoted, mut depth, mut fresh) = (false, 0usize, true);
+    // a `/` since the last separator: a command has begun, and a `=` in its arguments begins nothing
+    let mut in_command = false;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         match c {
@@ -222,10 +224,17 @@ fn split_list(text: &str, sep: char) -> Vec<String> {
             c if c == sep && !quoted && depth == 0 => {
                 out.push(std::mem::take(&mut cur));
                 fresh = true;
+                in_command = false;
             }
             c => {
                 if !quoted && depth == 0 {
-                    fresh = matches!(c, ',' | ':' | '=') || (fresh && (c == '!' || c.is_whitespace()));
+                    in_command |= c == '/';
+                    fresh = matches!(c, ',' | ':')
+                        || (c == '=' && !in_command)
+                        || (fresh && (c == '!' || c.is_whitespace()));
+                    if c == ',' {
+                        in_command = false;
+                    }
                 }
                 cur.push(c);
             }
@@ -233,6 +242,24 @@ fn split_list(text: &str, sep: char) -> Vec<String> {
     }
     out.push(cur);
     out
+}
+
+/// The line without its comment: a `#` begins one wherever it stands (`ALL# note`), unless it is
+/// escaped (`\#`), in double quotes, or followed by a digit (`#1000` is a user id).
+fn without_comment(text: &str) -> &str {
+    let mut quoted = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            '#' if !quoted && !chars.peek().is_some_and(|(_, n)| n.is_ascii_digit()) => return &text[..at],
+            _ => {}
+        }
+    }
+    text
 }
 
 /// Where the first `=` is that is not escaped with `\` and not in double quotes (`"x=y",anna ALL=…`).
@@ -266,12 +293,15 @@ fn after_scope(rest: &str) -> &str {
     };
     loop {
         at = blanks(at);
+        let start = at;
         let mut quoted = false;
         while let Some(&b) = bytes.get(at) {
             match b {
                 b'\\' => at += 1,
                 b'"' => quoted = !quoted,
                 b',' if !quoted => break,
+                // a `!` after a name ends it (`Defaults@ALL! authenticate`); before one it negates it
+                b'!' if !quoted && at > start && bytes[at - 1] != b'!' => break,
                 b if b.is_ascii_whitespace() && !quoted => break,
                 _ => {}
             }
@@ -355,7 +385,10 @@ fn kind(line: &str) -> Option<Kind<'_>> {
     let t = line.trim();
     if let Some(rest) = t.strip_prefix("Defaults") {
         // a scope right after the word (`Defaults:anna`, `Defaults!/bin/ls`), then the settings
-        let rest = if rest.starts_with([':', '@', '>', '!']) {
+        // `Defaults!!! authenticate`: a run of `!` is a negation, not the scope of a command
+        let rest = if rest.starts_with("!!") {
+            rest
+        } else if rest.starts_with([':', '@', '>', '!']) {
             after_scope(rest)
         } else if rest.starts_with(char::is_whitespace) {
             rest
@@ -402,6 +435,8 @@ fn alias_name(word: &str) -> bool {
 /// One command of a rule, with what holds for it.
 struct Command {
     text: String,
+    /// a negated alias (`!A`): it gives what A denies
+    negated: bool,
     nopasswd: bool,
     setenv: bool,
     any_root_folder: bool,
@@ -429,6 +464,7 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
         }
         let last =
             cur.trim_end().split(|c: char| c.is_whitespace() || matches!(c, ',' | ')' | ':')).next_back().unwrap_or("");
+        let last = last.trim_start_matches('!');
         if cur.is_empty() || TAGS.contains(&last) || DIGESTS.contains(&last) {
             if !cur.is_empty() {
                 cur.push(':');
@@ -450,6 +486,12 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
         for item in split_list(&list, ',') {
             let mut item = item.trim();
             loop {
+                // an even run of `!` is nothing (`!!SETENV: ALL`)
+                let bangs = item.len() - item.trim_start_matches('!').len();
+                if bangs > 0 && bangs % 2 == 0 {
+                    item = item[bangs..].trim_start();
+                    continue;
+                }
                 if let Some(after) = item.strip_prefix('(').and_then(|r| r.split_once(')')).map(|(_, a)| a.trim()) {
                     item = after;
                     continue;
@@ -482,10 +524,18 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
                 break;
             }
             let (negated, item) = negation(item);
-            if item.is_empty() || negated {
+            // a `!` run right after the program's name ends it: `ALL!!` is `ALL`
+            let item = match item.split_once(char::is_whitespace) {
+                Some((program, args)) if program.ends_with('!') => {
+                    format!("{} {args}", program.trim_end_matches('!'))
+                }
+                _ => item.trim_end_matches('!').to_string(),
+            };
+            // a negated command gives nothing; a negated alias may itself deny (`A=!B`)
+            if item.is_empty() || negated && !alias_name(item.trim()) {
                 continue;
             }
-            out.push(Command { text: item.to_string(), nopasswd, setenv, any_root_folder });
+            out.push(Command { text: item, negated, nopasswd, setenv, any_root_folder });
         }
     }
     (out, tagged)
@@ -533,8 +583,13 @@ fn expand_into(
 }
 
 fn expand(name: &str, aliases: &HashMap<String, String>) -> Expansion {
+    expand_as(name, aliases, false)
+}
+
+/// [`expand`] of an alias written negated (`!A`) or not.
+fn expand_as(name: &str, aliases: &HashMap<String, String>, negated: bool) -> Expansion {
     let mut ex = Expansion::default();
-    expand_into(name, aliases, false, &mut Vec::new(), &mut ex);
+    expand_into(name, aliases, negated, &mut Vec::new(), &mut ex);
     ex
 }
 
@@ -624,7 +679,7 @@ pub(super) fn judge(ctx: &ScanCtx, lines: Lines, unowned: &BTreeSet<String>) -> 
     let mut commands_of: HashMap<String, String> = HashMap::new();
     let mut users_of: HashMap<String, String> = HashMap::new();
     for (_, _, text) in lines.0 {
-        if let Some(Kind::Alias(word, rest)) = kind(text) {
+        if let Some(Kind::Alias(word, rest)) = kind(without_comment(text)) {
             for (name, list) in alias_definitions(rest) {
                 let table = if word == "User_Alias" { &mut users_of } else { &mut commands_of };
                 if word == "User_Alias" || word.starts_with("Cm") {
@@ -635,6 +690,7 @@ pub(super) fn judge(ctx: &ScanCtx, lines: Lines, unowned: &BTreeSet<String>) -> 
     }
     let mut out = Vec::new();
     for (index, (path, _, text)) in lines.0.iter().enumerate() {
+        let text = without_comment(text);
         let mut said: Vec<Said> = Vec::new();
         match kind(text) {
             Some(Kind::Defaults(rest)) => {
@@ -654,7 +710,10 @@ pub(super) fn judge(ctx: &ScanCtx, lines: Lines, unowned: &BTreeSet<String>) -> 
                 }
                 let mut setenv = false;
                 for command in all_commands {
-                    let Expansion { out: mut all, cut, .. } = expand(&command.text, &commands_of);
+                    let Expansion { out: mut all, cut, .. } = expand_as(&command.text, &commands_of, command.negated);
+                    if command.negated && all.is_empty() {
+                        continue;
+                    }
                     // an alias that leads nowhere (it names itself) is still a rule, of nothing known
                     if all.is_empty() {
                         all.push(command.text.clone());
