@@ -623,7 +623,7 @@ made then reports `BASE-DESKTOP-NEW` (High) when a desktop appears.
 | `PERS-DESKTOP-PROXY` | Medium | KDE or GNOME settings send traffic through a proxy (passwords are not shown) |
 | `PERS-REMOTE-DESKTOP` / `PERS-SCREEN-LOCK` | Medium / Low | GNOME remote desktop is on / the screen lock is off or weakened (KDE, GNOME, Cinnamon, MATE, xfce4-screensaver, light-locker, or one of these switched off in your autostart folder) |
 | `DESK-REMOTE-SCREEN` | High/Medium | A remote desktop program from `remote_desktop_programs` is running (also on servers), or KDE screen sharing allows unattended access |
-| `DESK-FLATPAK-OVERRIDE` / `-REMOTE` / `-ACCESS` | High–Low | Extra permissions added to Flatpak apps; sources outside Flathub or without signature check; apps with wide access |
+| `DESK-FLATPAK-OVERRIDE` / `-REMOTE` / `-ACCESS` | High–Low | Extra permissions added to Flatpak apps (writing where things start — `xdg-config/autostart`, `xdg-config/systemd`, `xdg-data/systemd`, `~/.bashrc`, `~/.profile` and the like, also as full paths — is High; reading there, `:ro`, is not); sources outside Flathub or without signature check; apps with wide access |
 | `DESK-SNAP` | Medium/Low | Snaps installed from a local file or in developer mode; classic snaps |
 | `DESK-APPIMAGE` | Low | AppImage programs in home folders (nothing verifies or updates them) |
 | `PERS-GNOME-EXTENSION` / `PERS-CINNAMON-ADDON` | Medium/Low | Own GNOME Shell extensions, and Cinnamon applets, desklets and extensions, that are switched on (read from the dconf database). JavaScript that runs inside the shell. Medium when added since the baseline |

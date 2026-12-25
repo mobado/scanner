@@ -54,6 +54,30 @@ fn fake_process(root: &Path, pid: u32, ppid: u32, exe: &str, cmdline: &str) {
 }
 
 #[test]
+fn a_flatpak_grant_to_write_where_things_start_is_high_and_reading_there_is_not() {
+    let worst = |grant: &str| flatpak_grants(&format!("[Context]\nfilesystems={grant};\n")).iter().map(|g| g.0).max();
+    // 0.40.64 saw none of these spellings (only `.config/autostart` written out)
+    for grant in [
+        "xdg-config/autostart",
+        "xdg-config/systemd",
+        "xdg-data/systemd",
+        "~/.bashrc",
+        "~/.profile",
+        "/home/anna/.bashrc",
+        "/home/anna/.config/systemd/user:create",
+        "xdg-config/autostart:rw",
+    ] {
+        assert_eq!(worst(grant), Some(Severity::High), "{grant}");
+    }
+    // reading them gives nothing to start
+    for grant in
+        ["xdg-config/autostart:ro", "~/.bashrc:ro", "~/.config/autostart:ro", "xdg-config/gtk-3.0:ro", "xdg-download"]
+    {
+        assert_eq!(worst(grant), None, "{grant}");
+    }
+}
+
+#[test]
 fn desktop_apps_remote_screens_flatpak_snap_and_appimage() {
     let grants = flatpak_grants("[Context]\nfilesystems=host;!home;xdg-download:ro;\nsockets=x11;\n\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.example.Other=talk\n");
     assert_eq!(grants.iter().map(|g| g.0).collect::<Vec<_>>(), vec![Severity::Medium, Severity::Low, Severity::High]);

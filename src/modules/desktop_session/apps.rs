@@ -86,9 +86,9 @@ pub fn flatpak_grants(text: &str) -> Vec<(Severity, String)> {
                 ("filesystems", "host" | "home" | "~") => {
                     Some((if read_only { Severity::Low } else { Severity::Medium }, "files"))
                 }
-                ("filesystems", p) if p.contains(".config/autostart") || p.contains(".ssh") => {
-                    Some((Severity::High, "startup or key files"))
-                }
+                ("filesystems", p) if p.contains(".ssh") => Some((Severity::High, "key files")),
+                // writing there starts the app's code outside the sandbox at the next login
+                ("filesystems", p) if !read_only && starts_things(p) => Some((Severity::High, "startup files")),
                 ("filesystems", "host-etc" | "host-os") => Some((Severity::Low, "system files")),
                 ("sockets", "session-bus" | "system-bus") => Some((Severity::Medium, "the whole message bus")),
                 ("sockets", "x11") => Some((Severity::Low, "the X11 display (can read the keyboard there)")),
@@ -102,6 +102,29 @@ pub fn flatpak_grants(text: &str) -> Vec<(Severity, String)> {
         }
     }
     out
+}
+
+/// Places in a home folder where a file starts something at login or with every shell, as a
+/// Flatpak permission names them: `xdg-config/autostart`, `~/.bashrc`, `/home/anna/.profile` …
+fn starts_things(place: &str) -> bool {
+    const FOLDERS: [&str; 3] = [".config/autostart", ".config/systemd", ".local/share/systemd"];
+    const FILES: [&str; 8] =
+        [".bashrc", ".profile", ".bash_profile", ".bash_login", ".zshrc", ".zprofile", ".xprofile", ".xsessionrc"];
+    let place = place.trim_end_matches('/');
+    let in_home = if let Some(rest) = place.strip_prefix("xdg-config/") {
+        format!(".config/{rest}")
+    } else if let Some(rest) = place.strip_prefix("xdg-data/") {
+        format!(".local/share/{rest}")
+    } else if let Some(rest) = place.strip_prefix("~/") {
+        rest.to_string()
+    } else if let Some(rest) = place.strip_prefix("/root/") {
+        rest.to_string()
+    } else if let Some((_, rest)) = place.strip_prefix("/home/").and_then(|r| r.split_once('/')) {
+        rest.to_string()
+    } else {
+        return false;
+    };
+    FILES.contains(&in_home.as_str()) || FOLDERS.iter().any(|f| in_home == *f || in_home.starts_with(&format!("{f}/")))
 }
 
 fn check_flatpak(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
