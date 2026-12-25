@@ -659,8 +659,13 @@ fn shell_line_extras(
     out
 }
 
+/// PAM's file of variables for every login.
+const PAM_ENV: &str = "/etc/security/pam_env.conf";
+
 pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
     let mut files: Vec<String> = crate::modules::common::SYSTEM_SHELL_FILES.map(String::from).to_vec();
+    // PAM sets what it names for every login, as /etc/environment (`LD_PRELOAD DEFAULT=/x`)
+    files.push(PAM_ENV.to_string());
     for n in ctx.sys.dir_names("/etc/profile.d") {
         files.push(format!("/etc/profile.d/{n}"));
     }
@@ -700,8 +705,8 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
                 });
             }
             found.extend(shell_line_extras(ctx, &people, &trusted, line, home));
-            if path == "/etc/environment" && line.contains("LD_PRELOAD") {
-                found.push(CmdIssue { severity: Severity::Critical, reason: "LD_PRELOAD in /etc/environment".into() });
+            if (path == "/etc/environment" || path == PAM_ENV) && line.contains("LD_PRELOAD") {
+                found.push(CmdIssue { severity: Severity::Critical, reason: format!("LD_PRELOAD in {path}") });
             }
             if !found.is_empty() {
                 lines.push(line.to_string());

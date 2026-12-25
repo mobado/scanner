@@ -1617,3 +1617,64 @@ fn a_setting_name_followed_by_an_even_run_of_bangs_is_that_setting() {
     let found = sudo_file("anna ALL=(ALL) ALL\nDefaults exempt_group!!=sudo\n");
     assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{found:?}");
 }
+
+#[test]
+fn every_assignment_of_a_line_is_judged_in_the_spellings_shells_take() {
+    // 0.40.64 read one assignment per line, only after `export ` with one blank (LD_PRELOAD itself is
+    // found in any spelling by PERS-SHELLRC; the variables this check knows were missed)
+    for line in [
+        "export A=1 BASH_ENV=/tmp/x",
+        "declare -x BASH_ENV=/tmp/x",
+        "export  BASH_ENV=/tmp/x",
+        "export -- BASH_ENV=/tmp/x",
+        "A=1; export BASH_ENV=/tmp/x",
+        "[ -f /x ] && export BASH_ENV=/tmp/x",
+        "typeset -x BASH_ENV=/tmp/x",
+        "readonly BASH_ENV=/tmp/x",
+        "true || export BASH_ENV='/tmp/x'",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/profile.d/x.sh", &format!("{line}\n"));
+        let found = rules(dir.path());
+        assert!(found.iter().any(|(r, s)| r == "PERS-ENV-INJECT" && *s >= Severity::High), "{line}: {found:?}");
+    }
+    // a name in quotes or after `;` inside quotes is no assignment
+    for line in ["echo 'A=1; export BASH_ENV=/tmp/x'", "export PATH=/usr/bin:$PATH"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/profile.d/x.sh", &format!("{line}\n"));
+        assert!(!rules(dir.path()).iter().any(|(r, _)| r == "PERS-ENV-INJECT"), "{line}");
+    }
+}
+
+#[test]
+fn pam_env_conf_lines_are_judged_as_etc_environment() {
+    // `su` set the variable from these lines
+    for line in [
+        "LD_PRELOAD DEFAULT=/x",
+        "LD_PRELOAD OVERRIDE=/x",
+        "LD_PRELOAD\tDEFAULT=\"/x\" OVERRIDE=",
+        "LD_PRELOAD DEFAULT= OVERRIDE=/x",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/security/pam_env.conf", &format!("# comment\n{line}\n"));
+        let found = rules(dir.path());
+        // as LD_PRELOAD in /etc/environment
+        assert!(found.iter().any(|(r, s)| r == "PERS-SHELLRC" && *s == Severity::Critical), "{line}: {found:?}");
+    }
+    // and a variable PERS-ENV-INJECT knows, in either form
+    for line in ["BASH_ENV DEFAULT=/tmp/x", "BASH_ENV OVERRIDE=\"/tmp/x\""] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/security/pam_env.conf", &format!("{line}\n"));
+        let found = rules(dir.path());
+        assert!(found.iter().any(|(r, s)| r == "PERS-ENV-INJECT" && *s >= Severity::High), "{line}: {found:?}");
+    }
+    // Debian's own commented file, and an ordinary setting, give nothing
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(
+        dir.path(),
+        "/etc/security/pam_env.conf",
+        "#LD_PRELOAD DEFAULT=/x\nREMOTEHOST DEFAULT=localhost OVERRIDE=@{PAM_RHOST}\n",
+    );
+    let found = rules(dir.path());
+    assert!(!found.iter().any(|(r, _)| r == "PERS-ENV-INJECT" || r == "PERS-SHELLRC"), "{found:?}");
+}

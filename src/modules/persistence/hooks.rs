@@ -409,7 +409,128 @@ fn check_transient(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// "NAME=value" (also after `export`) -> (name, value without quotes).
+/// The commands of a shell line, split at `;`, `&&`, `||` and `&` outside quotes, each as written
+/// (`[ -f /x ] && export A=1` is two). A `#` that starts a word outside quotes ends the line.
+pub fn shell_commands(line: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = line.as_bytes();
+    let (mut start, mut i) = (0, 0);
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(b'"') if c == b'\\' => i += 1,
+            Some(_) => {}
+            None if c == b'\\' => i += 1,
+            None if c == b'"' || c == b'\'' => quote = Some(c),
+            None if c == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b';') => break,
+            None if c == b';' || c == b'&' || (c == b'|' && bytes.get(i + 1) == Some(&b'|')) => {
+                out.push(&line[start..i]);
+                if c != b';' && bytes.get(i + 1) == Some(&c) {
+                    i += 1;
+                }
+                start = i + 1;
+            }
+            None => {}
+        }
+        i += 1;
+    }
+    out.push(&line[start..i.min(line.len())]);
+    out.into_iter().map(str::trim).filter(|c| !c.is_empty()).collect()
+}
+
+/// The words of one shell command, quotes taken away (a quoted blank stays in its word).
+fn command_words(command: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    let mut chars = command.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' => cur.extend(chars.next()),
+            Some(_) => cur.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c == '\\' => {
+                cur.extend(chars.next());
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started || !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+                started = false;
+            }
+            None => cur.push(c),
+        }
+    }
+    if started || !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// Is this a shell variable's name?
+fn variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Every assignment of a shell line, as (name, value without quotes): in each of its commands
+/// ([`shell_commands`]) the `NAME=value` words before the program, and the names given to
+/// `export`, `declare`, `typeset`, `readonly` or `local` after their options (`export A=1
+/// LD_PRELOAD=/x`, `declare -x LD_PRELOAD=/x`, `export -- X=1`).
+pub fn assignments(line: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for command in shell_commands(line) {
+        let words = command_words(command);
+        let declares = words
+            .first()
+            .is_some_and(|w| matches!(w.as_str(), "export" | "declare" | "typeset" | "readonly" | "local"));
+        let mut rest = words.iter().skip(usize::from(declares)).peekable();
+        if declares {
+            while rest.next_if(|w| w.starts_with(['-', '+'])).is_some() {}
+        }
+        for word in rest {
+            match word.split_once('=') {
+                Some((name, value)) if variable_name(name) => out.push((name.to_string(), value.to_string())),
+                // a name without a value after `export`, or the program after the assignments
+                _ if declares => continue,
+                _ => break,
+            }
+        }
+    }
+    out
+}
+
+/// The values a line of `pam_env.conf` gives its variable: `NAME DEFAULT=value OVERRIDE=value`,
+/// each value quoted or not (pam_env(8)). A line of `NAME=value` form (`~/.pam_environment` takes
+/// both) is read as an assignment.
+pub fn pam_env_values(line: &str) -> Vec<(String, String)> {
+    let words = command_words(line.trim());
+    let Some(name) = words.first() else { return Vec::new() };
+    if name.starts_with('#') {
+        return Vec::new();
+    }
+    if let Some((name, value)) = name.split_once('=') {
+        return if variable_name(name) { vec![(name.to_string(), value.to_string())] } else { Vec::new() };
+    }
+    words[1..]
+        .iter()
+        .filter_map(|w| w.strip_prefix("DEFAULT=").or_else(|| w.strip_prefix("OVERRIDE=")))
+        .filter(|v| !v.is_empty())
+        .map(|v| (name.clone(), v.to_string()))
+        .collect()
+}
+
+/// "NAME=value" (also after `export`) -> (name, value without quotes): the first of [`assignments`]
+/// when a line has one only. Kept for the callers that ask about a single setting.
 pub fn assignment(line: &str) -> Option<(&str, &str)> {
     let line = line.trim();
     let line = line.strip_prefix("export ").unwrap_or(line);
@@ -439,20 +560,26 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let path = format!("{home}/.pam_environment");
         record(ctx, col, &path);
     }
+    // PAM's own file, in its own form (`LD_PRELOAD DEFAULT=/x`); `su` sets what it names
+    files.push("/etc/security/pam_env.conf".to_string());
     for path in files {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        let pam_form = path.ends_with("/pam_env.conf") || path.ends_with("/.pam_environment");
         let mut worst = None;
         let mut lines = Vec::new();
         let mut proxies = Vec::new();
         for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
-            let Some((name, value)) = assignment(line) else { continue };
-            if is_proxy_variable(name) && !value.is_empty() {
-                proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
-            }
-            // a line that appends to an existing value ("$PYTHONPATH:/x") still adds the rest
-            if let Some((severity, why)) = judge_variable_on(Some(ctx.sys), ctx.cfg, name, value) {
-                worst = worst.max(Some(severity));
-                lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
+            let found = if pam_form { pam_env_values(line) } else { assignments(line) };
+            for (name, value) in found {
+                let value = value.as_str();
+                if is_proxy_variable(&name) && !value.is_empty() {
+                    proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
+                }
+                // a line that appends to an existing value ("$PYTHONPATH:/x") still adds the rest
+                if let Some((severity, why)) = judge_variable_on(Some(ctx.sys), ctx.cfg, &name, value) {
+                    worst = worst.max(Some(severity));
+                    lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
+                }
             }
         }
         if let Some(severity) = proxies.iter().map(|p| p.0).max() {
