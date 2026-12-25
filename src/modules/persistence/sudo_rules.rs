@@ -414,9 +414,10 @@ fn alias_definitions(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for piece in split_top(text, ':') {
         match piece.split_once('=') {
-            // an even run of `!` after the name is nothing to sudo (`C!! = ALL` is `C`)
-            Some((name, list)) if alias_name(name.trim().trim_end_matches('!')) => {
-                out.push((name.trim().trim_end_matches('!').to_string(), list.to_string()))
+            // an even run of `!` before or after the name is nothing to sudo (`!!C!! = ALL` is
+            // `C`; an odd run is an error that visudo refuses)
+            Some((name, list)) if alias_name(name.trim().trim_matches('!')) => {
+                out.push((name.trim().trim_matches('!').to_string(), list.to_string()))
             }
             _ => {
                 if let Some((_, list)) = out.last_mut() {
