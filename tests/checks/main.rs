@@ -55,6 +55,7 @@ mod flow_checks;
 mod forgery_checks;
 mod function_size_checks;
 mod getent_recursion_checks;
+mod git_config_checks;
 mod glob_continuation_and_lock_checks;
 mod hang_checks;
 mod helper_checks;

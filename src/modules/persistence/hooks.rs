@@ -812,23 +812,181 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
 
 // ---------------------------------------------------------------- git
 
-/// Settings in a git configuration that make git run something, such as "core.hooksPath = ...".
-pub fn git_run_settings(text: &str) -> Vec<(String, String)> {
-    let mut section = String::new();
+/// The entries of a git configuration as git's config reader takes them: `section.name` (and
+/// `section.subsection.name`) with the section and name in small letters and a quoted subsection as
+/// written, and the value without its quotes, escapes and comment. A key may stand on the header's
+/// line (`[core] hooksPath = /x`); a key without `=` is `true`. A line git cannot read is skipped
+/// (git refuses the whole file).
+pub fn git_entries(text: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.starts_with(['#', ';'])) {
-        if let Some(name) = line.strip_prefix('[') {
-            section = name.trim_end_matches(']').to_ascii_lowercase();
-        } else if let Some((key, value)) = line.split_once('=') {
-            let (key, value) = (key.trim().to_ascii_lowercase(), value.trim().trim_matches('"'));
-            let runs = section == "core" && ["hookspath", "fsmonitor", "sshcommand"].contains(&key.as_str());
-            if runs && !["", "true", "false"].contains(&value) {
-                out.push((format!("core.{key}"), value.to_string()));
+    let mut section = String::new();
+    let mut i = 0;
+    let skip_line = |i: &mut usize| {
+        while *i < chars.len() && chars[*i] != '\n' {
+            *i += 1;
+        }
+    };
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '#' || c == ';' {
+            skip_line(&mut i);
+        } else if c == '[' {
+            i += 1;
+            let mut name = String::new();
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '-' | '.')) {
+                name.push(chars[i].to_ascii_lowercase());
+                i += 1;
             }
+            while i < chars.len() && matches!(chars[i], ' ' | '\t') {
+                i += 1;
+            }
+            if chars.get(i) == Some(&'"') {
+                i += 1;
+                name.push('.');
+                while i < chars.len() && !matches!(chars[i], '"' | '\n') {
+                    if chars[i] == '\\' && i + 1 < chars.len() {
+                        i += 1;
+                    }
+                    name.push(chars[i]);
+                    i += 1;
+                }
+                i += usize::from(chars.get(i) == Some(&'"'));
+            }
+            if chars.get(i) == Some(&']') {
+                i += 1;
+                section = name;
+            } else {
+                section.clear();
+                skip_line(&mut i);
+            }
+        } else if c.is_ascii_alphabetic() {
+            let mut key = String::new();
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '-') {
+                key.push(chars[i].to_ascii_lowercase());
+                i += 1;
+            }
+            while i < chars.len() && matches!(chars[i], ' ' | '\t') {
+                i += 1;
+            }
+            let value = if chars.get(i) == Some(&'=') {
+                i += 1;
+                git_value(&chars, &mut i)
+            } else {
+                skip_line(&mut i);
+                "true".to_string()
+            };
+            if !section.is_empty() {
+                out.push((format!("{section}.{key}"), value));
+            }
+        } else {
+            skip_line(&mut i);
         }
     }
     out
 }
+
+/// A value of a git setting from `i` to the end of its line: quotes taken away, `\n`, `\t`, `\b`,
+/// `\\` and `\"` read, a `\` at the end of a line goes on to the next, a `#` or `;` outside quotes
+/// begins a comment, and blanks outside quotes at the ends are left out.
+fn git_value(chars: &[char], i: &mut usize) -> String {
+    let mut value = String::new();
+    let (mut quoted, mut blanks) = (false, 0usize);
+    while let Some(&c) = chars.get(*i) {
+        *i += 1;
+        match c {
+            '\n' => break,
+            '#' | ';' if !quoted => {
+                while *i < chars.len() && chars[*i] != '\n' {
+                    *i += 1;
+                }
+                break;
+            }
+            ' ' | '\t' if !quoted => blanks += usize::from(!value.is_empty()),
+            _ => {
+                value.extend(std::iter::repeat_n(' ', std::mem::take(&mut blanks)));
+                match c {
+                    '"' => quoted = !quoted,
+                    '\\' => {
+                        let next = chars.get(*i).copied();
+                        *i += 1;
+                        match next {
+                            Some('\n') => {}
+                            Some('n') => value.push('\n'),
+                            Some('t') => value.push('\t'),
+                            Some('b') => value.push('\u{8}'),
+                            Some(n @ ('\\' | '"')) => value.push(n),
+                            // git refuses any other escape
+                            _ => break,
+                        }
+                    }
+                    c => value.push(c),
+                }
+            }
+        }
+    }
+    value
+}
+
+/// Settings in a git configuration that make git run something whatever they hold, such as
+/// "core.hooksPath = ...".
+pub fn git_run_settings(text: &str) -> Vec<(String, String)> {
+    git_run_settings_of(&git_entries(text))
+}
+
+fn git_run_settings_of(entries: &[(String, String)]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .filter(|(key, value)| {
+            ["core.hookspath", "core.fsmonitor", "core.sshcommand"].contains(&key.as_str())
+                && !["", "true", "false"].contains(&value.as_str())
+        })
+        .cloned()
+        .collect()
+}
+
+/// The shell command a git setting gives git to run, if it is one: an alias of `!command`, the
+/// pager and the editor, a credential helper of `!command`, the external diff program and a diff or
+/// filter driver's command.
+pub fn git_command_setting(key: &str, value: &str) -> Option<String> {
+    let last = key.rsplit('.').next().unwrap_or("");
+    let shell = value.strip_prefix('!').map(str::to_string);
+    if key.starts_with("alias.") {
+        return shell;
+    }
+    if key.starts_with("credential.") && last == "helper" {
+        return shell;
+    }
+    let runs = matches!(key, "core.pager" | "core.editor" | "sequence.editor" | "diff.external")
+        || key.starts_with("pager.")
+        || (key.starts_with("diff.") && matches!(last, "command" | "textconv"))
+        || (key.starts_with("filter.") && matches!(last, "clean" | "smudge" | "process"));
+    (runs && !value.is_empty()).then(|| value.to_string())
+}
+
+/// The file an `include.path` or `includeIf.<condition>.path` names, from the file it stands in:
+/// `~/` is the home folder, a relative path is beside the including file.
+fn git_include(key: &str, value: &str, from: &str, home: &str) -> Option<String> {
+    let include = key == "include.path" || key.starts_with("includeif.") && key.ends_with(".path");
+    if !include || value.is_empty() || value.starts_with("%(") {
+        return None;
+    }
+    let path = if let Some(rest) = value.strip_prefix("~/") {
+        format!("{}/{rest}", home.trim_end_matches('/'))
+    } else if value.starts_with('/') {
+        value.to_string()
+    } else {
+        format!("{}/{value}", from.rsplit_once('/').map_or("", |(dir, _)| dir))
+    };
+    Some(path)
+}
+
+/// How deep includes are followed (git's own limit; deeper, git refuses to run) and how many
+/// included files are read for one configuration.
+const GIT_INCLUDE_DEPTH: usize = 10;
+const GIT_INCLUDE_FILES: usize = 100;
 
 fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let mut repos: Vec<String> = vec!["/etc".into(), "/root".into()];
@@ -836,10 +994,12 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         repos.push(parent.into());
         repos.extend(ctx.sys.dir_names(parent).into_iter().map(|n| format!("{parent}/{n}")));
     }
-    let mut configs: Vec<(String, bool)> = vec![("/etc/gitconfig".into(), true)];
+    // each settings file, whether it is the system's, and the home folder its `~/` stands for
+    // (root's for the system's files and the repositories in system folders)
+    let mut configs: Vec<(String, bool, String)> = vec![("/etc/gitconfig".into(), true, "/root".into())];
     for (_, _, home) in homes {
-        configs.push((format!("{home}/.gitconfig"), false));
-        configs.push((format!("{home}/.config/git/config"), false));
+        configs.push((format!("{home}/.gitconfig"), false, home.clone()));
+        configs.push((format!("{home}/.config/git/config"), false, home.clone()));
     }
     let mut seen = BTreeSet::new();
     for repo in repos {
@@ -847,7 +1007,7 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         if !seen.insert(git.clone()) || !ctx.sys.exists(&git) {
             continue;
         }
-        configs.push((format!("{git}/config"), false));
+        configs.push((format!("{git}/config"), false, "/root".into()));
         for path in files_below(ctx, &format!("{git}/hooks"), 1) {
             if path.ends_with(".sample") {
                 continue;
@@ -875,23 +1035,77 @@ fn check_git(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             ));
         }
     }
-    for (path, system) in configs {
-        let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        if system {
-            record(ctx, col, &path);
+    let mut read = BTreeSet::new();
+    for (top, system, home) in configs {
+        // the file, then the files it includes (depth first, as git reads them), each once
+        let mut stack = vec![(top.clone(), 0usize)];
+        let mut included = 0usize;
+        while let Some((path, depth)) = stack.pop() {
+            let path = super::system::walked(ctx, &path);
+            if !read.insert(path.clone()) {
+                continue;
+            }
+            let Ok(text) = ctx.sys.read_string(&path) else { continue };
+            if system && depth == 0 {
+                record(ctx, col, &path);
+            }
+            let entries = git_entries(&text);
+            git_findings(ctx, col, &path, &entries);
+            for (key, value) in entries.iter().rev() {
+                let Some(next) = git_include(key, value, &path, &home) else { continue };
+                if depth + 1 > GIT_INCLUDE_DEPTH {
+                    continue;
+                }
+                included += 1;
+                if included > GIT_INCLUDE_FILES {
+                    col.push(simple(
+                        Severity::Low,
+                        "PERS-GIT-HOOK",
+                        format!("Git settings include more than {GIT_INCLUDE_FILES} files: {top}"),
+                        &top,
+                        &[format!("include.path = {value}")],
+                        format!("{top}\nmore than {GIT_INCLUDE_FILES} included files; the scanner read the first {GIT_INCLUDE_FILES}"),
+                        "Git reads every file these settings include. The scanner reads a limited number of them; the rest were not judged.".into(),
+                    ));
+                    stack.clear();
+                    break;
+                }
+                stack.push((next, depth + 1));
+            }
         }
-        for (key, value) in git_run_settings(&text) {
-            let issues = analyze_user_command(&value, ctx.cfg);
-            col.push(simple(
-                max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium),
-                "PERS-GIT-HOOK",
-                format!("Git is set to run something: {key} in {path}"),
-                &path,
-                &[format!("{key} = {value}")],
-                format!("{path}\n{key} = {}", clip(&value, 300)),
-                "With this setting git runs a program or hooks from another place whenever it is used. Some developer tools set it; so can someone who wants their code run.".into(),
-            ));
-        }
+    }
+}
+
+/// What one git settings file makes git run: the settings that run something whatever they hold,
+/// and commands given to aliases, the pager, the editor, helpers and drivers that look like an
+/// intruder's (only High and above: these are everyday settings).
+fn git_findings(ctx: &ScanCtx, col: &mut Collector, path: &str, entries: &[(String, String)]) {
+    for (key, value) in entries {
+        let Some(command) = git_command_setting(key, value) else { continue };
+        let issues: Vec<CmdIssue> =
+            analyze_user_command(&command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+        let Some(severity) = max_severity(&issues) else { continue };
+        col.push(simple(
+            severity,
+            "PERS-GIT-HOOK",
+            format!("Git is set to run a suspicious command: {key} in {path}"),
+            path,
+            &[format!("{key} = {value}")],
+            format!("{path}\n{key} = {}", clip(value, 300)),
+            format!("Git runs this command whenever the setting is used, with the rights of whoever runs git. Suspicious: {}.", reasons(&issues)),
+        ));
+    }
+    for (key, value) in git_run_settings_of(entries) {
+        let issues = analyze_user_command(&value, ctx.cfg);
+        col.push(simple(
+            max_severity(&issues).unwrap_or(Severity::Medium).max(Severity::Medium),
+            "PERS-GIT-HOOK",
+            format!("Git is set to run something: {key} in {path}"),
+            path,
+            &[format!("{key} = {value}")],
+            format!("{path}\n{key} = {}", clip(&value, 300)),
+            "With this setting git runs a program or hooks from another place whenever it is used. Some developer tools set it; so can someone who wants their code run.".into(),
+        ));
     }
 }
 
