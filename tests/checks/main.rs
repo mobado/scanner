@@ -3,6 +3,7 @@
 //! other environment variables, its memory allocator) are programs of their own beside this folder,
 //! so that they and the tests here cannot change what the other sees while it runs.
 
+mod account_file_checks;
 mod address_checks;
 mod anon_exec_checks;
 mod auth_journal_failures;

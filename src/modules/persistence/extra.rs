@@ -32,29 +32,26 @@ pub fn is_login_shell(shell: &str) -> bool {
 
 pub fn collect_accounts(ctx: &ScanCtx, accounts: &[Account]) -> Vec<AccountEntry> {
     let shadow = ctx.sys.read_string("/etc/shadow").ok();
-    let groups = ctx.sys.read_string("/etc/group").unwrap_or_default();
+    let group = ctx.sys.read_string("/etc/group").unwrap_or_default();
+    let groups = crate::account_lines::groups(&group).0;
     let mut out: Vec<AccountEntry> = accounts
         .iter()
         .map(|a| {
             let password = shadow.as_ref().and_then(|s| {
-                s.lines().find_map(|l| {
-                    let mut f = l.split(':');
+                s.split('\n').find_map(|l| {
+                    let mut f = l.trim_start().split(':');
                     (f.next() == Some(a.name.as_str())).then(|| {
                         let p = f.next().unwrap_or("");
                         !(p.starts_with('!') || p.starts_with('*'))
                     })
                 })
             });
+            // read as glibc reads the file; GID 0 is the root group under any name (`sudox:x: 0:anna`)
             let member_of: Vec<String> = groups
-                .lines()
-                .filter_map(|l| {
-                    let f: Vec<&str> = l.split(':').collect();
-                    if f.len() < 4 || !PRIVILEGED_GROUPS.contains(&f[0]) {
-                        return None;
-                    }
-                    let primary = f[2].parse::<u32>().ok() == Some(a.gid);
-                    (primary || f[3].split(',').any(|m| m.trim() == a.name)).then(|| f[0].to_string())
-                })
+                .iter()
+                .filter(|g| g.gid == 0 || PRIVILEGED_GROUPS.contains(&g.name))
+                .filter(|g| g.gid == a.gid || g.members.contains(&a.name.as_str()))
+                .map(|g| g.name.to_string())
                 .collect();
             AccountEntry { name: a.name.clone(), uid: a.uid, shell: a.shell.clone(), password, groups: member_of }
         })

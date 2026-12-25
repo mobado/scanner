@@ -532,7 +532,8 @@ saving a baseline as root clears only the baseline's change, not the whitelist's
 | `PERS-INITRAMFS-REBUILT` | Low | A boot image written without any package activity around that time |
 | `PERS-CA-ADDED` | Low | A locally added certificate authority |
 | `PERS-KEY-PERMS` | High | A private SSH host or TLS key readable by others |
-| `PERS-UID0` | Critical | A second account with UID 0 |
+| `PERS-UID0` | Critical | A second account with UID 0, in every spelling glibc takes: blanks or a sign before the number (`evil:x: 0:0`, `-0`), four to seven fields or more, blanks before the line, and a `+name` line of NIS |
+| `PERS-ACCOUNT-LINE` | Low | A line of `/etc/passwd` or `/etc/group` that the system leaves out because it does not parse (`0x0`, a number past 32 bits): it gives no account, but someone wrote it by hand |
 | `PERS-DUP-ID` | High/Medium | Two accounts share a UID, two groups a GID, or a name appears twice |
 | `PERS-APT-UNSIGNED` | Medium | A software source with `trusted=yes` or `allow-insecure=yes` |
 | `PERS-APT-THIRDPARTY` | Low | A software source whose host is not in `trusted_apt_hosts` (`*.debian.org`). Not reported: scanner's own source, exactly `https://mobado.github.io/scanner`, with no options that change the checks and `Signed-By: /usr/share/keyrings/scanner-archive-keyring.gpg`, when that key is the unchanged one the installed scanner package ships |

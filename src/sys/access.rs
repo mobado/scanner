@@ -178,16 +178,14 @@ pub fn permits(owner: u32, group: u32, mode: u32, acl: &Acl, user: u32, groups: 
 /// User id -> (name, group ids), from the text of passwd and group.
 pub(crate) fn people_of(passwd: &str, group: &str) -> BTreeMap<u32, (String, BTreeSet<u32>)> {
     let mut people: BTreeMap<u32, (String, BTreeSet<u32>)> = BTreeMap::new();
-    for fields in passwd.lines().map(|l| l.split(':').collect::<Vec<_>>()).filter(|f| f.len() >= 4) {
-        if let (Ok(uid), Ok(gid)) = (fields[2].parse(), fields[3].parse()) {
-            people.entry(uid).or_insert_with(|| (fields[0].to_string(), BTreeSet::new())).1.insert(gid);
-        }
+    // as glibc reads the files
+    for account in crate::account_lines::passwd(passwd).0 {
+        people.entry(account.uid).or_insert_with(|| (account.name.to_string(), BTreeSet::new())).1.insert(account.gid);
     }
-    for fields in group.lines().map(|l| l.split(':').collect::<Vec<_>>()).filter(|f| f.len() >= 4) {
-        let Ok(gid) = fields[2].parse::<u32>() else { continue };
-        for member in fields[3].split(',').map(str::trim) {
+    for g in crate::account_lines::groups(group).0 {
+        for member in &g.members {
             for (_, groups) in people.values_mut().filter(|(name, _)| name == member) {
-                groups.insert(gid);
+                groups.insert(g.gid);
             }
         }
     }

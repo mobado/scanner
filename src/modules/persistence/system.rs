@@ -732,16 +732,9 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
 
 /// Two accounts or groups with the same id or name share their files and rights.
 pub fn check_duplicate_ids(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) {
-    let groups: Vec<(String, u32)> = ctx
-        .sys
-        .read_string("/etc/group")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            Some((f.first()?.to_string(), f.get(2)?.parse().ok()?))
-        })
-        .collect();
+    let group = ctx.sys.read_string("/etc/group").unwrap_or_default();
+    let groups: Vec<(String, u32)> =
+        crate::account_lines::groups(&group).0.into_iter().map(|g| (g.name.to_string(), g.gid)).collect();
     let users: Vec<(String, u32)> = accounts.iter().map(|a| (a.name.clone(), a.uid)).collect();
     for (list, file, thing, number, severity) in [
         (users, "/etc/passwd", "account", "UID", Severity::High),
@@ -797,7 +790,7 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
                 Finding::new(Severity::Critical, MODULE, "PERS-UID0", format!("Extra account with UID 0: {}", a.name))
                     .evidence(format!("/etc/passwd: {}:x:{}:{}:…:{}:{}", a.name, a.uid, a.gid, a.home, a.shell))
                     .description("Every account with UID 0 is root. An extra root account is a common backdoor.")
-                    .verify("awk -F: '$3 == 0' /etc/passwd"),
+                    .verify("getent passwd | awk -F: '$3 == 0'"),
             );
         } else if a.uid > 0 && a.uid < 1000 && login_shells.contains(&a.shell.as_str()) && a.name != "postgres" {
             col.push(
@@ -809,6 +802,7 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
             );
         }
     }
+    unreadable_account_lines(ctx, col);
     if let Ok(shadow) = ctx.sys.read_string("/etc/shadow") {
         for line in shadow.lines() {
             let f: Vec<&str> = line.split(':').collect();
@@ -830,6 +824,32 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
         }
     }
     check_sudo(ctx, col);
+}
+
+/// Lines of `/etc/passwd` and `/etc/group` that the system leaves out: they give no account, but
+/// they were written by hand, maybe as a root account that the writer took to work (`evil:x:0x0:…`).
+/// Low, one finding per file, with the line numbers (the lines themselves may hold a password).
+fn unreadable_account_lines(ctx: &ScanCtx, col: &mut Collector) {
+    for path in ["/etc/passwd", "/etc/group"] {
+        let Ok(text) = ctx.sys.read_string(path) else { continue };
+        let unreadable = if path == "/etc/passwd" {
+            crate::account_lines::passwd(&text).1
+        } else {
+            crate::account_lines::groups(&text).1
+        };
+        if unreadable.is_empty() {
+            continue;
+        }
+        let numbers: Vec<String> = unreadable.iter().take(20).map(usize::to_string).collect();
+        let more = if unreadable.len() > 20 { format!(" and {} more", unreadable.len() - 20) } else { String::new() };
+        col.push(
+            Finding::new(Severity::Low, MODULE, "PERS-ACCOUNT-LINE", format!("Lines the system cannot read in {path}"))
+                .path(path)
+                .evidence(format!("{path}: line {}{more}", numbers.join(", ")))
+                .description("The system leaves these lines out: they give no account or group. Such a line does not come from the tools that manage accounts; someone wrote it by hand, maybe as an account that did not turn out as meant.")
+                .verify(Verify::cmd("pwck -r").fixed("; grpck -r")),
+        );
+    }
 }
 
 /// Is this line of a sudoers file a comment, as sudo's lexer reads it? A line that begins with `#`,

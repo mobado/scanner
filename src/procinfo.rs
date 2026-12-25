@@ -786,20 +786,16 @@ pub fn read_accounts(sys: &SysRoot) -> Vec<Account> {
         Ok(t) => t,
         Err(_) => return Vec::new(),
     };
-    text.lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            if f.len() < 7 {
-                return None;
-            }
-            Some(Account {
-                name: f[0].to_string(),
-                uid: f[2].parse().ok()?,
-                gid: f[3].parse().ok()?,
-                home: f[5].to_string(),
-                shell: f[6].to_string(),
-            })
+    // as glibc reads the file: `evil:x: 0:0` and `evil:x:0:0` are root too
+    crate::account_lines::passwd(&text)
+        .0
+        .into_iter()
+        .map(|e| Account {
+            name: e.name.to_string(),
+            uid: e.uid,
+            gid: e.gid,
+            home: e.home.to_string(),
+            shell: e.shell.to_string(),
         })
         .collect()
 }

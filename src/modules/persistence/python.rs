@@ -199,22 +199,15 @@ pub(super) fn accounts(ctx: &ScanCtx) -> Accounts {
     let group = read("/etc/group");
     let mut ids = HashMap::new();
     let mut main = Vec::new();
-    for line in passwd.lines() {
-        let f: Vec<&str> = line.split(':').collect();
-        let (Some(name), Some(Ok(uid)), Some(Ok(gid))) =
-            (f.first(), f.get(2).map(|v| v.parse::<u32>()), f.get(3).map(|v| v.parse::<u32>()))
-        else {
-            continue;
-        };
-        found.users.entry(uid).or_insert_with(|| name.to_string());
-        ids.insert(name.to_string(), uid);
-        main.push((gid, uid));
+    // as glibc reads the files
+    for account in crate::account_lines::passwd(&passwd).0 {
+        found.users.entry(account.uid).or_insert_with(|| account.name.to_string());
+        ids.insert(account.name.to_string(), account.uid);
+        main.push((account.gid, account.uid));
     }
-    for line in group.lines() {
-        let f: Vec<&str> = line.split(':').collect();
-        let (Some(name), Some(Ok(gid))) = (f.first(), f.get(2).map(|v| v.parse::<u32>())) else { continue };
-        let entry = found.groups.entry(gid).or_insert_with(|| (name.to_string(), BTreeSet::new()));
-        entry.1.extend(f.get(3).into_iter().flat_map(|m| m.split(',')).filter_map(|m| ids.get(m.trim())));
+    for g in crate::account_lines::groups(&group).0 {
+        let entry = found.groups.entry(g.gid).or_insert_with(|| (g.name.to_string(), BTreeSet::new()));
+        entry.1.extend(g.members.iter().filter_map(|m| ids.get(*m)));
     }
     for (gid, uid) in main {
         found.groups.entry(gid).or_insert_with(|| (gid.to_string(), BTreeSet::new())).1.insert(uid);

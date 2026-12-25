@@ -10,6 +10,7 @@
 //! * All modules read through [`sys::SysRoot`], so the same code runs against a made-up file
 //!   system in a temporary directory (tests and the self-test).
 
+pub mod account_lines;
 pub mod apt_history;
 pub mod autobaseline;
 pub mod baseline;

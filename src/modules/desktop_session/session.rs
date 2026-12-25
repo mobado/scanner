@@ -300,22 +300,12 @@ fn check_injection(ctx: &ScanCtx, col: &mut Collector) {
             .chain(unexcused.iter().flatten().flatten().map(|code| format!("{} runs {code}", p.subject(ctx))))
             .collect();
     }
-    let people: Vec<String> = ctx
-        .sys
-        .read_string("/etc/group")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.strip_prefix("input:"))
-        .flat_map(|rest| {
-            rest.rsplit(':')
-                .next()
-                .unwrap_or("")
-                .split(',')
-                .map(str::trim)
-                .filter(|m| !m.is_empty())
-                .map(String::from)
-                .collect::<Vec<_>>()
-        })
+    let group = ctx.sys.read_string("/etc/group").unwrap_or_default();
+    let people: Vec<String> = crate::account_lines::groups(&group)
+        .0
+        .into_iter()
+        .filter(|g| g.name == "input")
+        .flat_map(|g| g.members.into_iter().map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).collect::<Vec<_>>())
         .collect();
     if !people.is_empty() {
         finding(col, Severity::Medium, "DESK-INPUT-GROUP", "Users who can read every keyboard".into(), format!("members of the group input: {}", people.join(", ")),

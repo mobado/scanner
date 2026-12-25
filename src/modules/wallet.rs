@@ -102,11 +102,11 @@ pub(crate) fn sessions(ctx: &ScanCtx) -> Vec<(u32, u32, String)> {
         crate::procinfo::status_field(&s, "Uid").and_then(|v| v.split_whitespace().next().and_then(|u| u.parse().ok()))
     });
     let passwd = ctx.sys.read_string("/etc/passwd").unwrap_or_default();
-    passwd
-        .lines()
-        .filter_map(|l| {
-            let f: Vec<&str> = l.split(':').collect();
-            let (uid, gid): (u32, u32) = (f.get(2)?.parse().ok()?, f.get(3)?.parse().ok()?);
+    crate::account_lines::passwd(&passwd)
+        .0
+        .into_iter()
+        .filter_map(|account| {
+            let (uid, gid) = (account.uid, account.gid);
             let socket = format!("/run/user/{uid}/bus");
             let mine = ctx.privileged && uid >= 1000 || own == Some(uid);
             (mine && ctx.sys.exists(&socket)).then(|| (uid, gid, format!("unix:path={socket}")))
