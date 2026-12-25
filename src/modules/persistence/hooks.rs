@@ -509,6 +509,193 @@ pub fn assignments(line: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The variables of `/etc/environment` as `pam_env` reads it (`readenv`): (the line, the name, the
+/// value). It is no shell file: the value is the whole rest of the line, blanks, `;` and `&&` too,
+/// up to a `#`. A line that ends in `\` goes on with the next, `export ` before the name is
+/// skipped, and of the quotes only one at the start of the value and one at its very end are taken
+/// away (`A="q r" s` is `q r" s`). Tried against libpam 1.7.
+pub fn pam_env_file_values(text: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut pending = String::new();
+    for raw in text.split('\n') {
+        if let Some(before) = raw.strip_suffix('\\') {
+            pending.push_str(before);
+            continue;
+        }
+        pending.push_str(raw);
+        let line = std::mem::take(&mut pending);
+        let key = line.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        let key = key.strip_prefix("export ").unwrap_or(key);
+        let key = key.split('#').next().unwrap_or("");
+        let Some((name, value)) = key.split_once('=') else { continue };
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            continue;
+        }
+        let value = match value.strip_prefix(['"', '\'']) {
+            Some(rest) => rest.strip_suffix(['"', '\'']).unwrap_or(rest),
+            None => value,
+        };
+        out.push((line.trim().to_string(), name.to_string(), value.to_string()));
+    }
+    out
+}
+
+/// The variables of an `environment.d` file as systemd reads it (environment.d(5)): (the line, the
+/// name, the value). The value is the rest of the line without the blanks around it; quotes count
+/// only at its start (`"…"` with `\` escapes, `'…'` as written), a `\` outside them keeps the next
+/// character, and one before the end of the line goes on with the next. Comments are lines that
+/// begin with `#` or `;`; `export` is no part of the form. `$NAME`, `${NAME}`, `${NAME:-x}` and
+/// `${NAME:+x}` take what the file set before. Tried against systemd 257's generator.
+pub fn environment_d_values(text: &str) -> Vec<(String, String, String)> {
+    #[derive(PartialEq)]
+    enum At {
+        Start,
+        Comment,
+        Key,
+        BeforeValue,
+        Value,
+        Single,
+        Double,
+    }
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut set: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let (mut at, mut line, mut key, mut value) = (At::Start, String::new(), String::new(), String::new());
+    let mut kept = 0; // the value's length without its blanks at the end
+    let mut chars = text.chars().chain(std::iter::once('\n')).peekable();
+    let mut emit = |line: &mut String,
+                    key: &mut String,
+                    value: &mut String,
+                    kept: usize,
+                    set: &mut std::collections::HashMap<String, String>| {
+        let name = key.trim().to_string();
+        let valid = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        value.truncate(kept);
+        if valid {
+            let expanded = expand_variables(value, set);
+            set.insert(name.clone(), expanded.clone());
+            out.push((line.trim().to_string(), name, expanded));
+        }
+        line.clear();
+        key.clear();
+        value.clear();
+    };
+    while let Some(c) = chars.next() {
+        if c != '\n' || at != At::Start {
+            line.push(c);
+        }
+        match at {
+            At::Start if c.is_whitespace() => {}
+            At::Start if c == '#' || c == ';' => at = At::Comment,
+            At::Start => {
+                key.push(c);
+                at = At::Key;
+            }
+            At::Comment if c == '\\' => {
+                chars.next();
+            }
+            At::Comment if c == '\n' => {
+                line.clear();
+                at = At::Start;
+            }
+            At::Comment => {}
+            At::Key if c == '=' => at = At::BeforeValue,
+            At::Key if c == '\n' => {
+                line.clear();
+                key.clear();
+                at = At::Start;
+            }
+            At::Key => key.push(c),
+            At::BeforeValue | At::Value if c == '\n' => {
+                emit(&mut line, &mut key, &mut value, kept, &mut set);
+                kept = 0;
+                at = At::Start;
+            }
+            At::BeforeValue if c.is_whitespace() => {}
+            At::BeforeValue | At::Value if c == '\\' => {
+                match chars.next() {
+                    Some('\n') | None => {}
+                    Some(next) => {
+                        line.push(next);
+                        value.push(next);
+                        kept = value.len();
+                    }
+                }
+                at = At::Value;
+            }
+            At::BeforeValue if c == '"' => at = At::Double,
+            At::BeforeValue if c == '\'' => at = At::Single,
+            At::BeforeValue | At::Value => {
+                value.push(c);
+                if !c.is_whitespace() {
+                    kept = value.len();
+                }
+                at = At::Value;
+            }
+            At::Single if c == '\'' => {
+                kept = value.len();
+                at = At::BeforeValue;
+            }
+            At::Single => value.push(c),
+            At::Double if c == '"' => {
+                kept = value.len();
+                at = At::BeforeValue;
+            }
+            At::Double if c == '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(next) if "\"\\`$".contains(next) => value.push(next),
+                Some(next) => {
+                    value.push('\\');
+                    value.push(next);
+                }
+            },
+            At::Double => value.push(c),
+        }
+    }
+    out
+}
+
+/// `$NAME`, `${NAME}`, `${NAME:-default}` and `${NAME:+other}` with the values set so far; a name
+/// not set is empty.
+fn expand_variables(value: &str, set: &std::collections::HashMap<String, String>) -> String {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(at) = rest.find('$') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        if let Some(inner) = after.strip_prefix('{') {
+            let Some(end) = inner.find('}') else {
+                out.push_str(&rest[at..]);
+                return out;
+            };
+            let body = &inner[..end];
+            let (name, op) = match body.find(":-").or_else(|| body.find(":+")) {
+                Some(i) => (&body[..i], Some((&body[i..i + 2], &body[i + 2..]))),
+                None => (body, None),
+            };
+            let current = set.get(name).map(String::as_str).unwrap_or("");
+            out.push_str(match op {
+                Some((":-", other)) if current.is_empty() => other,
+                Some((":+", other)) if !current.is_empty() => other,
+                Some((":+", _)) => "",
+                _ => current,
+            });
+            rest = &inner[end + 1..];
+        } else {
+            let len = after.find(|c: char| !name_char(c)).unwrap_or(after.len());
+            if len == 0 {
+                out.push('$');
+            } else {
+                out.push_str(set.get(&after[..len]).map(String::as_str).unwrap_or(""));
+            }
+            rest = &after[len..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// The values a line of `pam_env.conf` gives its variable: `NAME DEFAULT=value OVERRIDE=value`,
 /// each value quoted or not (pam_env(8)). A line of `NAME=value` form (`~/.pam_environment` takes
 /// both) is read as an assignment.
@@ -568,10 +755,22 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let mut worst = None;
         let mut lines = Vec::new();
         let mut proxies = Vec::new();
-        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
-            let found = if pam_form { pam_env_values(line) } else { assignments(line) };
-            for (name, value) in found {
-                let value = value.as_str();
+        // each file in its own form: /etc/environment as pam_env reads it, environment.d as
+        // systemd does, PAM's files in theirs, and the shell's start files as shell lines
+        let found: Vec<(String, String, String)> = if path == "/etc/environment" {
+            pam_env_file_values(&text)
+        } else if path.contains("/environment.d/") {
+            environment_d_values(&text)
+        } else {
+            let read = |line: &str| if pam_form { pam_env_values(line) } else { assignments(line) };
+            text.lines()
+                .filter(|l| !l.trim_start().starts_with('#'))
+                .flat_map(|line| read(line).into_iter().map(move |(name, value)| (line.to_string(), name, value)))
+                .collect()
+        };
+        {
+            for (line, name, value) in found {
+                let (line, value) = (line.as_str(), value.as_str());
                 if is_proxy_variable(&name) && !value.is_empty() {
                     proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
                 }

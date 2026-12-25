@@ -48,6 +48,7 @@ mod duplicate_checks;
 mod edge_checks;
 mod environment_checks;
 mod environment_desktops;
+mod environment_file_checks;
 mod exec_change_checks;
 mod extension_checks;
 mod firefox_autoconfig_checks;

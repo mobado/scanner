@@ -598,45 +598,7 @@ fn shell_line_extras(
     let mut out = Vec::new();
     // every assignment of every command on the line (`true && export A=1 PATH=…`, `declare -x`)
     for (_, value) in super::hooks::assignments(line).into_iter().filter(|(name, _)| name == "PATH") {
-        let value = value.as_str();
-        // the folders before the old search path come first
-        // each folder once, and at most PATH_FOLDERS of them
-        let mut judged: HashSet<&str> = HashSet::new();
-        for folder in value.split(':').take_while(|f| !matches!(*f, "$PATH" | "${PATH}")) {
-            if !judged.insert(folder) {
-                continue;
-            }
-            if judged.len() > PATH_FOLDERS {
-                out.push(CmdIssue {
-                    severity: Severity::Medium,
-                    reason: format!(
-                        "sets a search path of more than {PATH_FOLDERS} folders; the scanner judged the first {PATH_FOLDERS}"
-                    ),
-                });
-                break;
-            }
-            let folder = with_home(folder, home);
-            if folder.contains('$') || folder.is_empty() {
-                continue;
-            }
-            if let Some(why) =
-                folder.starts_with('/').then(|| super::python::writable_by(ctx, people, trusted, &folder)).flatten()
-            {
-                if !folder.starts_with(&format!("{home}/")) {
-                    out.push(CmdIssue {
-                        severity: Severity::High,
-                        reason: format!("puts {folder}, which others can change, first in the search path: {why}"),
-                    });
-                    continue;
-                }
-            }
-            if odd_hidden(&folder, home) {
-                out.push(CmdIssue {
-                    severity: Severity::Medium,
-                    reason: format!("puts the hidden folder {folder} first in the search path"),
-                });
-            }
-        }
+        out.extend(search_path_issues(ctx, people, trusted, &value, home));
     }
     // every command of the line (`true && trap … DEBUG`, `[ -t 0 ] && . /x`)
     for part in super::hooks::shell_commands(line) {
@@ -656,6 +618,56 @@ fn shell_line_extras(
                     reason: format!("reads the hidden file {file}, outside the home folder, as part of the start file"),
                 });
             }
+        }
+    }
+    out
+}
+
+/// What a search path does: a folder others can change, or a hidden one, before the old path.
+fn search_path_issues(
+    ctx: &ScanCtx,
+    people: &super::python::Accounts,
+    trusted: &BTreeSet<u32>,
+    value: &str,
+    home: &str,
+) -> Vec<CmdIssue> {
+    let mut out = Vec::new();
+    // the folders before the old search path come first
+    // each folder once, and at most PATH_FOLDERS of them
+    let mut judged: HashSet<&str> = HashSet::new();
+    for folder in value.split(':').take_while(|f| !matches!(*f, "$PATH" | "${PATH}")) {
+        if !judged.insert(folder) {
+            continue;
+        }
+        if judged.len() > PATH_FOLDERS {
+            out.push(CmdIssue {
+                severity: Severity::Medium,
+                reason: format!(
+                    "sets a search path of more than {PATH_FOLDERS} folders; the scanner judged the first {PATH_FOLDERS}"
+                ),
+            });
+            break;
+        }
+        let folder = with_home(folder, home);
+        if folder.contains('$') || folder.is_empty() {
+            continue;
+        }
+        if let Some(why) =
+            folder.starts_with('/').then(|| super::python::writable_by(ctx, people, trusted, &folder)).flatten()
+        {
+            if !folder.starts_with(&format!("{home}/")) {
+                out.push(CmdIssue {
+                    severity: Severity::High,
+                    reason: format!("puts {folder}, which others can change, first in the search path: {why}"),
+                });
+                continue;
+            }
+        }
+        if odd_hidden(&folder, home) {
+            out.push(CmdIssue {
+                severity: Severity::Medium,
+                reason: format!("puts the hidden folder {folder} first in the search path"),
+            });
         }
     }
     out
@@ -706,19 +718,38 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
         let mut issues: Vec<CmdIssue> = Vec::new();
         let mut told: HashSet<(Severity, String)> = HashSet::new();
         let mut lines = Vec::new();
+        // /etc/environment is read by pam_env, not by a shell: its search path is the whole value,
+        // and aliases, functions, traps and `source` mean nothing there
+        let environment = path == "/etc/environment";
+        if environment {
+            for (line, _, value) in super::hooks::pam_env_file_values(&text).into_iter().filter(|(_, n, _)| n == "PATH")
+            {
+                let found = search_path_issues(ctx, &people, &trusted, &value, home);
+                if !found.is_empty() {
+                    lines.push(line);
+                }
+                for i in found {
+                    if told.insert((i.severity, i.reason.clone())) {
+                        issues.push(i);
+                    }
+                }
+            }
+        }
         for line in text.lines().map(|l| l.trim()).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             // files in a home folder naturally mention that folder
             let own = path.starts_with("/home/") || path.starts_with("/root/");
             let judged = if own { analyze_user_command(line, ctx.cfg) } else { analyze_command(line, ctx.cfg) };
             let mut found: Vec<CmdIssue> = judged.into_iter().filter(|i| i.severity >= Severity::High).collect();
-            found.extend(replacing_aliases(line));
-            for name in replacing_functions(line) {
-                found.push(CmdIssue {
-                    severity: Severity::High,
-                    reason: format!("shell function that replaces {name}"),
-                });
+            if !environment {
+                found.extend(replacing_aliases(line));
+                for name in replacing_functions(line) {
+                    found.push(CmdIssue {
+                        severity: Severity::High,
+                        reason: format!("shell function that replaces {name}"),
+                    });
+                }
+                found.extend(shell_line_extras(ctx, &people, &trusted, line, home));
             }
-            found.extend(shell_line_extras(ctx, &people, &trusted, line, home));
             if (path == "/etc/environment" || path == PAM_ENV) && line.contains("LD_PRELOAD") {
                 found.push(CmdIssue { severity: Severity::Critical, reason: format!("LD_PRELOAD in {path}") });
             }
