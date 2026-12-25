@@ -20,6 +20,7 @@ pub mod keys;
 mod mail_log;
 pub mod packages;
 mod pam_eval;
+mod perl;
 pub mod pycode;
 pub mod python;
 pub mod rules;
@@ -100,6 +101,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     connect_commands::check_connect_commands(ctx, col, &homes);
     mail_log::check_mail_and_log_programs(ctx, col, &homes);
     python::check_python(ctx, col, &homes);
+    perl::check_perl(ctx, col);
     startup::check_startup(ctx, col, &homes);
     editors::check_editors(ctx, col, &homes);
     tool_settings::check_tool_settings(ctx, col, &homes);

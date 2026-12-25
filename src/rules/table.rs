@@ -229,6 +229,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("PERS-APT-DIR", Severity::High),
     ("PERS-APT-INCLUDE", Severity::High),
     ("PERS-HISTORY", Severity::High),
+    ("PERS-PERL-MODULE", Severity::Critical),
     ("PERS-PYTHON-STARTUP", Severity::High),
     ("PERS-PYTHON-PATH", Severity::High),
     ("PERS-PYTHON-WRITABLE", Severity::High),
