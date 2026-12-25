@@ -115,3 +115,86 @@ fn a_command_of_the_suite_in_parentheses_or_a_substitution_is_judged_as_written_
     assert!(tried > 200, "only {tried} lines with a finding");
     assert!(differ.is_empty(), "{} of {tried}:\n{}", differ.len(), differ.join("\n"));
 }
+
+/// The places between two words of a line, outside quotes and substitutions, where a word can be
+/// put in the middle of a command: not before a command's first word, and not after an option
+/// that may take the next word as its value.
+fn middles(line: &str) -> Vec<usize> {
+    let mut out = Vec::new();
+    let (mut quote, mut depth) = (None::<char>, 0usize);
+    let mut word = String::new();
+    let mut previous = String::new();
+    let mut words_in_command = 0usize;
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    for (k, &(at, c)) in chars.iter().enumerate() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '(' => depth += 1,
+            None if c == ')' => depth = depth.saturating_sub(1),
+            None if c == '`' => depth = if depth == 0 { 1 } else { depth - 1 },
+            None => {}
+        }
+        let blank = quote.is_none() && depth == 0 && c.is_whitespace();
+        if !blank {
+            word.push(c);
+            continue;
+        }
+        if word.is_empty() {
+            continue;
+        }
+        previous = std::mem::take(&mut word);
+        if previous.ends_with([';', '|', '&']) || matches!(previous.as_str(), "|" | ";" | "&&" | "||" | "&") {
+            words_in_command = 0;
+            continue;
+        }
+        words_in_command += 1;
+        let next_is_word = chars.get(k + 1).is_some_and(|(_, n)| !n.is_whitespace());
+        let wrapper = matches!(
+            previous.as_str(),
+            "sudo"
+                | "doas"
+                | "env"
+                | "exec"
+                | "nohup"
+                | "nice"
+                | "setsid"
+                | "command"
+                | "timeout"
+                | "stdbuf"
+                | "ionice"
+                | "!"
+        );
+        if words_in_command >= 1 && next_is_word && !previous.starts_with('-') && !wrapper && !previous.contains('=') {
+            out.push(at);
+        }
+    }
+    let _ = previous;
+    out
+}
+
+#[test]
+fn a_substitution_put_in_the_middle_of_a_command_of_the_suite_lowers_nothing() {
+    // 0.40.65 split `useradd -p $(openssl passwd x) -o -u 0 evil` in two at the substitution
+    let cfg = Config::default();
+    let worst = |line: &str| analyze_command(line, &cfg).into_iter().map(|i| i.severity).max();
+    let mut differ = Vec::new();
+    let mut tried = 0;
+    for line in commands_of_the_suite() {
+        let Some(bare) = worst(&line) else { continue };
+        for at in middles(&line) {
+            tried += 1;
+            for word in ["$(true) ", "\"$(true)\" ", "`true` "] {
+                let mut changed = line.clone();
+                changed.insert_str(at + 1, word);
+                if worst(&changed) < Some(bare) {
+                    differ.push(format!("{changed}: {:?} for {bare:?}", worst(&changed)));
+                }
+            }
+        }
+    }
+    scanner::cutshort::take_cut_short();
+    assert!(tried > 500, "only {tried} places");
+    assert!(differ.is_empty(), "{} of {tried}:\n{}", differ.len(), differ.join("\n"));
+}

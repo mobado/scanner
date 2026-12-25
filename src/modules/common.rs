@@ -1135,6 +1135,80 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     } else {
         cmd
     };
+    let mut out = analyze_line(cmd, cfg);
+    // a substitution that stands as a word of its own may give no word at all (`adduser $(true)
+    // anna sudo` is `adduser anna sudo`): the line is judged that way too, the worse of each kept
+    if let Some(without) = without_bare_substitutions(cmd) {
+        for issue in analyze_line(&without, cfg) {
+            match out.iter_mut().find(|i| i.reason == issue.reason) {
+                Some(i) => i.severity = i.severity.max(issue.severity),
+                None => out.push(issue),
+            }
+        }
+    }
+    out
+}
+
+/// The line with every word that is only a command substitution taken out (`$(…)`, a backquote,
+/// `"$(…)"`), or `None` when it has none. Where each parenthesis closes and where the next backquote
+/// stands are found first, so the line is read in time that grows with its length.
+fn without_bare_substitutions(cmd: &str) -> Option<String> {
+    if !cmd.contains("$(") && !cmd.contains('`') {
+        return None;
+    }
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut closes: Vec<Option<usize>> = vec![None; chars.len()];
+    let mut open = Vec::new();
+    for (at, c) in chars.iter().enumerate() {
+        match c {
+            '(' => open.push(at),
+            ')' => {
+                if let Some(from) = open.pop() {
+                    closes[from] = Some(at);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut next_tick: Vec<Option<usize>> = vec![None; chars.len() + 1];
+    for at in (0..chars.len()).rev() {
+        next_tick[at] = if chars[at] == '`' { Some(at) } else { next_tick[at + 1] };
+    }
+    // where a substitution that starts at `at` ends (one past it), quoted or not
+    let ends = |at: usize| -> Option<usize> {
+        let quoted = chars[at] == '"';
+        let start = at + usize::from(quoted);
+        let end = match chars.get(start)? {
+            '`' => next_tick[start + 1]? + 1,
+            '$' if chars.get(start + 1) == Some(&'(') => closes[start + 1]? + 1,
+            _ => return None,
+        };
+        if quoted {
+            (chars.get(end) == Some(&'"')).then_some(end + 1)
+        } else {
+            Some(end)
+        }
+    };
+    let mut out = String::with_capacity(cmd.len());
+    let mut removed = false;
+    let mut at = 0;
+    while at < chars.len() {
+        if at == 0 || chars[at - 1].is_whitespace() {
+            if let Some(end) = ends(at).filter(|end| chars.get(*end).is_none_or(|c| c.is_whitespace())) {
+                // the blank after it goes too, so that the words around meet as written
+                removed = true;
+                at = end + 1;
+                continue;
+            }
+        }
+        out.push(chars[at]);
+        at += 1;
+    }
+    removed.then_some(out)
+}
+
+/// [`analyze_command`] for a line already cut to length.
+fn analyze_line(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     let mut out = Vec::new();
     let lower = cmd.to_lowercase();
     let mut add = |sev: Severity, reason: &str| {
