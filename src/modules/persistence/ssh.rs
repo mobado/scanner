@@ -432,6 +432,16 @@ pub fn sshd_line(line: &str) -> Option<(String, Option<Vec<String>>)> {
     if t.is_empty() || t.starts_with('#') {
         return None;
     }
+    // a keyword in double quotes ends at the closing quote, with the value right after it or past
+    // blanks (`"PermitRootLogin"yes`); an empty one (`""`) is passed over, as `sshd -T` shows
+    if let Some(quoted) = t.strip_prefix('"') {
+        if let Some((keyword, rest)) = quoted.split_once('"') {
+            if keyword.is_empty() {
+                return sshd_line(rest);
+            }
+            return Some((keyword.to_lowercase(), config_words(rest.trim_start_matches([' ', '\t']))));
+        }
+    }
     let end = t.find([' ', '\t', '=']).unwrap_or(t.len());
     let (keyword, rest) = t.split_at(end);
     let rest = rest.trim_start_matches([' ', '\t']);

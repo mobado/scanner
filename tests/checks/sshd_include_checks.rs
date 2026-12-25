@@ -375,6 +375,35 @@ fn line_ends_are_taken_off_before_the_value_is_read() {
 }
 
 #[test]
+fn a_keyword_in_double_quotes_is_read_as_sshd_reads_it() {
+    // `sshd -T -f` (OpenSSH 10.0p1 of Debian 13) takes all of these as PermitRootLogin yes; 0.40.64
+    // read none of them
+    for line in [
+        "\"PermitRootLogin\" yes",
+        "\"permitrootlogin\"\tyes",
+        " \"PermitRootLogin\" yes",
+        "\"PermitRootLogin\"yes",
+        "\"\" PermitRootLogin yes",
+    ] {
+        let (key, words) = scanner::modules::persistence::ssh::sshd_line(line).expect("a line");
+        assert_eq!((key.as_str(), words.expect("words")), ("permitrootlogin", vec!["yes".to_string()]), "{line:?}");
+    }
+    // and these it refuses: no PermitRootLogin with the value yes
+    for line in
+        ["'PermitRootLogin' yes", "\"PermitRootLogin yes\"", "\"Permit\"RootLogin yes", "\"PermitRootLogin\"=yes"]
+    {
+        let read = scanner::modules::persistence::ssh::sshd_line(line);
+        assert!(
+            read.as_ref().is_none_or(|(k, w)| k != "permitrootlogin" || w.as_deref() != Some(&["yes".to_string()][..])),
+            "{line:?}: {read:?}"
+        );
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (settings, _) = settings_read(dir.path(), "\"PermitRootLogin\" yes\n");
+    assert_eq!(sshd_effective(&settings, "permitrootlogin").map(|s| s.value.as_str()), Some("yes"));
+}
+
+#[test]
 fn wildcards_match_bytes_as_sshds_glob_does_in_the_c_locale() {
     // å is two bytes
     assert!(glob_name_matches("??.conf", "å.conf"));
