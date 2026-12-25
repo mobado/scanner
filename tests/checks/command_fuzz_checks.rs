@@ -1,5 +1,5 @@
 //! Every command line of the test suite, changed at random: letters of more than one byte (`å`,
-//! `é`, `–`, an emoji), quotes, `$(` and redirections put in, characters taken out. The analysis of
+//! `é`, `–`, an emoji), quotes, parentheses, backquotes, `$(`, `$X` and redirections put in, characters taken out. The analysis of
 //! a command may judge them as it likes, but must never stop: a panic in it stops the module that
 //! reads a user's `.bashrc` or shell history (0.40.63, `usermod -å`). The changes come from a fixed
 //! seed, so a failing line is the same at every run.
@@ -60,7 +60,10 @@ fn commands_of_the_suite() -> Vec<String> {
 
 /// The line with one to four changes at places on letter boundaries.
 fn changed(line: &str, rng: &mut Rng) -> String {
-    const PUT_IN: [&str; 16] = ["å", "é", "–", "😀", "\"", "'", "$(", ")", ">", "2>", "<", "|", "-", "-é", "\\", "ß"];
+    const PUT_IN: [&str; 21] = [
+        "å", "é", "–", "😀", "\"", "'", "$(", ")", ">", "2>", "<", "|", "-", "-é", "\\", "ß", "(", "`", "$X", "${X}",
+        " $X ",
+    ];
     let mut text = line.to_string();
     for _ in 0..1 + rng.next() % 4 {
         let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
@@ -87,4 +90,26 @@ fn a_hundred_thousand_changed_command_lines_stop_no_analysis() {
         assert!(done.is_ok(), "line {n} stopped the analysis: {line:?}");
     }
     scanner::cutshort::take_cut_short();
+}
+
+#[test]
+fn a_command_of_the_suite_in_parentheses_or_a_substitution_is_judged_as_written_out() {
+    // 0.40.64 gave nothing for `(nc -e /bin/sh x) &` or `$(python3 -c …)`: the parenthesis stuck to
+    // the program's name
+    let cfg = Config::default();
+    let worst = |line: &str| analyze_command(line, &cfg).into_iter().map(|i| i.severity).max();
+    let mut differ = Vec::new();
+    let mut tried = 0;
+    for line in commands_of_the_suite() {
+        let Some(bare) = worst(&line) else { continue };
+        tried += 1;
+        for wrapped in [format!("({line})"), format!("$({line})"), format!("`{line}`"), format!("x=$({line})")] {
+            if worst(&wrapped) < Some(bare) {
+                differ.push(format!("{wrapped}: {:?} for {:?}", worst(&wrapped), bare));
+            }
+        }
+    }
+    scanner::cutshort::take_cut_short();
+    assert!(tried > 200, "only {tried} lines with a finding");
+    assert!(differ.is_empty(), "{} of {tried}:\n{}", differ.len(), differ.join("\n"));
 }
