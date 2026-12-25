@@ -103,7 +103,9 @@ fn a_command_of_the_suite_in_parentheses_or_a_substitution_is_judged_as_written_
     for line in commands_of_the_suite() {
         let Some(bare) = worst(&line) else { continue };
         tried += 1;
-        for wrapped in [format!("({line})"), format!("$({line})"), format!("`{line}`"), format!("x=$({line})")] {
+        // backquotes do not nest unescaped: a line that holds one means something else inside them
+        let quoted = (!line.contains('`')).then(|| format!("`{line}`"));
+        for wrapped in [format!("({line})"), format!("$({line})"), format!("x=$({line})")].into_iter().chain(quoted) {
             if worst(&wrapped) < Some(bare) {
                 differ.push(format!("{wrapped}: {:?} for {:?}", worst(&wrapped), bare));
             }

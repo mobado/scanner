@@ -123,6 +123,7 @@ mod startup_checks;
 mod startup_paths_checks;
 mod steam_checks;
 mod subject_checks;
+mod substitution_word_checks;
 mod sysctl_file_checks;
 mod sysroot_checks;
 mod time_limit_checks;
