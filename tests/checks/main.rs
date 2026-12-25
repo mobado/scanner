@@ -50,6 +50,7 @@ mod environment_checks;
 mod environment_desktops;
 mod exec_change_checks;
 mod extension_checks;
+mod firefox_autoconfig_checks;
 mod firewall_files_checks;
 mod firewall_on_checks;
 mod flow_checks;

@@ -222,16 +222,36 @@ pub fn firefox_addons(data: &Value) -> Vec<AddOn> {
     out
 }
 
-/// Settings in `prefs.js` or `user.js` that redirect or open up Firefox: (severity, description).
-pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
+/// The values that Firefox's preference lines set, the last one of each name: `user_pref(...)` in a
+/// profile, and `pref`, `defaultPref`, `lockPref` and `sticky_pref` in the program's own default
+/// files and its autoconfig script (where `pref("name", value, locked)` locks it).
+pub fn pref_values(prefs: &str) -> std::collections::BTreeMap<String, String> {
     let mut map = std::collections::BTreeMap::new();
     for line in prefs.lines() {
-        let Some(rest) = line.trim().strip_prefix("user_pref(\"") else { continue };
+        let line = line.trim();
+        let Some(rest) = ["user_pref(", "pref(", "defaultPref(", "lockPref(", "sticky_pref("]
+            .iter()
+            .find_map(|f| line.strip_prefix(f))
+            .and_then(|r| r.trim_start().strip_prefix('"'))
+        else {
+            continue;
+        };
         let Some((key, value)) = rest.split_once('"') else { continue };
-        let value =
-            value.trim_start_matches(',').trim().trim_end_matches(';').trim_end_matches(')').trim().trim_matches('"');
-        map.insert(key.to_string(), value.to_string());
+        let mut value =
+            value.trim_start().trim_start_matches(',').trim().trim_end_matches(';').trim_end_matches(')').trim();
+        for flag in ["locked", "sticky"] {
+            if let Some(v) = value.strip_suffix(flag).map(str::trim_end).and_then(|v| v.strip_suffix(',')) {
+                value = v.trim_end();
+            }
+        }
+        map.insert(key.to_string(), value.trim_matches('"').to_string());
     }
+    map
+}
+
+/// Settings in `prefs.js` or `user.js` that redirect or open up Firefox: (severity, description).
+pub fn firefox_settings(prefs: &str) -> Vec<(Severity, String)> {
+    let map = pref_values(prefs);
     let get = |k: &str| map.get(k).map(String::as_str).unwrap_or("");
     let mut out = Vec::new();
     match get("network.proxy.type") {
@@ -572,6 +592,111 @@ fn check_firefox(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     }
 }
 
+/// Firefox's folders: the program folder, which its autoconfig script is relative to.
+const FIREFOX_PROGRAMS: [&str; 3] = ["/usr/lib/firefox-esr", "/usr/lib/firefox", "/opt/firefox"];
+/// At most this many default preference files are read, each and the scripts up to this size.
+const FIREFOX_PREF_FILES: usize = 200;
+const FIREFOX_PREF_BYTES: u64 = 4 * 1024 * 1024;
+/// Words of an autoconfig script that start programs.
+const STARTS_PROGRAMS: [&str; 6] =
+    ["nsIProcess", "@mozilla.org/process/util", "Subprocess", "subprocess.sys.mjs", "child_process", ".launch("];
+
+/// Firefox's default preference files: (program folder, file). `/etc/firefox-esr` is Debian's own.
+fn default_pref_files(ctx: &ScanCtx) -> (Vec<(&'static str, String)>, bool) {
+    let mut out = Vec::new();
+    for program in FIREFOX_PROGRAMS {
+        let mut dirs = vec![format!("{program}/defaults/pref"), format!("{program}/browser/defaults/preferences")];
+        if program == "/usr/lib/firefox-esr" {
+            dirs.push("/etc/firefox-esr".into());
+        }
+        for dir in dirs {
+            let names = ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(".js"));
+            out.extend(names.map(|n| (program, format!("{dir}/{n}"))));
+        }
+    }
+    let capped = out.len() > FIREFOX_PREF_FILES;
+    out.truncate(FIREFOX_PREF_FILES);
+    (out, capped)
+}
+
+/// The autoconfig script that a set of default preferences names, decoded: (path, text, whether it
+/// was hidden). Firefox subtracts `general.config.obscure_value` (13 unless set) from every byte.
+fn autoconfig_script(
+    ctx: &ScanCtx,
+    program: &str,
+    prefs: &std::collections::BTreeMap<String, String>,
+) -> Option<(String, String, bool)> {
+    let name = prefs.get("general.config.filename").filter(|n| !n.is_empty())?;
+    let path = crate::pkgverify::tidy(&format!("{program}/{name}"));
+    let bytes = ctx.sys.read_bytes_max(&path, FIREFOX_PREF_BYTES).ok()?;
+    let shift = prefs.get("general.config.obscure_value").and_then(|v| v.parse::<u8>().ok()).unwrap_or(13);
+    let text = String::from_utf8_lossy(&bytes.iter().map(|b| b.wrapping_sub(shift)).collect::<Vec<u8>>()).into_owned();
+    Some((path, text, shift != 0))
+}
+
+/// Firefox's default preference files and the autoconfig scripts they name, for the baseline.
+pub(crate) fn firefox_system_files(ctx: &ScanCtx) -> Vec<String> {
+    let mut out = Vec::new();
+    for (program, file) in default_pref_files(ctx).0 {
+        let Ok(text) = ctx.sys.read_string_max(&file, FIREFOX_PREF_BYTES) else { continue };
+        if let Some((script, _, _)) = autoconfig_script(ctx, program, &pref_values(&text)) {
+            out.push(script);
+        }
+        out.push(file);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What a Firefox autoconfig script does that matters: it runs with the browser's full rights at
+/// every start, so one that starts programs or turns its sandbox off is a strong sign.
+pub fn autoconfig_findings(script: &str, text: &str, sandbox_off: bool, hidden: bool) -> Vec<(Severity, String)> {
+    let mut out = vec![(Severity::Medium, format!("Firefox runs an autoconfig script at every start: {script}"))];
+    if sandbox_off {
+        out.push((
+            Severity::High,
+            "the script runs outside its sandbox (general.config.sandbox_enabled = false)".into(),
+        ));
+    }
+    if hidden {
+        out.push((Severity::Medium, "the script is hidden (general.config.obscure_value is not 0)".into()));
+    }
+    if let Some(word) = STARTS_PROGRAMS.iter().find(|w| text.contains(**w)) {
+        out.push((Severity::High, format!("the script starts programs ({word})")));
+    }
+    out.extend(firefox_settings(text));
+    out
+}
+
+fn check_firefox_defaults(ctx: &ScanCtx, col: &mut Collector) {
+    let (files, capped) = default_pref_files(ctx);
+    if capped {
+        col.note(format!("Firefox: only the first {FIREFOX_PREF_FILES} default preference files were read"));
+    }
+    let unchanged = |path: &str| {
+        matches!(
+            crate::pkgverify::verify_paths(ctx.sys, &[path.to_string()], std::time::SystemTime::UNIX_EPOCH)
+                .remove(path),
+            Some(crate::pkgverify::Verdict::Upgraded { .. } | crate::pkgverify::Verdict::MatchesButNoUpgrade { .. })
+        )
+    };
+    for (program, file) in files {
+        let Ok(text) = ctx.sys.read_string_max(&file, FIREFOX_PREF_BYTES) else { continue };
+        let prefs = pref_values(&text);
+        let script = autoconfig_script(ctx, program, &prefs).filter(|(path, _, _)| !unchanged(path));
+        if script.is_none() && unchanged(&file) {
+            continue;
+        }
+        let mut found = firefox_settings(&text);
+        if let Some((path, script_text, hidden)) = script {
+            let sandbox_off = prefs.get("general.config.sandbox_enabled").is_some_and(|v| v == "false");
+            found.extend(autoconfig_findings(&path, &script_text, sandbox_off, hidden));
+        }
+        report_settings(col, &file, found);
+    }
+}
+
 /// Start options in launchers a user (or malware) can change without root.
 fn check_launchers(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     const BROWSERS: [&str; 7] = ["chrom", "brave", "firefox", "msedge", "microsoft-edge", "vivaldi", "opera"];
@@ -707,5 +832,6 @@ pub(crate) fn check_browsers(ctx: &ScanCtx, col: &mut Collector, homes: &[String
         check_launchers(ctx, col, home);
     }
     check_policies(ctx, col);
+    check_firefox_defaults(ctx, col);
     check_native_messaging(ctx, col, homes);
 }

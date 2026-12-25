@@ -280,7 +280,11 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 156] = [
+pub const NEWLY_TRACKED: [(&str, &str); 160] = [
+    ("/usr/lib/firefox-esr/", "0.40.65"),
+    ("/usr/lib/firefox/", "0.40.65"),
+    ("/opt/firefox/", "0.40.65"),
+    ("/etc/firefox-esr/", "0.40.65"),
     ("/.local/share/plasma/plasmoids/", "0.40.65"),
     ("/.local/share/konsole/", "0.40.65"),
     ("/.local/share/krunner/dbusplugins/", "0.40.65"),
