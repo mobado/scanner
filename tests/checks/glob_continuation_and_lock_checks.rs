@@ -112,6 +112,12 @@ fn peak_kb() -> u64 {
 
 #[test]
 fn a_tree_of_5000_levels_is_cut_noted_and_cheap() {
+    // the peak memory is the process's: measured alone in a process, not beside other tests
+    if !crate::cpu::in_a_process_of_its_own(
+        "glob_continuation_and_lock_checks::a_tree_of_5000_levels_is_cut_noted_and_cheap",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     deep_tree(&root.join("srv/deep"), 5000);

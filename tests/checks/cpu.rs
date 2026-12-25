@@ -31,3 +31,27 @@ pub fn best_of_three<T>(work: impl Fn() -> T) -> Duration {
 pub fn grows_linearly(small: Duration, large: Duration) -> bool {
     large < Duration::from_millis(50) || large < small * 3
 }
+
+/// Run the test named `test` in a process of its own and say whether this is that process. A
+/// test that measures the most memory the process has held (`VmHWM`) measures every test that
+/// runs beside it in the same process; alone in a process it measures itself. In the first
+/// process this runs the test binary again with only that test, and fails if it fails there.
+#[allow(clippy::disallowed_methods)] // the test binary itself, started again
+pub fn in_a_process_of_its_own(test: &str) -> bool {
+    const ALONE: &str = "SCANNER_TEST_ALONE";
+    if std::env::var(ALONE).is_ok_and(|t| t == test) {
+        return true;
+    }
+    let done = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args([test, "--exact", "--test-threads=1"])
+        .env(ALONE, test)
+        .output()
+        .expect("run the test alone");
+    assert!(
+        done.status.success() && String::from_utf8_lossy(&done.stdout).contains("1 passed"),
+        "{test} alone:\n{}\n{}",
+        String::from_utf8_lossy(&done.stdout),
+        String::from_utf8_lossy(&done.stderr)
+    );
+    false
+}
