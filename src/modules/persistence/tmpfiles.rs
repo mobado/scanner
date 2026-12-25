@@ -17,8 +17,20 @@ const TMPFILES_DIRS: [&str; 4] =
 /// (sudo, PAM), its timed jobs (`/etc/cron*`), systemd's units, the accounts, groups and their
 /// passwords (also systemd's userdb), the libraries loaded into every program and the loader's
 /// folders, the programs found before the system's (`/usr/local/bin`), systemd's credentials and
-/// system extensions, udev's rules, the login scripts, and root's keys and shell files. Whatever writes there runs as root, or logs in as root.
-const GUARDED: [&str; 31] = [
+/// system extensions, udev's rules, the login scripts, and root's keys and shell files; also sshd's
+/// settings, the crontabs, apt's settings, the files every shell and program reads at start
+/// (`/etc/profile`, `/etc/environment`, `/etc/bash.bashrc`, `/etc/ld.so.conf`), Perl's first folder
+/// and `/usr`. Whatever writes there runs as root, or logs in as root.
+const GUARDED: [&str; 40] = [
+    "/etc/ssh",
+    "/var/spool/cron",
+    "/etc/apt",
+    "/etc/profile",
+    "/etc/environment",
+    "/etc/bash.bashrc",
+    "/etc/ld.so.conf",
+    "/etc/perl",
+    "/usr",
     "/etc/sudoers",
     "/etc/sudoers.d",
     "/etc/cron",
@@ -178,8 +190,22 @@ fn carried_out(path: &str) -> Option<String> {
     Some(format!("/{}", parts.join("/")))
 }
 
-/// A tmpfiles line that writes in [`GUARDED`], read as systemd reads it: (what it does, the path
-/// it is carried out on).
+/// What a line of these types does to a folder and everything in it: copies into it (`C`), puts a
+/// link in its place (`L`), removes it (`R`) or sets owner and mode (`Z`, and `z` on the folder
+/// itself, which opens it to others). On a folder above a guarded place (`/etc`, `/`) that reaches
+/// the guarded place too.
+fn whole_folder(kind: &str) -> Option<&'static str> {
+    Some(match kind.trim_end_matches(['+', '!', '-', '=', '~', '^']) {
+        "C" => "copies files",
+        "L" => "makes a link",
+        "R" => "removes everything",
+        "Z" | "z" => "sets owner and mode",
+        _ => return None,
+    })
+}
+
+/// A tmpfiles line that writes in [`GUARDED`], or changes a whole folder above one, read as
+/// systemd reads it: (what it does, the path it is carried out on).
 pub fn guarded_change(line: &str) -> Option<(&'static str, String)> {
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
@@ -187,12 +213,19 @@ pub fn guarded_change(line: &str) -> Option<(&'static str, String)> {
     }
     // the type, the path, the mode, the user, the group and the age; the rest is the argument
     let words = tmpfiles_words(line, 6)?;
-    let what = changes(words.first()?)?;
+    let kind = words.first()?;
     let path = carried_out(words.get(1)?)?;
     let inside = GUARDED
         .iter()
         .any(|g| path == *g || path.starts_with(&format!("{g}/")) || (*g == "/etc/cron" && path.starts_with(g)));
-    inside.then_some((what, path))
+    if inside {
+        return Some((changes(kind)?, path));
+    }
+    let above = GUARDED.iter().any(|g| path == "/" || g.starts_with(&format!("{path}/")));
+    if above {
+        return Some((whole_folder(kind)?, path));
+    }
+    None
 }
 
 pub fn check_tmpfiles(ctx: &ScanCtx, col: &mut Collector) {
@@ -233,7 +266,7 @@ pub fn check_tmpfiles(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(clip(&lines.join("\n"), 800))
                 .about(found.iter().map(|(_, line, _, _)| format!("{path}: {line}")))
                 .description(format!(
-                    "systemd-tmpfiles carries out these lines as root at every boot ({}). A file written this way in the rules of sudo or PAM, /etc/cron*, /etc/systemd or /run/systemd/system, the accounts or their passwords, /etc/ld.so.preload, /etc/profile.d, /etc/udev, or root's keys or shell files gives root, or a login as root, and comes back after it is removed. No package owns this file as it is.",
+                    "systemd-tmpfiles carries out these lines as root at every boot ({}). A file written this way in the rules of sudo or PAM, /etc/cron* or the crontabs, /etc/systemd or /run/systemd/system, the accounts or their passwords, sshd's or apt's settings, /etc/ld.so.preload, /etc/environment, /etc/profile, /etc/profile.d, /etc/udev, /usr, or root's keys or shell files (or a folder above them copied, linked, removed or opened) gives root, or a login as root, and comes back after it is removed. No package owns this file as it is.",
                     targets.join("; ")
                 ))
                 .verify(Verify::cmd("cat").arg(path))

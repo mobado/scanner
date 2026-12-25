@@ -136,6 +136,36 @@ fn a_tmpfiles_line_is_read_as_systemd_reads_it() {
 }
 
 #[test]
+fn tmpfiles_lines_that_systemd_tmpfiles_carried_out_in_more_places_are_high() {
+    // each was created by the real systemd-tmpfiles; 0.40.64 gave nothing
+    for line in [
+        "C+ /etc - - - - /opt/e",
+        "f /etc/environment 0644 root root - LD_PRELOAD=/opt/x.so",
+        "f /var/spool/cron/crontabs/root 0600 root root - * * * * * /opt/x",
+        "f /etc/ssh/sshd_config.d/z.conf 0644 root root - PermitRootLogin yes",
+        "L+ /etc/apt/apt.conf.d/99 - - - - /opt/a",
+        "f /etc/profile 0644 root root - x",
+        "f /etc/bash.bashrc 0644 root root - x",
+        "f /etc/ld.so.conf 0644 root root - /opt/lib",
+        "f /etc/perl/strict.pm 0644 root root - x",
+        "L+ /usr/bin/sudo - - - - /opt/x",
+        // a copy, link, removal or new owner of a folder above a guarded place
+        "C /etc/ssh - - - - /opt/s",
+        "L+ /etc - - - - /opt/etc",
+        "R /etc - - - -",
+        "Z / 0777 - - -",
+        "z /etc 0777 - - -",
+    ] {
+        let found = tmpfiles_of(&format!("{line}\n"));
+        assert!(found.iter().any(|(s, _)| *s == Severity::High), "{line}: {found:?}");
+    }
+    // a folder made above a guarded place, or a file beside one, is nothing
+    for line in ["d /etc 0755 root root -", "f /etc/motd 0644 root root - hello", "d /var/spool 0755 - - -"] {
+        assert_eq!(tmpfiles_of(&format!("{line}\n")), [], "{line}");
+    }
+}
+
+#[test]
 fn every_place_where_root_keeps_its_rules_and_logins_is_guarded() {
     for path in [
         "/etc/sudoers",
@@ -193,7 +223,9 @@ fn the_account_lists_the_loaders_folder_the_local_programs_and_the_credential_pl
         let found = tmpfiles_of(&format!("f+ {path} - - - - x\n"));
         assert!(found.iter().any(|(s, e)| *s == Severity::High && e.contains(path)), "{path}: {found:?}");
     }
-    for path in ["/etc/group-", "/etc/gshadow-", "/usr/local/binx/y", "/etc/userdbx", "/etc/extensions.d/x"] {
+    for path in ["/etc/group-", "/etc/gshadow-", "/etc/userdbx", "/etc/extensions.d/x"] {
         assert_eq!(tmpfiles_of(&format!("f+ {path} - - - - x\n")), [], "{path}");
     }
+    // since 0.40.65 all of /usr is guarded, so a name beside /usr/local/bin is in it too
+    assert!(!tmpfiles_of("f+ /usr/local/binx/y - - - - x\n").is_empty());
 }
