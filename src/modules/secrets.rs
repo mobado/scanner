@@ -283,6 +283,22 @@ fn odd_file(cfg: &Config, path: &str) -> bool {
     temp || path.starts_with("./") || risky_home_place(home.as_deref().unwrap_or(path), cfg).is_some()
 }
 
+/// The first path of a value (its parts at `:` and blanks that hold a `/`) in a temporary, download
+/// or cache folder, the wastebasket or a hidden file, or relative to where a program starts.
+/// With `dotfiles`, a hidden file or folder is not odd (a home folder's own start files).
+fn odd_path<'a>(cfg: &Config, value: &'a str, dotfiles: bool) -> Option<&'a str> {
+    value.split([':', ' ', '\t']).filter(|p| p.contains('/')).find(|path| {
+        let home = ["~/", "$HOME/", "${HOME}/", "%h/"]
+            .iter()
+            .find_map(|p| path.strip_prefix(p))
+            .map(|r| format!("/home/user/{r}"));
+        let place = risky_home_place(home.as_deref().unwrap_or(path), cfg);
+        (cfg.is_temp_path(path) && !path.starts_with("/tmp/.mount_"))
+            || path.starts_with("./")
+            || place.is_some_and(|why| !(dotfiles && why == "a hidden file"))
+    })
+}
+
 /// The programs Debian's own packages tell `less` to run.
 const LESS_FILTERS: [&str; 7] = [
     "lesspipe",
@@ -338,7 +354,7 @@ pub fn judge_variable_on(
         "BASH_ENV" => judged(value, Severity::Medium, "every shell script runs"),
         "PERL5OPT" => judged(argument(&["-M", "-m", "-d"])?, Severity::Low, "every Perl program loads"),
         "RUBYOPT" => judged(argument(&["-r"])?, Severity::Low, "every Ruby program loads"),
-        "JAVA_TOOL_OPTIONS" | "_JAVA_OPTIONS" => judged(
+        "JAVA_TOOL_OPTIONS" | "_JAVA_OPTIONS" | "JDK_JAVA_OPTIONS" => judged(
             words.iter().find_map(|w| w.strip_prefix("-javaagent:"))?,
             Severity::Medium,
             "every Java program loads",
@@ -348,6 +364,18 @@ pub fn judge_variable_on(
             (!known).then(|| (Severity::High, format!("every program loads the audit library {value}")))
         }
         "GCONV_PATH" => judged(value, Severity::Medium, "programs load text conversion code from"),
+        // code or settings that load code, named by a path: only an odd place is told (the names of
+        // modules and the paths of the system, sandboxes and AppImages are everyday)
+        "OPENSSL_CONF" | "GTK_MODULES" | "GIO_EXTRA_MODULES" | "QT_QPA_PLATFORM_PLUGIN_PATH" => {
+            let odd = odd_path(cfg, value, false)?;
+            Some((Severity::High, format!("programs load code or its settings from {odd} (from an unusual place)")))
+        }
+        // the folder zsh reads its start files from, and the file an interactive sh runs: one's own
+        // start files are hidden files of the home folder
+        "ZDOTDIR" | "ENV" => {
+            let odd = odd_path(cfg, value, true)?;
+            Some((Severity::High, format!("shells run their start files from {odd} (from an unusual place)")))
+        }
         "PYTHONPATH" | "PERL5LIB" | "RUBYLIB" | "NODE_PATH" | "QT_PLUGIN_PATH" | "GTK_PATH" => {
             let odd = paths().find(|p| cfg.is_temp_path(p) && !p.starts_with("/tmp/.mount_"))?;
             Some((Severity::High, format!("libraries are loaded from the temporary folder {odd}")))

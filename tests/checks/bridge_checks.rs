@@ -107,6 +107,41 @@ fn only_the_browser_should_open_its_saved_passwords() {
 }
 
 #[test]
+fn more_variables_that_load_code_or_start_files_are_judged_by_the_path_they_name() {
+    let cfg = Config::default();
+    let level = |n: &str, v: &str| judge_variable(&cfg, n, v).map(|r| r.0);
+    // 0.40.64 judged none of these
+    for (name, value) in [
+        ("OPENSSL_CONF", "/tmp/o.cnf"),
+        ("GTK_MODULES", "gail:/tmp/m.so"),
+        ("GIO_EXTRA_MODULES", "/dev/shm/m"),
+        ("QT_QPA_PLATFORM_PLUGIN_PATH", "/var/tmp/q"),
+        ("ZDOTDIR", "/tmp/z"),
+        ("ZDOTDIR", "/home/anna/Downloads/z"),
+        ("ENV", "/dev/shm/e"),
+    ] {
+        assert_eq!(level(name, value), Some(Severity::High), "{name}={value}");
+    }
+    assert_eq!(level("JDK_JAVA_OPTIONS", "-javaagent:/tmp/a.jar"), Some(Severity::High));
+    assert_eq!(level("JDK_JAVA_OPTIONS", "-javaagent:/opt/apm/agent.jar"), Some(Severity::Medium));
+    // names, the system's own files, a sandbox's paths and one's own start files are quiet
+    for (name, value) in [
+        ("GTK_MODULES", "gail:atk-bridge"),
+        ("GTK_MODULES", "appmenu-gtk-module"),
+        ("GIO_EXTRA_MODULES", "/app/lib/gio/modules"),
+        ("QT_QPA_PLATFORM_PLUGIN_PATH", "/tmp/.mount_appXyz/usr/plugins"),
+        ("OPENSSL_CONF", "/etc/ssl/openssl.cnf"),
+        ("ZDOTDIR", "$HOME/.config/zsh"),
+        ("ZDOTDIR", "~/.zsh"),
+        ("ZDOTDIR", "/home/anna/.config/zsh"),
+        ("ENV", "$HOME/.shrc"),
+        ("JDK_JAVA_OPTIONS", "-Xmx2g"),
+    ] {
+        assert_eq!(level(name, value), None, "{name}={value}");
+    }
+}
+
+#[test]
 fn variables_that_load_code_and_secrets_are_never_printed() {
     let cfg = Config::default();
     let level = |n: &str, v: &str| judge_variable(&cfg, n, v).map(|r| r.0);
