@@ -283,22 +283,25 @@ def mut_case(seed, k):
 def spares_a_password(listed):
     """Does `sudo -l -U anna` show a setting or a rule that spares her the password? `!authenticate`
     among the settings, or a command after `NOPASSWD:` (until a `PASSWD:`) that is not a
-    negation: `NOPASSWD: !/bin/ls` alone allows nothing."""
+    negation: `NOPASSWD: !/bin/ls` alone allows nothing. Only a command's first word is its program:
+    in `!/bin/ls ALL` the `ALL` is an argument."""
     if "!authenticate" in listed:
         return True
     for line in listed.splitlines():
         if "NOPASSWD:" not in line:
             continue
-        free = False
+        free, program = False, True
         for word in line.replace(",", " , ").split():
-            if word == "NOPASSWD:":
-                free = True
-            elif word == "PASSWD:":
-                free = False
-            elif word.endswith(":") and word[:-1].isupper() or word in (",",) or word.startswith("("):
+            if word in ("NOPASSWD:", "PASSWD:"):
+                free, program = word == "NOPASSWD:", True
+            elif word.endswith(":") and word[:-1].isupper() or word.startswith("("):
                 continue
-            elif free and not word.startswith("!") and (word.startswith(("/", "^")) or word in ("ALL", "sudoedit")):
-                return True
+            elif word == ",":
+                program = True
+            elif program:
+                program = False
+                if free and not word.startswith("!") and (word.startswith(("/", "^")) or word in ("ALL", "sudoedit")):
+                    return True
     return False
 
 

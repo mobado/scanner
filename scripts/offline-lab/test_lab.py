@@ -805,6 +805,9 @@ class Comparison(unittest.TestCase):
         self.assertFalse(spares("    (root) NOPASSWD: SETENV: !/bin/ls"))
         self.assertFalse(spares("    (ALL) NOPASSWD: !/bin/ls, PASSWD: ALL"))
         self.assertFalse(spares("    (ALL : ALL) ALL"))
+        # an argument is no command (case 12997 of seed 1877698506: `NOPASSWD:! /bin/ls ALL`)
+        self.assertFalse(spares("    (root) NOPASSWD: !/bin/ls ALL"))
+        self.assertTrue(spares("    (root) NOPASSWD: !/bin/ls ALL, /bin/ls ALL"))
 
     def test_the_sudo_cases_hold_the_lines_0_40_62_misread(self):
         # quotes and escapes in names, blanks and lists after Defaults:, ! and @, several `!`,
