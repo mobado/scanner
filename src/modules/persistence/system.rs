@@ -1084,10 +1084,13 @@ fn check_sudo_conf(ctx: &ScanCtx, col: &mut Collector) {
     for (lineno, line) in sudo_lines(&text, false) {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (Some(kind), Some(file)) = (words.first(), words.get(2)) else { continue };
-        if kind.starts_with('#') || !(*kind == "Plugin" || (*kind == "Path" && words.get(1) != Some(&"devsearch"))) {
+        // sudo reads the words in any case: `plugin`, `PATH plugin_dir`
+        let kind = kind.to_ascii_lowercase();
+        let devsearch = words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("devsearch"));
+        if kind.starts_with('#') || !(kind == "plugin" || (kind == "path" && !devsearch)) {
             continue;
         }
-        let file = if file.starts_with('/') || *kind == "Path" {
+        let file = if file.starts_with('/') || kind == "path" {
             file.to_string()
         } else {
             format!("/usr/libexec/sudo/{file}")

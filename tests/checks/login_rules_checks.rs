@@ -172,6 +172,33 @@ fn sudo_conf_plugins_must_be_files_of_the_system() {
 }
 
 #[test]
+fn sudo_conf_words_are_read_in_any_case_as_sudo_reads_them() {
+    // the real sudo loads `plugin sudoers_policy /x.so` and reads `PATH plugin_dir /x`; 0.40.64
+    // compared with `Plugin` and `Path` exactly
+    for line in [
+        "plugin sudoers_policy /var/tmp/x.so",
+        "PLUGIN sudoers_policy /var/tmp/x.so",
+        "PATH plugin_dir /var/tmp/x",
+        "path askpass /var/tmp/a",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/sudo.conf", &format!("{line}\n"));
+        let found = rules(dir.path());
+        assert_eq!(
+            found.iter().filter(|(r, s)| r == "PERS-SUDO-PLUGIN" && *s == Severity::High).count(),
+            1,
+            "{line}: {found:?}"
+        );
+    }
+    // devsearch is a list of folders for terminals, in any case too
+    for line in ["PATH devsearch /dev/pts:/dev", "path DevSearch /dev/pts:/dev"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/sudo.conf", &format!("{line}\n"));
+        assert!(!rules(dir.path()).iter().any(|(r, _)| r == "PERS-SUDO-PLUGIN"), "{line}");
+    }
+}
+
+#[test]
 fn cron_variables_that_run_something_are_judged() {
     assert_eq!(cron_variable("SHELL = /var/tmp/x"), Some(("SHELL".into(), "/var/tmp/x".into())));
     assert_eq!(cron_variable("0 3 * * * root true"), None);
