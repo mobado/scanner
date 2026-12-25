@@ -172,8 +172,9 @@ pub fn is_unidentified(subject: &str) -> bool {
 /// Subjects longer than this are cut, and kept distinct by a fingerprint of the whole text.
 const SUBJECT_CHARS: usize = 400;
 
-/// More subjects than this are summarised in one, which changes when any of the others does.
-const SUBJECTS: usize = 2000;
+/// More subjects than this are summarised in one, which changes when any of the others does. The
+/// helper takes an approval of as many (`helper::MOST_SUBJECTS`).
+pub const SUBJECTS: usize = 2000;
 
 /// A short fingerprint of a text (it lives with the other text helpers).
 pub use crate::display::fingerprint;

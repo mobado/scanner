@@ -452,8 +452,9 @@ pub fn check(request: &Request) -> Result<(), String> {
     }
 }
 
-/// The maximum number of subjects in one approval.
-pub const MOST_SUBJECTS: usize = 200;
+/// The maximum number of subjects in one approval: as many as a finding keeps, so that every
+/// finding can be approved (2000 subjects of at most about 420 characters fit in [`MOST_REQUEST`]).
+pub const MOST_SUBJECTS: usize = crate::finding::SUBJECTS;
 
 /// Text of at most `most` characters, without control characters.
 fn plain_text(what: &str, text: &str, most: usize) -> Result<(), String> {

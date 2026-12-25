@@ -62,9 +62,23 @@ fn anything_but_a_known_request_with_plain_values_is_refused() {
         rule: "INT-CLOCK".into(),
         title: "t".into(),
         severity: scanner::Severity::Medium,
-        subjects: vec!["x".into(); 201],
+        subjects: (0..=scanner::helper::MOST_SUBJECTS).map(|i| format!("x{i}")).collect(),
     };
     assert!(parse_request(&serde_json::to_vec(&many).expect("json")).is_err(), "too many subjects");
+    // a finding about as many things as a finding keeps can be approved: 0.40.64 took 200 of
+    // the 2000 a finding may have, and refused the rest
+    let mut big = scanner::Finding::new(scanner::Severity::Medium, "persistence", "INT-CLOCK", "t")
+        .about((0..5000).map(|i| format!("/home/anna/.local/share/x/file-{i:05}-{}", "y".repeat(500))));
+    // as a report holds it: cut, and summarised past the most
+    big.make_visible();
+    assert_eq!(big.subjects.len(), 2000);
+    let all = Request::ApproveFinding {
+        rule: "INT-CLOCK".into(),
+        title: "t".into(),
+        severity: scanner::Severity::Medium,
+        subjects: big.subjects.clone(),
+    };
+    assert!(parse_request(&serde_json::to_vec(&all).expect("json")).is_ok(), "the subjects of a finding");
     assert!(parse_request(&vec![b' '; 3 * 1024 * 1024]).is_err(), "a request over 2 MiB");
 }
 
