@@ -211,9 +211,17 @@ fn reverse_shells_that_0_40_62_found_and_more_ways_to_give_code_are_critical() {
         "node -p 'require(\"net\").connect(443,\"1.2.3.4\")'",
         "perl -CSD -e 'use Socket;connect(S,1)'",
         "perl -l012 -e 'use Socket;connect(S,1)'",
+        // a variable before the option may be empty or hold more options (0.40.64 stopped there)
+        "python3 $X -c 'import socket'",
+        "python3 ${X} -c 'import socket'",
+        "python3 -u $OPTS $MORE -c 'import socket'",
+        "perl $1 -e 'use Socket;connect(S,1)'",
     ] {
         assert_eq!(worst(cmd), Some(Severity::Critical), "{cmd}: {:?}", reasons(cmd));
     }
+    // a variable in a script's place followed by the script's own flags is still no inline code
+    // when a real script stands before it
+    assert!(!reasons("python3 /opt/app/run.py $X -c socket").iter().any(|r| r.contains("inline")));
     // the value of an option is no code: perl -i takes the rest of its word as the backup's ending
     for cmd in ["perl -ie /opt/x.pl -e connect", "perl -Mstrict /opt/x.pl -e connect"] {
         assert!(!reasons(cmd).iter().any(|r| r.contains("reverse shell")), "{cmd}: {:?}", reasons(cmd));

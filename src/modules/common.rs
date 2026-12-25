@@ -638,12 +638,23 @@ fn redirection(word: &str) -> Option<bool> {
 /// they end at its first other argument (the script, whose own options follow). Also among other
 /// short options and with the code right after it (`-Ic`, `-c'import …'`). Redirections are no
 /// arguments.
+/// A word that is only a variable: `$X`, `${X}`, `$1`, `$@`.
+fn bare_variable(word: &str) -> bool {
+    let name =
+        |n: &str| !n.is_empty() && (n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') || matches!(n, "@" | "*"));
+    word.strip_prefix("${").and_then(|w| w.strip_suffix('}')).or_else(|| word.strip_prefix('$')).is_some_and(name)
+}
+
 fn code_option(interp: &Interpreter, words: &[String], at: usize) -> Option<String> {
     let mut i = at + 1;
     while let Some(word) = words.get(i) {
         i += 1;
         if let Some(file_follows) = redirection(word) {
             i += usize::from(file_follows);
+            continue;
+        }
+        // `$X` or `${X}` may be empty or hold more options: read on past it
+        if bare_variable(word) {
             continue;
         }
         if word == "--" || word == "-" || !word.starts_with('-') {
