@@ -414,7 +414,10 @@ fn alias_definitions(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for piece in split_top(text, ':') {
         match piece.split_once('=') {
-            Some((name, list)) if alias_name(name.trim()) => out.push((name.trim().to_string(), list.to_string())),
+            // an even run of `!` after the name is nothing to sudo (`C!! = ALL` is `C`)
+            Some((name, list)) if alias_name(name.trim().trim_end_matches('!')) => {
+                out.push((name.trim().trim_end_matches('!').to_string(), list.to_string()))
+            }
             _ => {
                 if let Some((_, list)) = out.last_mut() {
                     list.push(':');
@@ -525,13 +528,7 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
                 break;
             }
             let (negated, item) = negation(item);
-            // a `!` run right after the program's name ends it: `ALL!!` is `ALL`
-            let item = match item.split_once(char::is_whitespace) {
-                Some((program, args)) if program.ends_with('!') => {
-                    format!("{} {args}", program.trim_end_matches('!'))
-                }
-                _ => item.trim_end_matches('!').to_string(),
-            };
+            let item = without_bangs_after_program(item);
             // a negated command gives nothing; a negated alias may itself deny (`A=!B`)
             if item.is_empty() || negated && !alias_name(item.trim()) {
                 continue;
@@ -540,6 +537,14 @@ fn commands(rest: &str) -> (Vec<Command>, bool) {
         }
     }
     (out, tagged)
+}
+
+/// A command with the run of `!` right after its program's name left out: `ALL!!` is `ALL`.
+fn without_bangs_after_program(item: &str) -> String {
+    match item.split_once(char::is_whitespace) {
+        Some((program, args)) if program.ends_with('!') => format!("{} {args}", program.trim_end_matches('!')),
+        _ => item.trim_end_matches('!').to_string(),
+    }
 }
 
 /// What an alias stands for: the items it reaches that are not negated, and whether the scanner
@@ -578,7 +583,7 @@ fn expand_into(
     path.push(name.to_string());
     for item in split_list(list, ',') {
         let (inner, item) = negation(&item);
-        expand_into(item, aliases, negated != inner, path, ex);
+        expand_into(&without_bangs_after_program(item), aliases, negated != inner, path, ex);
     }
     path.pop();
 }

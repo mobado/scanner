@@ -1532,6 +1532,11 @@ fn sudo_lines_found_by_changed_characters_that_give_root_are_at_least_medium() {
         // `#1000` is a user id and `\#` an ordinary character, not comments
         "#1000 ALL=(ALL) NOPASSWD: ALL",
         "anna ALL=(ALL) NOPASSWD: /bin/echo \\#, ALL",
+        // found by the lab's changed-line comparison (cases 7457 and 11397 of seed 1966245923):
+        // an even run of `!` after an alias's item or its name
+        "Cmnd_Alias C = ALL!!\nanna ALL=(ALL) NOPASSWD: C",
+        "Cmnd_Alias C!! = ALL\nanna ALL=(ALL) NOPASSWD: C",
+        "Cmnd_Alias C = /bin/ls, /bin/sh!! -i\nanna ALL=(ALL) NOPASSWD: C",
     ] {
         let text = format!("anna ALL=(ALL) ALL\n{line}\n");
         assert!(worst_sudo(&text) >= Some(Severity::Medium), "{line}: {:?}", sudo_file(&text));
