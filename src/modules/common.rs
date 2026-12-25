@@ -928,31 +928,9 @@ fn groups_added(program: &str, args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     match program {
         "usermod" | "useradd" => {
-            let mut words = args.iter();
-            while let Some(a) = words.next() {
-                if a == "--groups" {
-                    out.extend(words.next().into_iter().flat_map(|list| list.split(',').map(String::from)));
-                } else if let Some(list) = a.strip_prefix("--groups=") {
-                    out.extend(list.split(',').map(String::from));
-                } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
-                    // short options together; the list right after `G` or in the next word (`-aGsudo`)
-                    for (at, c) in cluster.char_indices() {
-                        let rest = &cluster[at + c.len_utf8()..];
-                        if c == 'G' {
-                            let list = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
-                            out.extend(
-                                list.into_iter().flat_map(|l| l.split(',').map(String::from).collect::<Vec<_>>()),
-                            );
-                            break;
-                        }
-                        // an option that takes a value ends the cluster
-                        if "bcdefgkKlpPRsuZ".contains(c) {
-                            if rest.is_empty() {
-                                words.next();
-                            }
-                            break;
-                        }
-                    }
+            for (name, value) in account_options(args) {
+                if name == "G" || name == "groups" {
+                    out.extend(value.into_iter().flat_map(|l| l.split(',').map(String::from).collect::<Vec<_>>()));
                 }
             }
         }
@@ -989,19 +967,74 @@ fn makes_root_account(program: &str, args: &[String]) -> Option<&'static str> {
     if !matches!(program, "useradd" | "usermod" | "adduser") {
         return None;
     }
-    let mut words = args.iter().peekable();
-    while let Some(a) = words.next() {
-        let zero = ((a == "-u" || a == "--uid") && words.peek().is_some_and(|v| v.as_str() == "0"))
-            || a == "-u0"
-            || a == "--uid=0";
-        if zero {
-            return Some("makes an account with UID 0, which is root");
-        }
-        if a == "-o" || a == "--non-unique" {
-            return Some("allows a second account with a UID that is taken (-o)");
-        }
+    let options = account_options(args);
+    let zero = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b == b'0'));
+    if options.iter().any(|(name, value)| (name == "u" || name == "uid") && zero(value)) {
+        return Some("makes an account with UID 0, which is root");
+    }
+    if options.iter().any(|(name, _)| name == "o" || name == "non-unique") {
+        return Some("allows a second account with a UID that is taken (-o)");
     }
     None
+}
+
+/// The options of `useradd` or `usermod` as getopt reads them: short ones together (`-ou 0`,
+/// `-mou0`, `-aGsudo`), the value of one that takes it in the rest of the word or in the next
+/// word, so that the letters of a value (`-c "-o"`) are no options; long ones as `--name=value` or
+/// `--name value`. Each is (the letter or the long name, its value).
+fn account_options(args: &[String]) -> Vec<(String, Option<String>)> {
+    // the short options of either program that take a value
+    const VALUED: &str = "bcdefgGkKlpPRsuZvVwW";
+    const LONG_VALUED: [&str; 22] = [
+        "base-dir",
+        "comment",
+        "home-dir",
+        "home",
+        "expiredate",
+        "inactive",
+        "gid",
+        "groups",
+        "skel",
+        "key",
+        "login",
+        "password",
+        "root",
+        "prefix",
+        "shell",
+        "uid",
+        "selinux-user",
+        "add-subuids",
+        "del-subuids",
+        "add-subgids",
+        "del-subgids",
+        "selinux-range",
+    ];
+    let mut out = Vec::new();
+    let mut words = args.iter();
+    while let Some(a) = words.next() {
+        if a == "--" {
+            break;
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            match long.split_once('=') {
+                Some((name, value)) => out.push((name.to_string(), Some(value.to_string()))),
+                None if LONG_VALUED.contains(&long) => out.push((long.to_string(), words.next().cloned())),
+                None => out.push((long.to_string(), None)),
+            }
+            continue;
+        }
+        let Some(cluster) = a.strip_prefix('-').filter(|c| !c.is_empty()) else { continue };
+        for (at, c) in cluster.char_indices() {
+            if VALUED.contains(c) {
+                let rest = &cluster[at + c.len_utf8()..];
+                let value = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
+                out.push((c.to_string(), value));
+                break;
+            }
+            out.push((c.to_string(), None));
+        }
+    }
+    out
 }
 
 /// The files a line writes: the word after `>` or `>>`, the files of `tee`, the last word of `cp`,

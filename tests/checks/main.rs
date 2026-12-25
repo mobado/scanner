@@ -4,6 +4,7 @@
 //! so that they and the tests here cannot change what the other sees while it runs.
 
 mod account_file_checks;
+mod account_option_checks;
 mod address_checks;
 mod anon_exec_checks;
 mod apt_conf_checks;
