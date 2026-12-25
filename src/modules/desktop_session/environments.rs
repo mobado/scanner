@@ -187,8 +187,11 @@ pub fn hiding_window_rules(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// How many plasmoids are read for one person, and how many code files of one.
+/// How many plasmoids are read for one person.
 const PLASMOIDS: usize = 200;
+/// How deep below contents/ui and contents/code a plasmoid's code files are looked for.
+const PLASMOID_DEPTH: usize = 8;
+/// How many code files of one plasmoid are read.
 const PLASMOID_FILES: usize = 100;
 /// The most that is read of one file of these.
 const ADDON_BYTES: u64 = 1024 * 1024;
@@ -233,15 +236,21 @@ fn check_kde_addons(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     for id in ids {
         let dir = format!("{plasmoids}/{id}");
         let mut files = vec![format!("{dir}/metadata.json"), format!("{dir}/metadata.desktop")];
+        // the code files below contents/ui and contents/code, in folders below them too
         for sub in ["contents/ui", "contents/code"] {
+            let top = ctx.sys.path(format!("{dir}/{sub}"));
             let mut names: Vec<String> = ctx
                 .sys
-                .dir_names(format!("{dir}/{sub}"))
-                .into_iter()
+                .walk(&top)
+                .max_depth(PLASMOID_DEPTH)
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_type().is_file())
+                .map(|e| ctx.sys.display(e.path()))
                 .filter(|n| n.ends_with(".qml") || n.ends_with(".js"))
+                .take(PLASMOID_FILES + 1)
                 .collect();
             names.sort();
-            files.extend(names.into_iter().map(|n| format!("{dir}/{sub}/{n}")));
+            files.extend(names);
         }
         if files.len() > PLASMOID_FILES {
             col.note(format!("The plasmoid {dir} has more than {PLASMOID_FILES} code files; the scanner read the first {PLASMOID_FILES}"));

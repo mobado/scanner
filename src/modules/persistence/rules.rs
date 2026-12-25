@@ -83,8 +83,8 @@ fn interface_commands(text: &str) -> Vec<(usize, String, String)> {
 const STANZAS: [&str; 8] =
     ["iface", "mapping", "auto", "source", "source-directory", "rename", "no-auto-down", "no-scripts"];
 
-/// The files a file of interfaces settings takes in: `source` (a path that may hold `*` and `?`
-/// in its last part) and `source-directory` (the files of a folder whose names are letters, digits,
+/// The files a file of interfaces settings takes in: `source` (one or more paths, each of which
+/// may hold `*`, `?` and `[…]` in any part, as ifupdown expands them) and `source-directory` (the files of a folder whose names are letters, digits,
 /// `_` and `-`, as run-parts takes them). A relative path is beside the file.
 fn interface_sources(ctx: &ScanCtx, path: &str, text: &str) -> Vec<String> {
     let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
@@ -95,8 +95,8 @@ fn interface_sources(ctx: &ScanCtx, path: &str, text: &str) -> Vec<String> {
         if rest.is_empty() || !matches!(word, "source" | "source-directory") {
             continue;
         }
-        let target = if rest.starts_with('/') { rest.to_string() } else { format!("{dir}/{rest}") };
         if word == "source-directory" {
+            let target = if rest.starts_with('/') { rest.to_string() } else { format!("{dir}/{rest}") };
             let mut names: Vec<String> = ctx
                 .sys
                 .dir_names(&target)
@@ -105,23 +105,46 @@ fn interface_sources(ctx: &ScanCtx, path: &str, text: &str) -> Vec<String> {
                 .collect();
             names.sort();
             out.extend(names.into_iter().map(|n| format!("{target}/{n}")));
-        } else if let Some((folder, pattern)) = target.rsplit_once('/').filter(|(_, p)| p.contains(['*', '?'])) {
-            let p: Vec<char> = pattern.chars().collect();
-            let mut names: Vec<String> = ctx
-                .sys
-                .dir_names(folder)
-                .into_iter()
-                .filter(|n| {
-                    !n.starts_with('.') && crate::config::wildcard_match(&p, &n.chars().collect::<Vec<_>>(), Some('?'))
-                })
-                .collect();
-            names.sort();
-            out.extend(names.into_iter().map(|n| format!("{folder}/{n}")));
-        } else {
-            out.push(target);
+            continue;
+        }
+        // `source` is expanded as the shell expands words: each path, a wildcard in any part
+        for path in rest.split_whitespace() {
+            let target = if path.starts_with('/') { path.to_string() } else { format!("{dir}/{path}") };
+            out.extend(expanded(ctx, &target));
         }
     }
     out
+}
+
+/// The files a path with `*`, `?` or `[…]` in any of its parts names, as glob(3) finds them (a
+/// hidden name only for a part that starts with `.`), sorted; a path without one as it is.
+fn expanded(ctx: &ScanCtx, pattern: &str) -> Vec<String> {
+    if !pattern.contains(['*', '?', '[']) {
+        return vec![pattern.to_string()];
+    }
+    let mut found = vec![String::new()];
+    for part in pattern.split('/').filter(|p| !p.is_empty()) {
+        let mut next = Vec::new();
+        for base in &found {
+            if part.contains(['*', '?', '[']) {
+                let mut names: Vec<String> = ctx
+                    .sys
+                    .dir_names(if base.is_empty() { "/" } else { base.as_str() })
+                    .into_iter()
+                    .filter(|name| super::ssh::glob_name_matches(part, name))
+                    .collect();
+                names.sort();
+                next.extend(names.into_iter().map(|name| format!("{base}/{name}")));
+            } else {
+                next.push(format!("{base}/{part}"));
+            }
+            if next.len() > INTERFACE_FILES {
+                break;
+            }
+        }
+        found = next;
+    }
+    found
 }
 
 /// The most files of interfaces settings read, with what they take in.

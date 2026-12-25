@@ -98,3 +98,17 @@ fn ordinary_kde_and_xfce_addons_are_quiet_and_a_new_one_of_ones_own_is_medium() 
     );
     assert!(!report.inventory.persistence_files.contains_key("/home/anna/.config/powerdevilrc"));
 }
+
+#[test]
+fn qml_files_in_subfolders_of_a_plasmoid_are_recorded_and_judged() {
+    // a plasmoid's code can lie in folders below contents/ui and contents/code (0.40.65 read only
+    // the files directly in them)
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    machine(root);
+    let file = "/home/anna/.local/share/plasma/plasmoids/org.x.w/contents/ui/parts/deep/Runner.qml";
+    write(root, file, &format!("import org.kde.plasma.plasma5support as P5\nP5.DataSource {{\n  engine: \"executable\"\n  connectedSources: [\"{SHELL}\"]\n}}\n"));
+    let report = scan(root, None);
+    assert!(report.findings.iter().any(|f| f.rule == "PERS-DESKTOP-COMMAND" && f.severity >= Severity::High));
+    assert!(report.inventory.persistence_files.contains_key(file));
+}
