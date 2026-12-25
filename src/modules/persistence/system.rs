@@ -803,23 +803,41 @@ pub fn check_accounts(ctx: &ScanCtx, col: &mut Collector, accounts: &[Account]) 
         }
     }
     unreadable_account_lines(ctx, col);
+    let is_root = |name: &str| accounts.iter().any(|a| a.name == name && a.uid == 0);
+    let empty = |col: &mut Collector, name: &str, file: &str, root: bool| {
+        let (severity, whose) =
+            if root { (Severity::Critical, "a root account (UID 0)") } else { (Severity::High, "an account") };
+        col.push(
+            Finding::new(severity, MODULE, "PERS-EMPTY-PASSWORD", format!("Account without a password: {name}"))
+                .path(file)
+                .evidence(format!("{file}: {name}::…"))
+                .description(format!("{whose} has an empty password field: with Debian's PAM settings (nullok) anyone can log in to it or `su` to it without a password."))
+                .verify(Verify::cmd("passwd -S").arg(name)),
+        );
+    };
+    // the password field of /etc/passwd itself: libc and pam_unix look in /etc/shadow only when it
+    // is `x`; an empty field lets in without a password (`su anna2` did), and anything else but a
+    // locked `*` or `!…` is a password hash kept where every user can read it
+    if let Ok(passwd) = ctx.sys.read_string("/etc/passwd") {
+        for entry in crate::account_lines::passwd(&passwd).0 {
+            match entry.password {
+                Some("") => empty(col, entry.name, "/etc/passwd", entry.uid == 0),
+                Some(p) if p != "x" && !p.starts_with(['*', '!']) => col.push(
+                    Finding::new(Severity::Medium, MODULE, "PERS-PASSWD-HASH", format!("A password kept in /etc/passwd: {}", entry.name))
+                        .path("/etc/passwd")
+                        .evidence(format!("/etc/passwd: {}:<password, not shown>:{}:…", entry.name, entry.uid))
+                        .description("The password (or its hash) stands in /etc/passwd, which every user can read, instead of in /etc/shadow. The tools that manage accounts never write it there; it was put there by hand, and can be guessed offline.")
+                        .verify(Verify::cmd("pwck -r")),
+                ),
+                _ => {}
+            }
+        }
+    }
     if let Ok(shadow) = ctx.sys.read_string("/etc/shadow") {
         for line in shadow.lines() {
-            let f: Vec<&str> = line.split(':').collect();
+            let f: Vec<&str> = line.trim_start().split(':').collect();
             if f.len() > 1 && f[1].is_empty() {
-                col.push(
-                    Finding::new(
-                        Severity::High,
-                        MODULE,
-                        "PERS-EMPTY-PASSWORD",
-                        format!("Account without a password: {}", f[0]),
-                    )
-                    .evidence(format!("/etc/shadow: {}::…", f[0]))
-                    .description(
-                        "The account has an empty password field and can in some cases log in without a password.",
-                    )
-                    .verify(Verify::cmd("passwd -S").arg(f[0])),
-                );
+                empty(col, f[0], "/etc/shadow", is_root(f[0]));
             }
         }
     }

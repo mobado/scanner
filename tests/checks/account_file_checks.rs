@@ -163,3 +163,52 @@ fn a_group_line_the_system_takes_gives_its_members_their_rights() {
         assert!(!anna.groups.is_empty(), "{group:?}: {anna:?}");
     }
 }
+
+/// The PERS-EMPTY-PASSWORD and PERS-PASSWD-HASH findings: (rule, severity, evidence).
+fn password_findings(passwd: &str, shadow: &str) -> Vec<(String, Severity, String)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/passwd", passwd);
+    write(dir.path(), "/etc/shadow", shadow);
+    scan(dir.path())
+        .findings
+        .into_iter()
+        .filter(|f| f.rule == "PERS-EMPTY-PASSWORD" || f.rule == "PERS-PASSWD-HASH")
+        .map(|f| (f.rule, f.severity, format!("{} {} {}", f.title, f.evidence, f.description)))
+        .collect()
+}
+
+#[test]
+fn an_empty_or_written_out_password_in_passwd_is_found_and_never_shown() {
+    let root = "root:x:0:0:root:/root:/bin/bash\n";
+    let shadow = "root:$y$j9T$abc:19000:0:99999:7:::\n";
+    // `su anna2` from another user let in without a password (no line in shadow)
+    let empty = password_findings(&format!("{root}anna2::1777:1777::/tmp:/bin/bash\n"), shadow);
+    assert!(
+        empty.iter().any(|(r, s, t)| r == "PERS-EMPTY-PASSWORD" && *s == Severity::High && t.contains("anna2")),
+        "{empty:?}"
+    );
+    let root_empty = password_findings(&format!("{root}toor::0:0::/root:/bin/bash\n"), shadow);
+    assert!(
+        root_empty.iter().any(|(r, s, _)| r == "PERS-EMPTY-PASSWORD" && *s == Severity::Critical),
+        "{root_empty:?}"
+    );
+    // a hash written in passwd itself: Medium, and the value is not shown
+    let hash = password_findings(&format!("{root}anna3:$6$salt$secrethash:1778:1778::/home/anna3:/bin/bash\n"), shadow);
+    assert!(
+        hash.iter().any(|(r, s, t)| r == "PERS-PASSWD-HASH" && *s == Severity::Medium && t.contains("anna3")),
+        "{hash:?}"
+    );
+    assert!(!hash.iter().any(|(_, _, t)| t.contains("secrethash") || t.contains("$6$")), "{hash:?}");
+    // an empty field in shadow is Critical for UID 0
+    let shadow_root = password_findings(root, "root::19000:0:99999:7:::\n");
+    assert!(
+        shadow_root.iter().any(|(r, s, _)| r == "PERS-EMPTY-PASSWORD" && *s == Severity::Critical),
+        "{shadow_root:?}"
+    );
+    // x, * and ! are no password in passwd
+    let quiet = password_findings(
+        &format!("{root}daemon:*:1:1::/usr/sbin:/usr/sbin/nologin\nlocked:!:1001:1001::/home/l:/bin/bash\nl2:!$6$x:1002:1002::/:/bin/sh\n"),
+        shadow,
+    );
+    assert_eq!(quiet, [], "{quiet:?}");
+}
