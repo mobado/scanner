@@ -106,21 +106,37 @@ pub fn udev_lines(text: &str) -> Vec<(usize, String)> {
 }
 
 /// The parts of a udev rule: (key, the word in `{...}` after it, operator, value). Spaces around the
-/// operator are allowed, as udev allows them.
+/// operator are allowed, as udev allows them. A value may have a prefix: `e"…"` with C escapes
+/// (`\"`, `\\`, `\n`, `\t`, `\xHH` …) and `i"…"` (a match without case), as systemd 257 takes them.
+/// A part that cannot be read is passed over up to the next `,`, and the rest of the rule is read.
 pub fn udev_rule_parts(rule: &str) -> Vec<(String, String, String, String)> {
     let mut out = Vec::new();
     let mut chars = rule.chars().peekable();
+    // past what cannot be read: to the next `,` outside a quoted value
+    let skip_part = |chars: &mut std::iter::Peekable<std::str::Chars>| {
+        let mut quoted = false;
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' if quoted => {
+                    chars.next();
+                }
+                '"' => quoted = !quoted,
+                ',' if !quoted => break,
+                _ => {}
+            }
+        }
+    };
     loop {
         while chars.peek().is_some_and(|c| c.is_whitespace() || *c == ',') {
             chars.next();
+        }
+        if chars.peek().is_none() {
+            break;
         }
         let mut key = String::new();
         while let Some(c) = chars.peek().copied().filter(|c| c.is_ascii_alphanumeric() || *c == '_') {
             key.push(c);
             chars.next();
-        }
-        if key.is_empty() {
-            break;
         }
         let mut attr = String::new();
         if chars.peek() == Some(&'{') {
@@ -143,13 +159,42 @@ pub fn udev_rule_parts(rule: &str) -> Vec<(String, String, String, String)> {
         while chars.peek().is_some_and(|c| c.is_whitespace()) {
             chars.next();
         }
-        if op.is_empty() || chars.peek() != Some(&'"') {
-            break;
+        let escapes = match chars.peek() {
+            Some('e') => {
+                chars.next();
+                true
+            }
+            Some('i') => {
+                chars.next();
+                false
+            }
+            _ => false,
+        };
+        if key.is_empty() || op.is_empty() || chars.peek() != Some(&'"') {
+            skip_part(&mut chars);
+            continue;
         }
         chars.next();
         let mut value = String::new();
         while let Some(c) = chars.next() {
             match c {
+                '\\' if escapes => match chars.next() {
+                    Some('n') => value.push('\n'),
+                    Some('t') => value.push('\t'),
+                    Some('r') => value.push('\r'),
+                    Some('a') => value.push('\u{7}'),
+                    Some('b') => value.push('\u{8}'),
+                    Some('f') => value.push('\u{c}'),
+                    Some('v') => value.push('\u{b}'),
+                    Some('x') => {
+                        let hex: String = (0..2).filter_map(|_| chars.next_if(char::is_ascii_hexdigit)).collect();
+                        if let Some(c) = u8::from_str_radix(&hex, 16).ok().map(char::from) {
+                            value.push(c);
+                        }
+                    }
+                    Some(other) => value.push(other),
+                    None => {}
+                },
                 '\\' if chars.peek() == Some(&'"') => {
                     value.push('"');
                     chars.next();
