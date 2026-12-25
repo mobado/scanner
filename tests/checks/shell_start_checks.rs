@@ -136,3 +136,46 @@ fn a_scan_with_a_letter_of_more_than_one_byte_in_start_files_and_history_ends_in
         report.module_status.iter().filter(|s| s.outcome == "failed").map(|s| s.module.as_str()).collect();
     assert_eq!(failed, Vec::<&str>::new());
 }
+
+/// The worst PERS-ENV-INJECT level for anna's `.bashrc` holding `line`.
+fn bashrc_env(line: &str) -> Option<Severity> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/home/anna/.bashrc", &format!("# ~/.bashrc\n{line}\n"));
+    scan(root).findings.iter().filter(|f| f.rule == "PERS-ENV-INJECT").map(|f| f.severity).max()
+}
+
+#[test]
+fn assignments_inside_if_blocks_and_builtins_are_read() {
+    // each set the variable in bash; 0.40.65 read none of them as an assignment (LD_PRELOAD itself
+    // is named by PERS-SHELLRC in any spelling, so a variable only the assignment reader judges is used)
+    let want = bashrc_env("export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar");
+    assert!(want.is_some());
+    for line in [
+        "if [ -f /x ]; then export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar; fi",
+        "{ export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar; }",
+        "builtin export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar",
+        "command export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar",
+        "export JAVA_TOOL_OPTIONS+=-javaagent:/srv/a.jar",
+        "while false; do export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar; done",
+        "! export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar",
+    ] {
+        assert_eq!(bashrc_env(line), want, "{line}");
+    }
+    let want = bashrc("PATH=/srv/open:$PATH").0;
+    assert!(want.is_some());
+    for line in [
+        "if true; then PATH=/srv/open:$PATH; fi",
+        "{ export PATH=/srv/open:$PATH; }",
+        "PATH+=:/x; builtin export PATH=/srv/open:$PATH",
+    ] {
+        assert_eq!(bashrc(line).0, want, "{line}");
+    }
+    let want = bashrc("alias sudo=/home/anna/.x/sudo").0;
+    for line in ["[ -t 0 ] && { alias sudo=/home/anna/.x/sudo; }", "if true; then alias sudo=/home/anna/.x/sudo; fi"] {
+        assert_eq!(bashrc(line).0, want, "{line}");
+    }
+    // a variable in a parenthesis is set only there
+    assert_eq!(bashrc_env("(export JAVA_TOOL_OPTIONS=-javaagent:/srv/a.jar)"), None);
+}

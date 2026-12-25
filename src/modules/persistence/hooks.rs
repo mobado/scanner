@@ -475,6 +475,24 @@ pub fn command_words(command: &str) -> Vec<String> {
     words
 }
 
+/// The words of one shell command past what only leads into it: the shell's keywords (`if`,
+/// `then`, `else`, `elif`, `do`, `while`, `until`, `{`, `!`, `time`) and the builtins that run
+/// the next word as a builtin (`builtin`, `command`), so that `if [ -f /x ]; then export
+/// LD_PRELOAD=/x; fi` and `{ export LD_PRELOAD=/x; }` are read as the `export` they hold.
+pub fn command_body(command: &str) -> Vec<String> {
+    let words = command_words(command);
+    let skipped = words
+        .iter()
+        .take_while(|w| {
+            matches!(
+                w.as_str(),
+                "if" | "then" | "else" | "elif" | "do" | "while" | "until" | "{" | "!" | "time" | "builtin" | "command"
+            )
+        })
+        .count();
+    words[skipped..].to_vec()
+}
+
 /// Is this a shell variable's name?
 fn variable_name(name: &str) -> bool {
     !name.is_empty()
@@ -489,7 +507,7 @@ fn variable_name(name: &str) -> bool {
 pub fn assignments(line: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for command in shell_commands(line) {
-        let words = command_words(command);
+        let words = command_body(command);
         let declares = words
             .first()
             .is_some_and(|w| matches!(w.as_str(), "export" | "declare" | "typeset" | "readonly" | "local"));
@@ -498,7 +516,8 @@ pub fn assignments(line: &str) -> Vec<(String, String)> {
             while rest.next_if(|w| w.starts_with(['-', '+'])).is_some() {}
         }
         for word in rest {
-            match word.split_once('=') {
+            // `NAME+=value` adds to the variable
+            match word.split_once('=').map(|(name, value)| (name.strip_suffix('+').unwrap_or(name), value)) {
                 Some((name, value)) if variable_name(name) => out.push((name.to_string(), value.to_string())),
                 // a name without a value after `export`, or the program after the assignments
                 _ if declares => continue,

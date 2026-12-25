@@ -602,7 +602,7 @@ fn shell_line_extras(
     }
     // every command of the line (`true && trap … DEBUG`, `[ -t 0 ] && . /x`)
     for part in super::hooks::shell_commands(line) {
-        let words = super::hooks::command_words(part);
+        let words = super::hooks::command_body(part);
         if words.first().is_some_and(|w| w == "trap") && words.len() > 2 && words.last().is_some_and(|w| w == "DEBUG") {
             out.push(CmdIssue {
                 severity: Severity::Medium,
@@ -678,7 +678,7 @@ fn search_path_issues(
 fn replacing_aliases(line: &str) -> Vec<CmdIssue> {
     let mut out = Vec::new();
     for command in super::hooks::shell_commands(line) {
-        let words = super::hooks::command_words(command);
+        let words = super::hooks::command_body(command);
         if words.first().is_none_or(|w| w != "alias") {
             continue;
         }
