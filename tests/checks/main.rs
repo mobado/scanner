@@ -35,6 +35,7 @@ mod crontab_checks;
 mod debsums_place_checks;
 mod debsums_unseen_checks;
 mod deep_checks;
+mod desktop_addon_checks;
 mod desktop_checks;
 mod desktop_module;
 mod desktop_surface;

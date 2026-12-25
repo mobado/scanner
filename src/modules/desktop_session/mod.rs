@@ -87,7 +87,7 @@ pub fn graphical_signs(ctx: &ScanCtx) -> Vec<String> {
 
 /// Is this a file that the desktop_session module records for the baseline?
 pub fn is_desktop_path(path: &str) -> bool {
-    const PARTS: [&str; 49] = [
+    const PARTS: [&str; 54] = [
         "/flatpak/overrides/",
         "/autostart/",
         "/autostart-scripts/",
@@ -112,6 +112,11 @@ pub fn is_desktop_path(path: &str) -> bool {
         "/etc/sway/",
         "/kwin/",
         "/kglobalaccel/",
+        "/plasma/plasmoids/",
+        "/.local/share/konsole/",
+        "/krunner/dbusplugins/",
+        "/.config/powerdevilrc",
+        "/.config/powermanagementprofilesrc",
         "/.config/xfce4/",
         "/gnome-session/",
         "/etc/dconf/",

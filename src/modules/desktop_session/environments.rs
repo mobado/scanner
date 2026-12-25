@@ -187,6 +187,105 @@ pub fn hiding_window_rules(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// How many plasmoids are read for one person, and how many code files of one.
+const PLASMOIDS: usize = 200;
+const PLASMOID_FILES: usize = 100;
+/// The most that is read of one file of these.
+const ADDON_BYTES: u64 = 1024 * 1024;
+
+/// The commands a plasmoid's QML or JavaScript gives Plasma's `executable` data engine, which runs
+/// them in a shell: the quoted strings on the lines that connect a source (`connectSource("…")`,
+/// `connectedSources: ["…"]`), in a file that uses that engine.
+pub fn plasmoid_commands(code: &str) -> Vec<String> {
+    if !code.contains("\"executable\"") && !code.contains("'executable'") {
+        return Vec::new();
+    }
+    code.lines()
+        .filter(|l| l.contains("connectSource") || l.contains("connectedSources"))
+        .flat_map(|l| quoted(l).map(str::to_string).collect::<Vec<_>>())
+        .filter(|s| !s.trim().is_empty())
+        .collect()
+}
+
+/// The commands Plasma's power management runs: the "run a script" action of powerdevilrc
+/// (Plasma 6) and powermanagementprofilesrc (Plasma 5).
+pub fn power_commands(text: &str) -> Vec<String> {
+    const KEYS: [&str; 4] = ["scriptCommand", "ProfileLoadCommand", "ProfileUnloadCommand", "IdleTimeoutCommand"];
+    parse_unit(text)
+        .into_iter()
+        .filter(|(_, k, v)| KEYS.contains(&k.as_str()) && !v.is_empty())
+        .map(|(_, _, v)| v)
+        .collect()
+}
+
+/// KDE's add-ons that run code or commands: plasmoids (Plasma widgets of one's own), Konsole
+/// profiles (the program each new tab starts), KRunner's D-Bus plugins and the scripts of power
+/// management. Each is recorded for the baseline and judged by the commands it holds; one's own
+/// add-on is no alarm for being there.
+fn check_kde_addons(ctx: &ScanCtx, col: &mut Collector, home: &str) {
+    let plasmoids = format!("{home}/.local/share/plasma/plasmoids");
+    let mut ids = ctx.sys.dir_names(&plasmoids);
+    ids.sort();
+    if ids.len() > PLASMOIDS {
+        col.note(format!("{plasmoids} holds more than {PLASMOIDS} plasmoids; the scanner read the first {PLASMOIDS}"));
+        ids.truncate(PLASMOIDS);
+    }
+    for id in ids {
+        let dir = format!("{plasmoids}/{id}");
+        let mut files = vec![format!("{dir}/metadata.json"), format!("{dir}/metadata.desktop")];
+        for sub in ["contents/ui", "contents/code"] {
+            let mut names: Vec<String> = ctx
+                .sys
+                .dir_names(format!("{dir}/{sub}"))
+                .into_iter()
+                .filter(|n| n.ends_with(".qml") || n.ends_with(".js"))
+                .collect();
+            names.sort();
+            files.extend(names.into_iter().map(|n| format!("{dir}/{sub}/{n}")));
+        }
+        if files.len() > PLASMOID_FILES {
+            col.note(format!("The plasmoid {dir} has more than {PLASMOID_FILES} code files; the scanner read the first {PLASMOID_FILES}"));
+            files.truncate(PLASMOID_FILES);
+        }
+        let mut commands = Vec::new();
+        for path in &files {
+            let Ok(text) = ctx.sys.read_string_max(path, ADDON_BYTES) else { continue };
+            record(ctx, col, path);
+            commands.extend(plasmoid_commands(&text));
+        }
+        report_commands(ctx, col, &dir, "A Plasma widget (plasmoid)", &commands);
+    }
+    for (dir, ending, key, kind) in [
+        (
+            format!("{home}/.local/share/konsole"),
+            ".profile",
+            "Command",
+            "A Konsole profile (the program each new tab starts)",
+        ),
+        (format!("{home}/.local/share/krunner/dbusplugins"), ".desktop", "Exec", "A KRunner plugin"),
+    ] {
+        let mut names: Vec<String> = ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(ending)).collect();
+        names.sort();
+        for name in names.into_iter().take(PLASMOIDS) {
+            let path = format!("{dir}/{name}");
+            let Ok(text) = ctx.sys.read_string_max(&path, ADDON_BYTES) else { continue };
+            record(ctx, col, &path);
+            report_commands(ctx, col, &path, kind, &values_of(&text, key));
+        }
+    }
+    for name in ["powerdevilrc", "powermanagementprofilesrc"] {
+        let path = format!("{home}/.config/{name}");
+        let Ok(text) = ctx.sys.read_string_max(&path, ADDON_BYTES) else { continue };
+        let commands = power_commands(&text);
+        // the file changes with every power setting: it is recorded only while it runs a script,
+        // so that a script added later shows as new
+        if !commands.is_empty() {
+            record(ctx, col, &path);
+        }
+        report_commands(ctx, col, &path, "Plasma's power management (a script it runs)", &commands);
+    }
+}
+
 fn check_kde(ctx: &ScanCtx, col: &mut Collector, home: &str) {
     let config = format!("{home}/.config");
     let restore = format!("{config}/ksmserverrc");
@@ -426,6 +525,16 @@ fn check_xfce(ctx: &ScanCtx, col: &mut Collector, home: &str) {
         report_commands(ctx, col, &path, "XFCE's saved session", &commands);
     }
     let panel = format!("{home}/.config/xfce4/panel");
+    // the generic monitor runs its command again and again to show what it prints
+    let mut monitors: Vec<String> =
+        ctx.sys.dir_names(&panel).into_iter().filter(|n| n.starts_with("genmon-") && n.ends_with(".rc")).collect();
+    monitors.sort();
+    for name in monitors.into_iter().take(PLASMOIDS) {
+        let path = format!("{panel}/{name}");
+        let Ok(text) = ctx.sys.read_string_max(&path, ADDON_BYTES) else { continue };
+        record(ctx, col, &path);
+        report_commands(ctx, col, &path, "An XFCE panel monitor (genmon)", &values_of(&text, "Command"));
+    }
     for launcher in ctx.sys.dir_names(&panel).into_iter().filter(|n| n.starts_with("launcher-")) {
         for name in ctx.sys.dir_names(format!("{panel}/{launcher}")) {
             let path = format!("{panel}/{launcher}/{name}");
@@ -570,6 +679,7 @@ pub fn check_environments(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     check_dbus_and_portals(ctx, col, homes, has_dpkg);
     for (_, _, home) in homes {
         check_kde(ctx, col, home);
+        check_kde_addons(ctx, col, home);
         check_gnome(ctx, col, home);
         check_xfce(ctx, col, home);
         desktops::check_home(ctx, col, home);

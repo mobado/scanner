@@ -280,7 +280,13 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 150] = [
+pub const NEWLY_TRACKED: [(&str, &str); 156] = [
+    ("/.local/share/plasma/plasmoids/", "0.40.65"),
+    ("/.local/share/konsole/", "0.40.65"),
+    ("/.local/share/krunner/dbusplugins/", "0.40.65"),
+    ("/.config/powerdevilrc", "0.40.65"),
+    ("/.config/powermanagementprofilesrc", "0.40.65"),
+    ("/.config/xfce4/panel/genmon-", "0.40.65"),
     ("/etc/perl/", "0.40.65"),
     (concat!("/usr/local/lib/", crate::multiarch!(), "/perl/"), "0.40.65"),
     ("/usr/local/share/perl/", "0.40.65"),
