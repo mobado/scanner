@@ -1034,7 +1034,9 @@ fn check_binfmt(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
 /// line (`[core] hooksPath = /x`); a key without `=` is `true`. A line git cannot read is skipped
 /// (git refuses the whole file).
 pub fn git_entries(text: &str) -> Vec<(String, String)> {
-    let chars: Vec<char> = text.chars().collect();
+    // git skips a UTF-8 byte order mark at the start, and reads `\r\n` as the end of a line
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let chars: Vec<char> = text.replace("\r\n", "\n").chars().collect();
     let mut out = Vec::new();
     let mut section = String::new();
     let mut i = 0;

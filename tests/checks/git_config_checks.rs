@@ -109,3 +109,20 @@ fn ordinary_git_settings_stay_quiet() {
     let found = git_findings(text, &[("/home/anna/.gitconfig.local", "[user]\n\temail = a@example.org\n")]);
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn windows_line_ends_and_a_byte_order_mark_are_read_as_git_reads_them() {
+    // git takes `\r\n` as the end of a line and skips a UTF-8 byte order mark (tried with git 2.47);
+    // 0.40.65 kept the `\r` in the value and skipped the first section after a mark
+    let entries = git_entries("[core]\r\n\tfsmonitor = false\r\n\thooksPath = /opt/h\r\n");
+    assert_eq!(
+        entries,
+        [("core.fsmonitor".to_string(), "false".to_string()), ("core.hookspath".to_string(), "/opt/h".to_string())]
+    );
+    assert_eq!(
+        git_entries("\u{feff}[core]\n\thooksPath = /opt/h\n"),
+        [("core.hookspath".to_string(), "/opt/h".to_string())]
+    );
+    // no false alarm for a setting switched off in a file saved on Windows
+    assert!(git_findings("[core]\r\n\tfsmonitor = false\r\n", &[]).iter().all(|(s, _)| *s < Severity::Medium));
+}
