@@ -21,11 +21,16 @@ gives anna any command as root without a password and the scanner says less than
 file, or sudo spares her the password for something and the scanner says nothing. A false alarm:
 the scanner says Medium or more and sudo spares her nothing.
 
+sudo, changed lines: well-written sudo rules that spare anna the password, with one to four
+characters or words put in, taken out or changed. Only those that `visudo -c` accepts are kept,
+until 3000 are; each is judged by sudo alone, as above, and its number is the number of the
+changed line it was made from.
+
 Only fixed lines come out ("LAB: lexer check compare-pam passed|failed", "LAB: lexer note
 compare-… NUMBER"). The cases are made from the seed alone, so a case that a run names by its
 number is printed again, without running anything, by
 
-    python3 -I guest-compare.py --print pam|sudo --seed N --case K
+    python3 -I guest-compare.py --print pam|sudo|mut --seed N --case K
 """
 import argparse
 import ctypes
@@ -223,6 +228,58 @@ def sudo_case(seed, k):
     return "\n".join(lines) + "\n"
 
 
+# well-written rules and settings that spare anna the password (FZC: the case's own alias)
+MUT_BASES = [
+    "anna ALL=(ALL) NOPASSWD: ALL",
+    "anna ALL=(ALL:ALL) NOPASSWD: /bin/ls, ALL",
+    "anna ALL=(ALL) PASSWD: /bin/ls, NOPASSWD: ALL",
+    # (not /usr/bin/whoami: sudo's answer is asked with whoami itself, which is not any command)
+    "anna ALL=NOPASSWD: /bin/ls, ALL",
+    "anna ALL=(root) NOPASSWD: /usr/bin/",
+    "anna ALL=(ALL) NOPASSWD:SETENV: ALL",
+    "%sudo ALL=(ALL) NOPASSWD: ALL",
+    "#UID ALL=(root) NOPASSWD: ALL",
+    "Defaults:anna !authenticate",
+    "Defaults !authenticate",
+    "Defaults exempt_group=sudo",
+    "Defaults!/usr/bin/whoami !authenticate",
+    "Cmnd_Alias FZC = ALL\nanna ALL=(ALL) NOPASSWD: FZC",
+    "Cmnd_Alias FZC = !/bin/ls, ALL\nanna ALL=(ALL) NOPASSWD: FZC",
+    "anna ALL=(ALL) NOPASSWD: /bin/echo x, ALL",
+]
+MUT_CHARACTERS = [" ", "!", "!!", "#", "\"", "(", ")", ",", ":", "=", "\\", "*", "x", "%", "@", "\t", "é", "^", "/"]
+MUT_WORDS = ["ALL", "NOPASSWD:", "PASSWD:", "SETENV:", "!", "anna", "bo", "root", "(ALL)", ",", ":", "#1000", "!ALL"]
+
+
+def mut_case(seed, k):
+    """The changed line number K: one to four characters or words put in, taken out or changed."""
+    rng = random.Random(f"mut-{seed}-{k}")
+    text = rng.choice(MUT_BASES).replace("FZC", f"FZ{k:05d}_C")
+    # mostly one or two changes: more of them are lines sudo still accepts
+    for _ in range(rng.choice([1, 1, 1, 2, 2, 3, 4])):
+        pick = rng.random()
+        if pick < 0.35:
+            at = rng.randint(0, len(text))
+            text = text[:at] + rng.choice(MUT_CHARACTERS) + text[at:]
+        elif pick < 0.55 and len(text) > 1:
+            at = rng.randrange(len(text))
+            if text[at] != "\n":
+                text = text[:at] + text[at + 1:]
+        elif pick < 0.75 and len(text) > 1:
+            at = rng.randrange(len(text))
+            if text[at] != "\n":
+                text = text[:at] + rng.choice(MUT_CHARACTERS) + text[at + 1:]
+        else:
+            words = text.split(" ")
+            at = rng.randrange(len(words) + 1)
+            if rng.random() < 0.5 or len(words) < 2:
+                words.insert(at, rng.choice(MUT_WORDS))
+            else:
+                words.pop(min(at, len(words) - 1))
+            text = " ".join(words)
+    return text + "\n"
+
+
 def spares_a_password(listed):
     """Does `sudo -l -U anna` show a setting or a rule that spares her the password? `!authenticate`
     among the settings, or a command after `NOPASSWD:` (until a `PASSWD:`) that is not a
@@ -354,6 +411,31 @@ def run_lab(seed, cases, scanner):
         sudo_truth[k] = (got == "root", spared)
         os.remove(rule)
 
+    # sudo, changed lines: those visudo accepts, one at a time
+    STAGE[0] = "mut"
+    mut_truth = {}
+    tried = 0
+    check_file = os.path.join(work, "visudo-check")
+    while len(mut_truth) < cases and tried < cases * 25:
+        k = tried
+        tried += 1
+        text = mut_case(seed, k).replace("#UID", f"#{uid}")
+        with open(check_file, "w") as f:
+            f.write(text)
+        if subprocess.run(["visudo", "-c", "-q", "-f", check_file], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                          timeout=20, check=False).returncode != 0:
+            continue
+        with open(os.path.join(root, "etc/sudoers.d", f"m{k:05d}"), "w") as f:
+            f.write(text)
+        with open(rule, "w") as f:
+            f.write(text)
+        os.chmod(rule, 0o440)
+        got = subprocess.run(["runuser", "-u", "anna", "--", "timeout", "20", "sudo", "-n", "-k", "/usr/bin/whoami"],
+                             capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
+        listed = subprocess.run(["timeout", "20", "sudo", "-l", "-U", "anna"], capture_output=True, text=True).stdout
+        mut_truth[k] = (got == "root", spares_a_password(listed))
+        os.remove(rule)
+
     STAGE[0] = "scan"
     findings = scan(scanner, root, os.path.join(work, "report.json"))
     STAGE[0] = "compare"
@@ -364,12 +446,17 @@ def run_lab(seed, cases, scanner):
             for name in first.removeprefix("Services: ").split(", "):
                 named.add(name.split(" (only on ")[0].strip())
     worst = {}
+    mut_worst = {}
     rank = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
     for f in findings:
         path = f.get("path") or ""
+        level = rank.get(str(f.get("severity", "")).lower(), 0)
         if f.get("rule", "").startswith("PERS-SUDO") and "/etc/sudoers.d/c" in path:
             k = int(path.rsplit("/c", 1)[1])
-            worst[k] = max(worst.get(k, 0), rank.get(str(f.get("severity", "")).lower(), 0))
+            worst[k] = max(worst.get(k, 0), level)
+        elif f.get("rule", "").startswith("PERS-SUDO") and "/etc/sudoers.d/m" in path:
+            k = int(path.rsplit("/m", 1)[1])
+            mut_worst[k] = max(mut_worst.get(k, 0), level)
     shutil.rmtree(work, ignore_errors=True)
 
     pam_missed = [k for k in range(cases) if pam_truth[k] and f"fz-{k:04d}" not in named]
@@ -377,9 +464,15 @@ def run_lab(seed, cases, scanner):
     sudo_missed = [k for k, (root_free, spared) in sudo_truth.items()
                    if (root_free and worst.get(k, -1) < 2) or (spared and k not in worst)]
     sudo_false = [k for k, (root_free, spared) in sudo_truth.items() if not spared and not root_free and worst.get(k, -1) >= 2]
+    mut_missed = [k for k, (root_free, spared) in mut_truth.items()
+                  if (root_free and mut_worst.get(k, -1) < 2) or (spared and k not in mut_worst)]
+    mut_false = [k for k, (root_free, spared) in mut_truth.items()
+                 if not spared and not root_free and mut_worst.get(k, -1) >= 2]
+    note("compare-mut-tried", tried)
     for kind, truth, missed, false in [("pam", [pam_truth[k] for k in range(cases)], pam_missed, pam_false),
-                                       ("sudo", [v[0] for v in sudo_truth.values()], sudo_missed, sudo_false)]:
-        note(f"compare-{kind}-cases", cases)
+                                       ("sudo", [v[0] for v in sudo_truth.values()], sudo_missed, sudo_false),
+                                       ("mut", [v[0] for v in mut_truth.values()], mut_missed, mut_false)]:
+        note(f"compare-{kind}-cases", len(truth))
         note(f"compare-{kind}-lets-in", sum(truth))
         note(f"compare-{kind}-missed", len(missed))
         note(f"compare-{kind}-false", len(false))
@@ -387,13 +480,14 @@ def run_lab(seed, cases, scanner):
             note(f"compare-{kind}-missed-case", k)
         for k in false[:40]:
             note(f"compare-{kind}-false-case", k)
-        check(f"compare-{kind}", not missed)
+        # no cases run is a failure, not a pass
+        check(f"compare-{kind}", not missed and len(truth) >= (cases if kind != "mut" else min(cases, 3000)))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lab", action="store_true", help="run the comparison (in the lab machine only)")
-    parser.add_argument("--print", choices=["pam", "sudo"], help="print one case and run nothing")
+    parser.add_argument("--print", choices=["pam", "sudo", "mut"], help="print one case and run nothing")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--case", type=int, default=0)
     parser.add_argument("--cases", type=int, default=3000)
@@ -405,6 +499,8 @@ def main():
         if args.print == "pam":
             for name, text in pam_case(args.seed, args.case).items():
                 print(f"== /etc/pam.d/{name}\n{text}", end="")
+        elif args.print == "mut":
+            print(mut_case(args.seed, args.case), end="")
         else:
             print(sudo_case(args.seed, args.case), end="")
         return 0

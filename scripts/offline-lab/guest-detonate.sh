@@ -310,7 +310,7 @@ END
     rm -f /etc/userdb/bo:sudo.membership
     echo "LAB: lexer note userdb-membership $member"
     # random PAM stacks and sudo rules, judged by libpam, sudo and the scanner (guest-compare.py):
-    # "LAB: lexer check compare-pam|compare-sudo passed|failed" and numbers as notes
+    # "LAB: lexer check compare-pam|compare-sudo|compare-mut passed|failed" and numbers as notes
     python3 -I /run/lab/compare.py --lab 2>/dev/null || true
     echo "LAB: done"
     finish

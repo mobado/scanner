@@ -1,0 +1,90 @@
+//! Every command line of the test suite, changed at random: letters of more than one byte (`å`,
+//! `é`, `–`, an emoji), quotes, `$(` and redirections put in, characters taken out. The analysis of
+//! a command may judge them as it likes, but must never stop: a panic in it stops the module that
+//! reads a user's `.bashrc` or shell history (0.40.63, `usermod -å`). The changes come from a fixed
+//! seed, so a failing line is the same at every run.
+
+use scanner::config::Config;
+use scanner::modules::common::analyze_command;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// A small fixed random sequence (an LCG).
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize
+    }
+}
+
+/// The string literals of the test sources that look like command lines: a blank and a letter,
+/// and no longer than a line in a start file usually is.
+fn commands_of_the_suite() -> Vec<String> {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/checks");
+    let mut sources: Vec<_> = std::fs::read_dir(folder).expect("tests").flatten().map(|e| e.path()).collect();
+    sources.sort();
+    let mut out = std::collections::BTreeSet::new();
+    for path in sources.iter().filter(|p| p.extension().is_some_and(|e| e == "rs")) {
+        let text = std::fs::read_to_string(path).expect("source");
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c != '"' {
+                continue;
+            }
+            let mut literal = String::new();
+            let mut closed = false;
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => match chars.next() {
+                        Some('n') => literal.push('\n'),
+                        Some('t') => literal.push('\t'),
+                        Some(other) => literal.push(other),
+                        None => break,
+                    },
+                    '"' => {
+                        closed = true;
+                        break;
+                    }
+                    c => literal.push(c),
+                }
+            }
+            let line = literal.lines().next().unwrap_or("").to_string();
+            if closed && (4..=400).contains(&line.len()) && line.contains(' ') && line.contains(char::is_alphabetic) {
+                out.insert(line);
+            }
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// The line with one to four changes at places on letter boundaries.
+fn changed(line: &str, rng: &mut Rng) -> String {
+    const PUT_IN: [&str; 16] = ["å", "é", "–", "😀", "\"", "'", "$(", ")", ">", "2>", "<", "|", "-", "-é", "\\", "ß"];
+    let mut text = line.to_string();
+    for _ in 0..1 + rng.next() % 4 {
+        let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let at = bounds[rng.next() % bounds.len()];
+        if rng.next().is_multiple_of(4) && at < text.len() {
+            let c = text[at..].chars().next().map_or(1, char::len_utf8);
+            text.replace_range(at..at + c, "");
+        } else {
+            text.insert_str(at, PUT_IN[rng.next() % PUT_IN.len()]);
+        }
+    }
+    text
+}
+
+#[test]
+fn a_hundred_thousand_changed_command_lines_stop_no_analysis() {
+    let commands = commands_of_the_suite();
+    assert!(commands.len() > 500, "only {} command lines found in the tests", commands.len());
+    let cfg = Config::default();
+    let mut rng = Rng(0x5eed_0064);
+    for n in 0..100_000 {
+        let line = changed(&commands[rng.next() % commands.len()], &mut rng);
+        let done = catch_unwind(AssertUnwindSafe(|| analyze_command(&line, &cfg)));
+        assert!(done.is_ok(), "line {n} stopped the analysis: {line:?}");
+    }
+    scanner::cutshort::take_cut_short();
+}

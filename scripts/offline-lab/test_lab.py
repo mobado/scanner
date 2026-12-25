@@ -824,8 +824,18 @@ class Comparison(unittest.TestCase):
         self.assertTrue(spares("    (ALL) NOPASSWD: ^/usr/bin/(id|whoami)$"))
         self.assertTrue(spares("    (ALL) NOPASSWD: /usr/bin/"))
 
+    def test_the_changed_lines_start_from_rules_that_spare_the_password_and_change_little(self):
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        cases = [compare.mut_case(7, k) for k in range(2000)]
+        # each differs from its rule in a few places, and the case's alias is its own
+        self.assertTrue(all(c.endswith("\n") for c in cases))
+        self.assertGreater(len(set(cases)), 1500)
+        self.assertTrue(any("NOPASSWD" in c for c in cases) and any("authenticate" in c for c in cases))
+
     def test_a_case_is_made_again_from_its_seed_and_number(self):
-        for kind in ("pam", "sudo"):
+        for kind in ("pam", "sudo", "mut"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             again = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             other = self.run_script("--print", kind, "--seed", "12345", "--case", "18")
