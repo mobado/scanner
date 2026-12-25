@@ -104,3 +104,16 @@ fn a_very_long_search_path_is_judged_up_to_a_cap_said_and_cheap() {
     let (half, full) = (cost(&lines(3000)), cost(&lines(6000)));
     assert!(crate::cpu::grows_linearly(half, full), "{half:?} for 3000 lines, {full:?} for 6000");
 }
+
+#[test]
+fn a_scan_with_a_letter_of_more_than_one_byte_in_start_files_and_history_ends_in_every_module() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "anna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/home/anna/.bashrc", "usermod -å anna\nusermod -aéG sudo anna\n");
+    write(root, "/home/anna/.bash_history", "usermod -å anna\nusermod -aéG sudo anna\n");
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &ScanOptions::default(), &|_| {});
+    let failed: Vec<&str> =
+        report.module_status.iter().filter(|s| s.outcome == "failed").map(|s| s.module.as_str()).collect();
+    assert_eq!(failed, Vec::<&str>::new());
+}

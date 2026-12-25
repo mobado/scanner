@@ -136,3 +136,13 @@ fn more_ways_to_add_root_accounts_passwords_sudo_rules_and_keys_are_found() {
         assert!(worst(cmd) < Some(Severity::Medium), "{cmd}: {:?}", reasons(cmd));
     }
 }
+
+#[test]
+fn a_letter_of_more_than_one_byte_among_short_options_stops_nothing() {
+    // 0.40.63 cut the option cluster in the middle of `å` and the module stopped
+    assert_eq!(worst("usermod -å anna"), None);
+    assert!(worst("usermod -aéG sudo anna") >= Some(Severity::High), "{:?}", reasons("usermod -aéG sudo anna"));
+    for cmd in ["useradd -éG", "usermod -Gå", "usermod -aå€G sudo anna", "perl -lå -e x", "python3 -Wé -c x"] {
+        let _ = reasons(cmd);
+    }
+}

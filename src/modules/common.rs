@@ -659,7 +659,7 @@ fn groups_added(program: &str, args: &[String]) -> Vec<String> {
                 } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
                     // short options together; the list right after `G` or in the next word (`-aGsudo`)
                     for (at, c) in cluster.char_indices() {
-                        let rest = &cluster[at + 1..];
+                        let rest = &cluster[at + c.len_utf8()..];
                         if c == 'G' {
                             let list = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
                             out.extend(
