@@ -326,9 +326,10 @@ fn segment_clone(s: &Segment) -> Segment {
 }
 
 /// The program of a command and its arguments, past what only starts it: `sudo`, `env NAME=v`, `nice`,
-/// `exec`, `command`, `nohup`, `setsid`, `doas` and their options.
-pub(super) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
-    const WRAPPERS: [&str; 9] = ["sudo", "doas", "env", "nice", "ionice", "exec", "command", "nohup", "setsid"];
+/// `exec`, `command`, `nohup`, `setsid`, `doas`, `stdbuf`, `timeout DURATION` and their options.
+pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
+    const WRAPPERS: [&str; 11] =
+        ["sudo", "doas", "env", "nice", "ionice", "exec", "command", "nohup", "setsid", "stdbuf", "timeout"];
     // options of a wrapper that take a value as the next word
     const WITH_VALUE: [&str; 11] = ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-n"];
     let mut i = 0;
@@ -340,7 +341,7 @@ pub(super) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String]
             // its options, and NAME=value settings
             while i < words.len() {
                 let w = words[i].as_str();
-                if WITH_VALUE.contains(&w) {
+                if WITH_VALUE.contains(&w) || (name == "timeout" && matches!(w, "-s" | "-k")) {
                     i += 2;
                 } else if w.starts_with('-') || (w.contains('=') && !w.starts_with('/')) {
                     i += 1;
@@ -348,6 +349,8 @@ pub(super) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String]
                     break;
                 }
             }
+            // `timeout` takes how long before its program
+            i += usize::from(name == "timeout");
             continue;
         }
         return Some((name, &words[i + 1..]));

