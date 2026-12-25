@@ -72,6 +72,13 @@ fn interface_commands(text: &str) -> Vec<(usize, String, String)> {
         .collect()
 }
 
+/// The commands ifupdown runs from this file, if it is `/etc/network/interfaces` or one of
+/// `interfaces.d`: (the line, the command).
+pub(crate) fn interfaces_file_commands(file: &str, text: &str) -> Option<Vec<(String, String)>> {
+    let interfaces = file == "/etc/network/interfaces" || file.starts_with("/etc/network/interfaces.d/");
+    interfaces.then(|| interface_commands(text).into_iter().map(|(_, shown, command)| (shown, command)).collect())
+}
+
 /// The commands of `/etc/network/interfaces` and `interfaces.d` that look like a backdoor.
 fn check_interfaces(ctx: &ScanCtx, col: &mut Collector) {
     let mut files = vec!["/etc/network/interfaces".to_string()];

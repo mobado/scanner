@@ -215,6 +215,23 @@ fn openvpn_commands(text: &str) -> Vec<Command> {
     out
 }
 
+/// The commands an SSH, wg-quick or OpenVPN settings file runs, by where it is: (the line, the
+/// command). `None` for any other file.
+pub(crate) fn connect_file_commands(file: &str, text: &str) -> Option<Vec<(String, String)>> {
+    let ssh =
+        file == "/etc/ssh/ssh_config" || file.starts_with("/etc/ssh/ssh_config.d/") || file.ends_with("/.ssh/config");
+    let found = if ssh {
+        ssh_commands(text, permits_local_command(text))
+    } else if file.starts_with("/etc/wireguard/") && file.ends_with(".conf") {
+        wireguard_commands(text)
+    } else if file.starts_with("/etc/openvpn/") && (file.ends_with(".conf") || file.ends_with(".ovpn")) {
+        openvpn_commands(text)
+    } else {
+        return None;
+    };
+    Some(found.into_iter().map(|c| (c.shown, c.command)).collect())
+}
+
 /// What is wrong with the commands, and the lines that hold the wrong ones.
 fn judge(commands: &[Command], own: bool, ctx: &ScanCtx) -> (Vec<CmdIssue>, Vec<String>) {
     let mut issues: Vec<CmdIssue> = Vec::new();

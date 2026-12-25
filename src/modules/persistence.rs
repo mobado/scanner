@@ -56,6 +56,14 @@ use std::path::{Path, PathBuf};
 pub use ssh::{parse_authorized_key, AuthKey};
 pub use system::{pam_lines, parse_pam_line};
 
+/// The commands a network, VPN, SSH or log settings file has its program run: (the line, the
+/// command), or `None` for a file of none of these kinds.
+pub(crate) fn hook_file_commands(file: &str, text: &str) -> Option<Vec<(String, String)>> {
+    rules::interfaces_file_commands(file, text)
+        .or_else(|| connect_commands::connect_file_commands(file, text))
+        .or_else(|| mail_log::rsyslog_file_programs(file, text))
+}
+
 pub const MODULE: &str = "persistence";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

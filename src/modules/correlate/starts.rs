@@ -4,7 +4,7 @@
 #[allow(unused_imports)]
 use super::*;
 /// Where scripts that run automatically are kept.
-const SCRIPT_PLACES: [&str; 21] = [
+const SCRIPT_PLACES: [&str; 27] = [
     "/etc/profile",
     "/etc/bash.bashrc",
     "/etc/zsh/",
@@ -20,6 +20,12 @@ const SCRIPT_PLACES: [&str; 21] = [
     "/etc/update-motd.d/",
     "/etc/NetworkManager/dispatcher.d/",
     "/etc/network/if-",
+    "/etc/ppp/ip-",
+    "/etc/ppp/ipv6-",
+    "/etc/ppp/auth-",
+    "/etc/dhcp/dhclient-enter-hooks.d/",
+    "/etc/dhcp/dhclient-exit-hooks.d/",
+    "/etc/networkd-dispatcher/",
     "/usr/lib/systemd/system-sleep/",
     "/etc/systemd/system-sleep/",
     "/var/spool/cron/atjobs/",
@@ -95,6 +101,9 @@ pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
     } else if file == "/etc/crontab" || file.starts_with("/etc/cron.d/") || file.starts_with(CRONTABS) {
         let system = !file.starts_with(CRONTABS);
         lines().filter_map(|l| Some((l.to_string(), parse_cron_line(l, system)?.2))).collect()
+    } else if let Some(found) = crate::modules::persistence::hook_file_commands(file, text) {
+        // ifupdown's up lines, ssh's ProxyCommand, wg-quick's PostUp, OpenVPN's up, rsyslog's omprog
+        found
     } else if SCRIPT_PLACES.iter().any(|place| file.starts_with(place))
         || OWN_SCRIPTS.contains(&name)
         || crate::modules::common::is_home_shell_file(file)

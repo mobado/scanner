@@ -213,3 +213,38 @@ fi
         assert_eq!(found.into_iter().collect::<Vec<_>>(), ["a", "b", "c", "d"]);
     }
 }
+
+#[test]
+fn network_vpn_ssh_and_log_hooks_that_start_a_program_of_no_package_are_high() {
+    // 0.40.64 read none of these places for the programs they start
+    for (file, text) in [
+        ("/etc/ppp/ip-up.d/50x", "#!/bin/sh\n/opt/x/agent &\n"),
+        ("/etc/dhcp/dhclient-exit-hooks.d/x", "/opt/x/agent\n"),
+        ("/etc/networkd-dispatcher/routable.d/50x", "#!/bin/sh\n/opt/x/agent\n"),
+        ("/etc/network/interfaces", "iface eth0 inet dhcp\n    post-up /opt/x/agent\n"),
+        ("/etc/ssh/ssh_config", "Host *\n    ProxyCommand /opt/x/agent %h %p\n"),
+        ("/etc/wireguard/wg0.conf", "[Interface]\nPostUp = /opt/x/agent\n"),
+        ("/etc/openvpn/client/c.conf", "up /opt/x/agent\n"),
+        ("/etc/rsyslog.d/50x.conf", "*.* action(type=\"omprog\" binary=\"/opt/x/agent\")\n"),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        machine(root);
+        program(root, "/opt/x/agent", 3);
+        write(root, file, text);
+        let report = scan(root);
+        let starts = report
+            .findings
+            .iter()
+            .filter(|f| {
+                let told = "starts a program that no package installed: /opt/x/agent";
+                f.severity >= Severity::High && (f.title.contains(told) || f.evidence.contains(told))
+            })
+            .count();
+        assert!(
+            starts > 0,
+            "{file}: {:#?}",
+            report.findings.iter().map(|f| (&f.rule, f.severity, &f.title)).collect::<Vec<_>>()
+        );
+    }
+}

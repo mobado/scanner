@@ -153,6 +153,13 @@ fn parameters(inside: &str) -> Vec<(String, String)> {
     out
 }
 
+/// The programs an rsyslog settings file runs: (the line, the program with its arguments). `None`
+/// for any other file.
+pub(crate) fn rsyslog_file_programs(file: &str, text: &str) -> Option<Vec<(String, String)>> {
+    let rsyslog = file == "/etc/rsyslog.conf" || file.starts_with("/etc/rsyslog.d/") && file.ends_with(".conf");
+    rsyslog.then(|| rsyslog_programs(text).into_iter().map(|(_, shown, program)| (shown, program)).collect())
+}
+
 /// The programs an rsyslog file runs: `action(type="omprog" binary="…")` (over several lines too,
 /// names in any case), `$ActionOMProgBinary`, and the old `^program` action.
 fn rsyslog_programs(text: &str) -> Vec<Found> {
