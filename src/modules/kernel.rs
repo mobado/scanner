@@ -254,8 +254,10 @@ pub fn sysctl_lines(text: &str) -> Vec<(usize, String, String)> {
     out
 }
 
-/// The sysctl files that apply, in the order they are applied: systemd-sysctl's by file name, then
-/// `/etc/sysctl.conf` (Debian's `99-sysctl.conf` points at it; `sysctl --system` reads it last).
+/// The sysctl files systemd-sysctl applies at boot, in the order it applies them (by file name). A
+/// file in `/usr/lib/sysctl.d` counts too; an unchanged one of a package says nothing later on.
+/// Debian 13's systemd no longer reads `/etc/sysctl.conf` (release notes, 5.1.15): it is judged on
+/// its own, unless a link in a sysctl.d folder leads to it.
 fn sysctl_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
     let mut by_name: BTreeMap<String, String> = BTreeMap::new();
     for dir in SYSCTL_DIRS {
@@ -263,13 +265,7 @@ fn sysctl_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
             by_name.entry(name.clone()).or_insert_with(|| format!("{dir}/{name}"));
         }
     }
-    let mut files: Vec<String> = by_name.into_values().filter(|p| !p.starts_with("/usr/lib/")).collect();
-    files.push("/etc/sysctl.conf".into());
-    let mut seen = std::collections::HashSet::new();
-    files.retain(|p| {
-        let real = ctx.sys.path(p);
-        seen.insert(ctx.sys.canonicalize_real(&real).unwrap_or(real))
-    });
+    let mut files: Vec<String> = by_name.into_values().collect();
     if files.len() > SYSCTL_FILES {
         col.note(format!("Kernel settings: only the first {SYSCTL_FILES} of {} sysctl files were read", files.len()));
         files.truncate(SYSCTL_FILES);
@@ -277,18 +273,51 @@ fn sysctl_files(ctx: &ScanCtx, col: &mut Collector) -> Vec<String> {
     files
 }
 
-/// Kernel settings that a sysctl file makes at the next start, judged like those set now. Only the
-/// value that applies last counts; an unchanged file of a package says nothing.
-fn check_sysctl_files(ctx: &ScanCtx, col: &mut Collector) {
-    let mut last: BTreeMap<String, (String, usize, String)> = BTreeMap::new();
-    for path in sysctl_files(ctx, col) {
-        let Ok(text) = ctx.sys.read_string_max(&path, SYSCTL_BYTES) else { continue };
+/// The names the scanner judges, to which a key with a wildcard is matched.
+fn judged_keys() -> impl Iterator<Item = &'static str> {
+    ["kernel.modprobe", "kernel.core_pattern", "kernel.hotplug"].into_iter().chain(BAD_VALUES.iter().map(|b| b.0))
+}
+
+/// The value each judged setting gets from a set of files read in order: (key, (file, line, value)).
+/// A key with `*`, `?` or `[…]` sets every name it matches (`kernel.core_patter? = |/x`), but an
+/// assignment without one wins over it whatever their order, as in systemd-sysctl.
+fn applied(ctx: &ScanCtx, files: &[String]) -> BTreeMap<String, (String, usize, String)> {
+    let mut plain: BTreeMap<String, (String, usize, String)> = BTreeMap::new();
+    let mut globbed: BTreeMap<String, (String, usize, String)> = BTreeMap::new();
+    for path in files {
+        let Ok(text) = ctx.sys.read_string_max(path, SYSCTL_BYTES) else { continue };
         for (line, key, value) in sysctl_lines(&text) {
-            last.insert(key, (path.clone(), line, value));
+            if key.contains(['*', '?', '[']) {
+                for name in judged_keys().filter(|name| crate::modules::persistence::ssh::glob_name_matches(&key, name))
+                {
+                    globbed.insert(name.to_string(), (path.clone(), line, value.clone()));
+                }
+            } else {
+                plain.insert(key, (path.clone(), line, value));
+            }
         }
     }
-    let found: Vec<(String, String, usize, String, Severity, &str)> = last
+    for (key, set) in globbed {
+        plain.entry(key).or_insert(set);
+    }
+    plain
+}
+
+/// Kernel settings that a sysctl file makes at the next start, judged like those set now. Only the
+/// value that applies counts; an unchanged file of a package says nothing.
+fn check_sysctl_files(ctx: &ScanCtx, col: &mut Collector) {
+    let files = sysctl_files(ctx, col);
+    let mut sets = vec![applied(ctx, &files)];
+    // /etc/sysctl.conf on its own, unless the boot's files already reach it through a link
+    let conf = "/etc/sysctl.conf";
+    let real = |p: &str| ctx.sys.canonicalize_real(&ctx.sys.path(p)).ok();
+    let reached = real(conf).is_some_and(|c| files.iter().any(|f| real(f).as_ref() == Some(&c)));
+    if !reached {
+        sets.push(applied(ctx, &[conf.to_string()]));
+    }
+    let found: Vec<(String, String, usize, String, Severity, &str)> = sets
         .into_iter()
+        .flatten()
         .filter_map(|(key, (path, line, value))| {
             let (severity, why) = judge_sysctl(ctx.cfg, &key, &value)?;
             Some((key, path, line, value, severity, why))
@@ -314,7 +343,11 @@ fn check_sysctl_files(ctx: &ScanCtx, col: &mut Collector) {
             .path(&path)
             .evidence(format!("{path}:{line}: {key} = {value}"))
             .about([format!("{path}: {key} = {value}")])
-            .description(format!("{why} This file sets it every time the computer starts."))
+            .description(if path == "/etc/sysctl.conf" {
+                format!("{why} This file sets it when sysctl -p or sysctl --system runs (Debian 13's systemd no longer reads it at boot).")
+            } else {
+                format!("{why} This file sets it every time the computer starts.")
+            })
             .verify(Verify::cmd("cat").arg(&path))
             .verify(Verify::cmd("dpkg -S").arg(&path)),
         );
