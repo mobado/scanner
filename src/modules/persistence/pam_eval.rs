@@ -582,8 +582,12 @@ fn step(
         Action::Bad => (Negative, Some(at + 1)),
         Action::Die => (Negative, None),
         Action::Reset => (base, Some(at + 1)),
+        // a jump over more lines than the block has left is a bad jump to libpam: the block (a
+        // stack, or a substack, which the stack then takes as failed) fails, whatever came before.
+        // An include is part of its block, so a jump past its end goes on after it
+        Action::Jump(n) if at + 1 + n > len => (Negative, None),
         // in a stack that is not cached (auth), a jump leaves the impression as it was
-        Action::Jump(n) => (impression, Some((at + 1 + n).min(len))),
+        Action::Jump(n) => (impression, Some(at + 1 + n)),
     }
 }
 

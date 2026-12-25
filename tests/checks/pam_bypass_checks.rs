@@ -282,6 +282,44 @@ fn other_the_vendor_folder_substacks_and_dash_lines_are_read_as_libpam_reads_the
 }
 
 #[test]
+fn a_jump_past_the_end_of_a_stack_or_substack_lets_no_one_in_and_one_past_an_include_goes_on() {
+    // each was tried against libpam 1.7 with pam_start_confdir: libpam calls a jump of more lines
+    // than are left a bad jump, and the stack (or the substack, and so the stack) fails
+    let in_login = |text: &str, extra: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        debian(dir.path());
+        for (file, inner) in extra {
+            write(dir.path(), file, inner);
+        }
+        write(dir.path(), "/etc/pam.d/login", text);
+        bypass(&scan(dir.path())).into_iter().filter(|(_, title, _)| names(title, "login")).collect::<Vec<_>>()
+    };
+    let sub = [("/etc/pam.d/jumps", "auth required pam_permit.so\nauth [success=1 default=ignore] pam_permit.so\n")];
+    for (text, extra) in [
+        ("auth required pam_permit.so\nauth [success=1 default=ignore] pam_permit.so\n", &[][..]),
+        ("auth [success=2 default=ignore] pam_permit.so\nauth required pam_deny.so\n", &[][..]),
+        ("auth required pam_permit.so\nauth substack jumps\nauth required pam_permit.so\n", &sub[..]),
+        ("auth required pam_permit.so\nauth substack jumps\n", &sub[..]),
+        ("auth required pam_permit.so\nauth include jumps\n", &sub[..]),
+    ] {
+        assert_eq!(in_login(text, extra), [], "{text}");
+    }
+    // a jump to the end exactly ends the stack as it stands, and an include is part of the stack:
+    // a jump past its end goes on in the file that included it
+    let one = [("/etc/pam.d/jumps", "auth [success=1 default=ignore] pam_permit.so\n")];
+    for (text, extra) in [
+        (
+            "auth required pam_permit.so\nauth [success=1 default=ignore] pam_permit.so\nauth required pam_deny.so\n",
+            &[][..],
+        ),
+        ("auth required pam_permit.so\nauth include jumps\nauth required pam_deny.so\n", &one[..]),
+        ("auth required pam_permit.so\nauth include jumps\nauth optional pam_env.so\n", &sub[..]),
+    ] {
+        assert!(!in_login(text, extra).is_empty(), "{text}");
+    }
+}
+
+#[test]
 fn one_cause_gives_one_finding() {
     let report = with("/etc/pam.d/login", "auth sufficient pam_permit.so\n@include common-auth\n");
     assert!(!bypass(&report).is_empty());
