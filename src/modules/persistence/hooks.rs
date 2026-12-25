@@ -768,17 +768,15 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 .flat_map(|line| read(line).into_iter().map(move |(name, value)| (line.to_string(), name, value)))
                 .collect()
         };
-        {
-            for (line, name, value) in found {
-                let (line, value) = (line.as_str(), value.as_str());
-                if is_proxy_variable(&name) && !value.is_empty() {
-                    proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
-                }
-                // a line that appends to an existing value ("$PYTHONPATH:/x") still adds the rest
-                if let Some((severity, why)) = judge_variable_on(Some(ctx.sys), ctx.cfg, &name, value) {
-                    worst = worst.max(Some(severity));
-                    lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
-                }
+        for (line, name, value) in found {
+            let (line, value) = (line.as_str(), value.as_str());
+            if is_proxy_variable(&name) && !value.is_empty() {
+                proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
+            }
+            // a line that appends to an existing value ("$PYTHONPATH:/x") still adds the rest
+            if let Some((severity, why)) = judge_variable_on(Some(ctx.sys), ctx.cfg, &name, value) {
+                worst = worst.max(Some(severity));
+                lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
             }
         }
         if let Some(severity) = proxies.iter().map(|p| p.0).max() {
