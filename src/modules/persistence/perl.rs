@@ -5,7 +5,7 @@
 
 use super::{record, MODULE};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, capped, clip};
+use crate::modules::common::{analyze_command, clip};
 use crate::modules::{Collector, ScanCtx};
 use crate::verify::Verify;
 
@@ -20,20 +20,58 @@ const FILES: usize = 2000;
 const DEPTH: usize = 10;
 const BYTES: u64 = 1024 * 1024;
 
-/// Is this a file Perl loads: a module, a script or compiled code (`auto/X/X.so`)?
+/// Is this a file Perl loads: a module (`.pmc` is taken before `.pm` of the same name), a script
+/// or compiled code (`auto/X/X.so`)?
 fn is_code(path: &str) -> bool {
-    [".pm", ".pl", ".so"].iter().any(|e| path.ends_with(e))
+    [".pm", ".pmc", ".pl", ".so"].iter().any(|e| path.ends_with(e))
 }
 
-/// The files below a folder, sorted, at most [`FILES`] (said when cut).
+/// The files below a folder as Perl finds them, sorted, at most [`FILES`] (said when cut). A link
+/// to a file or a folder counts by its own name, as Perl loads `/etc/perl/x.pm` that leads to
+/// `/opt/x.pm`; where it leads is looked up inside the system looked at, and a folder reached
+/// twice is walked once.
 fn files_below(ctx: &ScanCtx, dir: &str) -> Vec<String> {
-    if !ctx.sys.exists(dir) || !ctx.sys.may_read(dir) {
-        return Vec::new();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut folders = vec![(dir.to_string(), 0usize)];
+    let mut cut = false;
+    while let Some((folder, depth)) = folders.pop() {
+        if !ctx.sys.exists(&folder) || !ctx.sys.may_read(&folder) {
+            continue;
+        }
+        let Ok(real) = ctx.sys.canonicalize_real(&ctx.sys.path(&folder)) else { continue };
+        if !seen.insert(real.clone()) {
+            continue;
+        }
+        for e in ctx.sys.walk(&real).max_depth(DEPTH - depth).filter_map(|e| e.ok()) {
+            if crate::deadline::passed() {
+                return out;
+            }
+            // the entry's name below the folder as it was reached
+            let below = e.path().strip_prefix(&real).unwrap_or(e.path());
+            let name = if below.as_os_str().is_empty() {
+                folder.clone()
+            } else {
+                format!("{}/{}", folder.trim_end_matches('/'), below.display())
+            };
+            let kind = e.file_type();
+            let linked = kind.is_symlink().then(|| ctx.sys.metadata(&name).ok()).flatten();
+            if kind.is_file() || linked.as_ref().is_some_and(|m| m.is_file()) {
+                if out.len() >= FILES {
+                    cut = true;
+                    break;
+                }
+                out.push(name);
+            } else if linked.is_some_and(|m| m.is_dir()) && depth + e.depth() < DEPTH {
+                folders.push((name, depth + e.depth()));
+            }
+        }
     }
-    let walk =
-        ctx.sys.walk(&ctx.sys.path(dir)).max_depth(DEPTH).filter_map(|e| e.ok()).filter(|e| e.file_type().is_file());
-    let mut out: Vec<String> = capped(ctx.sys, walk, FILES, dir).map(|e| ctx.sys.display(e.path())).collect();
+    if cut {
+        ctx.sys.note_cut_short(dir, FILES);
+    }
     out.sort();
+    out.dedup();
     out
 }
 
@@ -46,13 +84,21 @@ fn files_below(ctx: &ScanCtx, dir: &str) -> Vec<String> {
 fn code_of(text: &str) -> String {
     let mut out = String::new();
     let mut pod = false;
+    // whether the code so far ends a statement, so that a new one may begin
+    let mut at_statement = true;
     for line in text.lines() {
         if line == "__END__" || line == "__DATA__" {
             break;
         }
-        if line.starts_with('=') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
+        // documentation starts only where a statement could start: `=system(…)` on the line after
+        // `my $x` is code
+        if line.starts_with('=') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic()) && (pod || at_statement) {
             pod = !line.starts_with("=cut");
             continue;
+        }
+        if !pod && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
+            let end = line.trim_end();
+            at_statement = end.ends_with(';') || end.ends_with('{') || end.ends_with('}');
         }
         if !pod {
             out.push_str(line);
@@ -113,7 +159,7 @@ pub fn check_perl(ctx: &ScanCtx, col: &mut Collector) {
     for dir in LOCAL {
         for file in files_below(ctx, dir) {
             record(ctx, col, &file);
-            if !(file.ends_with(".pm") || file.ends_with(".pl")) {
+            if !(file.ends_with(".pm") || file.ends_with(".pmc") || file.ends_with(".pl")) {
                 continue;
             }
             let Ok(text) = ctx.sys.read_string_max(&file, BYTES) else { continue };
