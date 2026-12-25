@@ -222,31 +222,149 @@ pub fn firefox_addons(data: &Value) -> Vec<AddOn> {
     out
 }
 
-/// The values that Firefox's preference lines set, the last one of each name: `user_pref(...)` in a
-/// profile, and `pref`, `defaultPref`, `lockPref` and `sticky_pref` in the program's own default
-/// files and its autoconfig script (where `pref("name", value, locked)` locks it).
+/// The values that Firefox's preference calls set, the last one of each name: `user_pref(…)` in a
+/// profile, `pref` and `sticky_pref` in the program's own default files, and `defaultPref` and
+/// `lockPref` in its autoconfig script. Read as Firefox's preference parser reads them: calls
+/// anywhere on a line and over several lines, blanks before `(`, names and values in single or
+/// double quotes with `\` escapes, and `#`, `//` and `/* */` comments; a third argument (`locked`,
+/// `sticky`) is left out. A value that is no string is kept as written (`false`, `0`).
 pub fn pref_values(prefs: &str) -> std::collections::BTreeMap<String, String> {
+    const CALLS: [&str; 5] = ["user_pref", "pref", "sticky_pref", "defaultPref", "lockPref"];
+    let text: Vec<char> = prefs.chars().collect();
     let mut map = std::collections::BTreeMap::new();
-    for line in prefs.lines() {
-        let line = line.trim();
-        let Some(rest) = ["user_pref(", "pref(", "defaultPref(", "lockPref(", "sticky_pref("]
-            .iter()
-            .find_map(|f| line.strip_prefix(f))
-            .and_then(|r| r.trim_start().strip_prefix('"'))
-        else {
-            continue;
-        };
-        let Some((key, value)) = rest.split_once('"') else { continue };
-        let mut value =
-            value.trim_start().trim_start_matches(',').trim().trim_end_matches(';').trim_end_matches(')').trim();
-        for flag in ["locked", "sticky"] {
-            if let Some(v) = value.strip_suffix(flag).map(str::trim_end).and_then(|v| v.strip_suffix(',')) {
-                value = v.trim_end();
+    let mut i = 0;
+    while i < text.len() {
+        let c = text[i];
+        if c == '"' || c == '\'' {
+            quoted(&text, &mut i);
+        } else if starts_comment(&text, i) {
+            skip_comment(&text, &mut i);
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < text.len() && (text[i].is_ascii_alphanumeric() || text[i] == '_') {
+                i += 1;
             }
+            let word: String = text[start..i].iter().collect();
+            if CALLS.contains(&word.as_str()) {
+                if let Some((name, value)) = pref_call(&text, &mut i) {
+                    map.insert(name, value);
+                }
+            }
+        } else {
+            i += 1;
         }
-        map.insert(key.to_string(), value.trim_matches('"').to_string());
     }
     map
+}
+
+fn starts_comment(text: &[char], i: usize) -> bool {
+    text[i] == '#' || (text[i] == '/' && matches!(text.get(i + 1), Some('/' | '*')))
+}
+
+/// Past a comment that starts at `i`.
+fn skip_comment(text: &[char], i: &mut usize) {
+    if text[*i] == '/' && text.get(*i + 1) == Some(&'*') {
+        *i += 2;
+        while *i < text.len() && !(text[*i] == '*' && text.get(*i + 1) == Some(&'/')) {
+            *i += 1;
+        }
+        *i = (*i + 2).min(text.len());
+    } else {
+        while *i < text.len() && text[*i] != '\n' {
+            *i += 1;
+        }
+    }
+}
+
+/// Past blanks and comments.
+fn skip_blank(text: &[char], i: &mut usize) {
+    while *i < text.len() {
+        if text[*i].is_whitespace() {
+            *i += 1;
+        } else if starts_comment(text, *i) {
+            skip_comment(text, i);
+        } else {
+            break;
+        }
+    }
+}
+
+/// A quoted string that starts at `i`, its escapes carried out; `i` ends past it.
+fn quoted(text: &[char], i: &mut usize) -> String {
+    let quote = text[*i];
+    *i += 1;
+    let mut out = String::new();
+    while *i < text.len() && text[*i] != quote {
+        if text[*i] == '\\' && *i + 1 < text.len() {
+            *i += 1;
+            let hex = |from: usize, len: usize| {
+                let digits: String = text.get(from..from + len)?.iter().collect();
+                char::from_u32(u32::from_str_radix(&digits, 16).ok()?)
+            };
+            match text[*i] {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                'x' if hex(*i + 1, 2).is_some() => {
+                    out.extend(hex(*i + 1, 2));
+                    *i += 2;
+                }
+                'u' if hex(*i + 1, 4).is_some() => {
+                    out.extend(hex(*i + 1, 4));
+                    *i += 4;
+                }
+                other => out.push(other),
+            }
+        } else {
+            out.push(text[*i]);
+        }
+        *i += 1;
+    }
+    *i = (*i + 1).min(text.len());
+    out
+}
+
+/// The name and value of a preference call whose name ends at `i`: `("name", value, …)`.
+fn pref_call(text: &[char], i: &mut usize) -> Option<(String, String)> {
+    skip_blank(text, i);
+    if text.get(*i) != Some(&'(') {
+        return None;
+    }
+    *i += 1;
+    skip_blank(text, i);
+    if !matches!(text.get(*i), Some('"' | '\'')) {
+        return None;
+    }
+    let name = quoted(text, i);
+    skip_blank(text, i);
+    if text.get(*i) != Some(&',') {
+        return None;
+    }
+    *i += 1;
+    skip_blank(text, i);
+    let value = if matches!(text.get(*i), Some('"' | '\'')) {
+        quoted(text, i)
+    } else {
+        // a value as written, to the `,` or `)` that ends it
+        let start = *i;
+        let mut depth = 0usize;
+        while *i < text.len() {
+            match text[*i] {
+                '(' => depth += 1,
+                ')' if depth == 0 => break,
+                ')' => depth -= 1,
+                ',' if depth == 0 => break,
+                '"' | '\'' => {
+                    quoted(text, i);
+                    continue;
+                }
+                _ => {}
+            }
+            *i += 1;
+        }
+        text[start..*i].iter().collect::<String>().trim().to_string()
+    };
+    Some((name, value))
 }
 
 /// Settings in `prefs.js` or `user.js` that redirect or open up Firefox: (severity, description).
@@ -634,15 +752,31 @@ fn autoconfig_script(
     Some((path, text, shift != 0))
 }
 
+/// Firefox's default preference files by program, each with its text, in the order Firefox reads
+/// them, and the settings of them all together (a later file's value wins).
+type ProgramPrefs = (&'static str, Vec<(String, String)>, std::collections::BTreeMap<String, String>);
+
+fn program_prefs(ctx: &ScanCtx, files: Vec<(&'static str, String)>) -> Vec<ProgramPrefs> {
+    let mut out: Vec<ProgramPrefs> = Vec::new();
+    for (program, file) in files {
+        let Ok(text) = ctx.sys.read_string_max(&file, FIREFOX_PREF_BYTES) else { continue };
+        if out.last().is_none_or(|(p, _, _)| *p != program) {
+            out.push((program, Vec::new(), std::collections::BTreeMap::new()));
+        }
+        if let Some((_, texts, merged)) = out.last_mut() {
+            merged.extend(pref_values(&text));
+            texts.push((file, text));
+        }
+    }
+    out
+}
+
 /// Firefox's default preference files and the autoconfig scripts they name, for the baseline.
 pub(crate) fn firefox_system_files(ctx: &ScanCtx) -> Vec<String> {
     let mut out = Vec::new();
-    for (program, file) in default_pref_files(ctx).0 {
-        let Ok(text) = ctx.sys.read_string_max(&file, FIREFOX_PREF_BYTES) else { continue };
-        if let Some((script, _, _)) = autoconfig_script(ctx, program, &pref_values(&text)) {
-            out.push(script);
-        }
-        out.push(file);
+    for (program, texts, merged) in program_prefs(ctx, default_pref_files(ctx).0) {
+        out.extend(autoconfig_script(ctx, program, &merged).map(|(script, _, _)| script));
+        out.extend(texts.into_iter().map(|(file, _)| file));
     }
     out.sort();
     out.dedup();
@@ -681,19 +815,22 @@ fn check_firefox_defaults(ctx: &ScanCtx, col: &mut Collector) {
             Some(crate::pkgverify::Verdict::Upgraded { .. } | crate::pkgverify::Verdict::MatchesButNoUpgrade { .. })
         )
     };
-    for (program, file) in files {
-        let Ok(text) = ctx.sys.read_string_max(&file, FIREFOX_PREF_BYTES) else { continue };
-        let prefs = pref_values(&text);
-        let script = autoconfig_script(ctx, program, &prefs).filter(|(path, _, _)| !unchanged(path));
-        if script.is_none() && unchanged(&file) {
-            continue;
+    for (program, texts, merged) in program_prefs(ctx, files) {
+        // the script is read with the settings of all the files, and told on the file that names it
+        let script = autoconfig_script(ctx, program, &merged).filter(|(path, _, _)| !unchanged(path));
+        let names_it = texts
+            .iter()
+            .rev()
+            .find(|(_, text)| pref_values(text).contains_key("general.config.filename"))
+            .map(|(file, _)| file.clone());
+        for (file, text) in &texts {
+            let mut found = if unchanged(file) { Vec::new() } else { firefox_settings(text) };
+            if let Some((path, script_text, hidden)) = script.as_ref().filter(|_| names_it.as_ref() == Some(file)) {
+                let sandbox_off = merged.get("general.config.sandbox_enabled").is_some_and(|v| v == "false");
+                found.extend(autoconfig_findings(path, script_text, sandbox_off, *hidden));
+            }
+            report_settings(col, file, found);
         }
-        let mut found = firefox_settings(&text);
-        if let Some((path, script_text, hidden)) = script {
-            let sandbox_off = prefs.get("general.config.sandbox_enabled").is_some_and(|v| v == "false");
-            found.extend(autoconfig_findings(&path, &script_text, sandbox_off, hidden));
-        }
-        report_settings(col, &file, found);
     }
 }
 

@@ -154,3 +154,58 @@ fn an_unchanged_autoconfig_script_of_a_package_is_quiet() {
     package(root, "site-firefox-settings", &files);
     assert!(settings(&scan(root, &[ModuleId::FsPerms])).is_empty());
 }
+
+#[test]
+fn the_settings_of_all_default_files_count_together() {
+    // obscure_value and sandbox_enabled in another file than filename: Firefox reads all its
+    // default files before it reads the script (0.40.65 read them file by file)
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    debian(root);
+    write(
+        root,
+        "/usr/lib/firefox-esr/defaults/pref/autoconfig.js",
+        b"pref(\"general.config.filename\", \"mozilla.cfg\");\n",
+    );
+    write(
+        root,
+        "/usr/lib/firefox-esr/defaults/pref/zz-local.js",
+        b"pref(\"general.config.obscure_value\", 0);\npref(\"general.config.sandbox_enabled\", false);\n",
+    );
+    write(root, "/usr/lib/firefox-esr/mozilla.cfg", b"//\nvar p = Components.interfaces.nsIProcess;\n");
+    let found = settings(&scan(root, &[ModuleId::FsPerms]));
+    let worst = found.iter().map(|(_, s, _)| *s).max();
+    assert_eq!(worst, Some(Severity::High), "{found:?}");
+    let all: String = found.iter().map(|(_, _, e)| e.as_str()).collect();
+    assert!(
+        all.contains("starts programs") && all.contains("outside its sandbox") && !all.contains("hidden"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn preference_calls_are_read_as_firefoxs_parser_reads_them() {
+    // Firefox's preference parser (modules/libpref/parser) takes calls anywhere and over lines,
+    // blanks before `(`, single quotes and comments of three kinds; 0.40.65 read one call per line
+    for text in [
+        "pref('general.config.filename', 'x.cfg');",
+        "pref(\"a\", 1); pref(\"general.config.filename\", \"x.cfg\");",
+        "pref (\"general.config.filename\", \"x.cfg\");",
+        "/* c */ pref(\"general.config.filename\", \"x.cfg\");",
+        "pref(\"general.config.filename\", \"x.cfg\"); // hej",
+        "pref(\n  \"general.config.filename\",\n  \"x.cfg\"\n);",
+        "pref(\"general.config.filename\", \"x\\x2ecfg\");",
+        "# c\npref(\"general.config.filename\", \"x.cfg\", locked);",
+    ] {
+        let prefs = pref_values(text);
+        assert_eq!(prefs.get("general.config.filename").map(String::as_str), Some("x.cfg"), "{text:?}: {prefs:?}");
+    }
+    // a call in a comment or a string sets nothing
+    for text in [
+        "// pref(\"general.config.filename\", \"x.cfg\");",
+        "/* pref(\"general.config.filename\", \"x.cfg\"); */",
+        "pref(\"a\", \"pref('general.config.filename', 'x.cfg')\");",
+    ] {
+        assert!(!pref_values(text).contains_key("general.config.filename"), "{text:?}");
+    }
+}
