@@ -96,7 +96,10 @@ The person sends work as an action list (`atgardslista-…md`). One list is one 
 * Every new rule is quiet on a clean Debian 13; one that cannot be made quiet is left out, not
   put in an exception list to get done.
 * Then raise the version once, build the package from the last commit and run the lab once on
-  it (`clean --desktop all`, `nightly`, `helper --desktop all`, `lexers`, one machine at a time).
+  it, one machine at a time, in this order: `lexers` first (it is the shortest and compares the
+  parsers with libpam and sudo), then `clean --desktop all`, `nightly` and `helper --desktop all`.
+  A parser is never rewritten without running the old cases: every line an earlier version
+  found stays a test.
   A failed lab test whose cause needs no change to the scanner is run again alone. When all of
   it is clean, release as in "Releasing without waiting for a yes" and write the final report
   the list asks for.
