@@ -6,6 +6,7 @@
 mod account_file_checks;
 mod address_checks;
 mod anon_exec_checks;
+mod apt_conf_checks;
 mod auth_journal_failures;
 mod auto_baseline_limited;
 mod baseline_file_checks;

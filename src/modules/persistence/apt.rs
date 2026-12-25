@@ -257,81 +257,212 @@ pub fn apt_settings(text: &str) -> Vec<(String, String)> {
     parse_apt_conf(text).0
 }
 
-/// An apt configuration file read as apt reads it: the settings (a value in a list, such as a hook
-/// in `DPkg::Post-Invoke { "..."; };`, has the name of its list) and the files its `#include` lines
-/// name. `//` and `#` comment to the end of the line, `/* ... */` anywhere, outside quotes; `#include`
-/// and `#clear` are not comments.
+/// The blanks C's `isspace` knows.
+fn c_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
+}
+
+/// apt's `ParseQuoteWord`: a word up to a blank, where a quoted part (or one in brackets) may hold
+/// blanks; the quotes are taken away and `%xx` is decoded. `None` when nothing is left or a quote
+/// or bracket is not closed. `pos` moves past the word and the blanks after it.
+fn apt_quote_word(pos: &mut &str) -> Option<String> {
+    let s = pos.trim_start_matches(c_blank);
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut end = 0;
+    while end < bytes.len() && !c_blank(bytes[end] as char) {
+        match bytes[end] {
+            b'"' => end += 1 + s[end + 1..].find('"')?,
+            b'[' => end += 1 + s[end + 1..].find(']')?,
+            _ => {}
+        }
+        end += 1;
+    }
+    let word = &s.as_bytes()[..end];
+    let mut out = Vec::with_capacity(word.len());
+    let mut i = 0;
+    while i < word.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if word[i] == b'%' && i + 2 < word.len() {
+            if let (Some(a), Some(b)) = (hex(word[i + 1]), hex(word[i + 2])) {
+                out.push((a * 16 + b) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        if word[i] != b'"' {
+            out.push(word[i]);
+        }
+        i += 1;
+    }
+    *pos = s[end..].trim_start_matches(c_blank);
+    Some(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// apt's `ParseCWord`: a value made only of quoted strings, joined with one blank where blanks
+/// stand between them, with no decoding. `None` (and `pos` as it was) when anything stands outside
+/// the quotes.
+fn apt_c_word(pos: &mut &str) -> Option<String> {
+    let s = pos.trim_start_matches(c_blank);
+    if s.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    let mut last_blank = false;
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            let mut closed = false;
+            for c in chars.by_ref() {
+                if c == '"' {
+                    closed = true;
+                    break;
+                }
+                out.push(c);
+            }
+            if !closed {
+                return None;
+            }
+            last_blank = false;
+            continue;
+        }
+        if !c_blank(c) {
+            return None;
+        }
+        if !last_blank {
+            out.push(' ');
+        }
+        last_blank = true;
+    }
+    *pos = "";
+    Some(out)
+}
+
+/// An apt configuration file read as apt reads it (`ReadConfigFile` in apt-pkg): the settings (a
+/// value in a list, such as a hook in `DPkg::Post-Invoke { "..."; };`, has the name of its list)
+/// and the files its `#include` lines name. `//` and `#` comment to the end of the line outside
+/// quotes (`#include` and `#clear` are no comments), `/* ... */` anywhere. A statement ends at `;`,
+/// `{` or `}` outside quotes, across lines; its name may be quoted whole or in parts and hold
+/// `%xx`, and its value may stand without quotes. A statement apt calls a syntax error (junk after
+/// the value) sets nothing (apt stops reading its settings then).
 pub fn parse_apt_conf(text: &str) -> (Vec<(String, String)>, Vec<String>) {
     let mut out = Vec::new();
     let mut includes = Vec::new();
     let mut stack: Vec<String> = Vec::new();
-    let mut name: Option<String> = None;
-    let mut including = false;
-    let mut chars = text.chars().peekable();
-    let word_of = |first: char, chars: &mut std::iter::Peekable<std::str::Chars>| {
-        let mut word = first.to_string();
-        while let Some(next) = chars.peek().filter(|n| !n.is_whitespace() && !"\"{};".contains(**n)) {
-            word.push(*next);
-            chars.next();
+    let mut parent = String::new();
+    let mut buffer = String::new();
+    let mut in_comment = false;
+    for raw in text.split('\n') {
+        // comments to the end of the line, outside quotes
+        let mut line = raw;
+        let mut in_quote = false;
+        for (i, c) in raw.char_indices() {
+            if c == '"' {
+                in_quote = !in_quote;
+            }
+            if in_quote {
+                continue;
+            }
+            let rest = &raw[i..];
+            if rest.starts_with("//")
+                || (c == '#'
+                    && !rest.starts_with("#clear")
+                    && !rest.starts_with("#include")
+                    && !rest.starts_with("#x-apt-configure-index"))
+            {
+                line = &raw[..i];
+                break;
+            }
         }
-        word
-    };
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => {
-                let value: String = chars.by_ref().take_while(|c| *c != '"').collect();
-                if including {
-                    includes.push(value);
-                    including = false;
-                    continue;
+        // comments over lines
+        let mut fragment = String::new();
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '"' {
+                in_quote = !in_quote;
+            }
+            if in_comment {
+                if c == '*' && chars.peek() == Some(&'/') {
+                    in_comment = false;
+                    chars.next();
                 }
-                let mut full = stack.clone();
-                full.extend(name.clone());
-                if !full.is_empty() {
-                    let full = full.join("::");
-                    out.push((full.trim_end_matches("::").to_string(), value));
-                }
+                continue;
             }
-            '{' => stack.push(name.take().unwrap_or_default().trim_end_matches("::").to_string()),
-            '}' => {
-                stack.pop();
-            }
-            ';' => {
-                name = None;
-                including = false;
-            }
-            '/' if chars.peek() == Some(&'/') => {
-                chars.by_ref().find(|c| *c == '\n');
-            }
-            '/' if chars.peek() == Some(&'*') => {
+            if !in_quote && c == '/' && chars.peek() == Some(&'*') {
+                in_comment = true;
                 chars.next();
-                let mut last = ' ';
-                for c in chars.by_ref() {
-                    if last == '*' && c == '/' {
-                        break;
-                    }
-                    last = c;
-                }
+                continue;
             }
-            '#' => match word_of('#', &mut chars).as_str() {
-                "#include" => including = true,
-                "#clear" => {
-                    chars.by_ref().find(|c| *c == ';' || *c == '\n');
+            fragment.push(c);
+        }
+        if fragment.is_empty() {
+            continue;
+        }
+        let mut in_quote = false;
+        let mut start = 0;
+        for (i, c) in fragment.char_indices() {
+            if c == '"' {
+                in_quote = !in_quote;
+            }
+            if in_quote || !matches!(c, '{' | ';' | '}') {
+                continue;
+            }
+            let piece = fragment[start..i].trim_matches(c_blank);
+            if !buffer.is_empty() && !piece.is_empty() {
+                buffer.push(' ');
+            }
+            buffer.push_str(piece);
+            start = i + 1;
+            if buffer.is_empty() {
+                if c == '}' {
+                    parent = stack.pop().unwrap_or_default();
                 }
-                _ => {
-                    chars.by_ref().find(|c| *c == '\n');
-                }
-            },
-            c if c.is_whitespace() => {}
-            c => {
-                let word = word_of(c, &mut chars);
-                if including {
+                continue;
+            }
+            let mut pos: &str = &buffer;
+            let Some(mut tag) = apt_quote_word(&mut pos) else {
+                buffer.clear();
+                continue;
+            };
+            let (word, no_word) = match apt_c_word(&mut pos).or_else(|| apt_quote_word(&mut pos)) {
+                Some(word) => (word, false),
+                None if c != '{' => (std::mem::take(&mut tag), false),
+                None => (String::new(), true),
+            };
+            let junk = !pos.is_empty();
+            if c == '{' {
+                stack.push(parent.clone());
+                parent = if parent.is_empty() { tag.clone() } else { format!("{parent}::{tag}") };
+                tag.clear();
+            }
+            let item = if parent.is_empty() {
+                tag.clone()
+            } else if c != '{' || !tag.is_empty() {
+                format!("{parent}::{tag}")
+            } else {
+                parent.clone()
+            };
+            if let Some(directive) = tag.strip_prefix('#') {
+                if directive == "include" && !junk {
                     includes.push(word);
-                    including = false;
-                } else {
-                    name = Some(word);
                 }
+            } else if !no_word && !junk && !item.is_empty() {
+                // a name ending in `::` adds to the list of that name
+                out.push((item.trim_end_matches("::").to_string(), word));
             }
+            buffer.clear();
+            if c == '}' {
+                parent = stack.pop().unwrap_or_default();
+            }
+        }
+        let rest = fragment[start..].trim_matches(c_blank);
+        if !rest.is_empty() {
+            if !buffer.is_empty() {
+                buffer.push(' ');
+            }
+            buffer.push_str(rest);
         }
     }
     (out, includes)
