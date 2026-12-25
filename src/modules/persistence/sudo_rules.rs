@@ -356,7 +356,8 @@ fn settings(text: &str) -> Vec<Setting> {
                 rest = after.trim_start();
             }
             let end = rest.find(['=', '+', '-']).unwrap_or(rest.len());
-            let name = rest[..end].trim().to_string();
+            // an even run of `!` after the name is nothing to sudo (`exempt_group!!=sudo`)
+            let name = rest[..end].trim().trim_end_matches("!!").to_string();
             let after = &rest[end..];
             let (op, value) = if let Some(v) = after.strip_prefix("+=") {
                 ("+=", v)

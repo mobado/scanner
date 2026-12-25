@@ -1542,3 +1542,11 @@ fn sudo_lines_found_by_changed_characters_that_give_root_are_at_least_medium() {
         assert!(!found.iter().any(|(_, s)| *s >= Severity::Medium), "{line}: {found:?}");
     }
 }
+
+#[test]
+fn a_setting_name_followed_by_an_even_run_of_bangs_is_that_setting() {
+    // found by the lab's changed-line comparison: sudo reads `exempt_group!!=sudo` as
+    // `exempt_group=sudo`, and anna, in sudo, ran commands without a password
+    let found = sudo_file("anna ALL=(ALL) ALL\nDefaults exempt_group!!=sudo\n");
+    assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{found:?}");
+}
