@@ -112,3 +112,22 @@ fn a_link_is_judged_unless_it_leads_to_a_judged_file_beside_it_and_the_cap_is_sa
     let json = serde_json::to_string(&scan(root)).expect("json");
     assert!(json.contains("/run/userdb stopped at its limit of 500"), "the cap is not said");
 }
+
+#[test]
+fn a_membership_link_to_a_file_beside_it_is_judged_by_its_name() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    computer(root, "systemd");
+    write(root, "/etc/userdb/x.user", r#"{"userName":"x","uid":1005}"#);
+    std::os::unix::fs::symlink("x.user", root.join("etc/userdb/anna:sudo.membership")).expect("link");
+    // a link with a name other than a number is no index of systemd's: judged
+    std::os::unix::fs::symlink("x.user", root.join("etc/userdb/root.user")).expect("link");
+    assert_eq!(
+        found(&scan(root)),
+        [
+            ("/etc/userdb/anna:sudo.membership".to_string(), Severity::High),
+            ("/etc/userdb/root.user".to_string(), Severity::Medium),
+            ("/etc/userdb/x.user".to_string(), Severity::Medium),
+        ]
+    );
+}

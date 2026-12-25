@@ -79,10 +79,17 @@ pub(super) fn check_userdb(ctx: &ScanCtx, col: &mut Collector) {
         for name in &names {
             let path = format!("{dir}/{name}");
             // `UID.user` and `GID.group` are links to the named file beside them, which is judged
-            // itself; a link anywhere else is judged as the file it is
+            // itself; any other link is judged as the file it is
             if let Some(target) = ctx.sys.read_link(&path) {
                 let beside = target.strip_prefix(&format!("{dir}/")).unwrap_or(&target);
-                let judged_beside = !beside.contains('/')
+                // only systemd's index by number (`1000.user`, `1000.group`); a membership is its
+                // name, whatever it leads to
+                let index = name
+                    .strip_suffix(".user")
+                    .or_else(|| name.strip_suffix(".group"))
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+                let judged_beside = index
+                    && !beside.contains('/')
                     && names.iter().any(|n| n == beside)
                     && ctx.sys.symlink_metadata(format!("{dir}/{beside}")).is_ok_and(|m| m.is_file())
                     && [".user", ".group"].iter().any(|kind| beside.ends_with(kind));
