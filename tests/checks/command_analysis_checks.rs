@@ -191,3 +191,31 @@ fn a_script_s_own_arguments_are_not_inline_code() {
         assert_eq!(worst(cmd), Some(Severity::Critical), "{cmd}: {:?}", reasons(cmd));
     }
 }
+
+#[test]
+fn reverse_shells_that_0_40_62_found_and_more_ways_to_give_code_are_critical() {
+    for cmd in [
+        // 0.40.62 found these; 0.40.63 took perl's -l, -0, -d and -C for options that eat the rest
+        // of the word, and a redirection or a value with a blank for the script
+        "perl -le 'use Socket;connect(S,1)'",
+        "perl -lne 'use Socket;connect(S,1)'",
+        "perl -de 'use Socket;connect(S,1)'",
+        "python3 2>/dev/null -c 'import socket'",
+        "python3 -W \"ignore a\" -c 'import socket'",
+        "python3 --check-hash-based-pycs always -c 'import socket'",
+        "node --require x -e 'require(\"net\").connect(443,\"1.2.3.4\")'",
+        // and these, which no version found
+        "perl -0ne 'use Socket;connect(S,1)'",
+        "perl -E 'use Socket;connect(S,1)'",
+        "node --eval 'require(\"net\").connect(443,\"1.2.3.4\")'",
+        "node -p 'require(\"net\").connect(443,\"1.2.3.4\")'",
+        "perl -CSD -e 'use Socket;connect(S,1)'",
+        "perl -l012 -e 'use Socket;connect(S,1)'",
+    ] {
+        assert_eq!(worst(cmd), Some(Severity::Critical), "{cmd}: {:?}", reasons(cmd));
+    }
+    // the value of an option is no code: perl -i takes the rest of its word as the backup's ending
+    for cmd in ["perl -ie /opt/x.pl -e connect", "perl -Mstrict /opt/x.pl -e connect"] {
+        assert!(!reasons(cmd).iter().any(|r| r.contains("reverse shell")), "{cmd}: {:?}", reasons(cmd));
+    }
+}

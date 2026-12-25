@@ -493,82 +493,201 @@ fn uid_zero_entry(lower: &str) -> bool {
     })
 }
 
+/// How an interpreter takes code on its command line, and how its options before the script are
+/// read.
+struct Interpreter {
+    name: &'static str,
+    /// short options that give the code (`-c`, `-e`, `-E`, `-p`)
+    code: &'static str,
+    /// long options that give the code (`--eval`)
+    code_long: &'static [&'static str],
+    /// short options whose value is the rest of the word or, if none is left, the next word
+    value: &'static str,
+    /// short options whose value is the rest of the word only (perl's `-i.bak`, `-Mstrict`)
+    rest: &'static str,
+    /// short options that take only some characters after them, then more options may follow
+    /// (perl's `-l012`, `-0777`, `-CSD`, `-dt`)
+    some: &'static [(char, &'static str)],
+    /// short options after which no option of the interpreter follows (`-m module`, `-f file`)
+    stop: &'static str,
+    /// long options that take the next word as their value, unless written with `=`
+    value_long: &'static [&'static str],
+}
+
+const INTERPRETERS: [Interpreter; 6] = [
+    Interpreter {
+        name: "python",
+        code: "c",
+        code_long: &[],
+        value: "WXQ",
+        rest: "",
+        some: &[],
+        stop: "m",
+        value_long: &["--check-hash-based-pycs"],
+    },
+    Interpreter {
+        name: "perl",
+        code: "eE",
+        code_long: &[],
+        value: "I",
+        rest: "MmxDi",
+        some: &[('l', "01234567"), ('0', "0123456789abcdefABCDEFx"), ('C', "IOESioDALa0123456789"), ('d', "t")],
+        stop: "",
+        value_long: &[],
+    },
+    Interpreter {
+        name: "ruby",
+        code: "e",
+        code_long: &[],
+        value: "rICE",
+        rest: "Fxi",
+        some: &[('W', "012"), ('T', "0123456789"), ('K', "eEsSuUnN"), ('0', "01234567")],
+        stop: "",
+        value_long: &["--encoding", "--external-encoding", "--internal-encoding", "--enable", "--disable"],
+    },
+    Interpreter {
+        name: "php",
+        code: "r",
+        code_long: &[],
+        value: "cdzt",
+        rest: "",
+        some: &[],
+        stop: "f",
+        value_long: &[],
+    },
+    Interpreter {
+        name: "node",
+        code: "ep",
+        code_long: &["--eval", "--print"],
+        value: "rC",
+        rest: "",
+        some: &[],
+        stop: "",
+        value_long: &[
+            "--require",
+            "--import",
+            "--loader",
+            "--experimental-loader",
+            "--conditions",
+            "--input-type",
+            "--title",
+            "--env-file",
+            "--inspect-port",
+            "--redirect-warnings",
+            "--stack-size",
+        ],
+    },
+    Interpreter { name: "lua", code: "e", code_long: &[], value: "l", rest: "", some: &[], stop: "", value_long: &[] },
+];
+
+/// Is the word a redirection (`2>/dev/null`, `>`, `<in`, `&>x`), and does its file follow in the
+/// next word?
+fn redirection(word: &str) -> Option<bool> {
+    let after_fd = word.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after_fd = after_fd.strip_prefix('&').filter(|r| r.starts_with('>')).unwrap_or(after_fd);
+    let op = after_fd.trim_start_matches(['<', '>']);
+    if op.len() == after_fd.len() {
+        return None;
+    }
+    let op = op.strip_prefix('&').unwrap_or(op);
+    Some(op.is_empty())
+}
+
+/// The code option of `interp` among the options of the interpreter whose program is `words[at]`:
+/// they end at its first other argument (the script, whose own options follow). Also among other
+/// short options and with the code right after it (`-Ic`, `-c'import …'`). Redirections are no
+/// arguments.
+fn code_option(interp: &Interpreter, words: &[String], at: usize) -> Option<String> {
+    let mut i = at + 1;
+    while let Some(word) = words.get(i) {
+        i += 1;
+        if let Some(file_follows) = redirection(word) {
+            i += usize::from(file_follows);
+            continue;
+        }
+        if word == "--" || word == "-" || !word.starts_with('-') {
+            return None;
+        }
+        if let Some(long) = word.strip_prefix("--") {
+            let name = format!("--{}", long.split('=').next().unwrap_or(""));
+            if interp.code_long.contains(&name.as_str()) {
+                return Some(name);
+            }
+            if interp.value_long.contains(&name.as_str()) && !long.contains('=') {
+                i += 1;
+            }
+            continue;
+        }
+        let letters: Vec<(usize, char)> = word.char_indices().skip(1).collect();
+        let mut k = 0;
+        while let Some(&(pos, c)) = letters.get(k) {
+            k += 1;
+            if interp.code.contains(c) {
+                return Some(format!("-{c}"));
+            }
+            if interp.stop.contains(c) {
+                return None;
+            }
+            if interp.rest.contains(c) {
+                break;
+            }
+            if interp.value.contains(c) {
+                if pos + c.len_utf8() == word.len() {
+                    i += 1;
+                }
+                break;
+            }
+            if let Some((_, takes)) = interp.some.iter().find(|(letter, _)| *letter == c) {
+                while letters.get(k).is_some_and(|(_, n)| takes.contains(*n)) {
+                    k += 1;
+                }
+                // perl's `-d:Module` takes the rest
+                if c == 'd' && letters.get(k).is_some_and(|(_, n)| *n == ':') {
+                    break;
+                }
+                continue;
+            }
+            if !c.is_ascii_alphanumeric() {
+                break;
+            }
+        }
+    }
+    None
+}
+
 /// Code given to an interpreter on its command line (`python3 -c`, `perl -e`, `node -e` …), and
-/// whether it opens a connection or a terminal, as a reverse shell does.
-fn inline_code(tokens: &[&str], lower: &str) -> Vec<(Severity, String)> {
+/// whether it opens a connection or a terminal, as a reverse shell does. The words are read as the
+/// shell splits them (a quoted value with a blank is one word), in every command of the line.
+fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
     let mut out: Vec<(Severity, String)> = Vec::new();
-    let mut push = |severity: Severity, reason: String| out.push((severity, reason));
-    // (interpreter, flag of the code, flags whose value follows, in the same word or the next,
-    // flags whose value is the rest of the same word only, flags after which no option follows)
-    let inline_interp: [(&str, &str, &str, &str, &str); 8] = [
-        ("python", "-c", "WXQ", "", "m"),
-        ("python3", "-c", "WXQ", "", "m"),
-        ("perl", "-e", "", "IMmdDxil0CV", ""),
-        ("ruby", "-e", "rICEF", "WTK0", ""),
-        ("php", "-r", "cdz", "", "f"),
-        ("node", "-e", "rC", "", ""),
-        ("nodejs", "-e", "rC", "", ""),
-        ("lua", "-e", "l", "", ""),
-    ];
     let is_interp = |t: &str, interp: &str| {
         let b = crate::procinfo::basename(t);
         b == interp || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
     };
-    // the flag among the interpreter's own options, which end at its first other argument (the
-    // script, whose own options follow): also among other short options and with the code right
-    // after it (`-Ic`, `-c'import …'`)
-    let has_flag = |at: usize, flag: &str, value: &str, attached: &str, last: &str| {
-        let letter = flag.chars().nth(1).unwrap_or('c');
-        let mut i = at + 1;
-        while let Some(t) = tokens.get(i) {
-            i += 1;
-            if *t == "--" || !t.starts_with('-') || *t == "-" {
-                return false;
-            }
-            if t.starts_with("--") {
-                continue;
-            }
-            for (k, c) in t.char_indices().skip(1) {
-                if c == letter {
-                    return true;
-                }
-                if last.contains(c) {
-                    return false;
-                }
-                if attached.contains(c) {
-                    break;
-                }
-                if value.contains(c) {
-                    if k + c.len_utf8() == t.len() {
-                        i += 1;
-                    }
-                    break;
-                }
-                if !c.is_ascii_alphanumeric() {
-                    break;
-                }
-            }
-        }
-        false
-    };
+    let segments = all_segments(cmd);
     // `pty` as a word of its own, not in `empty`
     let pty = lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == "pty");
-    for (interp, flag, value, attached, last) in inline_interp {
-        let found =
-            tokens.iter().enumerate().any(|(at, t)| is_interp(t, interp) && has_flag(at, flag, value, attached, last));
-        if found {
-            if lower.contains("socket")
-                || pty
-                || lower.contains("subprocess")
-                || lower.contains("connect")
-                || lower.contains("child_process")
-                || lower.contains("require(\"net\")")
-                || lower.contains("require('net')")
-                || lower.contains("fsockopen")
-            {
-                push(Severity::Critical, format!("{interp} {flag} with socket/pty (reverse shell pattern)"));
+    let connects = lower.contains("socket")
+        || pty
+        || lower.contains("subprocess")
+        || lower.contains("connect")
+        || lower.contains("child_process")
+        || lower.contains("require(\"net\")")
+        || lower.contains("require('net')")
+        || lower.contains("fsockopen");
+    for interp in &INTERPRETERS {
+        let flag = segments.iter().find_map(|segment| {
+            let words = &segment.words;
+            (0..words.len())
+                .filter(|&at| is_interp(&words[at], interp.name))
+                .find_map(|at| code_option(interp, words, at))
+        });
+        if let Some(flag) = flag {
+            let name = interp.name;
+            if connects {
+                out.push((Severity::Critical, format!("{name} {flag} with socket/pty (reverse shell pattern)")));
             } else {
-                push(Severity::Medium, format!("runs inline {interp} code ({flag})"));
+                out.push((Severity::Medium, format!("runs inline {name} code ({flag})")));
             }
         }
     }
@@ -928,7 +1047,7 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     } else if downloads {
         add(Severity::Medium, "downloads files (curl/wget)");
     }
-    for (severity, reason) in inline_code(&tokens, &lower) {
+    for (severity, reason) in inline_code(cmd, &lower) {
         add(severity, &reason);
     }
     if lower.contains("chmod +s")
