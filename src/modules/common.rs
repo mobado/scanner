@@ -1264,7 +1264,7 @@ fn groups_added(program: &str, args: &[String]) -> Vec<String> {
 
 /// Does an account command make an account with UID 0, or allow a second account with a UID that
 /// is taken (`-o`)?
-fn makes_root_account(program: &str, args: &[String]) -> Option<&'static str> {
+pub(crate) fn makes_root_account(program: &str, args: &[String]) -> Option<&'static str> {
     if !matches!(program, "useradd" | "usermod" | "adduser") {
         return None;
     }

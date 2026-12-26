@@ -3,7 +3,7 @@
 
 use super::MODULE;
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{analyze_command, clip_id, MINER_REASON};
+use crate::modules::common::{analyze_command, clip_id, makes_root_account, programs_and_arguments, MINER_REASON};
 use crate::modules::{Collector, ScanCtx};
 use crate::verify::Verify;
 
@@ -31,27 +31,93 @@ fn command_of(line: &str) -> Option<&str> {
 }
 
 /// Commands that only search for text must not match what they search for.
-const SEARCHES: [&str; 9] = ["grep", "egrep", "fgrep", "rg", "ag", "man", "apt", "apt-cache", "history"];
+const SEARCHES: [&str; 8] = ["grep", "egrep", "fgrep", "rg", "ag", "man", "apt", "apt-cache"];
 
-/// Why a typed command is suspicious, if it is.
-pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)> {
+/// The commands of a line, split where the shell runs one after another (`;`, `&&`, `||`, a new
+/// line), outside quotes and parentheses; a pipeline stays one command.
+fn commands_in(line: &str) -> Vec<&str> {
+    let bytes = line.as_bytes();
+    let (mut out, mut start, mut depth, mut quote) = (Vec::new(), 0, 0usize, None::<u8>);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(b'"') if b == b'\\' => i += 1,
+            Some(_) => {}
+            None => match b {
+                b'\\' => i += 1,
+                b'\'' | b'"' => quote = Some(b),
+                b'(' => depth += 1,
+                b')' => depth = depth.saturating_sub(1),
+                b';' | b'\n' if depth == 0 => {
+                    out.push(&line[start..i]);
+                    start = i + 1;
+                }
+                b'&' | b'|' if depth == 0 && bytes.get(i + 1) == Some(&b) => {
+                    out.push(&line[start..i]);
+                    i += 1;
+                    start = i + 1;
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    out.push(&line[start.min(line.len())..]);
+    out
+}
+
+/// Whether one command only searches for text (and so must not match what it searches for).
+fn only_searches(command: &str) -> bool {
     let lower = command.to_lowercase();
     let first = lower.split_whitespace().find(|w| *w != "sudo").unwrap_or("");
-    if SEARCHES.contains(&crate::procinfo::basename(first)) && !lower.contains('|') {
+    SEARCHES.contains(&crate::procinfo::basename(first)) && !lower.contains('|')
+}
+
+/// Why a typed command is suspicious, if it is: a search on the line is skipped, the commands
+/// before and after it are judged.
+pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)> {
+    let parts = commands_in(command);
+    if !parts.iter().any(|p| only_searches(p)) {
+        return judge_commands(ctx, command);
+    }
+    let kept: Vec<&str> = parts.into_iter().filter(|p| !only_searches(p) && !p.trim().is_empty()).collect();
+    if kept.is_empty() {
         return None;
     }
+    judge_commands(ctx, &kept.join("; "))
+}
+
+/// Whether a `history` command clears the list (`-c`, `-cw`, `-wc`).
+fn clears_history(words: &[&str]) -> bool {
+    words.iter().enumerate().any(|(i, w)| {
+        crate::procinfo::basename(w) == "history"
+            && words[i + 1..].iter().take_while(|a| a.starts_with('-')).any(|a| !a.starts_with("--") && a.contains('c'))
+    })
+}
+
+fn judge_commands(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)> {
+    let lower = command.to_lowercase();
+    let first = lower.split_whitespace().find(|w| *w != "sudo").unwrap_or("");
     let words: Vec<&str> = lower.split_whitespace().collect();
     let high = |r: &str| Some((Severity::High, r.to_string()));
     let medium = |r: &str| Some((Severity::Medium, r.to_string()));
 
-    if lower.contains("histfile=/dev/null") || lower.contains("unset histfile") || lower.contains("histsize=0") {
+    let programs = programs_and_arguments(command);
+    if lower.contains("histfile=/dev/null")
+        || lower.contains("unset histfile")
+        || lower.contains("histsize=0")
+        || lower.contains("histfilesize=0")
+        || lower.split_whitespace().collect::<Vec<_>>().windows(3).any(|w| w == ["set", "+o", "history"])
+    {
         return high("switches off the command history");
     }
     if (lower.contains(">") || lower.contains("tee ")) && lower.contains("/etc/ld.so.preload") {
         return high("writes to /etc/ld.so.preload (rootkit technique)");
     }
-    if ["useradd", "usermod"].iter().any(|c| words.contains(c)) && words.windows(2).any(|w| w == ["-u", "0"]) {
-        return high("creates or changes an account to UID 0 (a second root)");
+    if let Some(reason) = programs.iter().find_map(|(name, args)| makes_root_account(name, args)) {
+        return high(reason);
     }
     if (words.contains(&"rm") || words.contains(&"shred") || words.contains(&"truncate"))
         && ["/var/log/auth", "/var/log/wtmp", "/var/log/btmp", "/var/log/lastlog", "/var/log/journal"]
@@ -94,7 +160,7 @@ pub fn judge_command(ctx: &ScanCtx, command: &str) -> Option<(Severity, String)>
         (false, true) => return medium("sets the SGID bit"),
         _ => {}
     }
-    if lower.contains("history -c") {
+    if clears_history(&words) {
         return medium("clears the command history");
     }
     if words.contains(&"chattr") && words.contains(&"+i") {

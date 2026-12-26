@@ -622,7 +622,7 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
             let library = name.ends_with(".so") || name.contains(".so.");
             if e.file_type().is_file() {
                 if let Ok(m) = e.metadata() {
-                    if library || m.mode() & 0o111 != 0 {
+                    if library || crate::perms::executable(m.mode()) {
                         files.push((ctx.sys.display(e.path()), m));
                     }
                 }
