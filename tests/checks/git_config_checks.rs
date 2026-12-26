@@ -126,3 +126,49 @@ fn windows_line_ends_and_a_byte_order_mark_are_read_as_git_reads_them() {
     // no false alarm for a setting switched off in a file saved on Windows
     assert!(git_findings("[core]\r\n\tfsmonitor = false\r\n", &[]).iter().all(|(s, _)| *s < Severity::Medium));
 }
+
+#[test]
+fn more_settings_that_make_git_run_a_program_are_judged() {
+    for text in [
+        "[credential]\n\thelper = /tmp/h\n",
+        "[credential \"https://example.org\"]\n\thelper = /dev/shm/h --x\n",
+        "[gpg]\n\tprogram = /tmp/h\n",
+        "[gpg \"ssh\"]\n\tprogram = /tmp/h\n",
+        "[gpg \"x509\"]\n\tprogram = /tmp/h\n",
+        "[core]\n\taskPass = /tmp/h\n",
+        "[core]\n\tgitProxy = /tmp/h for example.org\n",
+        "[merge \"x\"]\n\tdriver = /tmp/h %O %A %B\n",
+        "[difftool \"x\"]\n\tcmd = /tmp/h $LOCAL $REMOTE\n",
+        "[mergetool \"x\"]\n\tcmd = /tmp/h $MERGED\n",
+        "[submodule \"lib\"]\n\tupdate = !/tmp/h\n",
+        "[uploadpack]\n\tpackObjectsHook = /tmp/h\n",
+    ] {
+        let found = git_findings(text, &[]);
+        assert!(found.iter().any(|(s, _)| *s >= Severity::High), "{text}: {found:?}");
+    }
+    // a folder of hooks that `git init` copies into every new repository
+    let found = git_findings("[init]\n\ttemplateDir = /opt/t\n", &[]);
+    assert!(found.iter().any(|(s, t)| *s >= Severity::Medium && t.contains("init.templatedir")), "{found:?}");
+}
+
+#[test]
+fn short_helper_names_and_boolean_monitors_stay_quiet() {
+    for text in [
+        "[credential]\n\thelper = cache\n",
+        "[credential]\n\thelper = store\n",
+        "[credential]\n\thelper = libsecret\n",
+        "[credential]\n\thelper = cache --timeout=3600\n",
+        "[credential]\n\thelper = /usr/lib/git-core/git-credential-libsecret\n",
+        "[gpg]\n\tprogram = gpg2\n",
+        "[submodule \"lib\"]\n\tupdate = rebase\n",
+        "[core]\n\tfsmonitor = 1\n",
+        "[core]\n\tfsmonitor = yes\n",
+        "[core]\n\tfsmonitor = on\n",
+        "[core]\n\tfsmonitor = 0\n",
+        "[core]\n\tfsmonitor = no\n",
+        "[core]\n\tfsmonitor = OFF\n",
+        "[core]\n\tfsmonitor = True\n",
+    ] {
+        assert_eq!(git_findings(text, &[]), [], "{text}");
+    }
+}

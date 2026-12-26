@@ -1299,29 +1299,51 @@ fn git_run_settings_of(entries: &[(String, String)]) -> Vec<(String, String)> {
     entries
         .iter()
         .filter(|(key, value)| {
-            ["core.hookspath", "core.fsmonitor", "core.sshcommand"].contains(&key.as_str())
-                && !["", "true", "false"].contains(&value.as_str())
+            // a folder of hooks, or of the hooks `git init` copies into every new repository
+            ["core.hookspath", "core.fsmonitor", "core.sshcommand", "init.templatedir"].contains(&key.as_str())
+                && !GIT_BOOLEANS.contains(&value.to_ascii_lowercase().as_str())
         })
         .cloned()
         .collect()
 }
 
+/// The values git reads as yes or no (and the empty one): with them a setting names no program.
+const GIT_BOOLEANS: [&str; 9] = ["", "true", "false", "yes", "no", "on", "off", "1", "0"];
+
 /// The shell command a git setting gives git to run, if it is one: an alias of `!command`, the
-/// pager and the editor, a credential helper of `!command`, the external diff program and a diff or
-/// filter driver's command.
+/// pager and the editor, a credential helper of `!command` or a path (a short name is git's own
+/// `git credential-<name>`), the external diff program, a diff, filter or merge driver's command,
+/// a diff or merge tool's, the program of gpg (`gpg.program`, `gpg.<format>.program`), the askpass
+/// program, the proxy command (`core.gitProxy`, without its `for <host>`), a submodule's
+/// `update = !command` and the hook of `git upload-pack`.
 pub fn git_command_setting(key: &str, value: &str) -> Option<String> {
     let last = key.rsplit('.').next().unwrap_or("");
     let shell = value.strip_prefix('!').map(str::to_string);
-    if key.starts_with("alias.") {
+    if key.starts_with("alias.") || (key.starts_with("submodule.") && last == "update") {
         return shell;
     }
     if key.starts_with("credential.") && last == "helper" {
-        return shell;
+        let first = value.split_whitespace().next().unwrap_or("");
+        return shell.or_else(|| first.contains('/').then(|| value.to_string()));
     }
-    let runs = matches!(key, "core.pager" | "core.editor" | "sequence.editor" | "diff.external")
-        || key.starts_with("pager.")
+    if key == "core.gitproxy" {
+        let command = value.split(" for ").next().unwrap_or("").trim();
+        return (!command.is_empty()).then(|| command.to_string());
+    }
+    let runs = matches!(
+        key,
+        "core.pager"
+            | "core.editor"
+            | "sequence.editor"
+            | "diff.external"
+            | "core.askpass"
+            | "uploadpack.packobjectshook"
+    ) || key.starts_with("pager.")
         || (key.starts_with("diff.") && matches!(last, "command" | "textconv"))
-        || (key.starts_with("filter.") && matches!(last, "clean" | "smudge" | "process"));
+        || (key.starts_with("filter.") && matches!(last, "clean" | "smudge" | "process"))
+        || (key.starts_with("merge.") && last == "driver")
+        || ((key.starts_with("difftool.") || key.starts_with("mergetool.")) && last == "cmd")
+        || (key.starts_with("gpg.") && last == "program");
     (runs && !value.is_empty()).then(|| value.to_string())
 }
 
