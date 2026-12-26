@@ -420,32 +420,231 @@ pub(crate) fn programs_and_arguments(line: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-/// The program of a command and its arguments, past what only starts it: `sudo`, `env NAME=v`, `nice`,
-/// `exec`, `command`, `nohup`, `setsid`, `doas`, `stdbuf`, `timeout DURATION` and their options.
-pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
-    const WRAPPERS: [&str; 11] =
-        ["sudo", "doas", "env", "nice", "ionice", "exec", "command", "nohup", "setsid", "stdbuf", "timeout"];
-    // options of a wrapper that take a value as the next word
-    const WITH_VALUE: [&str; 11] = ["-u", "-g", "-h", "-p", "-C", "-r", "-t", "-U", "-D", "-R", "-n"];
-    let mut i = 0;
-    while i < words.len() {
-        let word = words[i].as_str();
-        let name = crate::procinfo::basename(word);
-        if WRAPPERS.contains(&name) {
-            i += 1;
-            // its options, and NAME=value settings
-            while i < words.len() {
-                let w = words[i].as_str();
-                if WITH_VALUE.contains(&w) || (name == "timeout" && matches!(w, "-s" | "-k")) {
-                    i += 2;
-                } else if w.starts_with('-') || (w.contains('=') && !w.starts_with('/')) {
-                    i += 1;
-                } else {
+/// A program that only starts another: its short options that take a value in the next word (or
+/// the rest of theirs), its long ones that do, and how many words of its own come before the
+/// program it starts (`timeout 10`, `chroot /srv`, `flock /run/x.lock`, `taskset 0x3`, `chrt 5`).
+struct Wrapper {
+    name: &'static str,
+    short: &'static str,
+    long: &'static [&'static str],
+    words: usize,
+}
+
+/// The programs that only start another (`sudo -n usermod …` runs usermod), from their manuals.
+const WRAPPERS: &[Wrapper] = &[
+    Wrapper {
+        name: "sudo",
+        short: "CDghpRrtTUu",
+        long: &[
+            "chdir",
+            "chroot",
+            "close-from",
+            "group",
+            "host",
+            "prompt",
+            "role",
+            "type",
+            "command-timeout",
+            "other-user",
+            "user",
+        ],
+        words: 0,
+    },
+    Wrapper { name: "doas", short: "aCu", long: &[], words: 0 },
+    Wrapper { name: "env", short: "uCS", long: &["unset", "chdir", "split-string", "argv0"], words: 0 },
+    Wrapper { name: "nice", short: "n", long: &["adjustment"], words: 0 },
+    Wrapper { name: "ionice", short: "cnpPu", long: &["class", "classdata", "pid", "pgid", "uid"], words: 0 },
+    Wrapper { name: "exec", short: "a", long: &[], words: 0 },
+    Wrapper { name: "command", short: "", long: &[], words: 0 },
+    Wrapper { name: "builtin", short: "", long: &[], words: 0 },
+    Wrapper { name: "nohup", short: "", long: &[], words: 0 },
+    Wrapper { name: "setsid", short: "", long: &[], words: 0 },
+    Wrapper { name: "stdbuf", short: "ioe", long: &["input", "output", "error"], words: 0 },
+    Wrapper { name: "timeout", short: "sk", long: &["signal", "kill-after"], words: 1 },
+    Wrapper { name: "pkexec", short: "", long: &["user"], words: 0 },
+    Wrapper {
+        name: "run0",
+        short: "ugD",
+        long: &[
+            "user",
+            "group",
+            "chdir",
+            "setenv",
+            "property",
+            "unit",
+            "nice",
+            "description",
+            "slice",
+            "machine",
+            "background",
+            "shell-prompt-prefix",
+        ],
+        words: 0,
+    },
+    Wrapper {
+        name: "systemd-run",
+        short: "uMpEH",
+        long: &[
+            "unit",
+            "property",
+            "setenv",
+            "host",
+            "machine",
+            "slice",
+            "description",
+            "working-directory",
+            "uid",
+            "gid",
+            "nice",
+            "on-active",
+            "on-boot",
+            "on-startup",
+            "on-unit-active",
+            "on-unit-inactive",
+            "on-calendar",
+            "on-clock-change",
+            "on-timezone-change",
+            "timer-property",
+            "path-property",
+            "socket-property",
+            "service-type",
+            "background",
+            "shell-prompt-prefix",
+            "expand-environment",
+        ],
+        words: 0,
+    },
+    Wrapper {
+        name: "runuser",
+        short: "ugGw",
+        long: &["user", "group", "supp-group", "whitelist-environment"],
+        words: 0,
+    },
+    Wrapper { name: "time", short: "fo", long: &["format", "output"], words: 0 },
+    Wrapper { name: "chrt", short: "TPD", long: &["sched-runtime", "sched-period", "sched-deadline"], words: 1 },
+    Wrapper { name: "taskset", short: "", long: &[], words: 1 },
+    Wrapper {
+        name: "unshare",
+        short: "SGRw",
+        long: &[
+            "setuid",
+            "setgid",
+            "root",
+            "wd",
+            "map-user",
+            "map-group",
+            "map-users",
+            "map-groups",
+            "propagation",
+            "setgroups",
+            "monotonic",
+            "boottime",
+        ],
+        words: 0,
+    },
+    Wrapper { name: "nsenter", short: "tSG", long: &["target", "setuid", "setgid"], words: 0 },
+    Wrapper { name: "flock", short: "wEc", long: &["timeout", "conflict-exit-code", "command"], words: 1 },
+    Wrapper {
+        name: "xargs",
+        short: "aEdIiLlnPs",
+        long: &[
+            "arg-file",
+            "delimiter",
+            "eof",
+            "replace",
+            "max-lines",
+            "max-args",
+            "max-procs",
+            "max-chars",
+            "process-slot-var",
+        ],
+        words: 0,
+    },
+    Wrapper { name: "chroot", short: "", long: &["userspec", "groups"], words: 1 },
+    Wrapper {
+        name: "setpriv",
+        short: "",
+        long: &[
+            "reuid",
+            "regid",
+            "ruid",
+            "rgid",
+            "euid",
+            "egid",
+            "groups",
+            "inh-caps",
+            "ambient-caps",
+            "bounding-set",
+            "securebits",
+            "pdeathsig",
+            "selinux-label",
+            "apparmor-profile",
+            "landlock-access",
+            "landlock-rule",
+            "seccomp-filter",
+        ],
+        words: 0,
+    },
+];
+
+/// Words that only lead into a command: the shell's keywords and `!` (`time` is a wrapper).
+const LEADING_KEYWORDS: [&str; 9] = ["if", "then", "else", "elif", "do", "while", "until", "{", "!"];
+
+/// The words a wrapper's options take, from `at` (past the wrapper's name): where the next word that
+/// is no option of it stands.
+fn past_wrapper_options(wrapper: &Wrapper, words: &[String], mut at: usize) -> usize {
+    while at < words.len() {
+        let w = words[at].as_str();
+        if w == "--" {
+            return at + 1;
+        }
+        if let Some(long) = w.strip_prefix("--") {
+            let takes = !long.contains('=') && wrapper.long.contains(&long);
+            at += 1 + usize::from(takes);
+            continue;
+        }
+        if let Some(cluster) = w.strip_prefix('-').filter(|c| !c.is_empty()) {
+            // short options written together (`-nu root`); a valued one takes the rest or the next
+            at += 1;
+            for (k, c) in cluster.char_indices() {
+                if wrapper.short.contains(c) {
+                    at += usize::from(k + c.len_utf8() == cluster.len());
                     break;
                 }
             }
-            // `timeout` takes how long before its program
-            i += usize::from(name == "timeout");
+            continue;
+        }
+        // NAME=value settings (`env LANG=C …`, `sudo LANG=C …`)
+        if w.split_once('=').is_some_and(|(name, _)| is_variable_name(name)) {
+            at += 1;
+            continue;
+        }
+        break;
+    }
+    at
+}
+
+/// Is this a shell variable's name?
+fn is_variable_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The program of a command and its arguments, past what only starts it: the shell's keywords
+/// (`if`, `then`, `do`, `{`, `!` …), `NAME=value` settings, and the programs of [`WRAPPERS`] with
+/// their options (each its own: `sudo -n` takes no value, `nice -n 10` does) and their own words.
+pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
+    let mut i = 0;
+    while i < words.len() {
+        let word = words[i].as_str();
+        if LEADING_KEYWORDS.contains(&word) || word.split_once('=').is_some_and(|(name, _)| is_variable_name(name)) {
+            i += 1;
+            continue;
+        }
+        let name = crate::procinfo::basename(word);
+        if let Some(wrapper) = WRAPPERS.iter().find(|w| w.name == name) {
+            i = past_wrapper_options(wrapper, words, i + 1) + wrapper.words;
             continue;
         }
         return Some((name, &words[i + 1..]));
