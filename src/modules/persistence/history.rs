@@ -59,6 +59,15 @@ fn commands_in(line: &str) -> Vec<&str> {
                     i += 1;
                     start = i + 1;
                 }
+                // a lone `&` runs the command before it in the background; in `2>&1`, `>&2`,
+                // `<&0`, `&>file` and `|&` it is part of a redirection
+                b'&' if depth == 0
+                    && !matches!(i.checked_sub(1).map(|p| bytes[p]), Some(b'>' | b'<' | b'|'))
+                    && bytes.get(i + 1) != Some(&b'>') =>
+                {
+                    out.push(&line[start..i]);
+                    start = i + 1;
+                }
                 _ => {}
             },
         }
