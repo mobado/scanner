@@ -671,7 +671,9 @@ pub(super) fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
     if !(shell || interpreters.contains(&base)) {
         return false;
     }
-    for arg in args.iter().map(String::as_str) {
+    let python = base == "python";
+    let mut words = args.iter().map(String::as_str);
+    while let Some(arg) = words.next() {
         if arg == "-" || arg == "-s" {
             // read from stdin, said so
             return true;
@@ -680,20 +682,97 @@ pub(super) fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
             // what follows are the program's own arguments, the code still comes from stdin
             return true;
         }
+        // the script is the standard input by its name
+        if (shell || python) && matches!(arg, "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0") {
+            return true;
+        }
         if let Some(options) = arg.strip_prefix('-').filter(|o| !o.starts_with('-')) {
-            // an option that gives the code or the module: -c, -e, -E, -m, -r, as in -pe
-            if options.chars().any(|c| "ecmrE".contains(c)) && !(shell && options == "s") {
+            if shell {
+                // a shell's code is given only by -c; -s reads it from stdin; -o and -O take a
+                // value (`bash -euo pipefail`)
+                if options.contains('c') {
+                    return false;
+                }
+                if options.contains('s') {
+                    return true;
+                }
+                if options.contains(['o', 'O']) {
+                    words.next();
+                }
+            } else if python {
+                // Python's code or module: -c, -m; -W and -X take a value, in the word or the next
+                for (k, c) in options.char_indices() {
+                    if c == 'c' || c == 'm' {
+                        return false;
+                    }
+                    if c == 'W' || c == 'X' {
+                        if k + 1 == options.len() {
+                            words.next();
+                        }
+                        break;
+                    }
+                }
+            } else if options.chars().any(|c| "ecmrE".contains(c)) {
+                // an option that gives the code or the module: -e, -E, -r, as in -pe
                 return false;
             }
             continue;
         }
         if arg.starts_with("--") {
+            // a shell's start file is a value
+            if shell && matches!(arg, "--rcfile" | "--init-file") {
+                words.next();
+            }
             continue;
         }
         // the first word that is no option is the script file
         return false;
     }
     true
+}
+
+/// Does `xargs` in these words run what comes in as code: a shell or an interpreter whose code is
+/// the replacement string (`xargs -I{} sh -c {}`)?
+fn xargs_runs_its_input(words: &[String]) -> bool {
+    let Some(at) = words.iter().position(|w| crate::procinfo::basename(w) == "xargs") else { return false };
+    let replace = words[at + 1..]
+        .iter()
+        .enumerate()
+        .find_map(|(i, w)| match w.as_str() {
+            "-I" => words.get(at + 2 + i).cloned(),
+            "-i" => Some("{}".to_string()),
+            _ => w.strip_prefix("-I").or_else(|| w.strip_prefix("--replace=")).map(String::from),
+        })
+        .unwrap_or_else(|| "{}".to_string());
+    program_and_arguments(&words[at..]).is_some_and(|(program, args)| {
+        let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        matches!(base, "sh" | "bash" | "dash" | "zsh" | "ksh" | "python" | "perl" | "ruby" | "node")
+            && args.windows(2).any(|w| w[0].starts_with('-') && w[0].contains(['c', 'e']) && w[1].contains(&replace))
+    })
+}
+
+/// A loop that reads what comes in and runs each line: `while read l; do bash -c "$l"; done`
+/// (also `eval "$l"`), from the piped `while read` to its `done`.
+fn loop_runs_its_input(segmented: &[Segment], start: usize) -> bool {
+    let words = &segmented[start].words;
+    if !(words.first().is_some_and(|w| w == "while") && words.get(1).is_some_and(|w| w == "read")) {
+        return false;
+    }
+    let Some(name) = words.iter().skip(2).rev().find(|w| !w.starts_with('-')) else { return false };
+    let named = |w: &String| *w == format!("${name}") || *w == format!("${{{name}}}");
+    for segment in &segmented[start + 1..] {
+        if segment.words.first().is_some_and(|w| w == "done") {
+            break;
+        }
+        let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
+        if program == "eval" && args.iter().any(named) {
+            return true;
+        }
+        if args.windows(2).any(|w| w[0].starts_with('-') && w[0].contains(['c', 'e']) && named(&w[1])) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Does netcat in this command run a program: `-e`, `-c`, `--exec`, `--sh-exec`, `--lua-exec`, or
@@ -717,10 +796,11 @@ fn netcat_runs_a_program(words: &[String]) -> bool {
 
 /// Does the line pipe something into a shell or an interpreter that runs it?
 fn pipes_into_code(segmented: &[Segment]) -> bool {
-    segmented
-        .iter()
-        .filter(|s| s.piped)
-        .any(|s| program_and_arguments(&s.words).is_some_and(|(program, args)| reads_code_from_stdin(program, args)))
+    segmented.iter().enumerate().filter(|(_, s)| s.piped).any(|(at, s)| {
+        program_and_arguments(&s.words).is_some_and(|(program, args)| reads_code_from_stdin(program, args))
+            || xargs_runs_its_input(&s.words)
+            || loop_runs_its_input(segmented, at)
+    })
 }
 
 /// Does a word of the line decode base64 or hex at run time: `base64 -d`, `-D` or `--decode`,

@@ -100,6 +100,7 @@ mod packed_limit_checks;
 mod pam_bypass_checks;
 mod parser_fuzz_checks;
 mod perl_checks;
+mod pipe_code_checks;
 mod preload_checks;
 mod program_origin_checks;
 mod pycode_checks;
