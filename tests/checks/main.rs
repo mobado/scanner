@@ -15,6 +15,7 @@ mod baseline_refresh_checks;
 mod baseline_size_and_whitelist_read_checks;
 mod baseline_upgrade;
 mod big_dir_checks;
+mod boot_option_checks;
 mod bridge_checks;
 mod btrfs_subvolume_checks;
 mod build_pins;

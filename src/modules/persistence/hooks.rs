@@ -1011,6 +1011,36 @@ fn check_kernel_hooks(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
     }
 }
 
+/// The settings that update-grub and update-initramfs read with the shell's `.`: every command in
+/// them runs as root when the boot menu or the boot image is made.
+fn check_boot_settings(ctx: &ScanCtx, col: &mut Collector) {
+    let mut files = vec!["/etc/default/grub".to_string()];
+    files.extend(files_below(ctx, "/etc/default/grub.d", 1).into_iter().filter(|p| p.ends_with(".cfg")));
+    files.push("/etc/initramfs-tools/initramfs.conf".to_string());
+    for path in files_below(ctx, "/etc/initramfs-tools/conf.d", 1) {
+        record(ctx, col, &path);
+        files.push(path);
+    }
+    record(ctx, col, "/etc/initramfs-tools/initramfs.conf");
+    for path in files {
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        let (issues, lines) = serious_lines(ctx, &text);
+        let Some(severity) = max_severity(&issues) else { continue };
+        col.push(simple(
+            severity,
+            "PERS-BOOT-SETTINGS",
+            format!("Suspicious command in a boot setting: {path}"),
+            &path,
+            &lines,
+            format!("{path}\n{}", clip(&lines.join("\n"), 600)),
+            format!(
+                "update-grub and update-initramfs read this file as shell code, so its commands run as root at every kernel update. Suspicious: {}.",
+                crate::modules::common::reasons(&issues)
+            ),
+        ));
+    }
+}
+
 // ---------------------------------------------------------------- Podman quadlets
 
 /// What a Quadlet file asks for beyond an ordinary container.
@@ -1728,6 +1758,7 @@ pub fn check_hooks(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     check_package_tools(ctx, col, homes, has_dpkg);
     check_initramfs_sources(ctx, col, has_dpkg);
     check_kernel_hooks(ctx, col, has_dpkg);
+    check_boot_settings(ctx, col);
     check_quadlets(ctx, col, homes);
     check_boot_images(ctx, col);
     // saved firewall rules and boot loader settings are recorded in the baseline too

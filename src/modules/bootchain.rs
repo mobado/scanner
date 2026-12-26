@@ -2,7 +2,7 @@
 //! configured kernel, GRUB scripts, the kernel file against its package, and disk errors that
 //! suggest damaged files.
 
-use super::common::{analyze_command, clip, max_severity, reasons};
+use super::common::{analyze_command, capped, clip, max_severity, reasons};
 use super::integrity::MODULE;
 use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
@@ -14,9 +14,55 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
 
+/// The options of a kernel command line as the kernel splits them: at blanks, except inside double
+/// quotes, which are removed (`systemd.run="/bin/sh -c id"` is one option).
+fn kernel_words(line: &str) -> Vec<String> {
+    let (mut out, mut word, mut quoted) = (Vec::new(), String::new(), false);
+    for c in line.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !word.is_empty() {
+                    out.push(std::mem::take(&mut word));
+                }
+            }
+            c => word.push(c),
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+/// What systemd is told at start that runs a command, hands over a secret or starts without a
+/// protection; or None.
+fn systemd_option(key: &str, value: &str) -> Option<(Severity, &'static str)> {
+    let unit = value.trim_end_matches(".target");
+    Some(match key {
+        "systemd.run" if !value.is_empty() => (Severity::High, "systemd runs this command at start"),
+        "systemd.setenv"
+            if ["LD_PRELOAD", "LD_AUDIT", "SYSTEMD_SULOGIN_FORCE"].contains(&value.split('=').next().unwrap_or("")) =>
+        {
+            (Severity::High, "sets a variable for every service that loads code or opens a root shell")
+        }
+        "systemd.set_credential" | "systemd.set_credential_binary" => {
+            (Severity::High, "hands a password, key or setting to the services at start")
+        }
+        "systemd.mask" if value.split(',').any(|u| u.contains("apparmor") || u.contains("audit")) => {
+            (Severity::High, "stops AppArmor or the audit log from starting")
+        }
+        "systemd.unit" | "rd.systemd.unit" if matches!(unit, "rescue" | "emergency") => {
+            (Severity::Medium, "starts in a root shell for repairs")
+        }
+        _ => return None,
+    })
+}
+
 /// Kernel options that weaken the system or take over the boot.
 pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
-    line.split_whitespace()
+    kernel_words(line)
+        .iter()
         .filter_map(|word| {
             let word = word.trim_matches(|c| c == '"' || c == '\'');
             let (key, value) = word.split_once('=').unwrap_or((word, ""));
@@ -51,11 +97,27 @@ pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
                 ("kgdbwait", _) => (Severity::High, "waits for a kernel debugger at start"),
                 ("rd.break" | "break", _) => (Severity::High, "stops during the start with a root shell"),
                 ("rd.shell", v) if v != "0" => (Severity::Medium, "gives a root shell when the start fails"),
+                ("single", "") => (Severity::Medium, "starts in a root shell for repairs"),
+                (key, value) if key.starts_with("systemd.") || key.starts_with("rd.systemd.") => {
+                    systemd_option(key, value)?
+                }
                 _ => return None,
             };
             Some((judged.0, format!("{word}: {}", judged.1)))
         })
         .collect()
+}
+
+/// A shell value as the shell reads it: `"quiet splash"` and `'quiet'` without their quotes, `\"`
+/// as `"`.
+fn shell_value(value: &str) -> String {
+    let value = value.trim();
+    for quote in ['"', '\''] {
+        if let Some(inner) = value.strip_prefix(quote).and_then(|v| v.strip_suffix(quote)) {
+            return if quote == '"' { inner.replace("\\\"", "\"") } else { inner.to_string() };
+        }
+    }
+    value.to_string()
 }
 
 fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
@@ -84,7 +146,7 @@ fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
     for path in settings {
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         for line in text.lines().map(str::trim).filter(|l| l.starts_with("GRUB_CMDLINE_LINUX")) {
-            add(&path, line.split_once('=').map(|(_, v)| v).unwrap_or(""));
+            add(&path, &shell_value(line.split_once('=').map(|(_, v)| v).unwrap_or("")));
         }
     }
     if let Ok(text) = ctx.sys.read_string("/etc/kernel/cmdline") {
@@ -92,10 +154,35 @@ fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
             add("/etc/kernel/cmdline", line);
         }
     }
+    // the `options` of systemd-boot's entries
+    for folder in ["/boot/loader/entries", "/efi/loader/entries"] {
+        let names = ctx.sys.dir_names(folder);
+        for name in capped(ctx.sys, names.into_iter().filter(|n| n.ends_with(".conf")), 200, folder) {
+            let path = format!("{folder}/{name}");
+            let Ok(text) = ctx.sys.read_string(&path) else { continue };
+            for line in text.lines().map(str::trim) {
+                if let Some(options) = line.strip_prefix("options").filter(|o| o.starts_with([' ', '\t'])) {
+                    add(&path, options);
+                }
+            }
+        }
+    }
     match ctx.sys.read_string("/boot/grub/grub.cfg") {
         Ok(text) => {
-            for line in text.lines().map(str::trim).filter(|l| l.starts_with("linux ") || l.starts_with("linux\t")) {
-                add("/boot/grub/grub.cfg", line);
+            // Debian's recovery entries start with `single` on purpose
+            let mut recovery = false;
+            for line in text.lines().map(str::trim) {
+                if line.starts_with("menuentry ") {
+                    recovery = line.contains("(recovery mode)");
+                }
+                if line.starts_with("linux ") || line.starts_with("linux\t") {
+                    let line = if recovery {
+                        kernel_words(line).into_iter().filter(|w| w != "single").collect::<Vec<_>>().join(" ")
+                    } else {
+                        line.to_string()
+                    };
+                    add("/boot/grub/grub.cfg", &line);
+                }
             }
         }
         Err(e) if e.is_permission_denied() => col.note("integrity: /boot/grub/grub.cfg can only be read as root"),
@@ -114,7 +201,7 @@ fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {
             .about(about)
             .description("Options on the kernel's command line switch protections off or change what starts. People set some for speed or hardware problems; an attacker uses them to get in at the next start.")
             .verify("cat /proc/cmdline")
-            .verify("grep -r CMDLINE /etc/default/grub /etc/default/grub.d; cat /etc/kernel/cmdline; grep -n '^\\s*linux' /boot/grub/grub.cfg"),
+            .verify("grep -r CMDLINE /etc/default/grub /etc/default/grub.d; cat /etc/kernel/cmdline; grep -n '^\\s*linux' /boot/grub/grub.cfg; grep -rs '^options' /boot/loader/entries /efi/loader/entries"),
     );
 }
 
