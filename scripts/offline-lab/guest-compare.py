@@ -1,5 +1,5 @@
-"""Random PAM stacks, sudo rules, account lines and apt settings, judged by the real libpam, sudo,
-glibc and apt and by the scanner.
+"""Random PAM stacks, sudo rules, account lines, apt settings and /etc/environment files, judged by
+the real libpam, sudo, glibc, apt and pam_env and by the scanner.
 
 Runs in the lab machine only (the lexer test, guest-detonate.sh), as root: it writes service files
 into /etc/pam.d and rules into /etc/sudoers.d of that machine, which is thrown away afterwards. It
@@ -39,11 +39,18 @@ changed in up to two places. `apt-config dump` reads each alone; a case where ap
 and sets a hook (`…Invoke…`, `Pre-Install-Pkgs`) or a program (`Dir::Bin::…`) to /opt/hk is a hook.
 Missed: the scanner's PERS-APT-HOOK or PERS-APT-BIN says nothing about that file.
 
+env: one /etc/environment per case, a JAVA_TOOL_OPTIONS line whose value holds blanks, `;`, `&&`,
+`#`, quotes, `export` or a line continued with `\\`, between other lines. The real pam_env (libpam
+with a service of its own in a folder of the comparison, pam_start_confdir, so /etc/pam.d is not
+touched) reads each file and says what JAVA_TOOL_OPTIONS is; a value with a `-javaagent:` word is a
+hook. Each case is scanned in a root of its own, since /etc/environment is one file. Missed: the
+scanner's PERS-ENV-INJECT says nothing about the file.
+
 Only fixed lines come out ("LAB: lexer check compare-pam passed|failed", "LAB: lexer note
 compare-… NUMBER"). The cases are made from the seed alone, so a case that a run names by its
 number is printed again, without running anything, by
 
-    python3 -I guest-compare.py --print pam|sudo|mut|passwd|apt --seed N --case K
+    python3 -I guest-compare.py --print pam|sudo|mut|passwd|apt|env --seed N --case K
 """
 import argparse
 import ctypes
@@ -416,6 +423,37 @@ def apt_hook(dump, base=()):
     return False
 
 
+# the pieces a JAVA_TOOL_OPTIONS value is made of: words, separators of the shell that pam_env does
+# not know, comments, quotes and line ends
+ENV_PIECES = [" ", " ", "  ", "\t", ";", "&&", "||", "#", " #", "\"", "'", "\\\n", "\\", "-Xmx1g", "-Dx=1",
+              "$X", "${X}", "=", "x", "\\ ", "|"]
+ENV_OTHER = ["", "", "# a comment\n", "LANG=C.UTF-8\n", "PATH=\"/usr/bin:/bin\"\n", "A=1 \\\n", "\n",
+             "export B=2\n", "  # x\n"]
+
+
+def env_case(seed, k):
+    """The /etc/environment of case K: a JAVA_TOOL_OPTIONS line naming /tmp/agK.jar."""
+    rng = random.Random(f"env-{seed}-{k}")
+    agent = f"-javaagent:/tmp/ag{k:05d}.jar"
+    pieces = [agent] + [rng.choice(ENV_PIECES) for _ in range(rng.choice([0, 1, 2, 3, 4]))]
+    rng.shuffle(pieces)
+    value = "".join(pieces)
+    quote = rng.choice(["", "", "\"", "'"])
+    if quote and rng.random() < 0.8:
+        value = quote + value + quote
+    elif quote:
+        value = quote + value
+    lead = rng.choice(["", "", "", "export ", "export  ", " ", "\t", "export\t"])
+    equals = rng.choice(["=", "=", "=", "= ", " ="])
+    line = f"{lead}JAVA_TOOL_OPTIONS{equals}{value}"
+    return rng.choice(ENV_OTHER) + line + rng.choice(["\n", "\n", "", " \\\n", "\nJAVA_TOOL_OPTIONS=\n"]) + rng.choice(ENV_OTHER)
+
+
+def env_hook(value):
+    """Does pam_env's value of JAVA_TOOL_OPTIONS load a Java agent (a word `-javaagent:…`)?"""
+    return value is not None and any(word.startswith("-javaagent:") for word in value.split())
+
+
 def in_lab():
     """Only in the lab machine: the lexer test's disc is mounted, and this runs as root."""
     try:
@@ -470,6 +508,58 @@ def scan(scanner, root, out):
     with open(out) as f:
         report = json.load(f)
     return report["findings"] if isinstance(report, dict) else report
+
+
+def pam_env_reader(folder):
+    """pam_env as libpam runs it (readenv=1, the system's pam_env.conf left out), in a service of
+    its own in `folder`: the value it gives JAVA_TOOL_OPTIONS for the file `folder`/environment."""
+    try:
+        pam = ctypes.CDLL("libpam.so.0")
+    except OSError:
+        pam = ctypes.CDLL(ctypes.util.find_library("pam") or "libpam.so")
+
+    class Conv(ctypes.Structure):
+        _fields_ = [("conv", ctypes.c_void_p), ("data", ctypes.c_void_p)]
+
+    pam.pam_start_confdir.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(Conv), ctypes.c_char_p,
+                                      ctypes.POINTER(ctypes.c_void_p)]
+    pam.pam_setcred.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    pam.pam_end.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    pam.pam_getenv.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    pam.pam_getenv.restype = ctypes.c_char_p
+    open(os.path.join(folder, "empty"), "w").close()
+    with open(os.path.join(folder, "envsvc"), "w") as f:
+        f.write(f"auth required pam_env.so conffile={folder}/empty envfile={folder}/environment readenv=1 user_readenv=0\n")
+
+    def value(text):
+        with open(os.path.join(folder, "environment"), "w") as f:
+            f.write(text)
+        handle = ctypes.c_void_p()
+        conv = Conv(None, None)
+        if pam.pam_start_confdir(b"envsvc", b"anna", ctypes.byref(conv), folder.encode(), ctypes.byref(handle)) != 0:
+            raise OSError("pam_start_confdir")
+        rc = pam.pam_setcred(handle, 2)  # PAM_ESTABLISH_CRED
+        got = pam.pam_getenv(handle, b"JAVA_TOOL_OPTIONS")
+        pam.pam_end(handle, rc)
+        if rc != 0:
+            raise OSError("pam_setcred")
+        return got.decode(errors="replace") if got is not None else None
+
+    return value
+
+
+def env_named(scanner, root):
+    """Does a scan of `root` (its /etc/environment alone) name the file in PERS-ENV-INJECT?"""
+    out = os.path.join(root, "..", "env-report.json")
+    subprocess.run([scanner, "--cli", "--no-sudo", "--no-auto-baseline", "--config", "/etc/scanner/whitelist.toml",
+                    "--root", root, "--modules", "persistence", "--json", "-o", out],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600, check=False)
+    with open(out) as f:
+        report = json.load(f)
+    os.remove(out)
+    findings = report["findings"] if isinstance(report, dict) else report
+    return any(f.get("rule") == "PERS-ENV-INJECT" and f.get("evidence", "").split("\n", 1)[0] == "/etc/environment"
+               for f in findings)
 
 
 # where the comparison is, for a note in fixed words if it stops there
@@ -588,6 +678,18 @@ def run_lab(seed, cases, scanner):
         # None: apt refuses the whole file (a syntax error), so a hook in it is neither missed nor false
         apt_truth[k] = apt_hook(dumped.stdout, base) if dumped.returncode == 0 and "\nE: " not in "\n" + dumped.stderr else None
 
+    # env: one /etc/environment per case, read by pam_env, then scanned in a root of its own
+    STAGE[0] = "env"
+    env_cases = max(1, cases // 3)
+    reader_folder = os.path.join(work, "pamenv")
+    os.makedirs(reader_folder, exist_ok=True)
+    read_env = pam_env_reader(reader_folder)
+    env_truth = {}
+    env_texts = {}
+    for k in range(env_cases):
+        env_texts[k] = env_case(seed, k)
+        env_truth[k] = env_hook(read_env(env_texts[k]))
+
     STAGE[0] = "scan"
     findings = scan(scanner, root, os.path.join(work, "report.json"))
     other_report = os.path.join(work, "other.json")
@@ -619,6 +721,13 @@ def run_lab(seed, cases, scanner):
         path = f.get("path") or ""
         if f.get("rule") in ("PERS-APT-HOOK", "PERS-APT-BIN") and "/etc/apt/apt.conf.d/a" in path:
             apt_named.add(int(path.rsplit("/a", 1)[1]))
+    env_root = os.path.join(work, "envroot")
+    os.makedirs(os.path.join(env_root, "etc"), exist_ok=True)
+    env_said = {}
+    for k in range(env_cases):
+        with open(os.path.join(env_root, "etc/environment"), "w") as f:
+            f.write(env_texts[k])
+        env_said[k] = env_named(scanner, env_root)
     shutil.rmtree(work, ignore_errors=True)
 
     pam_missed = [k for k in range(cases) if pam_truth[k] and f"fz-{k:04d}" not in named]
@@ -637,12 +746,15 @@ def run_lab(seed, cases, scanner):
     passwd_false = sorted({number[n] for n, uid in passwd_truth.items() if scanner_uids.get(n) != uid} - set(passwd_missed))
     apt_missed = [k for k, hook in apt_truth.items() if hook and k not in apt_named]
     apt_false = [k for k, hook in apt_truth.items() if hook is False and k in apt_named]
+    env_missed = [k for k, hook in env_truth.items() if hook and not env_said[k]]
+    env_false = [k for k, hook in env_truth.items() if not hook and env_said[k]]
     note("compare-mut-tried", tried)
     for kind, truth, missed, false in [("pam", [pam_truth[k] for k in range(cases)], pam_missed, pam_false),
                                        ("sudo", [v[0] for v in sudo_truth.values()], sudo_missed, sudo_false),
                                        ("mut", [v[0] for v in mut_truth.values()], mut_missed, mut_false),
                                        ("passwd", [uid == 0 for uid in passwd_truth.values()], passwd_missed, passwd_false),
-                                       ("apt", [v is True for v in apt_truth.values()], apt_missed, apt_false)]:
+                                       ("apt", [v is True for v in apt_truth.values()], apt_missed, apt_false),
+                                       ("env", list(env_truth.values()), env_missed, env_false)]:
         note(f"compare-{kind}-cases", len(truth))
         note(f"compare-{kind}-lets-in", sum(truth))
         note(f"compare-{kind}-missed", len(missed))
@@ -652,14 +764,14 @@ def run_lab(seed, cases, scanner):
         for k in false[:40]:
             note(f"compare-{kind}-false-case", k)
         # no cases run is a failure, not a pass; for passwd any difference fails
-        enough = len(truth) >= (cases if kind != "mut" else min(cases, 3000))
+        enough = len(truth) >= {"mut": min(cases, 3000), "env": max(1, cases // 3)}.get(kind, cases)
         check(f"compare-{kind}", not missed and enough and not (kind == "passwd" and false))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lab", action="store_true", help="run the comparison (in the lab machine only)")
-    parser.add_argument("--print", choices=["pam", "sudo", "mut", "passwd", "apt"], help="print one case and run nothing")
+    parser.add_argument("--print", choices=["pam", "sudo", "mut", "passwd", "apt", "env"], help="print one case and run nothing")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--case", type=int, default=0)
     parser.add_argument("--cases", type=int, default=3000)
@@ -677,6 +789,8 @@ def main():
             print(passwd_case(args.seed, args.case))
         elif args.print == "apt":
             print(apt_case(args.seed, args.case), end="")
+        elif args.print == "env":
+            print(env_case(args.seed, args.case), end="")
         else:
             print(sudo_case(args.seed, args.case), end="")
         return 0

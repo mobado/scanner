@@ -613,7 +613,7 @@ def helper_lines(folder, desktops):
 # the checks of the sudo test, in order (guest-detonate.sh, LEXER_TEST)
 LEXER_CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-continued", "nopasswd-space", "nopasswd-tags",
                 "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule", "wrong-password-is-refused", "exempt-group", "authenticate-with-a-space", "authenticate-twice-negated", "pam-service", "cmnd-alias", "alias-through-alias", "second-list", "second-list-own-tags", "passwd-tag-asks-again",
-                "compare-pam", "compare-sudo", "compare-mut", "compare-passwd", "compare-apt"]
+                "compare-pam", "compare-sudo", "compare-mut", "compare-passwd", "compare-apt", "compare-env"]
 LEXER_LINE = re.compile(rb"^LAB: lexer check (" + b"|".join(c.encode() for c in LEXER_CHECKS) + rb") (passed|failed)\r?$", re.M)
 
 
@@ -622,13 +622,13 @@ LEXER_NOTE = re.compile(rb"^LAB: lexer note (sudo-version) ([0-9][0-9A-Za-z.+~-]
                         rb"^LAB: lexer note (visudo-comment-backslash) (separate|joined)\r?$|"
                         rb"^LAB: lexer note (userdb-nss) (yes|no)\r?$|"
                         rb"^LAB: lexer note (userdb-membership) (effective|ineffective)\r?$|"
-                        # the comparison of random PAM, sudo, passwd and apt files (guest-compare.py): numbers only
+                        # the comparison of random PAM, sudo, passwd, apt and environment files (guest-compare.py): numbers only
                         rb"^LAB: lexer note (compare-seed) ([0-9]{1,10})\r?$|"
-                        rb"^LAB: lexer note (compare-error) (setup|pam|sudo|mut|passwd|apt|scan|compare)\r?$|"
+                        rb"^LAB: lexer note (compare-error) (setup|pam|sudo|mut|passwd|apt|env|scan|compare)\r?$|"
                         rb"^LAB: lexer note (compare-scan-exit) ([0-9]{1,3})\r?$|"
                         rb"^LAB: lexer note (compare-report) (present|missing)\r?$|"
                         rb"^LAB: lexer note (compare-mut-tried) ([0-9]{1,6})\r?$|"
-                        rb"^LAB: lexer note (compare-(?:pam|sudo|mut|passwd|apt)-(?:cases|lets-in|missed|false|missed-case|false-case)) ([0-9]{1,6})\r?$", re.M)
+                        rb"^LAB: lexer note (compare-(?:pam|sudo|mut|passwd|apt|env)-(?:cases|lets-in|missed|false|missed-case|false-case)) ([0-9]{1,6})\r?$", re.M)
 
 
 def lexer_lines(folder):

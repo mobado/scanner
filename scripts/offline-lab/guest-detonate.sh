@@ -309,9 +309,10 @@ END
     if id -nG bo 2>/dev/null | tr ' ' '\n' | grep -qx sudo; then member=effective; else member=ineffective; fi
     rm -f /etc/userdb/bo:sudo.membership
     echo "LAB: lexer note userdb-membership $member"
-    # random PAM stacks, sudo rules, account lines and apt settings, judged by libpam, sudo, glibc,
-    # apt and the scanner (guest-compare.py): "LAB: lexer check compare-pam|compare-sudo|compare-mut|
-    # compare-passwd|compare-apt passed|failed" and numbers as notes
+    # random PAM stacks, sudo rules, account lines, apt settings and /etc/environment files, judged by
+    # libpam, sudo, glibc, apt, pam_env and the scanner (guest-compare.py): "LAB: lexer check
+    # compare-pam|compare-sudo|compare-mut|compare-passwd|compare-apt|compare-env passed|failed" and
+    # numbers as notes
     python3 -I /run/lab/compare.py --lab 2>/dev/null || true
     echo "LAB: done"
     finish

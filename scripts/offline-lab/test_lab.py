@@ -864,8 +864,21 @@ class Comparison(unittest.TestCase):
         self.assertTrue(compare.apt_hook('APT::Compressor::gzip::Binary "/opt/x";\n'))
         self.assertFalse(compare.apt_hook('DPkg::Tools::Options::/opt/hk1 "";\n'.replace("Tools", "Pre-Install-Pkgs::Tools")))
 
+    def test_the_environment_cases_hold_what_the_shell_and_pam_env_read_apart(self):
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        cases = [compare.env_case(1, k) for k in range(1000)]
+        text = "".join(cases)
+        for marker in [";", "&&", " #", "export JAVA_TOOL_OPTIONS", "\\\n", "='", '="', "\tJAVA_TOOL_OPTIONS"]:
+            self.assertIn(marker, text)
+        self.assertTrue(all(f"/tmp/ag{k:05d}.jar" in case for k, case in enumerate(cases)))
+        self.assertTrue(compare.env_hook("-Xmx1g -javaagent:/tmp/a.jar"))
+        self.assertFalse(compare.env_hook("x-javaagent:/tmp/a.jar"))
+        self.assertFalse(compare.env_hook(None))
+
     def test_a_case_is_made_again_from_its_seed_and_number(self):
-        for kind in ("pam", "sudo", "mut", "passwd", "apt"):
+        for kind in ("pam", "sudo", "mut", "passwd", "apt", "env"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             again = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             other = self.run_script("--print", kind, "--seed", "12345", "--case", "18")

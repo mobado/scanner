@@ -1068,7 +1068,7 @@ class Lexers(Scripts):
 
     CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-continued", "nopasswd-space", "nopasswd-tags",
               "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule", "wrong-password-is-refused", "exempt-group", "authenticate-with-a-space", "authenticate-twice-negated", "pam-service", "cmnd-alias", "alias-through-alias", "second-list", "second-list-own-tags", "passwd-tag-asks-again",
-              "compare-pam", "compare-sudo", "compare-mut", "compare-passwd", "compare-apt"]
+              "compare-pam", "compare-sudo", "compare-mut", "compare-passwd", "compare-apt", "compare-env"]
 
     def lexer_fixture(self, failed=(), extra=b"", leave_out=()):
         folder = self.root / "lexer-fixture"
@@ -1107,6 +1107,7 @@ class Lexers(Scripts):
         self.lexer_fixture(extra=(b"LAB: lexer note compare-seed 1234567\nLAB: lexer note compare-pam-cases 3000\n"
                                   b"LAB: lexer note compare-pam-missed 1\nLAB: lexer note compare-pam-missed-case 17\n"
                                   b"LAB: lexer note compare-sudo-false 4\nLAB: lexer note compare-error scan\n"
+                                  b"LAB: lexer note compare-env-missed 2\n"
                                   b"LAB: lexer note compare-scan-exit 2\nLAB: lexer note compare-report missing\n"
                                   # words, or more than numbers, are not shown
                                   b"LAB: lexer note compare-pam-missed-case anna ALL=(ALL) NOPASSWD: ALL\nLAB: lexer note compare-seed x\n"))
@@ -1114,8 +1115,8 @@ class Lexers(Scripts):
         self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
         (back,) = [p for p in self.results() if p.is_dir()]
         body = [line for line in (back / "summary.txt").read_text().splitlines() if not line.startswith("#")]
-        self.assertEqual(body[-9:], ["note compare-seed: 1234567", "note compare-pam-cases: 3000", "note compare-pam-missed: 1",
-                                     "note compare-pam-missed-case: 17", "note compare-sudo-false: 4", "note compare-error: scan",
+        self.assertEqual(body[-10:], ["note compare-seed: 1234567", "note compare-pam-cases: 3000", "note compare-pam-missed: 1",
+                                     "note compare-pam-missed-case: 17", "note compare-sudo-false: 4", "note compare-error: scan", "note compare-env-missed: 2",
                                      "note compare-scan-exit: 2", "note compare-report: missing", "lexer test: passed"])
         self.assertNotIn("NOPASSWD", "\n".join(body))
 
