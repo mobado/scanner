@@ -757,17 +757,26 @@ fn xargs_runs_its_input(words: &[String]) -> bool {
     })
 }
 
-/// A loop that reads what comes in and runs each line: `while read l; do bash -c "$l"; done`
-/// (also `eval "$l"`), from the piped `while read` to its `done`.
-fn loop_runs_its_input(segmented: &[Segment], start: usize) -> bool {
-    let words = &segmented[start].words;
-    if !(words.first().is_some_and(|w| w == "while") && words.get(1).is_some_and(|w| w == "read")) {
-        return false;
+/// The variable that a `while read` reads each line into, past settings before `read`
+/// (`while IFS= read -r l`); or None for any other command.
+fn read_loop_variable(words: &[String]) -> Option<&String> {
+    let mut rest = words.strip_prefix(&["while".to_string()])?;
+    while rest.first().is_some_and(|w| w.split_once('=').is_some_and(|(name, _)| is_variable_name(name))) {
+        rest = &rest[1..];
     }
-    let Some(name) = words.iter().skip(2).rev().find(|w| !w.starts_with('-')) else { return false };
+    rest.strip_prefix(&["read".to_string()])?.iter().rev().find(|w| !w.starts_with('-'))
+}
+
+/// A loop that reads what comes in and runs each line: `while read l; do bash -c "$l"; done`
+/// (also `eval "$l"`), from the piped `while read` to its `done`. The look stops at the next
+/// piped `while read` too, so a line of many loops without `done` is read once.
+fn loop_runs_its_input(segmented: &[Segment], start: usize) -> bool {
+    let Some(name) = read_loop_variable(&segmented[start].words) else { return false };
     let named = |w: &String| *w == format!("${name}") || *w == format!("${{{name}}}");
     for segment in &segmented[start + 1..] {
-        if segment.words.first().is_some_and(|w| w == "done") {
+        if segment.words.first().is_some_and(|w| w == "done")
+            || segment.piped && read_loop_variable(&segment.words).is_some()
+        {
             break;
         }
         let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
