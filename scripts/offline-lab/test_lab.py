@@ -877,6 +877,27 @@ class Comparison(unittest.TestCase):
         self.assertFalse(compare.env_hook("x-javaagent:/tmp/a.jar"))
         self.assertFalse(compare.env_hook(None))
 
+    def test_the_environment_d_cases_hold_what_systemd_reads_its_own_way(self):
+        spec = importlib.util.spec_from_file_location("compare", self.script)
+        compare = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(compare)
+        cases = [compare.envd_case(1, k) for k in range(1000)]
+        text = "".join(cases)
+        # comments ending in `\`, quotes never closed, a last `\`, no line end at the end
+        for marker in ["# c \\\n", "LD_AUDIT=\"", "LD_AUDIT='", "${CMPA:-/opt/d}", "$CMPX"]:
+            self.assertIn(marker, text)
+        self.assertTrue(any(case.endswith("\\") for case in cases))
+        self.assertTrue(any(not case.endswith("\n") for case in cases))
+        self.assertTrue(any(case.count('"') % 2 == 1 for case in cases))
+        # what the generator prints, bare or quoted with escapes
+        self.assertEqual(compare.systemd_value('"x \\$B\\n"'), "x $B\n")
+        self.assertEqual(compare.systemd_value("/opt/a"), "/opt/a")
+        self.assertEqual(compare.systemd_value('"a\\"b\\\\c"'), 'a"b\\c')
+        self.assertEqual(compare.envd_scanned("x  \u2190 every program loads the audit library /opt/au x"), "/opt/au x")
+        self.assertFalse(compare.envd_names_a_library(" : "))
+        self.assertFalse(compare.envd_names_a_library("\t"))
+        self.assertTrue(compare.envd_names_a_library("\tx"))
+
     def test_what_the_programs_print_is_read_even_when_it_is_no_utf8(self):
         # a random `%cc` in an apt case made apt-config print bytes that are no UTF-8, and the
         # comparison stopped (compare-error apt)
@@ -885,7 +906,7 @@ class Comparison(unittest.TestCase):
         self.assertEqual(text.count("text=True"), text.count('text=True, errors="replace"'))
 
     def test_a_case_is_made_again_from_its_seed_and_number(self):
-        for kind in ("pam", "sudo", "mut", "passwd", "apt", "env"):
+        for kind in ("pam", "sudo", "mut", "passwd", "apt", "env", "envd"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             again = self.run_script("--print", kind, "--seed", "12345", "--case", "17")
             other = self.run_script("--print", kind, "--seed", "12345", "--case", "18")

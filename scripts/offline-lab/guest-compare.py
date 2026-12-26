@@ -1,5 +1,5 @@
-"""Random PAM stacks, sudo rules, account lines, apt settings and /etc/environment files, judged by
-the real libpam, sudo, glibc, apt and pam_env and by the scanner.
+"""Random PAM stacks, sudo rules, account lines, apt settings, /etc/environment and environment.d
+files, judged by the real libpam, sudo, glibc, apt, pam_env and systemd and by the scanner.
 
 Runs in the lab machine only (the lexer test, guest-detonate.sh), as root: it writes service files
 into /etc/pam.d and rules into /etc/sudoers.d of that machine, which is thrown away afterwards. It
@@ -46,11 +46,19 @@ touched) reads each file and says what JAVA_TOOL_OPTIONS is; a value with a `-ja
 hook. Each case is scanned in a root of its own, since /etc/environment is one file. Missed: the
 scanner's PERS-ENV-INJECT says nothing about the file.
 
+envd: one environment.d file per case, an LD_AUDIT line between other lines, with comments that
+end in `\\`, quotes that are never closed, a `\\` as the file's last character, no line end at the
+end, `$NAME` and `${NAME:-…}`. systemd's own generator (30-systemd-environment-d-generator, given
+the case alone in an XDG_CONFIG_HOME of the comparison) says what LD_AUDIT is; the scanner reads all
+cases at once, each in its own file of /etc/environment.d, and its PERS-ENV-INJECT names the whole
+value it read ("loads the audit library VALUE"). The whole values are compared: any difference, a
+value the scanner lacks or one it has that systemd does not set, is missed.
+
 Only fixed lines come out ("LAB: lexer check compare-pam passed|failed", "LAB: lexer note
 compare-… NUMBER"). The cases are made from the seed alone, so a case that a run names by its
 number is printed again, without running anything, by
 
-    python3 -I guest-compare.py --print pam|sudo|mut|passwd|apt|env --seed N --case K
+    python3 -I guest-compare.py --print pam|sudo|mut|passwd|apt|env|envd --seed N --case K
 """
 import argparse
 import ctypes
@@ -454,6 +462,78 @@ def env_hook(value):
     return value is not None and any(word.startswith("-javaagent:") for word in value.split())
 
 
+# the pieces of an environment.d case: an LD_AUDIT value, and the lines around it
+ENVD_PIECES = ["/opt/au", "/opt/au", "x", " ", "  ", "\t", ":", "#", ";", "\\", "\\\n", "\"", "'", "$CMPA", "${CMPA}",
+               "${CMPA:-/opt/d}", "${CMPB:+/opt/e}", "$", "=", "y z", "$CMPX"]
+ENVD_OTHER = ["", "", "CMPA=/opt/a\n", "# c \\\n", "; c\n", "\n", "  \n", "CMPB=1\n", "#c\\\n", "export X=1\n",
+              "CMPA=\"/opt/q r\"\n"]
+ENVD_GENERATOR = "/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator"
+
+
+def envd_case(seed, k):
+    """The environment.d file of case K: an LD_AUDIT line in one of the forms systemd reads."""
+    rng = random.Random(f"envd-{seed}-{k}")
+    value = "".join(rng.choice(ENVD_PIECES) for _ in range(rng.choice([1, 2, 3, 4, 5])))
+    quote = rng.choice(["", "", "\"", "'"])
+    if quote:
+        value = quote + value + (quote if rng.random() < 0.6 else "")
+    line = rng.choice(["", "", " ", "\t"]) + "LD_AUDIT" + rng.choice(["=", "=", " = ", "= "]) + value
+    text = rng.choice(ENVD_OTHER) + rng.choice(ENVD_OTHER) + line
+    return text + rng.choice(["\n", "\n", "", "\\", " \\\n", "\n# c \\", "\nLD_AUDIT=\n"]) + rng.choice(["", "", "\n"])
+
+
+def systemd_value(printed):
+    """A value as the generator prints it: bare, or in double quotes with `\\` escapes (`\\"`,
+    `\\\\`, `\\$`, `\\n`, `\\t`, `\\xNN`, octal)."""
+    if not (len(printed) >= 2 and printed.startswith('"') and printed.endswith('"')):
+        return printed
+    inner, out, at = printed[1:-1], [], 0
+    named = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v"}
+    while at < len(inner):
+        c = inner[at]
+        if c != "\\" or at + 1 == len(inner):
+            out.append(c)
+            at += 1
+            continue
+        nxt = inner[at + 1]
+        if nxt == "x" and at + 3 < len(inner) + 1:
+            out.append(chr(int(inner[at + 2:at + 4], 16)))
+            at += 4
+        elif nxt in "01234567" and at + 4 <= len(inner):
+            out.append(chr(int(inner[at + 1:at + 4], 8)))
+            at += 4
+        else:
+            out.append(named.get(nxt, nxt))
+            at += 2
+    return "".join(out)
+
+
+def generator_value(folder, text):
+    """What systemd's generator sets LD_AUDIT to for the file `text` alone, or None."""
+    place = os.path.join(folder, "environment.d")
+    os.makedirs(place, exist_ok=True)
+    with open(os.path.join(place, "50-case.conf"), "w") as f:
+        f.write(text)
+    done = subprocess.run([ENVD_GENERATOR], env={"XDG_CONFIG_HOME": folder, "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
+                          capture_output=True, text=True, errors="replace", timeout=20, check=False)
+    # a value may hold a line end only inside quotes, where it is printed as `\\n`
+    for line in done.stdout.splitlines():
+        if line.startswith("LD_AUDIT="):
+            return systemd_value(line[len("LD_AUDIT="):])
+    return None
+
+
+def envd_names_a_library(value):
+    """Does an LD_AUDIT value name anything: not blank, and more than `:` and spaces?"""
+    return bool(value.strip()) and any(part for part in value.replace(":", " ").split(" "))
+
+
+def envd_scanned(evidence):
+    """The value PERS-ENV-INJECT names for LD_AUDIT in a finding's evidence, or None."""
+    marker = "\u2190 every program loads the audit library "
+    return evidence.split(marker, 1)[1] if marker in evidence else None
+
+
 def in_lab():
     """Only in the lab machine: the lexer test's disc is mounted, and this runs as root."""
     try:
@@ -690,6 +770,21 @@ def run_lab(seed, cases, scanner):
         env_texts[k] = env_case(seed, k)
         env_truth[k] = env_hook(read_env(env_texts[k]))
 
+    # envd: one environment.d file per case, read by systemd's generator alone
+    STAGE[0] = "envd"
+    envd_cases = max(1, cases // 3)
+    envd_folder = os.path.join(work, "envd-config")
+    envd_root = os.path.join(work, "envdroot")
+    os.makedirs(os.path.join(envd_root, "etc/environment.d"), exist_ok=True)
+    with open(os.path.join(envd_root, "etc/passwd"), "w") as f:
+        f.write("root:x:0:0:root:/root:/bin/bash\n")
+    envd_truth = {}
+    for k in range(envd_cases):
+        text = envd_case(seed, k)
+        with open(os.path.join(envd_root, "etc/environment.d", f"e{k:05d}.conf"), "w") as f:
+            f.write(text)
+        envd_truth[k] = generator_value(envd_folder, text)
+
     STAGE[0] = "scan"
     findings = scan(scanner, root, os.path.join(work, "report.json"))
     other_report = os.path.join(work, "other.json")
@@ -721,6 +816,13 @@ def run_lab(seed, cases, scanner):
         path = f.get("path") or ""
         if f.get("rule") in ("PERS-APT-HOOK", "PERS-APT-BIN") and "/etc/apt/apt.conf.d/a" in path:
             apt_named.add(int(path.rsplit("/a", 1)[1]))
+    envd_said = {}
+    for f in scan(scanner, envd_root, os.path.join(work, "envd.json")):
+        evidence = f.get("evidence", "")
+        first, _, rest = evidence.partition("\n")
+        if f.get("rule") == "PERS-ENV-INJECT" and first.startswith("/etc/environment.d/e"):
+            k = int(first.rsplit("/e", 1)[1].split(".", 1)[0])
+            envd_said[k] = envd_scanned(rest)
     env_root = os.path.join(work, "envroot")
     os.makedirs(os.path.join(env_root, "etc"), exist_ok=True)
     env_said = {}
@@ -746,6 +848,10 @@ def run_lab(seed, cases, scanner):
     passwd_false = sorted({number[n] for n, uid in passwd_truth.items() if scanner_uids.get(n) != uid} - set(passwd_missed))
     apt_missed = [k for k, hook in apt_truth.items() if hook and k not in apt_named]
     apt_false = [k for k, hook in apt_truth.items() if hook is False and k in apt_named]
+    # envd: the whole value; one of only blanks or only `:` and spaces names no library, which the
+    # scanner rightly leaves out
+    meaningful = {k: v for k, v in envd_truth.items() if v is not None and envd_names_a_library(v)}
+    envd_missed = sorted(k for k in envd_truth if envd_said.get(k) != meaningful.get(k))
     env_missed = [k for k, hook in env_truth.items() if hook and not env_said[k]]
     env_false = [k for k, hook in env_truth.items() if not hook and env_said[k]]
     note("compare-mut-tried", tried)
@@ -754,7 +860,8 @@ def run_lab(seed, cases, scanner):
                                        ("mut", [v[0] for v in mut_truth.values()], mut_missed, mut_false),
                                        ("passwd", [uid == 0 for uid in passwd_truth.values()], passwd_missed, passwd_false),
                                        ("apt", [v is True for v in apt_truth.values()], apt_missed, apt_false),
-                                       ("env", list(env_truth.values()), env_missed, env_false)]:
+                                       ("env", list(env_truth.values()), env_missed, env_false),
+                                       ("envd", [k in meaningful for k in envd_truth], envd_missed, [])]:
         note(f"compare-{kind}-cases", len(truth))
         note(f"compare-{kind}-lets-in", sum(truth))
         note(f"compare-{kind}-missed", len(missed))
@@ -764,14 +871,14 @@ def run_lab(seed, cases, scanner):
         for k in false[:40]:
             note(f"compare-{kind}-false-case", k)
         # no cases run is a failure, not a pass; for passwd any difference fails
-        enough = len(truth) >= {"mut": min(cases, 3000), "env": max(1, cases // 3)}.get(kind, cases)
+        enough = len(truth) >= {"mut": min(cases, 3000), "env": max(1, cases // 3), "envd": max(1, cases // 3)}.get(kind, cases)
         check(f"compare-{kind}", not missed and enough and not (kind == "passwd" and false))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--lab", action="store_true", help="run the comparison (in the lab machine only)")
-    parser.add_argument("--print", choices=["pam", "sudo", "mut", "passwd", "apt", "env"], help="print one case and run nothing")
+    parser.add_argument("--print", choices=["pam", "sudo", "mut", "passwd", "apt", "env", "envd"], help="print one case and run nothing")
     parser.add_argument("--seed", type=int)
     parser.add_argument("--case", type=int, default=0)
     parser.add_argument("--cases", type=int, default=3000)
@@ -791,6 +898,8 @@ def main():
             print(apt_case(args.seed, args.case), end="")
         elif args.print == "env":
             print(env_case(args.seed, args.case), end="")
+        elif args.print == "envd":
+            print(envd_case(args.seed, args.case), end="")
         else:
             print(sudo_case(args.seed, args.case), end="")
         return 0

@@ -1068,7 +1068,7 @@ class Lexers(Scripts):
 
     CHECKS = ["baseline-has-no-nopasswd", "comment-backslash-rule", "rule-continued", "nopasswd-space", "nopasswd-tags",
               "authenticate", "env-keep", "include-at", "include-hash", "plain-comment-is-nothing", "uid-rule", "wrong-password-is-refused", "exempt-group", "authenticate-with-a-space", "authenticate-twice-negated", "pam-service", "cmnd-alias", "alias-through-alias", "second-list", "second-list-own-tags", "passwd-tag-asks-again",
-              "compare-pam", "compare-sudo", "compare-mut", "compare-passwd", "compare-apt", "compare-env"]
+              "compare-pam", "compare-sudo", "compare-mut", "compare-passwd", "compare-apt", "compare-env", "compare-envd"]
 
     def lexer_fixture(self, failed=(), extra=b"", leave_out=()):
         folder = self.root / "lexer-fixture"
