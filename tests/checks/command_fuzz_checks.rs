@@ -194,7 +194,62 @@ fn a_substitution_put_in_the_middle_of_a_command_of_the_suite_lowers_nothing() {
             }
         }
     }
+    // 0.40.67: also glued to the program's name, before and after it, with no blank
+    for line in commands_of_the_suite() {
+        let Some(bare) = worst(&line) else { continue };
+        for (start, end) in program_names(&line) {
+            tried += 1;
+            for (at, word) in [(start, "$(true)"), (end, "$(true)"), (start, "`true`")] {
+                if word.starts_with('`') && line.contains('`') {
+                    continue;
+                }
+                let mut changed = line.clone();
+                changed.insert_str(at, word);
+                if worst(&changed) < Some(bare) {
+                    differ.push(format!("{changed}: {:?} for {bare:?}", worst(&changed)));
+                }
+            }
+        }
+    }
     scanner::cutshort::take_cut_short();
     assert!(tried > 500, "only {tried} places");
     assert!(differ.is_empty(), "{} of {tried}:\n{}", differ.len(), differ.join("\n"));
+}
+
+/// Where the first word of each command of a line starts and ends (outside quotes and
+/// parentheses): at the line's start and after `;`, `|`, `&`.
+fn program_names(line: &str) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let (mut quote, mut depth) = (None::<char>, 0usize);
+    let mut start: Option<usize> = None;
+    let mut expect = true;
+    for (at, c) in line.char_indices().chain(std::iter::once((line.len(), ' '))) {
+        let outside = quote.is_none() && depth == 0;
+        if let Some(from) = start {
+            if outside && (c.is_whitespace() || matches!(c, ';' | '|' | '&')) {
+                out.push((from, at));
+                start = None;
+            }
+        } else if expect
+            && outside
+            && !c.is_whitespace()
+            && !matches!(c, ';' | '|' | '&' | '(' | ')' | '`' | '$' | '"' | '\'')
+        {
+            start = Some(at);
+            expect = false;
+        }
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '(' => depth += 1,
+            None if c == ')' => depth = depth.saturating_sub(1),
+            None if c == '`' => depth = if depth == 0 { 1 } else { depth - 1 },
+            None => {}
+        }
+        if quote.is_none() && depth == 0 && matches!(c, ';' | '|' | '&') {
+            expect = true;
+        }
+    }
+    out
 }

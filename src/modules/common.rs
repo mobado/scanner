@@ -237,6 +237,16 @@ fn looked_up(words: &[String]) -> Option<&str> {
     }
 }
 
+/// Does nothing follow a substitution in its word: a blank, an operator, the end, or the double
+/// quote it stood in?
+fn ends_a_word(next: Option<&char>, in_double: bool) -> bool {
+    match next {
+        None => true,
+        Some('"') => in_double,
+        Some(&next) => next.is_whitespace() || matches!(next, ';' | '|' | '&' | ')'),
+    }
+}
+
 /// The one reader of words for [`segments`] and [`split_quoted`]: a quote (`"` or `'`) holds spaces
 /// and is taken away. Without `operators`, nothing else is special (no backslash, no substitution)
 /// and all the line's words are one command. With `operators`, the line is also split into commands
@@ -244,7 +254,7 @@ fn looked_up(words: &[String]) -> Option<&str> {
 /// command substitution (`$(…)`, backquotes, also in double quotes, and `<(…)`, `>(…)`) is read as a
 /// command of its own, and the command around it goes on after it with an unknown word where it
 /// stood (`a$(x)b` is one word), so that `useradd -p $(openssl passwd x) -o -u 0 evil` keeps its
-/// options; `$(which nc)` first in a command stands for `nc`. A backslash outside quotes keeps the
+/// options; a word that is only `$(which nc)` stands for `nc` wherever it is. A backslash outside quotes keeps the
 /// next character as it is (`py\thon3` is `python3`), and a run of `!` before a command's first word
 /// is left out. (`substitution::commands` reads a line as the shell does, and `redact::split` keeps
 /// the quotes and where each word stands: they answer other questions, and read some lines
@@ -295,14 +305,16 @@ fn shell_words(line: &str, operators: bool) -> Vec<Segment> {
                   words: &mut Vec<String>,
                   cur: &mut String,
                   piped: &mut bool,
-                  quote: &mut Option<char>| {
+                  quote: &mut Option<char>,
+                  alone: bool| {
         let Open::Substitution { words: outer, cur: outer_cur, piped: outer_piped, in_double, first, .. } = open else {
             return;
         };
         end_command(out, words, cur, *piped);
         let found = (out.len() == first + 1).then(|| looked_up(&out[first].words)).flatten();
         let stands = match found {
-            Some(name) if outer.is_empty() && outer_cur.is_empty() => name.to_string(),
+            // a word that is only `$(which X)` is X wherever it stands (`sudo $(which nc) -e …`)
+            Some(name) if alone && outer_cur.is_empty() => name.to_string(),
             // an empty substitution (``) gives nothing: ``usermod is usermod
             _ if out.len() == first => String::new(),
             _ => SUBSTITUTED.to_string(),
@@ -347,7 +359,8 @@ fn shell_words(line: &str, operators: bool) -> Vec<Segment> {
             }
             None if operators && matches!(open.last(), Some(Open::Substitution { closer, .. }) if *closer == c) => {
                 if let Some(top) = open.pop() {
-                    finish(top, &mut out, &mut words, &mut cur, &mut piped_next, &mut quote);
+                    let alone = ends_a_word(chars.peek(), matches!(top, Open::Substitution { in_double: true, .. }));
+                    finish(top, &mut out, &mut words, &mut cur, &mut piped_next, &mut quote, alone);
                 }
             }
             None if operators && (c == '`' || matches!(c, '$' | '<' | '>') && chars.peek() == Some(&'(')) => {
@@ -370,7 +383,7 @@ fn shell_words(line: &str, operators: bool) -> Vec<Segment> {
     }
     // what is still open closes at the end of the line
     while let Some(top) = open.pop() {
-        finish(top, &mut out, &mut words, &mut cur, &mut piped_next, &mut quote);
+        finish(top, &mut out, &mut words, &mut cur, &mut piped_next, &mut quote, true);
     }
     end_command(&mut out, &mut words, &mut cur, piped_next);
     out
@@ -1233,10 +1246,14 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         cmd
     };
     let mut out = analyze_line(cmd, cfg);
-    // a substitution that stands as a word of its own may give no word at all (`adduser $(true)
-    // anna sudo` is `adduser anna sudo`): the line is judged that way too, the worse of each kept
-    if let Some(without) = without_bare_substitutions(cmd) {
-        for issue in analyze_line(&without, cfg) {
+    // a substitution may give nothing at all (`adduser $(true) anna sudo` is `adduser anna sudo`,
+    // `n$(true)c` is `nc`): the line is judged that way too, the worse of each kept
+    // twice: without the ones inside words alone (`$(true)eval "$(curl x)"` keeps its
+    // substitution word), and without all
+    let glued = without_bare_substitutions(cmd, false);
+    let all = without_bare_substitutions(cmd, true);
+    for without in glued.iter().chain(all.iter().filter(|a| Some(*a) != glued.as_ref())) {
+        for issue in analyze_line(without, cfg) {
             match out.iter_mut().find(|i| i.reason == issue.reason) {
                 Some(i) => i.severity = i.severity.max(issue.severity),
                 None => out.push(issue),
@@ -1246,10 +1263,12 @@ pub fn analyze_command(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     out
 }
 
-/// The line with every word that is only a command substitution taken out (`$(…)`, a backquote,
-/// `"$(…)"`), or `None` when it has none. Where each parenthesis closes and where the next backquote
+/// The line with command substitutions taken out (`$(…)`, a backquote, `"$(…)"`): those inside a
+/// word or beside an operator alone, and with `whole_words` also those that are a word of their
+/// own, with the blank after them; a lookup (`$(command -v nc)`) is the name it looks up. `None`
+/// when it takes out nothing. Where each parenthesis closes and where the next backquote
 /// stands are found first, so the line is read in time that grows with its length.
-fn without_bare_substitutions(cmd: &str) -> Option<String> {
+fn without_bare_substitutions(cmd: &str, whole_words: bool) -> Option<String> {
     if !cmd.contains("$(") && !cmd.contains('`') {
         return None;
     }
@@ -1271,6 +1290,12 @@ fn without_bare_substitutions(cmd: &str) -> Option<String> {
     for at in (0..chars.len()).rev() {
         next_tick[at] = if chars[at] == '`' { Some(at) } else { next_tick[at + 1] };
     }
+    // how many substitutions start before each place, to know whether one holds another
+    let mut starts = vec![0usize; chars.len() + 1];
+    for at in 0..chars.len() {
+        let opens = chars[at] == '`' || (chars[at] == '$' && chars.get(at + 1) == Some(&'('));
+        starts[at + 1] = starts[at] + usize::from(opens);
+    }
     // where a substitution that starts at `at` ends (one past it), quoted or not
     let ends = |at: usize| -> Option<usize> {
         let quoted = chars[at] == '"';
@@ -1286,17 +1311,45 @@ fn without_bare_substitutions(cmd: &str) -> Option<String> {
             Some(end)
         }
     };
+    // what a substitution from `at` to `end` holds, when it holds no other one: one that holds
+    // another stays, and the inner ones go (`x=$($(true)python3 …)` is `x=$(python3 …)`)
+    let inner = |at: usize, end: usize| -> Option<String> {
+        let start = at + usize::from(chars[at] == '"');
+        let from = start + if chars[start] == '`' { 1 } else { 2 };
+        let to = end - 1 - usize::from(chars[at] == '"');
+        (starts[to] == starts[from]).then(|| chars[from..to].iter().collect())
+    };
     let mut out = String::with_capacity(cmd.len());
     let mut removed = false;
     let mut at = 0;
     while at < chars.len() {
-        if at == 0 || chars[at - 1].is_whitespace() {
-            if let Some(end) = ends(at).filter(|end| chars.get(*end).is_none_or(|c| c.is_whitespace())) {
-                // the blank after it goes too, so that the words around meet as written
-                removed = true;
-                at = end + 1;
-                continue;
+        let word_start = at == 0 || chars[at - 1].is_whitespace();
+        // a whole word (the blank after it goes too), or one inside a word or beside an operator
+        // alone (`n$(true)c`, `|$(true) chpasswd`)
+        // one after `=` is a value (`x=$(curl …)`) and stays
+        let end = ends(at).filter(|_| at == 0 || chars[at - 1] != '=');
+        let whole = end.is_some_and(|end| word_start && chars.get(end).is_none_or(|c| c.is_whitespace()));
+        if let Some(end) = end.filter(|_| whole && !whole_words) {
+            // a word of its own that stays: as written, quotes and all
+            out.extend(&chars[at..end]);
+            at = end;
+            continue;
+        }
+        let found = end.filter(|_| whole || chars[at] != '"').and_then(|end| inner(at, end).map(|text| (end, text)));
+        if let Some((end, text)) = found {
+            removed = true;
+            let words: Vec<String> = text.split_whitespace().map(String::from).collect();
+            match looked_up(&words) {
+                // `$(command -v nc)` stays the program it names
+                Some(name) => out.push_str(name),
+                None if whole => {
+                    at = end + 1;
+                    continue;
+                }
+                None => {}
             }
+            at = end;
+            continue;
         }
         out.push(chars[at]);
         at += 1;
