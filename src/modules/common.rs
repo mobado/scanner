@@ -420,6 +420,12 @@ pub(crate) fn programs_and_arguments(line: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// The program of the last command of a line (`cd /x && python3` gives `python3`), past what only
+/// starts it.
+pub(crate) fn last_program(line: &str) -> Option<String> {
+    segments(line).iter().rev().find_map(|s| program_and_arguments(&s.words).map(|(name, _)| name.to_string()))
+}
+
 /// A program that only starts another: its short options that take a value in the next word (or
 /// the rest of theirs), its long ones that do, and how many words of its own come before the
 /// program it starts (`timeout 10`, `chroot /srv`, `flock /run/x.lock`, `taskset 0x3`, `chrt 5`).

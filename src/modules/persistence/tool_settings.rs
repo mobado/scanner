@@ -100,40 +100,129 @@ fn tmux_commands_of(line: &str) -> Vec<Vec<String>> {
     commands
 }
 
-/// The shell commands of a tmux file: `run-shell` (`run`) without `-C`, the condition of
-/// `if-shell` (`if`) without `-F`, and the option `default-command`.
+/// The commands of `#(…)` in a tmux format (`status-right "#(uptime)"`), which tmux hands to the
+/// shell each time it draws it; parentheses inside are counted.
+fn format_commands(value: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = value;
+    while let Some(at) = rest.find("#(") {
+        let after = &rest[at + 2..];
+        let mut depth = 1usize;
+        let mut end = None;
+        for (i, c) in after.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(end) = end else { break };
+        out.push(after[..end].to_string());
+        rest = &after[end + 1..];
+    }
+    out
+}
+
+/// The shell commands of one tmux command (its words): `run-shell` (`run`) without `-C`, the
+/// condition of `if-shell` (`if`) without `-F`, the options `default-command` and `default-shell`,
+/// `#(…)` in the value of any option, and what a hook runs (`set-hook -g x 'run-shell …'`, the
+/// hook's command read as a tmux line). `depth` stops hooks inside hooks.
+fn tmux_shell_commands(words: &[String], depth: usize) -> Vec<String> {
+    let (name, rest) = (words[0].as_str(), &words[1..]);
+    match name {
+        "run-shell" | "run" | "if-shell" | "if" => {
+            // the flags, some with a value of their own; -C and -F are no shell command
+            let with_value: &[&str] = if name.starts_with("run") { &["-d", "-t", "-c"] } else { &["-t"] };
+            let mut i = 0;
+            let mut shell = true;
+            while let Some(flag) = rest.get(i).filter(|w| w.starts_with('-') && w.len() > 1) {
+                if flag.contains('C') && name.starts_with("run") || flag.contains('F') && name.starts_with("if") {
+                    shell = false;
+                }
+                i += if with_value.contains(&flag.as_str()) { 2 } else { 1 };
+            }
+            rest.get(i).filter(|_| shell).cloned().into_iter().collect()
+        }
+        "set" | "set-option" | "setw" | "set-window-option" => {
+            let mut out: Vec<String> = rest
+                .iter()
+                .position(|w| w == "default-command" || w == "default-shell")
+                .and_then(|p| rest.get(p + 1))
+                .cloned()
+                .into_iter()
+                .collect();
+            out.extend(rest.iter().flat_map(|w| format_commands(w)));
+            out
+        }
+        "set-hook" if depth < 3 => {
+            // the hook's command is the last word, a tmux line of its own
+            let Some(command) = rest.last().filter(|w| !w.starts_with('-')) else { return Vec::new() };
+            tmux_commands_of(command).iter().flat_map(|words| tmux_shell_commands(words, depth + 1)).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The shell commands of a tmux file ([`tmux_shell_commands`] of each command of each line).
 fn tmux_commands(text: &str) -> Vec<Found> {
     let mut out = Vec::new();
     for (line, logical) in joined_lines(text) {
         let shown = logical.trim().to_string();
         for words in tmux_commands_of(&logical) {
-            let (name, rest) = (words[0].as_str(), &words[1..]);
-            let command = match name {
-                "run-shell" | "run" | "if-shell" | "if" => {
-                    // the flags, some with a value of their own; -C and -F are no shell command
-                    let with_value: &[&str] = if name.starts_with("run") { &["-d", "-t", "-c"] } else { &["-t"] };
-                    let mut i = 0;
-                    let mut shell = true;
-                    while let Some(flag) = rest.get(i).filter(|w| w.starts_with('-') && w.len() > 1) {
-                        if flag.contains('C') && name.starts_with("run") || flag.contains('F') && name.starts_with("if")
-                        {
-                            shell = false;
-                        }
-                        i += if with_value.contains(&flag.as_str()) { 2 } else { 1 };
-                    }
-                    rest.get(i).filter(|_| shell).cloned()
-                }
-                "set" | "set-option" | "setw" | "set-window-option" => {
-                    rest.iter().position(|w| w == "default-command").and_then(|p| rest.get(p + 1)).cloned()
-                }
-                _ => None,
-            };
-            if let Some(command) = command.filter(|c| !c.trim().is_empty()) {
+            for command in tmux_shell_commands(&words, 0).into_iter().filter(|c| !c.trim().is_empty()) {
                 out.push((line, shown.clone(), command));
             }
         }
     }
     out
+}
+
+/// The files a tmux file reads with `source-file` (`source`), past its flags, or a gdb file with
+/// `source` (past `-s` and `-v`); `~/` is the home folder. A name with `*`, `?` or `[` is not
+/// expanded.
+fn sourced_files(tool: &str, text: &str, home: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (_, logical) in joined_lines(text) {
+        let commands = if tool == "tmux" {
+            tmux_commands_of(&logical)
+        } else {
+            vec![logical.split_whitespace().map(str::to_string).collect()]
+        };
+        for words in commands.iter().filter(|w| !w.is_empty()) {
+            let sources = if tool == "tmux" { ["source-file", "source"] } else { ["source", "source"] };
+            if !sources.contains(&words[0].as_str()) {
+                continue;
+            }
+            for name in words[1..].iter().filter(|w| !w.starts_with('-')) {
+                let name = match name.strip_prefix("~/") {
+                    Some(rest) => format!("{}/{rest}", home.trim_end_matches('/')),
+                    None => name.clone(),
+                };
+                if name.starts_with('/') && !name.contains(['*', '?', '[']) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Python code as the command `python3 -c '…'` that is judged, its lines joined with `; ` (the
+/// command rules read one line).
+fn python_command(code: &str) -> String {
+    let joined: Vec<&str> = code.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    format!("python3 -c {}", shq(&joined.join("; ")))
+}
+
+/// A Python file that gdb reads with `source`: judged as `python3 -c '…'`.
+fn gdb_python(text: &str) -> Vec<Found> {
+    vec![(1, clip(text.trim(), 300), python_command(text))]
 }
 
 /// The shell commands and Python code of a gdb file: `shell …`, `!…`, `pipe … | …`, `python …`
@@ -147,7 +236,7 @@ fn gdb_commands(text: &str) -> Vec<Found> {
         if let Some((start, code)) = &mut block {
             if t == "end" {
                 let code = code.join("\n");
-                out.push((*start, clip(&code, 300), format!("python3 -c {}", shq(&code))));
+                out.push((*start, clip(&code, 300), python_command(&code)));
                 block = None;
             } else {
                 code.push(raw.to_string());
@@ -217,7 +306,6 @@ struct Settings {
 }
 
 pub(crate) fn check_tool_settings(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u32, String)]) {
-    type Reader = fn(&str) -> Vec<Found>;
     let mut places: Vec<(String, &'static str, bool, Reader)> = vec![
         ("/etc/tmux.conf".into(), "tmux", false, tmux_commands),
         ("/etc/gdb/gdbinit".into(), "gdb", false, gdb_commands),
@@ -225,6 +313,7 @@ pub(crate) fn check_tool_settings(ctx: &ScanCtx, col: &mut Collector, homes: &[(
     let mut more: Vec<String> = ctx.sys.dir_names("/etc/gdb/gdbinit.d");
     more.sort();
     places.extend(more.into_iter().map(|n| (format!("/etc/gdb/gdbinit.d/{n}"), "gdb", false, gdb_commands as Reader)));
+    let system_files = places.len();
     for (_, _, home) in homes {
         for (file, tool, reader) in [
             (".tmux.conf", "tmux", tmux_commands as Reader),
@@ -237,12 +326,8 @@ pub(crate) fn check_tool_settings(ctx: &ScanCtx, col: &mut Collector, homes: &[(
             places.push((format!("{home}/{file}"), tool, true, reader));
         }
     }
-    let mut all: Vec<Settings> = Vec::new();
-    for (path, tool, own, reader) in places {
-        let Ok(text) = ctx.sys.read_string_max(&path, FILE_BYTES) else { continue };
-        record(ctx, col, &path);
-        all.push(Settings { found: reader(&text), path, tool, own });
-    }
+    let homes_of: Vec<String> = homes.iter().map(|(_, _, h)| h.clone()).collect();
+    let mut all = read_settings(ctx, col, places, system_files, &homes_of);
     all.retain(|s| !s.found.is_empty());
     let paths: Vec<String> = all.iter().filter(|s| !s.own).map(|s| s.path.clone()).collect();
     let verdicts = verify_paths(ctx.sys, &paths, SystemTime::UNIX_EPOCH);
@@ -253,6 +338,58 @@ pub(crate) fn check_tool_settings(ctx: &ScanCtx, col: &mut Collector, homes: &[(
         }
         report(ctx, col, s);
     }
+}
+
+type Reader = fn(&str) -> Vec<Found>;
+
+/// The most files that tmux's `source-file` and gdb's `source` lines are followed to, in all.
+const SOURCED_FILES: usize = 64;
+
+/// Each settings file read with its reader and recorded, then the files they take in with
+/// `source-file` or `source` (each once, not recorded). The first `system_files` places are the
+/// system's (their `~/` is root's); the others are the homes' in order, six each.
+fn read_settings(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    places: Vec<(String, &'static str, bool, Reader)>,
+    system_files: usize,
+    homes: &[String],
+) -> Vec<Settings> {
+    let mut all: Vec<Settings> = Vec::new();
+    let mut queue: std::collections::VecDeque<(String, &'static str, bool, Reader, String, bool)> = places
+        .into_iter()
+        .enumerate()
+        .map(|(i, (path, tool, own, reader))| {
+            let home = if i < system_files { "/root".to_string() } else { homes[(i - system_files) / 6].clone() };
+            (path, tool, own, reader, home, true)
+        })
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut sourced = 0usize;
+    while let Some((path, tool, own, reader, home, recorded)) = queue.pop_front() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Ok(text) = ctx.sys.read_string_max(&path, FILE_BYTES) else { continue };
+        if recorded {
+            record(ctx, col, &path);
+        }
+        if tool != "cargo" {
+            for next in sourced_files(tool, &text, &home) {
+                sourced += 1;
+                if sourced > SOURCED_FILES {
+                    if sourced == SOURCED_FILES + 1 {
+                        ctx.sys.note_cut_short("the files tmux and gdb settings take in", SOURCED_FILES);
+                    }
+                    break;
+                }
+                let next_reader: Reader = if tool == "gdb" && next.ends_with(".py") { gdb_python } else { reader };
+                queue.push_back((next, tool, own, next_reader, home.clone(), false));
+            }
+        }
+        all.push(Settings { found: reader(&text), path, tool, own });
+    }
+    all
 }
 
 /// The finding for one file's suspicious commands: High or more for the system's files, Medium or

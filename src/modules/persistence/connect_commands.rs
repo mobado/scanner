@@ -87,11 +87,18 @@ fn words(line: &str) -> Vec<String> {
     out
 }
 
-/// An SSH line split into its keyword (lower case) and the rest: `Key value` or `Key=value`.
+/// An SSH line split into its keyword (lower case) and the rest: `Key value` or `Key=value`, the
+/// keyword also in quotes (`"ProxyCommand" cmd`, as ssh reads it).
 fn ssh_option(line: &str) -> Option<(String, &str)> {
     let t = line.trim();
     if t.is_empty() || t.starts_with('#') {
         return None;
+    }
+    if let Some(quoted) = t.strip_prefix('"') {
+        let (key, rest) = quoted.split_once('"')?;
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let rest = rest.strip_prefix('=').unwrap_or(rest).trim();
+        return Some((key.to_ascii_lowercase(), rest));
     }
     let end = t.find([' ', '\t', '=']).unwrap_or(t.len());
     let (key, rest) = t.split_at(end);
@@ -102,7 +109,11 @@ fn ssh_option(line: &str) -> Option<(String, &str)> {
 
 /// Does this SSH file let `LocalCommand` run?
 fn permits_local_command(text: &str) -> bool {
-    text.lines().filter_map(ssh_option).any(|(k, v)| k == "permitlocalcommand" && v.eq_ignore_ascii_case("yes"))
+    // ssh takes `yes` and `true` in any case
+    text.lines().filter_map(ssh_option).any(|(k, v)| {
+        let v = v.trim_matches('"');
+        k == "permitlocalcommand" && (v.eq_ignore_ascii_case("yes") || v.eq_ignore_ascii_case("true"))
+    })
 }
 
 /// The commands of an SSH file. `LocalCommand` counts only when `local` is true.
@@ -120,6 +131,16 @@ fn ssh_commands(text: &str, local: bool) -> Vec<Command> {
             for pair in ws.windows(2) {
                 if ["exec", "!exec"].contains(&pair[0].to_ascii_lowercase().as_str()) {
                     found.push(pair[1].clone());
+                }
+            }
+            // `exec="cmd"`: the criterion and its command in one word
+            for word in &ws {
+                let lower = word.to_ascii_lowercase();
+                if lower.starts_with("exec=") || lower.starts_with("!exec=") {
+                    let command = &word[word.find('=').map_or(word.len(), |at| at + 1)..];
+                    if !command.is_empty() {
+                        found.push(command.to_string());
+                    }
                 }
             }
         }

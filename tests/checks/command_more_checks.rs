@@ -122,6 +122,10 @@ fn what_follows_a_percent_in_a_cron_line_is_the_programs_input() {
         format!("* * * * * root nice -n 10 sh%{sh}"),
         format!("* * * * * root timeout 60 sh%{sh}"),
         format!("* * * * * root env -i PATH=/bin timeout -s KILL 5m python3%{py}"),
+        // the input goes to the last command (0.40.67 took `cd` for the program)
+        format!("* * * * * root cd /srv && python3%{py}"),
+        format!("* * * * * root cd /tmp; sh%{sh}"),
+        format!("* * * * * root test -d /srv || bash%{sh}"),
     ] {
         assert_eq!(cron(&line), Some(Severity::Critical), "{line}");
     }

@@ -33,9 +33,10 @@ fn cron_command_issues(cmd: &str, system: bool, cfg: &crate::config::Config) -> 
     if input.trim().is_empty() {
         return issues;
     }
-    // the program past what only starts it (`env`, `sudo`, `nohup`, `nice -n 10`, `timeout 60` …)
-    let words = crate::modules::common::split_quoted(&command);
-    let program = crate::modules::common::program_and_arguments(&words).map_or("", |(name, _)| name);
+    // the program of the last command (`cd /x && python3`), past what only starts it (`env`,
+    // `sudo`, `nohup`, `nice -n 10`, `timeout 60` …)
+    let last = crate::modules::common::last_program(&command).unwrap_or_default();
+    let program = last.as_str();
     let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     let flag = match base {
         "python" => Some("-c"),
