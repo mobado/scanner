@@ -102,6 +102,15 @@ fn environment_d_is_read_as_systemd_reads_it() {
         ("A=1 \\\nB=2", vec![("A", "1 B=2")]),
         ("A=\"a\"b  ", vec![("A", "ab")]),
         ("A=x\\\n# c\nB=2\n", vec![("A", "x# c"), ("B", "2")]),
+        // the blanks before a `\` that goes on are kept, and `$$` is a `$` (found by the lab's
+        // comparison with the generator)
+        ("A=x \\\n", vec![("A", "x ")]),
+        ("A=x \\\n  y\n", vec![("A", "x   y")]),
+        ("A=x \\\n  \n", vec![("A", "x ")]),
+        ("B=1\nA=$$B\n", vec![("B", "1"), ("A", "$B")]),
+        ("B=1\nA=$$$B\n", vec![("B", "1"), ("A", "$1")]),
+        ("B=1\nA='$$'\n", vec![("B", "1"), ("A", "$")]),
+        ("B=1\nA=${B}$$\n", vec![("B", "1"), ("A", "1$")]),
     ] {
         assert_eq!(pairs(environment_d_values(text)), owned(&want), "{text:?}");
     }

@@ -661,9 +661,9 @@ pub fn environment_d_values_capped(text: &str) -> (Vec<(String, String, String)>
             At::BeforeValue if c.is_whitespace() => {}
             At::BeforeValue | At::Value if c == '\\' => {
                 match chars.next() {
-                    Some('\n') => {}
-                    // a `\` that ends the file keeps the blanks before it
-                    None => kept = value.len(),
+                    // a `\` that goes on with the next line, or ends the file, keeps the blanks
+                    // before it
+                    Some('\n') | None => kept = value.len(),
                     Some(next) => {
                         line.push(next);
                         value.push(next);
@@ -715,7 +715,7 @@ pub fn environment_d_values_capped(text: &str) -> (Vec<(String, String, String)>
 }
 
 /// `$NAME`, `${NAME}`, `${NAME:-default}` and `${NAME:+other}` with the values set so far; a name
-/// not set is empty.
+/// not set is empty, and `$$` is a `$`.
 fn expand_variables(value: &str, set: &std::collections::HashMap<String, String>) -> String {
     let name_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
     let mut out = String::new();
@@ -726,6 +726,12 @@ fn expand_variables(value: &str, set: &std::collections::HashMap<String, String>
         }
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
+        // `$$` is a `$`
+        if let Some(more) = after.strip_prefix('$') {
+            out.push('$');
+            rest = more;
+            continue;
+        }
         if let Some(inner) = after.strip_prefix('{') {
             let Some(end) = inner.find('}') else {
                 out.push_str(&rest[at..]);
