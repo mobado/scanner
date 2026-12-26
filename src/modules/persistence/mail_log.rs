@@ -160,18 +160,23 @@ pub(crate) fn rsyslog_file_programs(file: &str, text: &str) -> Option<Vec<(Strin
     rsyslog.then(|| rsyslog_programs(text).into_iter().map(|(_, shown, program)| (shown, program)).collect())
 }
 
-/// The programs an rsyslog file runs: `action(type="omprog" binary="…")` (over several lines too,
-/// names in any case), `$ActionOMProgBinary`, and the old `^program` action.
-fn rsyslog_programs(text: &str) -> Vec<Found> {
-    let mut found = Vec::new();
-    let lines: Vec<&str> = text.lines().collect();
-    let kept: Vec<String> =
-        lines.iter().map(|l| if l.trim_start().starts_with('#') { String::new() } else { l.to_string() }).collect();
-    let joined = kept.join("\n");
+/// An rsyslog file without its comment lines.
+fn rsyslog_kept(text: &str) -> Vec<String> {
+    text.lines().map(|l| if l.trim_start().starts_with('#') { String::new() } else { l.to_string() }).collect()
+}
+
+/// Each `name(…)` statement of an rsyslog text (over several lines too, the name in any case): the
+/// line it begins on, the statement as shown, and its parameters.
+fn statements(joined: &str, name: &str) -> Vec<(usize, String, Vec<(String, String)>)> {
     let lower = joined.to_ascii_lowercase();
+    let mut out = Vec::new();
     let mut from = 0;
-    while let Some(at) = lower[from..].find("action").map(|a| a + from) {
-        from = at + "action".len();
+    while let Some(at) = lower[from..].find(name).map(|a| a + from) {
+        from = at + name.len();
+        // a whole word: not the end of another name
+        if lower[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
+            continue;
+        }
         let rest = &joined[from..];
         let Some(open) = rest.strip_prefix(|c: char| c.is_whitespace()).unwrap_or(rest).trim_start().strip_prefix('(')
         else {
@@ -192,22 +197,43 @@ fn rsyslog_programs(text: &str) -> Vec<Found> {
             })
             .map_or(open.len(), |(i, _)| i);
         let params = parameters(&open[..end]);
+        let line = joined[..at].matches('\n').count() + 1;
+        // up to the `)`, or to the end of the text when the statement is not closed
+        let close = (start + end + 1).min(joined.len());
+        let shown = joined[at..close].split_whitespace().collect::<Vec<_>>().join(" ");
+        out.push((line, shown, params));
+        from = start + end;
+    }
+    out
+}
+
+/// The programs an rsyslog file runs: `action(type="omprog" binary="…")` (over several lines too,
+/// names in any case), `$ActionOMProgBinary`, and the old `^program` action; and the libraries it
+/// loads by their path (`module(load="/x.so")`, `$ModLoad /x.so`), which run inside rsyslog.
+fn rsyslog_programs(text: &str) -> Vec<Found> {
+    let mut found = Vec::new();
+    let kept = rsyslog_kept(text);
+    let joined = kept.join("\n");
+    for (line, shown, params) in statements(&joined, "action") {
         let omprog = params.iter().any(|(n, v)| n == "type" && v.eq_ignore_ascii_case("omprog"));
         if let Some((_, binary)) = params.iter().find(|(n, _)| n == "binary").filter(|_| omprog) {
-            let line = joined[..at].matches('\n').count() + 1;
-            // up to the `)`, or to the end of the text when the action is not closed
-            let close = (start + end + 1).min(joined.len());
-            let shown = joined[at..close].split_whitespace().collect::<Vec<_>>().join(" ");
             found.push((line, shown, binary.clone()));
         }
-        from = start + end;
+    }
+    for (line, shown, params) in statements(&joined, "module") {
+        if let Some((_, library)) = params.iter().find(|(n, v)| n == "load" && v.contains('/')) {
+            found.push((line, shown, library.clone()));
+        }
     }
     for (i, line) in kept.iter().enumerate() {
         let t = line.trim();
         let mut words = t.splitn(2, char::is_whitespace);
         let first = words.next().unwrap_or("");
         let rest = words.next().unwrap_or("").trim();
-        if first.eq_ignore_ascii_case("$actionomprogbinary") && !rest.is_empty() {
+        if (first.eq_ignore_ascii_case("$actionomprogbinary")
+            || first.eq_ignore_ascii_case("$modload") && rest.contains('/'))
+            && !rest.is_empty()
+        {
             found.push((i + 1, t.to_string(), rest.to_string()));
         } else if !first.starts_with(['$', ':']) && !t.contains('(') {
             // the old selector line: `facility.level  ^program;template`
@@ -220,6 +246,47 @@ fn rsyslog_programs(text: &str) -> Vec<Found> {
         }
     }
     found
+}
+
+/// The files an rsyslog file takes in: `include(file="…")` and `$IncludeConfig`, a `*` or `?` in
+/// the file's name matching names in its folder (sorted, as rsyslog's glob does).
+fn rsyslog_includes(ctx: &ScanCtx, text: &str) -> Vec<String> {
+    let kept = rsyslog_kept(text);
+    let joined = kept.join("\n");
+    let mut patterns: Vec<String> = statements(&joined, "include")
+        .into_iter()
+        .filter_map(|(_, _, params)| params.into_iter().find(|(n, _)| n == "file").map(|(_, v)| v))
+        .collect();
+    for line in &kept {
+        let t = line.trim();
+        if let Some((first, rest)) = t.split_once(char::is_whitespace) {
+            if first.eq_ignore_ascii_case("$includeconfig") {
+                patterns.push(rest.trim().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for pattern in patterns.into_iter().filter(|p| p.starts_with('/')) {
+        let Some((dir, name)) = pattern.rsplit_once('/') else { continue };
+        if name.contains(['*', '?']) {
+            let wanted: Vec<char> = name.chars().collect();
+            let mut names: Vec<String> = ctx
+                .sys
+                .dir_names(if dir.is_empty() { "/" } else { dir })
+                .into_iter()
+                .filter(|n| crate::config::wildcard_match(&wanted, &n.chars().collect::<Vec<_>>(), Some('?')))
+                .collect();
+            names.sort();
+            out.extend(names.into_iter().map(|n| format!("{dir}/{n}")));
+        } else if name.is_empty() {
+            let mut names = ctx.sys.dir_names(dir);
+            names.sort();
+            out.extend(names.into_iter().map(|n| format!("{dir}/{n}")));
+        } else {
+            out.push(pattern);
+        }
+    }
+    out
 }
 
 /// One file to judge: what it is, who the program runs as, and what was found in it.
@@ -259,9 +326,28 @@ pub(crate) fn check_mail_and_log_programs(ctx: &ScanCtx, col: &mut Collector, ho
     rsyslog.extend(
         capped(ctx.sys, names.into_iter(), RSYSLOG_FILES, "/etc/rsyslog.d").map(|n| format!("/etc/rsyslog.d/{n}")),
     );
-    for path in rsyslog {
+    // the settings files are recorded; what they include from elsewhere is read too, each once
+    let mut seen: std::collections::HashSet<String> = rsyslog.iter().cloned().collect();
+    let mut queue: std::collections::VecDeque<(String, bool)> = rsyslog.into_iter().map(|p| (p, true)).collect();
+    let mut more = 0usize;
+    while let Some((path, recorded)) = queue.pop_front() {
         let Ok(text) = ctx.sys.read_string_max(&path, FILE_BYTES) else { continue };
-        record(ctx, col, &path);
+        if recorded {
+            record(ctx, col, &path);
+        }
+        for next in rsyslog_includes(ctx, &text) {
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            more += 1;
+            if more > RSYSLOG_FILES {
+                if more == RSYSLOG_FILES + 1 {
+                    ctx.sys.note_cut_short("the files rsyslog includes", RSYSLOG_FILES);
+                }
+                break;
+            }
+            queue.push_back((next, false));
+        }
         places.push(Place { found: rsyslog_programs(&text), path, service: "rsyslog", own: false });
     }
     places.retain(|p| !p.found.is_empty());

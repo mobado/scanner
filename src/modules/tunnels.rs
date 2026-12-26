@@ -139,7 +139,9 @@ pub fn is_reverse_ssh(args: &[String]) -> bool {
         let option = a.strip_prefix('-').filter(|o| !o.starts_with('-')).unwrap_or("");
         let dash_r = option.chars().find(|c| !PLAIN.contains(*c)) == Some('R');
         let next = args.get(i + 2).map(String::as_str).unwrap_or("");
-        dash_r || (option == "o" && next.starts_with("RemoteForward")) || option.starts_with("oRemoteForward")
+        // ssh's option names are not case sensitive (`-o remoteforward=…`)
+        let remote = |text: &str| text.to_ascii_lowercase().starts_with("remoteforward");
+        dash_r || (option == "o" && remote(next)) || option.strip_prefix('o').is_some_and(remote)
     })
 }
 

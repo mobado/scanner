@@ -198,6 +198,9 @@ fn tunnels_and_redirects() {
         "ssh -NfR8080:localhost:22 host",
         "autossh -M 0 -o RemoteForward=1:x:2 host",
         "ssh -o RemoteForward 1:x:2 host",
+        // ssh's option names are not case sensitive (0.40.67 missed these)
+        "ssh -o remoteforward=1:x:2 host",
+        "ssh -oREMOTEFORWARD=1:x:2 host",
     ] {
         assert!(is_reverse_ssh(&args(yes)), "{yes}");
     }

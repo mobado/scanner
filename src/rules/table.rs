@@ -89,6 +89,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("INT-DISK-ERRORS", Severity::Low),
     ("INT-JOURNAL-CORRUPT", Severity::Medium),
     ("INT-JOURNAL-VOLATILE", Severity::Medium),
+    ("INT-JOURNAL-OFF", Severity::Medium),
     ("INT-CLOCK", Severity::Medium),
     ("INT-SCAN-UNFINISHED", Severity::Medium),
     ("CFG-WHITELIST-CHANGED", Severity::High),

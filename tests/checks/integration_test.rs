@@ -1679,3 +1679,29 @@ fn a_file_name_that_looks_like_evidence_does_not_borrow_a_packaged_files_verdict
     let suid = report.findings.iter().find(|f| f.rule == "BASE-SUID-NEW" && f.evidence.contains("ping mode 4755"));
     assert_eq!(suid.expect("new SUID file").severity, Severity::Critical);
 }
+
+#[test]
+fn more_web_shell_spellings_are_found() {
+    use scanner::modules::services::webshell_pattern;
+    // 0.40.67 found none of these
+    for code in [
+        "<?php echo `$_GET['c']`; ?>",
+        "<?php print ` $_POST[\"c\"] `; ?>",
+        "<?php $f = $_GET['f']; $f($_POST['a']); ?>",
+        "<?php $fn ($_REQUEST['x']); ?>",
+        "<?php include($_GET['page']); ?>",
+        "<?php require_once $_COOKIE['p']; ?>",
+        "<?php include_once ( $_GET['p'] ); ?>",
+    ] {
+        assert!(webshell_pattern(code).is_some(), "{code}");
+    }
+    for code in [
+        "<?php echo htmlspecialchars($_GET['q']); ?>",
+        "<?php $this->escape($_GET['q']); ?>",
+        "<?php include 'header.php'; $x = trim($_POST['a']); ?>",
+        "<?php if (isset($_GET['p'])) { include __DIR__ . '/pages/home.php'; } ?>",
+        "<?php echo `date`; ?>",
+    ] {
+        assert!(webshell_pattern(code).is_none(), "{code}");
+    }
+}

@@ -36,9 +36,44 @@ const SHELL_PATTERNS: [&str; 17] = [
     "preg_replace(\"/.*/e\"",
 ];
 
+/// What a visitor sends, as PHP names it.
+const VISITOR_INPUT: [&str; 4] = ["$_get", "$_post", "$_request", "$_cookie"];
+
+/// Files PHP reads and runs (`include($_GET['p'])`, also without parentheses).
+const PHP_INCLUDES: [&str; 4] = ["include", "include_once", "require", "require_once"];
+
 pub fn webshell_pattern(content: &str) -> Option<&'static str> {
     let squeezed: String = content.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    SHELL_PATTERNS.iter().copied().find(|p| squeezed.contains(p))
+    if let Some(p) = SHELL_PATTERNS.iter().copied().find(|p| squeezed.contains(p)) {
+        return Some(p);
+    }
+    // backquotes run their content as a shell command: `` `$_GET[c]` ``
+    if VISITOR_INPUT.iter().any(|input| squeezed.contains(&format!("`{input}"))) {
+        return Some("`$_GET[…]` (a shell command from the visitor)");
+    }
+    if PHP_INCLUDES.iter().any(|call| {
+        VISITOR_INPUT
+            .iter()
+            .any(|input| squeezed.contains(&format!("{call}({input}")) || squeezed.contains(&format!("{call}{input}")))
+    }) {
+        return Some("include($_GET[…]) (a file the visitor names is run)");
+    }
+    if calls_a_variable_with_input(&squeezed) {
+        return Some("$f($_POST[…]) (a function the visitor names is called)");
+    }
+    None
+}
+
+/// A function named by a variable called with what a visitor sends: `$f($_POST['x'])`.
+fn calls_a_variable_with_input(squeezed: &str) -> bool {
+    VISITOR_INPUT.iter().any(|input| {
+        let needle = format!("({input}[");
+        squeezed.match_indices(&needle).any(|(at, _)| {
+            let before = &squeezed[..at];
+            let name_len = before.chars().rev().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+            name_len > 0 && before[..before.len() - name_len].ends_with('$')
+        })
+    })
 }
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {

@@ -16,6 +16,7 @@ const UTMP_RECORD: usize = 384;
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_silenced_logs(ctx, col);
+    check_journal_storage(ctx, col);
     check_empty_logs(ctx, col);
     check_wtmp(ctx, col);
     check_time_order(ctx, col);
@@ -59,6 +60,55 @@ fn check_silenced_logs(ctx: &ScanCtx, col: &mut Collector) {
             }
         }
     }
+}
+
+/// The folders of journald's drop-ins, the first winning for a name (systemd's order).
+const JOURNALD_DROPINS: [&str; 4] = [
+    "/etc/systemd/journald.conf.d",
+    "/run/systemd/journald.conf.d",
+    "/usr/local/lib/systemd/journald.conf.d",
+    "/usr/lib/systemd/journald.conf.d",
+];
+
+/// journald's `Storage=` as it takes it: from `journald.conf`, then each drop-in (`*.conf`, by
+/// name, the first folder's file for a name) overriding, the last in the `[Journal]` section of
+/// each file counting: (value, the file that set it).
+pub fn journal_storage(ctx: &ScanCtx) -> Option<(String, String)> {
+    let mut names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for folder in JOURNALD_DROPINS {
+        for name in ctx.sys.dir_names(folder).into_iter().filter(|n| n.ends_with(".conf")) {
+            names.entry(name.clone()).or_insert_with(|| format!("{folder}/{name}"));
+        }
+    }
+    let mut found = None;
+    for path in std::iter::once("/etc/systemd/journald.conf".to_string()).chain(names.into_values()) {
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        let mut journal = false;
+        for line in text.lines().map(str::trim) {
+            if line.starts_with('[') {
+                journal = line == "[Journal]";
+            } else if let Some(value) = line.strip_prefix("Storage=").filter(|_| journal) {
+                found = Some((value.trim().to_string(), path.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// `Storage=none` throws every log message away.
+fn check_journal_storage(ctx: &ScanCtx, col: &mut Collector) {
+    let Some((value, path)) = journal_storage(ctx) else { return };
+    if !value.eq_ignore_ascii_case("none") {
+        return;
+    }
+    col.push(
+        Finding::new(Severity::Medium, MODULE, "INT-JOURNAL-OFF", "The system journal keeps nothing (Storage=none)")
+            .path(&path)
+            .evidence(format!("{path}: Storage={value}"))
+            .about([format!("{path}: Storage={value}")])
+            .description("journald throws every message away, so nothing that happens is logged (rsyslog also gets nothing it does not read itself). Intruders set this to work unseen; Debian keeps the journal.")
+            .verify(Verify::cmd("grep -rn Storage").arg("/etc/systemd/journald.conf").fixed("/etc/systemd/journald.conf.d /usr/lib/systemd/journald.conf.d 2>/dev/null")),
+    );
 }
 
 fn age(ctx: &ScanCtx, path: &str) -> Option<(u64, Duration)> {

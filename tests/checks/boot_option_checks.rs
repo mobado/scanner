@@ -155,3 +155,34 @@ fn boot_files_in_other_efi_folders_are_recorded() {
     let (changes, _) = baseline::compare(&old, &after.inventory, &after.modules);
     assert!(!changes.iter().any(|f| f.rule == "BASE-EFI-FILE-CHANGED"), "{changes:?}");
 }
+
+#[test]
+fn a_journal_that_keeps_nothing_is_medium() {
+    let off = |files: &[(&str, &str)]| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for (path, text) in files {
+            write(dir.path(), path, text);
+        }
+        scan(dir.path(), &[ModuleId::Integrity])
+            .findings
+            .into_iter()
+            .filter(|f| f.rule == "INT-JOURNAL-OFF")
+            .map(|f| f.severity)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(off(&[("/etc/systemd/journald.conf", "[Journal]\nStorage=none\n")]), [Severity::Medium]);
+    assert_eq!(off(&[("/etc/systemd/journald.conf.d/zz.conf", "[Journal]\nStorage=none\n")]), [Severity::Medium]);
+    assert_eq!(off(&[("/usr/lib/systemd/journald.conf.d/10-x.conf", "[Journal]\nStorage=none\n")]), [Severity::Medium]);
+    // a later drop-in turns it back on; one of /etc takes the place of the same name in /usr/lib
+    assert!(off(&[
+        ("/etc/systemd/journald.conf", "[Journal]\nStorage=none\n"),
+        ("/etc/systemd/journald.conf.d/50-x.conf", "[Journal]\nStorage=persistent\n"),
+    ])
+    .is_empty());
+    assert!(off(&[
+        ("/usr/lib/systemd/journald.conf.d/10-x.conf", "[Journal]\nStorage=none\n"),
+        ("/etc/systemd/journald.conf.d/10-x.conf", "[Journal]\n#Storage=none\n"),
+    ])
+    .is_empty());
+    assert!(off(&[("/etc/systemd/journald.conf", "[Journal]\n#Storage=auto\n")]).is_empty());
+}
