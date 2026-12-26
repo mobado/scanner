@@ -322,6 +322,13 @@ fn after_scope(rest: &str) -> &str {
     loop {
         at = blanks(at);
         let start = at;
+        // a command path of `Defaults!` holds every `!` after its first `/` (`/usr/bin/id!` is
+        // one path to sudo), so they are no negation of the settings
+        let mut bang = start;
+        while bytes.get(bang) == Some(&b'!') {
+            bang += 1;
+        }
+        let path = bytes[0] == b'!' && bytes.get(bang) == Some(&b'/');
         let mut quoted = false;
         while let Some(&b) = bytes.get(at) {
             match b {
@@ -329,7 +336,7 @@ fn after_scope(rest: &str) -> &str {
                 b'"' => quoted = !quoted,
                 b',' if !quoted => break,
                 // a `!` after a name ends it (`Defaults@ALL! authenticate`); before one it negates it
-                b'!' if !quoted && at > start && bytes[at - 1] != b'!' => break,
+                b'!' if !quoted && !path && at > start && bytes[at - 1] != b'!' => break,
                 b if b.is_ascii_whitespace() && !quoted => break,
                 _ => {}
             }
@@ -415,7 +422,8 @@ fn kind(line: &str) -> Option<Kind<'_>> {
     if let Some(rest) = t.strip_prefix("Defaults") {
         // a scope right after the word (`Defaults:anna`, `Defaults!/bin/ls`), then the settings
         // `Defaults!!! authenticate`: a run of `!` is a negation, not the scope of a command
-        let rest = if rest.starts_with("!!") {
+        // (`Defaults!!/bin/ls` is the scope of a negated command)
+        let rest = if rest.starts_with("!!") && !rest.trim_start_matches('!').starts_with('/') {
             rest
         } else if rest.starts_with([':', '@', '>', '!']) {
             after_scope(rest)
@@ -1086,6 +1094,21 @@ mod tests {
         assert!(!names_a_user(&who("root ALL")) && !names_a_user(&who("%sudo ALL")));
         assert!(names_a_user(&who("anna ALL")));
         assert_eq!(texts("(root) NOPASSWD:SETENV: /usr/bin/zsh"), [("/usr/bin/zsh".into(), true)]);
+    }
+
+    #[test]
+    fn a_bang_in_a_command_path_of_defaults_is_part_of_the_path() {
+        // as cvtsudoers reads them: the command is `/usr/bin/whoami!`, the setting `!authenticate`
+        for (line, rest) in [
+            ("Defaults!/usr/bin/whoami! !authenticate", "!authenticate"),
+            ("Defaults!/bin/l!s !authenticate", "!authenticate"),
+            ("Defaults!!/bin/ls! !authenticate", "!authenticate"),
+            ("Defaults!/bin/ls, /usr/bin/id! !authenticate", "!authenticate"),
+            ("Defaults!/bin/ls! authenticate", "authenticate"),
+            ("Defaults@ALL! authenticate", "! authenticate"),
+        ] {
+            assert!(matches!(kind(line), Some(Kind::Defaults(r)) if r == rest), "{line}");
+        }
     }
 
     #[test]

@@ -24,6 +24,7 @@ More places and spellings are read; every finding of 0.40.67 stays at least at i
 * **ssh, tmux, gdb, cron**: `PermitLocalCommand true`, `Match exec="…"`, quoted keywords (tried with `ssh -G`); tmux's `#(…)`, hooks, `default-shell` and `source-file`; gdb's `source` (tried with gdb); cron input goes to the last command. `tests/checks/connect_command_checks.rs`, `tests/checks/tool_command_checks.rs`.
 * **Editors**: vim's `ftdetect`, `indent`, `syntax`, `colors` and `~/.config/vim/vimrc`; Windsurf and VS Code Insiders extensions (not new to an older baseline). `tests/checks/editor_place_checks.rs`.
 * **Lists**: `incus-admin` and `incus` are privileged groups; 15 more programs give root through sudo; 6 more commands can be shadowed (`PERS-COMMAND-SHADOW`).
+* **A `!` inside a command path of `Defaults!` is part of the path** (`Defaults!/usr/bin/whoami! !authenticate` turns authentication off for the command `/usr/bin/whoami!`, as cvtsudoers reads it); it was read as a negation of the setting. Found by the lab's changed-line comparison. `tests/checks/login_rules_checks.rs`.
 * **Small gaps**: apt's `Proxy-Auto-Detect` and dpkg's `--pre-invoke=`/`--post-invoke=` are hooks; sshd's `SecurityKeyProvider` and `XAuthLocation`; boot files in other EFI folders are recorded; `-o remoteforward=`; `Storage=none` of journald is the new `INT-JOURNAL-OFF` (Medium); more web shell forms; rsyslog's `module(load="/x.so")` and `include(file=…)`; sway's `config.d`, `include`, Hyprland's `source`, the bar's `status_command`, and bspwm, awesome, qtile and river.
 
 ## 0.40.67

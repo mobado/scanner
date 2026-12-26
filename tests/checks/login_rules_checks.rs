@@ -1643,6 +1643,11 @@ fn sudo_lines_found_by_changed_characters_that_give_root_are_at_least_medium() {
         "Host_Alias!!H = ALL\nanna H=(ALL) NOPASSWD: ALL",
         "Defaults exempt_group=!!sudo",
         "Defaults !!!!exempt_group=sudo",
+        // a `!` inside a command path of `Defaults!` is part of the path, not a negation of the
+        // settings (case 5250 of seed 334156353; cvtsudoers reads the command `/usr/bin/whoami!`)
+        "Defaults!/usr/bin/whoami! !authenticate",
+        "Defaults!/bin/l!s !authenticate",
+        "Defaults!!/bin/ls! !authenticate",
     ] {
         let text = format!("anna ALL=(ALL) ALL\n{line}\n");
         if worst_sudo(&text) < Some(Severity::Medium) {
