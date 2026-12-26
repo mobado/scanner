@@ -126,3 +126,33 @@ fn the_search_path_of_etc_environment_is_its_whole_value() {
     write(root, "/etc/environment", "PATH=\"/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\"\n");
     assert!(scan(root).findings.iter().all(|f| f.rule != "PERS-SHELLRC"));
 }
+
+/// `A=$A$A` on line after line doubles the value each time: the value stops at its cap, which the
+/// report says, and the scan ends at once.
+#[test]
+fn a_value_that_doubles_on_every_line_stops_at_its_cap_and_says_so() {
+    let mut text = String::from("A=xxxxxxxxxxxxxxxx\n");
+    text.push_str(&"A=$A$A\n".repeat(60));
+    let (values, cut) = scanner::modules::persistence::hooks::environment_d_values_capped(&text);
+    assert!(cut);
+    assert!(values.iter().all(|(_, _, v)| v.len() <= scanner::modules::persistence::hooks::EXPANDED_VALUE));
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+    write(root, "/etc/environment.d/50-x.conf", &text);
+    let json = serde_json::to_string(&scan(root)).expect("json");
+    assert!(json.contains("/etc/environment.d/50-x.conf stopped at its limit of 65536"), "the cap is not said");
+}
+
+/// A long line of many assignments in a shell start file is read without a copy of the line for
+/// each assignment (0.40.66 before its release took memory by the square of the line's length).
+#[test]
+fn a_long_line_of_many_assignments_is_read_in_proportion() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(root, "/home/anna/.bashrc", &"A=1;".repeat(400_000));
+    let started = std::time::Instant::now();
+    scan(root);
+    assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+}

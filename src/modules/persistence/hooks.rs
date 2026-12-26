@@ -566,6 +566,15 @@ pub fn pam_env_file_values(text: &str) -> Vec<(String, String, String)> {
 /// begin with `#` or `;`; `export` is no part of the form. `$NAME`, `${NAME}`, `${NAME:-x}` and
 /// `${NAME:+x}` take what the file set before. Tried against systemd 257's generator.
 pub fn environment_d_values(text: &str) -> Vec<(String, String, String)> {
+    environment_d_values_capped(text).0
+}
+
+/// The most an expanded `environment.d` value keeps: `A=$A$A` on line after line would double it
+/// each time.
+pub const EXPANDED_VALUE: usize = 64 * 1024;
+
+/// As [`environment_d_values`], and whether a value was cut at [`EXPANDED_VALUE`].
+pub fn environment_d_values_capped(text: &str) -> (Vec<(String, String, String)>, bool) {
     #[derive(PartialEq)]
     enum At {
         Start,
@@ -577,6 +586,7 @@ pub fn environment_d_values(text: &str) -> Vec<(String, String, String)> {
         Double,
     }
     let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut cut = false;
     let mut set: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let (mut at, mut line, mut key, mut value) = (At::Start, String::new(), String::new(), String::new());
     let mut kept = 0; // the value's length without its blanks at the end
@@ -591,7 +601,15 @@ pub fn environment_d_values(text: &str) -> Vec<(String, String, String)> {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
         value.truncate(kept);
         if valid {
-            let expanded = expand_variables(value, set);
+            let mut expanded = expand_variables(value, set);
+            if expanded.len() > EXPANDED_VALUE {
+                let mut end = EXPANDED_VALUE;
+                while !expanded.is_char_boundary(end) {
+                    end -= 1;
+                }
+                expanded.truncate(end);
+                cut = true;
+            }
             set.insert(name.clone(), expanded.clone());
             out.push((line.trim().to_string(), name, expanded));
         }
@@ -671,7 +689,7 @@ pub fn environment_d_values(text: &str) -> Vec<(String, String, String)> {
             At::Double => value.push(c),
         }
     }
-    out
+    (out, cut)
 }
 
 /// `$NAME`, `${NAME}`, `${NAME:-default}` and `${NAME:+other}` with the values set so far; a name
@@ -681,6 +699,9 @@ fn expand_variables(value: &str, set: &std::collections::HashMap<String, String>
     let mut out = String::new();
     let mut rest = value;
     while let Some(at) = rest.find('$') {
+        if out.len() > EXPANDED_VALUE {
+            return out;
+        }
         out.push_str(&rest[..at]);
         let after = &rest[at + 1..];
         if let Some(inner) = after.strip_prefix('{') {
@@ -776,19 +797,25 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         let mut proxies = Vec::new();
         // each file in its own form: /etc/environment as pam_env reads it, environment.d as
         // systemd does, PAM's files in theirs, and the shell's start files as shell lines
-        let found: Vec<(String, String, String)> = if path == "/etc/environment" {
-            pam_env_file_values(&text)
+        // the line is borrowed, not copied for each of its assignments: a long line of many
+        // assignments would otherwise take memory by the square of its length
+        let found: Vec<(std::borrow::Cow<str>, String, String)> = if path == "/etc/environment" {
+            pam_env_file_values(&text).into_iter().map(|(l, n, v)| (l.into(), n, v)).collect()
         } else if path.contains("/environment.d/") {
-            environment_d_values(&text)
+            let (values, cut) = environment_d_values_capped(&text);
+            if cut {
+                ctx.sys.note_cut_short(&path, EXPANDED_VALUE);
+            }
+            values.into_iter().map(|(l, n, v)| (l.into(), n, v)).collect()
         } else {
             let read = |line: &str| if pam_form { pam_env_values(line) } else { assignments(line) };
             text.lines()
                 .filter(|l| !l.trim_start().starts_with('#'))
-                .flat_map(|line| read(line).into_iter().map(move |(name, value)| (line.to_string(), name, value)))
+                .flat_map(|line| read(line).into_iter().map(move |(name, value)| (line.into(), name, value)))
                 .collect()
         };
         for (line, name, value) in found {
-            let (line, value) = (line.as_str(), value.as_str());
+            let (line, value) = (line.as_ref(), value.as_str());
             if is_proxy_variable(&name) && !value.is_empty() {
                 proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
             }
