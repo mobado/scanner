@@ -108,16 +108,46 @@ pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
         .collect()
 }
 
-/// A shell value as the shell reads it: `"quiet splash"` and `'quiet'` without their quotes, `\"`
-/// as `"`.
+/// A shell value as the shell reads it: quoted and unquoted parts joined without their quotes
+/// (`"quiet "'init=/bin/sh'`), `\"` as `"` inside double quotes, and the value ends at a blank, `;`,
+/// `&` or `|` outside quotes, so a comment or a later command is no part of it. A variable stands
+/// for words of its own (`"quiet apparmor=0"$EXTRA`), so it is read as a blank.
 fn shell_value(value: &str) -> String {
-    let value = value.trim();
-    for quote in ['"', '\''] {
-        if let Some(inner) = value.strip_prefix(quote).and_then(|v| v.strip_suffix(quote)) {
-            return if quote == '"' { inner.replace("\\\"", "\"") } else { inner.to_string() };
+    let (mut out, mut chars) = (String::new(), value.trim_start().chars().peekable());
+    let variable = |chars: &mut std::iter::Peekable<std::str::Chars>, out: &mut String| {
+        if chars.next_if_eq(&'{').is_some() {
+            while chars.next().is_some_and(|c| c != '}') {}
+        } else {
+            while chars.next_if(|c| c.is_ascii_alphanumeric() || *c == '_').is_some() {}
+        }
+        out.push(' ');
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => out.extend(chars.next()),
+            '\'' => out.extend(chars.by_ref().take_while(|&c| c != '\'')),
+            '"' => {
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' if chars.peek().is_some_and(|n| matches!(n, '"' | '\\' | '$' | '`')) => {
+                            out.extend(chars.next())
+                        }
+                        '$' if chars.peek().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '_' | '{')) => {
+                            variable(&mut chars, &mut out)
+                        }
+                        c => out.push(c),
+                    }
+                }
+            }
+            '$' if chars.peek().is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '_' | '{')) => {
+                variable(&mut chars, &mut out)
+            }
+            c if c.is_whitespace() || matches!(c, ';' | '&' | '|') => break,
+            c => out.push(c),
         }
     }
-    value.to_string()
+    out
 }
 
 fn check_boot_options(ctx: &ScanCtx, col: &mut Collector) {

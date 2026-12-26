@@ -186,3 +186,43 @@ fn a_journal_that_keeps_nothing_is_medium() {
     .is_empty());
     assert!(off(&[("/etc/systemd/journald.conf", "[Journal]\n#Storage=auto\n")]).is_empty());
 }
+
+#[test]
+fn a_grub_setting_is_read_as_the_shell_reads_it() {
+    // each gives `quiet init=/bin/sh` or `quiet apparmor=0` to bash; 0.40.68 said nothing
+    for line in [
+        "GRUB_CMDLINE_LINUX=\"quiet init=/bin/sh\" # my line",
+        "GRUB_CMDLINE_LINUX=\"quiet apparmor=0\" # my line",
+        "GRUB_CMDLINE_LINUX=\"quiet init=/bin/sh\"; export GRUB_CMDLINE_LINUX",
+        "GRUB_CMDLINE_LINUX=\"quiet \"'init=/bin/sh'",
+        "GRUB_CMDLINE_LINUX=\"quiet apparmor=0\"$EXTRA",
+        "GRUB_CMDLINE_LINUX=\"quiet apparmor=0\"&& true",
+        "GRUB_CMDLINE_LINUX=quiet\\ init=/bin/sh",
+        "GRUB_CMDLINE_LINUX=\"quiet systemd.run=\\\"/bin/sh -c id\\\"\"",
+        "GRUB_CMDLINE_LINUX=\"quiet init=/bin/sh\"",
+        "GRUB_CMDLINE_LINUX='quiet init=/bin/sh'",
+        "GRUB_CMDLINE_LINUX=\"$GRUB_CMDLINE_LINUX init=/bin/sh\"",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/etc/default/grub", &format!("GRUB_DEFAULT=0\n{line}\n"));
+        let report = scan(root, &[ModuleId::Integrity]);
+        assert!(
+            report.findings.iter().any(|f| f.rule == "INT-BOOT-OPTIONS" && f.severity == Severity::High),
+            "{line}: {:?}",
+            report.findings
+        );
+    }
+    // a comment or a later command holds no option
+    for line in [
+        "GRUB_CMDLINE_LINUX=\"quiet\" # init=/bin/sh",
+        "GRUB_CMDLINE_LINUX=\"quiet\"; echo init=/bin/sh",
+        "GRUB_CMDLINE_LINUX=\"quiet splash\"",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/etc/default/grub", &format!("{line}\n"));
+        let report = scan(root, &[ModuleId::Integrity]);
+        assert!(report.findings.iter().all(|f| f.rule != "INT-BOOT-OPTIONS"), "{line}: {:?}", report.findings);
+    }
+}
