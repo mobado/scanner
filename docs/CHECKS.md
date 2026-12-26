@@ -445,13 +445,13 @@ saving a baseline as root clears only the baseline's change, not the whitelist's
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `FS-SUID-UNKNOWN` | Medium/Low | A SUID/SGID file that is not in `allowed_suid` |
+| `FS-SUID-UNKNOWN` | High–Low | A SUID/SGID file that is not in `allowed_suid`: High for a SUID root file that no package installed or whose content is not its package's, Medium for a package's unchanged SUID file, Low for SGID |
 | `FS-SUID-NONROOT` | High | A SUID file owned by someone other than root |
 | `FS-SUID-TEMP` | Critical | A SUID/SGID file in `/tmp`, `/dev/shm`, `/home` or `/var/www` |
 | `FS-SUID-WRITABLE` | Critical | A world-writable SUID/SGID file |
 | `FS-WORLD-WRITABLE` | High | A world-writable file or folder in a system location |
 | `FS-SENSITIVE-PERMS` | Critical/High | Wrong permissions on `passwd`, `group`, `shadow`, `gshadow`, `sudoers` and `sudoers.d`: not owned by root, a mode that lets others write (or read the password files), `shadow`/`gshadow` in a group other than root or shadow (High), or an access list that lets another account read the password files (High) or write any of them |
-| `FS-SUID-SHELL` | Critical | A shell, interpreter, `find`, `vim` … with SUID root |
+| `FS-SUID-SHELL` | Critical/High | A shell, interpreter, `find`, `vim` … with SUID root (Critical) or with SGID (High) |
 | `FS-TMP-EXEC` | High–Low | Executable programs or scripts in `temp_dirs`, grouped per folder (High in `/dev/shm` or hidden); also when `/tmp` is held in memory. Git's sample hooks (`.git/hooks/*.sample`, byte for byte the templates in `/usr/share/git-core/templates/hooks`) are left out: git never runs them |
 | `FS-CAPABILITY` | Critical–Low | A file with capabilities that is not in `allowed_capability_files`; Critical for root-level rights on a shell/interpreter or in a temporary or home folder. The rights Debian's own packages give (such as `slock` of `suckless-tools`) are expected while the file is exactly what the package ships |
 | `FS-IMMUTABLE` | High/Low | A locked (`chattr +i`) file in `/etc`, system program folders, `/root`, cron or `.ssh` (Low for `resolv.conf`) |

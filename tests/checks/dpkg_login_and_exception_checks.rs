@@ -268,3 +268,40 @@ fn no_finding_text_has_swedish_letters() {
     }
     assert!(bad.is_empty(), "{bad:#?}");
 }
+
+#[test]
+fn an_sgid_copy_of_a_shell_is_a_shell_too() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let shell = "\u{7f}ELF pretend this is bash, long enough to be its own content";
+    write(root, "/usr/bin/bash", shell);
+    mode(root, "/usr/bin/bash", 0o755);
+    write(root, "/usr/local/bin/sysd", shell);
+    mode(root, "/usr/local/bin/sysd", 0o2755);
+    let report = scan(root, &[ModuleId::FsPerms]);
+    let finding = report.findings.iter().find(|f| f.rule == "FS-SUID-SHELL" && f.title.contains("/usr/local/bin/sysd"));
+    assert_eq!(finding.expect("SGID shell").severity, Severity::High, "{:?}", report.findings);
+}
+
+#[test]
+fn a_root_suid_file_of_no_package_is_high() {
+    use scanner::modules::fs_perms::unknown_suid_severity;
+    use scanner::pkgverify::Verdict;
+    let package = || "sudo".to_string();
+    // SUID root: of no package or changed is High, a package's unchanged file Medium
+    assert_eq!(unknown_suid_severity(true, Some(&Verdict::NotPackaged)), Severity::High);
+    assert_eq!(unknown_suid_severity(true, Some(&Verdict::Differs { package: package() })), Severity::High);
+    assert_eq!(
+        unknown_suid_severity(true, Some(&Verdict::MatchesButNoUpgrade { package: package() })),
+        Severity::Medium
+    );
+    assert_eq!(
+        unknown_suid_severity(true, Some(&Verdict::Upgraded { package: package(), how: "apt".into() })),
+        Severity::Medium
+    );
+    assert_eq!(unknown_suid_severity(true, Some(&Verdict::Unreadable { package: package() })), Severity::Medium);
+    // without dpkg's records nothing is known: as before
+    assert_eq!(unknown_suid_severity(true, None), Severity::Medium);
+    // SGID alone stays Low
+    assert_eq!(unknown_suid_severity(false, Some(&Verdict::NotPackaged)), Severity::Low);
+}

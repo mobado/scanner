@@ -405,6 +405,17 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         );
         return;
     }
+    // a copy of a shell with SGID runs any command with its group's rights
+    if e.sgid && filemarks::is_interpreter_file(ctx.sys, &e.path, e.sha256.as_deref()) {
+        col.push(
+            Finding::new(Severity::High, MODULE, "FS-SUID-SHELL", format!("SGID shell or interpreter: {}", e.path))
+                .evidence(ev)
+                .about([&about])
+                .description("This program can run any command, and with SGID it does so with the rights of its group for every user. Debian never installs it that way. Remove the bit with chmod g-s and find out who set it.")
+                .verify_all(verify),
+        );
+        return;
+    }
     if whitelisted {
         // a built-in entry (a pattern or an exact path) covers whatever file has that name; a file
         // that no package owns, or whose content is not the package's, is looked at: under /opt
@@ -442,14 +453,37 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         );
         return;
     }
-    let sev = if e.suid { Severity::Medium } else { Severity::Low };
+    // a SUID root file is asked of its package, when dpkg's records exist
+    let verdict = (e.suid && !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty())
+        .then(|| {
+            crate::pkgverify::verify_paths(ctx.sys, std::slice::from_ref(&e.path), std::time::SystemTime::UNIX_EPOCH)
+        })
+        .and_then(|mut by_path| by_path.remove(&e.path));
+    let sev = unknown_suid_severity(e.suid, verdict.as_ref());
+    let why = match &verdict {
+        Some(crate::pkgverify::Verdict::NotPackaged) => " No package installed it.",
+        Some(crate::pkgverify::Verdict::Differs { .. }) => " Its content is not what its package installed.",
+        _ => "",
+    };
     col.push(
         Finding::new(sev, MODULE, "FS-SUID-UNKNOWN", format!("{kind} file not in the whitelist: {}", e.path))
             .evidence(ev)
             .about([&about])
-            .description("The file has SUID/SGID but is not among the known Debian default files. Check that it comes from an installed package (dpkg -S) and otherwise add it to allowed_suid.")
+            .description(format!("The file has SUID/SGID but is not among the known Debian default files.{why} Check that it comes from an installed package (dpkg -S) and otherwise add it to allowed_suid."))
             .verify_all(verify),
     );
+}
+
+/// How serious a SUID or SGID file is that no list allows, by what its package says (`None` when
+/// dpkg's records cannot be asked): a SUID root file of no package, or changed, is High; a
+/// package's unchanged file Medium; SGID alone Low.
+pub fn unknown_suid_severity(suid: bool, verdict: Option<&crate::pkgverify::Verdict>) -> Severity {
+    use crate::pkgverify::Verdict;
+    match verdict {
+        _ if !suid => Severity::Low,
+        Some(Verdict::NotPackaged | Verdict::Differs { .. }) => Severity::High,
+        _ => Severity::Medium,
+    }
 }
 
 /// What is wrong with the rights of an account or sudo file: its owner, its mode, the group of the
