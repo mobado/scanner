@@ -276,3 +276,50 @@ fn shared_ids_public_logins_and_redirect_rules() {
     assert!(public[0].ends_with("8.8.4.4"));
     assert_eq!(severities(&report, "AUTH-SSH-PUBLIC"), vec![Severity::Low]);
 }
+
+/// 0.40.68: the libraries logins and root's programs load are always compared with their
+/// package (Ebury's libkeyutils, liblzma, sudo's plugins, systemd's executor), and the sweep of
+/// /usr/lib and /usr/libexec finds any other package's program or library changed after its
+/// installation. A file gives one finding, not one of each.
+#[test]
+fn replaced_libraries_of_packages_are_found() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let sum = "919c8b643b7133116b02fc0d9bb7df3f"; // md5("original")
+    let core = [
+        "/usr/lib/x86_64-linux-gnu/libkeyutils.so.1.10",
+        "/usr/lib/x86_64-linux-gnu/liblzma.so.5.8.1",
+        "/usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+        "/usr/lib/x86_64-linux-gnu/libsystemd.so.0.40.0",
+        "/usr/lib/x86_64-linux-gnu/libaudit.so.1.0.0",
+        "/usr/lib/x86_64-linux-gnu/systemd/libsystemd-shared-257.so",
+        "/usr/libexec/sudo/sudoers.so",
+        "/usr/lib/systemd/systemd-executor",
+    ];
+    let mut sums = String::new();
+    for path in core {
+        write(root, path, "replaced");
+        sums.push_str(&format!("{sum}  {}\n", path.trim_start_matches('/')));
+    }
+    write(root, "/usr/lib/x86_64-linux-gnu/libother.so.2", "replaced");
+    write(root, "/usr/lib/x86_64-linux-gnu/libfine.so.2", "original");
+    sums.push_str(&format!(
+        "{sum}  usr/lib/x86_64-linux-gnu/libother.so.2\n{sum}  usr/lib/x86_64-linux-gnu/libfine.so.2\n"
+    ));
+    let list: String = core
+        .iter()
+        .chain(&["/usr/lib/x86_64-linux-gnu/libother.so.2", "/usr/lib/x86_64-linux-gnu/libfine.so.2"])
+        .map(|p| format!("{p}\n"))
+        .collect();
+    write(root, "/var/lib/dpkg/info/libs:amd64.md5sums", &sums);
+    write(root, "/var/lib/dpkg/info/libs:amd64.list", &list);
+    let report = scan(root, &[ModuleId::FsPerms]);
+    let system = titles(&report, "FS-SYSTEM-CHANGED");
+    for path in core {
+        assert!(system.iter().any(|t| t.ends_with(path)), "{path}: {system:?}");
+    }
+    // another package library is left to the sweep, which needs the install time of the package
+    // (the change time of its list, which a test cannot set back): not compared here
+    assert!(!system.iter().any(|t| t.contains("libother") || t.contains("libfine")), "{system:?}");
+    assert!(titles(&report, "FS-PACKAGE-CHANGED").iter().all(|t| !core.iter().any(|p| t.ends_with(p))));
+}

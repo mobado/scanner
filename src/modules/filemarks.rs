@@ -593,6 +593,9 @@ fn kept_copy(ctx: &ScanCtx, path: &str) -> bool {
         })
 }
 
+/// How deep the sweep of /usr/lib and /usr/libexec goes.
+const LIB_DEPTH: usize = 8;
+
 /// Times that do not fit. A file's change time (ctime) is set by the kernel; its modification time
 /// (mtime) can be set to anything with `touch`.
 pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &HashSet<String>) {
@@ -610,13 +613,35 @@ pub(crate) fn check_file_times(ctx: &ScanCtx, col: &mut Collector, already: &Has
             }
         }
     }
+    // the programs and libraries of /usr/lib and /usr/libexec, only for a package's file changed
+    // after its installation (their times are not judged: unpacked trees keep old dates)
+    let timed = files.len();
+    for dir in ["/usr/lib", "/usr/libexec"] {
+        for e in ctx.sys.walk(&ctx.sys.path(dir)).max_depth(LIB_DEPTH).filter_map(|e| e.ok()) {
+            let name = e.file_name().to_string_lossy();
+            let library = name.ends_with(".so") || name.contains(".so.");
+            if e.file_type().is_file() {
+                if let Ok(m) = e.metadata() {
+                    if library || m.mode() & 0o111 != 0 {
+                        files.push((ctx.sys.display(e.path()), m));
+                    }
+                }
+            }
+        }
+    }
     let wanted: HashSet<String> = files.iter().map(|f| f.0.clone()).collect();
     let times = package_times(ctx, &wanted);
     let mut touched = Vec::new(); // packaged programs changed after their installation
     let mut odd: Vec<(Severity, String)> = Vec::new();
-    for (path, m) in &files {
+    for (at, (path, m)) in files.iter().enumerate() {
         let (modified, changed) = (m.mtime(), m.ctime());
         let program = crate::exceptions::is_under_usr(path);
+        if at >= timed {
+            if times.get(path).is_some_and(|installed| changed > installed + DAY) && !already.contains(path) {
+                touched.push(path.clone());
+            }
+            continue;
+        }
         match times.get(path) {
             Some(installed) => {
                 if program && changed > installed + DAY && !already.contains(path) {
@@ -724,6 +749,33 @@ const SYSTEM_PROGRAMS: [&str; 32] = [
     "/usr/bin/kmod",
 ];
 
+/// The libraries (by the start of their names, in the multiarch folder) that logins and root's
+/// programs load, whose content is always compared with the package's: a replaced one (Ebury's
+/// libkeyutils, liblzma) steals passwords or opens a door.
+pub(crate) const LOGIN_LIBRARIES: [&str; 21] = [
+    "libpam.so",
+    "libpam_misc.so",
+    "libpamc.so",
+    "libc.so.6",
+    "ld-linux",
+    "libkeyutils.so",
+    "libcrypt.so",
+    "libcrypto.so",
+    "libssl.so",
+    "libselinux.so",
+    "libaudit.so",
+    "libcap-ng.so",
+    "libkrb5",
+    "libgssapi_krb5.so",
+    "libk5crypto.so",
+    "libcom_err.so",
+    "libz.so",
+    "liblzma.so",
+    "libzstd.so",
+    "libsystemd.so",
+    "libnss_",
+];
+
 /// Compare the programs attackers like to replace (and every PAM module) with the checksums their
 /// packages ship. Returns the files that were compared.
 pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashSet<String> {
@@ -740,14 +792,30 @@ pub(crate) fn check_system_programs(ctx: &ScanCtx, col: &mut Collector) -> HashS
             .map(|n| format!("{pam_dir}/{n}"))
             .filter(|p| p.ends_with(".so") && is_file(p)),
     );
-    // the libraries every login goes through
+    // the libraries every login and root's programs go through
     let lib_dir = concat!("/usr/lib/", crate::multiarch!());
-    let core = |n: &String| {
-        ["libpam.so", "libpam_misc.so", "libpamc.so", "libc.so.6", "ld-linux"].iter().any(|p| n.starts_with(p))
-    };
+    let core = |n: &String| LOGIN_LIBRARIES.iter().any(|p| n.starts_with(p));
     paths.extend(
         ctx.sys.dir_names(lib_dir).into_iter().filter(core).map(|n| format!("{lib_dir}/{n}")).filter(|p| is_file(p)),
     );
+    // systemd's own libraries and its executor, and sudo's plugins
+    for (dir, wanted) in [
+        ("/usr/lib/systemd", "libsystemd-"),
+        (concat!("/usr/lib/", crate::multiarch!(), "/systemd"), "libsystemd-"),
+        ("/usr/libexec/sudo", ""),
+    ] {
+        paths.extend(
+            ctx.sys
+                .dir_names(dir)
+                .into_iter()
+                .filter(|n| n.starts_with(wanted) && (n.ends_with(".so") || n.contains(".so.")))
+                .map(|n| format!("{dir}/{n}"))
+                .filter(|p| is_file(p)),
+        );
+    }
+    if is_file("/usr/lib/systemd/systemd-executor") {
+        paths.push("/usr/lib/systemd/systemd-executor".to_string());
+    }
     let mut verdicts: Vec<(String, Verdict)> =
         pkgverify::verify_paths(ctx.sys, &paths, SystemTime::UNIX_EPOCH).into_iter().collect();
     verdicts.sort_by(|a, b| a.0.cmp(&b.0));
