@@ -80,12 +80,16 @@ fn files_below(ctx: &ScanCtx, dir: &str) -> Vec<String> {
 /// program in `/dev/shm`, base64 decoded and run). Library code names `/tmp`, sockets and `system`
 /// all the time, so only these count, and only in the code (not in the documentation).
 /// The code of a Perl file: its documentation (POD, from a line starting with `=` to `=cut`) and what
-/// follows `__END__` or `__DATA__` left out, as Perl leaves them out.
+/// follows `__END__` or `__DATA__` left out, as Perl leaves them out. Documentation after a line
+/// that ends in `}` stays in: the `}` may close a block or a hash subscript (`$h{a}` and then
+/// `=system(…)` on the next line is code), so it is judged too.
 fn code_of(text: &str) -> String {
     let mut out = String::new();
     let mut pod = false;
     // whether the code so far ends a statement, so that a new one may begin
     let mut at_statement = true;
+    // whether the last code line ended in `}`, and so whether the documentation now open may be code
+    let (mut after_brace, mut doubtful) = (false, false);
     for line in text.lines() {
         if line == "__END__" || line == "__DATA__" {
             break;
@@ -93,14 +97,22 @@ fn code_of(text: &str) -> String {
         // documentation starts only where a statement could start: `=system(…)` on the line after
         // `my $x` is code
         if line.starts_with('=') && line[1..].starts_with(|c: char| c.is_ascii_alphabetic()) && (pod || at_statement) {
+            if !pod {
+                doubtful = after_brace;
+            }
             pod = !line.starts_with("=cut");
+            if doubtful {
+                out.push_str(line);
+                out.push('\n');
+            }
             continue;
         }
         if !pod && !line.trim().is_empty() && !line.trim_start().starts_with('#') {
             let end = line.trim_end();
             at_statement = end.ends_with(';') || end.ends_with('{') || end.ends_with('}');
+            after_brace = end.ends_with('}');
         }
-        if !pod {
+        if !pod || doubtful {
             out.push_str(line);
             out.push('\n');
         }
