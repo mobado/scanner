@@ -2,6 +2,16 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.69
+Fixes only: three regressions of 0.40.68 and gaps in the same code. Every finding of 0.40.67 and 0.40.68 stays at least at its level, except the false web shells in PHP comments.
+* **A GRUB setting is read as the shell reads it** (`INT-BOOT-OPTIONS`): a comment after `GRUB_CMDLINE_LINUX="quiet init=/bin/sh"`, a later `; export …`, a quoted part glued to another (`"quiet "'init=/bin/sh'`) or a variable after the quotes hid the options in 0.40.68; 0.40.67 found them. `tests/checks/boot_option_checks.rs`.
+* **PHP comments are no web shell** (`SVC-WEBSHELL`): the three forms added in 0.40.68 (backquoted input, `include($_GET…)`, `$f($_POST…)`) are looked for in the code without its `//`, `#` and `/* */` comments, so WordPress's documentation ("this is set from `` `$_GET` ``") is no longer Critical. A comment sign in a string, `#[` and the page outside `<?php ?>` are no comment; the older patterns are matched as before. `tests/checks/integration_test.rs`.
+* **A line of many piped `while read` loops is read once**: without a `done` each loop read the rest of the line again (1 MB: 42 s in 0.40.68, now well under a second). `tests/checks/pipe_code_checks.rs`.
+* **Downloaded code piped into a root shell is Critical**: `| sudo -s`, `| sudo -i`, `| su`, `| su - root`, `| bash +e`, `| while IFS= read -r l; do bash -c "$l"; done`, and Python that hands what it fetches to `os.system`, `os.popen` or `subprocess`. `sudo -S`, `sudo -i ls`, `su -c ls` and a fixed command after a download are as before. `tests/checks/pipe_code_checks.rs`.
+* **A lone `&` ends a command in the shell history** (`apt update & nc -e /bin/sh …`); `2>&1`, `>&2`, `&>file` do not. `tests/checks/new_checks.rs`.
+* **Mount points under `/mnt` and `/media` are left before they are opened**: they are taken from the mount table, so a network disk there that does not answer cannot hold the file check. `tests/checks/dpkg_login_and_exception_checks.rs`.
+* **Small forms**: tmux's `{ … }` lists and the two commands of `if-shell`; `function f { … }`; `cd /tmp && bash x.sh` and `pushd /tmp; ./a` as `cd /tmp && ./x`. `tests/checks/tool_command_checks.rs`, `tests/checks/command_form_checks.rs`.
+
 ## 0.40.68
 More places and spellings are read; every finding of 0.40.67 stays at least at its level.
 * **`LD_PRELOAD` in `environment.d` and `~/.pam_environment`** (`PERS-ENV-INJECT`, now up to Critical, and so `PROC-ENV-INJECT`): each library is judged, Critical in a temporary or home folder, High elsewhere, quiet when `allowed_preload` allows it; a temporary folder in `LD_LIBRARY_PATH` is High. No second finding where `LD_PRELOAD` was reported before. `/usr/lib/environment.d` (recorded, `NEWLY_TRACKED`) and `/run/environment.d` are read; a link to `/etc/environment` is read once. `tests/checks/environment_file_checks.rs`.
