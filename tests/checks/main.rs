@@ -84,6 +84,7 @@ mod listen_checks;
 mod listener_identity_and_hash_checks;
 mod local_library_checks;
 mod login_rules_checks;
+mod logrotate_checks;
 mod long_line_checks;
 mod mail_log_program_checks;
 mod malware_checks;

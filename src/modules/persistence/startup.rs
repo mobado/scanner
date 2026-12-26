@@ -12,7 +12,7 @@ use crate::pkgverify::{owners, tidy, verify_paths, Check, Verdict};
 use crate::programs;
 use crate::verify::Verify;
 use md5::{Digest, Md5};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::time::SystemTime;
@@ -84,33 +84,103 @@ pub fn logrotate_scripts(text: &str) -> Vec<String> {
     out
 }
 
-fn check_logrotate(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
-    let mut files: Vec<String> = vec!["/etc/logrotate.conf".to_string()];
-    files.extend(ctx.sys.dir_names("/etc/logrotate.d").into_iter().map(|n| format!("/etc/logrotate.d/{n}")));
-    let verdicts = verify_paths(ctx.sys, &files, SystemTime::UNIX_EPOCH);
-    crate::pkgverify::gap_unreadable(col, "logrotate", &verdicts);
-    for path in files {
-        let Ok(text) = ctx.sys.read_string(&path) else { continue };
-        record(ctx, col, &path);
-        let Some(package) = changed_or_foreign(verdicts.get(&path)) else { continue };
-        let script = logrotate_scripts(&text);
-        if script.is_empty() {
+/// The programs logrotate runs as root to compress and uncompress (`compresscmd`, `uncompresscmd`),
+/// outside the scripts.
+pub fn logrotate_programs(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter_map(|line| {
+            let (word, rest) = line.split_once(char::is_whitespace)?;
+            (matches!(word, "compresscmd" | "uncompresscmd") && !rest.trim().is_empty())
+                .then(|| rest.trim().to_string())
+        })
+        .collect()
+}
+
+/// What `include` lines of a logrotate file name: a file, or every file of a folder.
+fn logrotate_includes(ctx: &ScanCtx, text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let Some(("include", target)) = line.split_once(char::is_whitespace) else { continue };
+        let target = target.trim().trim_matches('"');
+        if !target.starts_with('/') {
             continue;
         }
-        let (issues, _) = serious_lines(ctx, &script.join("\n"));
+        if ctx.sys.metadata(target).is_ok_and(|m| m.is_dir()) {
+            out.extend(ctx.sys.dir_names(target).into_iter().map(|n| format!("{}/{n}", target.trim_end_matches('/'))));
+        } else {
+            out.push(target.to_string());
+        }
+    }
+    out
+}
+
+/// How deep and how many files logrotate's `include` lines are followed (as git's are).
+const LOGROTATE_INCLUDE_DEPTH: usize = 10;
+const LOGROTATE_INCLUDE_FILES: usize = 100;
+
+/// logrotate's files: its settings and `logrotate.d` (recorded), then what their `include` lines
+/// take in, each once: (path, recorded).
+fn logrotate_files(ctx: &ScanCtx) -> Vec<(String, bool)> {
+    let mut files: Vec<(String, bool)> = vec![("/etc/logrotate.conf".to_string(), true)];
+    files.extend(ctx.sys.dir_names("/etc/logrotate.d").into_iter().map(|n| (format!("/etc/logrotate.d/{n}"), true)));
+    let mut seen: BTreeSet<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let mut stack: Vec<(String, usize)> = files.iter().map(|(p, _)| (p.clone(), 0)).collect();
+    let mut included = 0usize;
+    while let Some((path, depth)) = stack.pop() {
+        if depth >= LOGROTATE_INCLUDE_DEPTH {
+            continue;
+        }
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        for next in logrotate_includes(ctx, &text) {
+            if !seen.insert(next.clone()) {
+                continue;
+            }
+            included += 1;
+            if included > LOGROTATE_INCLUDE_FILES {
+                ctx.sys.note_cut_short("the files logrotate includes", LOGROTATE_INCLUDE_FILES);
+                return files;
+            }
+            files.push((next.clone(), false));
+            stack.push((next, depth + 1));
+        }
+    }
+    files
+}
+
+fn check_logrotate(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
+    let files = logrotate_files(ctx);
+    let paths: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+    let verdicts = verify_paths(ctx.sys, &paths, SystemTime::UNIX_EPOCH);
+    crate::pkgverify::gap_unreadable(col, "logrotate", &verdicts);
+    for (path, recorded) in files {
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        if recorded {
+            record(ctx, col, &path);
+        }
+        let Some(package) = changed_or_foreign(verdicts.get(&path)) else { continue };
+        let script = logrotate_scripts(&text);
+        let programs = logrotate_programs(&text);
+        if script.is_empty() && programs.is_empty() {
+            continue;
+        }
+        let (issues, _) = serious_lines(ctx, &[script.clone(), programs.clone()].concat().join("\n"));
         let severity = match max_severity(&issues) {
             Some(s) => s,
-            None if !has_dpkg => continue,
+            // an ordinary compressor is no script
+            None if !has_dpkg || script.is_empty() => continue,
             // an edited configuration file of an installed package
             None if package.is_some() => Severity::Low,
             None => Severity::Medium,
         };
+        let shown: Vec<String> =
+            script.iter().cloned().chain(programs.iter().map(|p| format!("(compress program) {p}"))).collect();
         let why = if issues.is_empty() { String::new() } else { format!("\n{}", reasons(&issues)) };
         col.push(
             Finding::new(severity, MODULE, "PERS-LOGROTATE", format!("Log rotation runs a script from this file: {path}"))
                 .path(&path)
-.evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&script.join("\n"), 600)))
-                .about(script.iter().map(|l| format!("{path}: {}", l.trim())))
+                .evidence(format!("{path}\n{}\n{}{why}", origin(&package), clip(&shown.join("\n"), 600)))
+                .about(script.iter().chain(&programs).map(|l| format!("{path}: {}", l.trim())))
                 .description("logrotate runs these commands as root, usually once a day. Check that they belong to a program you installed.")
                 .verify(Verify::cmd("cat").arg(&path))
                 .verify(Verify::cmd("dpkg -S").arg(&path)),
