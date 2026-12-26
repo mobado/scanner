@@ -563,8 +563,10 @@ pub fn pam_env_file_values(text: &str) -> Vec<(String, String, String)> {
 /// name, the value). The value is the rest of the line without the blanks around it; quotes count
 /// only at its start (`"…"` with `\` escapes, `'…'` as written), a `\` outside them keeps the next
 /// character, and one before the end of the line goes on with the next. Comments are lines that
-/// begin with `#` or `;`; `export` is no part of the form. `$NAME`, `${NAME}`, `${NAME:-x}` and
-/// `${NAME:+x}` take what the file set before. Tried against systemd 257's generator.
+/// begin with `#` or `;` and end at their line end, a `\` there too; a value the file ends in
+/// (an open quote, a last `\`, no line end) is kept. `export` is no part of the form. `$NAME`,
+/// `${NAME}`, `${NAME:-x}` and `${NAME:+x}` take what the file set before. Tried against systemd
+/// 257's generator.
 pub fn environment_d_values(text: &str) -> Vec<(String, String, String)> {
     environment_d_values_capped(text).0
 }
@@ -590,7 +592,7 @@ pub fn environment_d_values_capped(text: &str) -> (Vec<(String, String, String)>
     let mut set: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     let (mut at, mut line, mut key, mut value) = (At::Start, String::new(), String::new(), String::new());
     let mut kept = 0; // the value's length without its blanks at the end
-    let mut chars = text.chars().chain(std::iter::once('\n')).peekable();
+    let mut chars = text.chars().peekable();
     let mut emit = |line: &mut String,
                     key: &mut String,
                     value: &mut String,
@@ -628,9 +630,6 @@ pub fn environment_d_values_capped(text: &str) -> (Vec<(String, String, String)>
                 key.push(c);
                 at = At::Key;
             }
-            At::Comment if c == '\\' => {
-                chars.next();
-            }
             At::Comment if c == '\n' => {
                 line.clear();
                 at = At::Start;
@@ -651,7 +650,9 @@ pub fn environment_d_values_capped(text: &str) -> (Vec<(String, String, String)>
             At::BeforeValue if c.is_whitespace() => {}
             At::BeforeValue | At::Value if c == '\\' => {
                 match chars.next() {
-                    Some('\n') | None => {}
+                    Some('\n') => {}
+                    // a `\` that ends the file keeps the blanks before it
+                    None => kept = value.len(),
                     Some(next) => {
                         line.push(next);
                         value.push(next);
@@ -688,6 +689,16 @@ pub fn environment_d_values_capped(text: &str) -> (Vec<(String, String, String)>
             },
             At::Double => value.push(c),
         }
+    }
+    // the file may end inside a value, without a line end or in an open quote: systemd keeps
+    // what the value has so far (a quote keeps its blanks)
+    match at {
+        At::BeforeValue | At::Value => emit(&mut line, &mut key, &mut value, kept, &mut set),
+        At::Single | At::Double => {
+            let all = value.len();
+            emit(&mut line, &mut key, &mut value, all, &mut set);
+        }
+        At::Start | At::Comment | At::Key => {}
     }
     (out, cut)
 }

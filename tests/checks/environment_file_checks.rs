@@ -74,6 +74,22 @@ fn environment_d_is_read_as_systemd_reads_it() {
         ("B=/tmp\nA=$B/x.so\n", vec![("B", "/tmp"), ("A", "/tmp/x.so")]),
         ("A=x\\ y\n", vec![("A", "x y")]),
         ("  A = 1 \n", vec![("A", "1")]),
+        // 0.40.67: a comment ends at its line end even after `\`, and a value the file ends in
+        // (an open quote, a last `\`, no line end) is kept, as systemd 257 does
+        ("# c \\\nLD_PRELOAD=/opt/x.so\n", vec![("LD_PRELOAD", "/opt/x.so")]),
+        ("; c \\\nLD_PRELOAD=/opt/y\n", vec![("LD_PRELOAD", "/opt/y")]),
+        ("LD_PRELOAD=\"/opt/x.so", vec![("LD_PRELOAD", "/opt/x.so")]),
+        ("LD_PRELOAD=\"/opt/x.so\n", vec![("LD_PRELOAD", "/opt/x.so\n")]),
+        ("LD_PRELOAD='/opt/x.so", vec![("LD_PRELOAD", "/opt/x.so")]),
+        ("LD_PRELOAD=/opt/x.so\\", vec![("LD_PRELOAD", "/opt/x.so")]),
+        ("LD_PRELOAD=/opt/x.so", vec![("LD_PRELOAD", "/opt/x.so")]),
+        ("A=\"x\\", vec![("A", "x")]),
+        ("A='x y  ", vec![("A", "x y  ")]),
+        ("A=\"x y  ", vec![("A", "x y  ")]),
+        ("A=x  \\", vec![("A", "x  ")]),
+        ("A=1 \\\nB=2", vec![("A", "1 B=2")]),
+        ("A=\"a\"b  ", vec![("A", "ab")]),
+        ("A=x\\\n# c\nB=2\n", vec![("A", "x# c"), ("B", "2")]),
     ] {
         assert_eq!(pairs(environment_d_values(text)), owned(&want), "{text:?}");
     }
@@ -155,4 +171,28 @@ fn a_long_line_of_many_assignments_is_read_in_proportion() {
     let started = std::time::Instant::now();
     scan(root);
     assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+}
+
+/// Three ways 0.40.66 lost a variable of an environment.d file that systemd sets (0.40.65 found
+/// them): a comment ending in `\`, a quote never closed, a `\` as the file's last character.
+/// (`LD_PRELOAD` in environment.d is no rule of any version, so a variable that is judged stands
+/// in for it.)
+#[test]
+fn a_variable_after_a_comment_ending_in_a_backslash_or_at_the_end_of_the_file_is_found() {
+    for text in [
+        "# note \\\nJAVA_TOOL_OPTIONS=-javaagent:/opt/x.so\n",
+        "JAVA_TOOL_OPTIONS=\"-javaagent:/opt/x.so",
+        "JAVA_TOOL_OPTIONS=-javaagent:/opt/x.so\\",
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+        write(root, "/etc/environment.d/50-x.conf", text);
+        let report = scan(root);
+        assert!(
+            report.findings.iter().any(|f| f.rule == "PERS-ENV-INJECT" && f.evidence.contains("/opt/x.so")),
+            "{text:?}: {:?}",
+            report.findings.iter().map(|f| (&f.rule, f.severity)).collect::<Vec<_>>()
+        );
+    }
 }
