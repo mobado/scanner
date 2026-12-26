@@ -332,7 +332,7 @@ is hidden.
 | `NET-LOCAL-EXPOSED` | High/Medium | A service meant for this computer listens to the network: debuggers (High), databases, AI model and agent (MCP) servers, development servers, sync and torrent control pages |
 | `NET-LLMNR` | Info | Names are looked up by asking the local network (LLMNR, or mDNS by systemd-resolved) |
 | `NET-ROUTE-TABLE` | Low | Routes in separate tables, which the ordinary route list does not show (Tailscale's and wg-quick's are only noted) |
-| `NET-SNIFFER` | High–Low | A raw packet socket for all protocols (`/proc/net/packet`), mapped to its program; network services such as NetworkManager are skipped, tcpdump and Wireshark are Medium |
+| `NET-SNIFFER` | High–Low | A raw packet socket for all protocols, IPv4 or IPv6 (`/proc/net/packet`; ARP and 802.1X are left out), mapped to its program; network services such as NetworkManager are skipped, tcpdump and Wireshark are Medium |
 | `NET-RAW-SOCKET` | High–Low | A raw IP socket (`/proc/net/raw`, `raw6`), whose packets and connections appear in no connection list, mapped to its program. For TCP, UDP or any protocol: High for a program of no package, Medium for a script interpreter (other installed programs are not reported). Low for a program of no package with another protocol (ICMP …). A socket no process holds is High as root (its owner is hidden), else Low. All raw sockets are in the network list |
 | `NET-NAT-REDIRECT` | Low/Medium | Firewall rules (`nft`; Medium for old `iptables-legacy`) that redirect or forward traffic; Docker/libvirt rules are skipped (needs root; `nft` not in the timer service) |
 

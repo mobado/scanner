@@ -350,17 +350,28 @@ pub fn packet_sockets(text: &str) -> Vec<(u16, u64)> {
 }
 
 /// Raw packet sockets that see all traffic, as used by tcpdump and other sniffers.
+/// What a packet socket of this protocol reads, for the protocols that are judged.
+fn packet_protocol(protocol: u16) -> Option<&'static str> {
+    match protocol {
+        0x0003 => Some("all protocols"),
+        0x0800 => Some("IPv4"),
+        0x86dd => Some("IPv6"),
+        _ => None,
+    }
+}
+
 fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
-    const ALL_PROTOCOLS: u16 = 0x0003;
     let Ok(text) = ctx.sys.read_string("/proc/net/packet") else { return };
     let mut seen = BTreeSet::new();
     let mut unowned = 0;
     for (protocol, inode) in packet_sockets(&text) {
-        if protocol != ALL_PROTOCOLS {
-            continue;
-        }
+        // all protocols, or IPv4 or IPv6 alone (BPFDoor's listener reads IP packets); ARP and
+        // 802.1X are left out
+        let Some(what) = packet_protocol(protocol) else { continue };
         let owners: Vec<_> = ctx.processes.iter().filter(|p| p.socket_fds.iter().any(|(_, i)| *i == inode)).collect();
-        if owners.is_empty() {
+        // a DHCP client's IPv4 socket cannot be told apart from others without root: only the
+        // sockets for all protocols are counted then
+        if owners.is_empty() && (protocol == 0x0003 || ctx.privileged) {
             unowned += 1;
         }
         for p in owners {
@@ -374,7 +385,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
             col.push(
                 Finding::new(if capture { Severity::Medium } else { Severity::High }, MODULE, "NET-SNIFFER", format!("Program reads all network traffic: {name}"))
                     .pid(p.pid)
-.evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket (all protocols), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+.evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket ({what}), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
                     .about([p.subject(ctx)])
                     .description("A raw packet socket sees every frame on the network card, including unencrypted logins. tcpdump and Wireshark do that when you run them; anything else doing it needs an explanation.")
                     .verify("ss -f link -a -p")
@@ -390,7 +401,7 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
         };
         col.push(
             Finding::new(severity, MODULE, "NET-SNIFFER", "Something reads all network traffic")
-                .evidence(format!("{unowned} raw packet socket(s) for all protocols; {why}"))
+                .evidence(format!("{unowned} raw packet socket(s) for all protocols, IPv4 or IPv6; {why}"))
                 .about((1..=unowned).map(|n| format!("raw packet socket {n} without an owner {}", crate::finding::UNKNOWN)))
                 .description("A raw packet socket sees every frame on the network card. Run the scan as root to learn which program holds it.")
                 .verify("ss -f link -a -p")

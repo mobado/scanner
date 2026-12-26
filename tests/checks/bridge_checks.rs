@@ -393,3 +393,35 @@ fn programs_that_ask_the_password_wallet() {
     assert_eq!(level("x", "/home/anna/Downloads/x"), Severity::High);
     assert_eq!(level("x", "/tmp/x"), Severity::Critical);
 }
+
+/// 0.40.68: a packet socket for IPv4 or IPv6 alone (BPFDoor's listener) is judged as one for all
+/// protocols; the network services' own (a DHCP client) are quiet, and ARP and 802.1X are left out.
+#[test]
+fn a_packet_socket_for_ip_alone_is_judged_too() {
+    let table = "sk       RefCnt Type Proto  Iface R Rmem   User   Inode\n\
+                 0000 3      3    0800   2     1 0      0      6001\n\
+                 0000 3      3    86dd   2     1 0      0      6002\n\
+                 0000 3      3    0800   2     1 0      0      6003\n\
+                 0000 3      3    0806   2     1 0      0      6004\n\
+                 0000 3      3    888e   2     1 0      0      6005\n";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/proc/net/packet", table);
+    fake_process(root, 95, 1, "/dev/shm/kdmtmpflush", "kdmtmpflush");
+    link(root, "/proc/95/fd/3", "socket:[6001]");
+    fake_process(root, 96, 1, "/var/tmp/x", "x");
+    link(root, "/proc/96/fd/3", "socket:[6002]");
+    fake_process(root, 97, 1, "/usr/sbin/NetworkManager", "NetworkManager");
+    link(root, "/proc/97/fd/3", "socket:[6003]");
+    fake_process(root, 98, 1, "/opt/arp", "arp");
+    link(root, "/proc/98/fd/3", "socket:[6004]");
+    link(root, "/proc/98/fd/4", "socket:[6005]");
+    let report = scan(root, &[ModuleId::NetProc]);
+    let sniffers: Vec<_> = report.findings.iter().filter(|f| f.rule == "NET-SNIFFER").collect();
+    assert_eq!(sniffers.len(), 2, "{sniffers:?}");
+    assert!(sniffers.iter().all(|f| f.severity == Severity::High));
+    assert!(
+        sniffers.iter().any(|f| f.evidence.contains("(IPv4)"))
+            && sniffers.iter().any(|f| f.evidence.contains("(IPv6)"))
+    );
+}
