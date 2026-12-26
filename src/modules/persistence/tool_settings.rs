@@ -70,6 +70,20 @@ fn tmux_commands_of(line: &str) -> Vec<Vec<String>> {
         match c {
             ' ' | '\t' => end_word(&mut word, &mut started, &mut commands),
             '#' if !started => break,
+            // `{ … }`: a list of commands as one word, braces inside counted
+            '{' if !started && chars.peek().is_none_or(|n| n.is_whitespace()) => {
+                started = true;
+                let mut depth = 1usize;
+                for q in chars.by_ref() {
+                    match q {
+                        '{' => depth += 1,
+                        '}' if depth == 1 => break,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    word.push(q);
+                }
+            }
             '\'' => {
                 started = true;
                 for q in chars.by_ref() {
@@ -147,7 +161,14 @@ fn tmux_shell_commands(words: &[String], depth: usize) -> Vec<String> {
                 }
                 i += if with_value.contains(&flag.as_str()) { 2 } else { 1 };
             }
-            rest.get(i).filter(|_| shell).cloned().into_iter().collect()
+            let mut out: Vec<String> = rest.get(i).filter(|_| shell).cloned().into_iter().collect();
+            // the two commands of `if-shell`, each tmux commands of its own
+            if name.starts_with("if") && depth < 3 {
+                for command in rest.iter().skip(i + 1).take(2) {
+                    out.extend(block_commands(command).iter().flat_map(|w| tmux_shell_commands(w, depth + 1)));
+                }
+            }
+            out
         }
         "set" | "set-option" | "setw" | "set-window-option" => {
             let mut out: Vec<String> = rest
@@ -163,16 +184,53 @@ fn tmux_shell_commands(words: &[String], depth: usize) -> Vec<String> {
         "set-hook" if depth < 3 => {
             // the hook's command is the last word, a tmux line of its own
             let Some(command) = rest.last().filter(|w| !w.starts_with('-')) else { return Vec::new() };
-            tmux_commands_of(command).iter().flat_map(|words| tmux_shell_commands(words, depth + 1)).collect()
+            block_commands(command).iter().flat_map(|words| tmux_shell_commands(words, depth + 1)).collect()
         }
         _ => Vec::new(),
     }
 }
 
+/// The commands of a word that holds tmux commands: a `{ … }` list holds one or more on each of
+/// its lines.
+fn block_commands(text: &str) -> Vec<Vec<String>> {
+    text.lines().flat_map(tmux_commands_of).collect()
+}
+
+/// The lines of a tmux file, a `{` left open joined with the lines up to its `}` (one pass).
+fn tmux_lines(text: &str) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = Vec::new();
+    let mut open = 0usize;
+    for (line, logical) in joined_lines(text) {
+        let was_open = open > 0;
+        let (mut quote, mut chars, mut word_start) = (None, logical.chars().peekable(), true);
+        while let Some(c) = chars.next() {
+            let at_start = std::mem::replace(&mut word_start, c == ' ' || c == '\t');
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (Some(_), _) => {}
+                // a comment holds no brace; `#{` is a format
+                (None, '#') if at_start && chars.peek() != Some(&'{') => break,
+                (None, '\'' | '"') => quote = Some(c),
+                (None, '{') => open += 1,
+                (None, '}') => open = open.saturating_sub(1),
+                _ => {}
+            }
+        }
+        match out.last_mut().filter(|_| was_open) {
+            Some((_, joined)) => {
+                joined.push('\n');
+                joined.push_str(&logical);
+            }
+            None => out.push((line, logical)),
+        }
+    }
+    out
+}
+
 /// The shell commands of a tmux file ([`tmux_shell_commands`] of each command of each line).
 fn tmux_commands(text: &str) -> Vec<Found> {
     let mut out = Vec::new();
-    for (line, logical) in joined_lines(text) {
+    for (line, logical) in tmux_lines(text) {
         let shown = logical.trim().to_string();
         for words in tmux_commands_of(&logical) {
             for command in tmux_shell_commands(&words, 0).into_iter().filter(|c| !c.trim().is_empty()) {

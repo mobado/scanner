@@ -367,6 +367,8 @@ fn history_judges_every_command_of_a_line() {
         "set -o history",
         "cd /tmp && ./x",
         "cd /dev/shm; ./x",
+        "cd /tmp && bash x.sh",
+        "pushd /tmp; ./a",
         // redirections hold an `&` and split nothing
         "grep -r 'nc -e /bin/sh' /etc 2>&1",
         "grep -r 'nc -e /bin/sh' /etc &>/dev/null",

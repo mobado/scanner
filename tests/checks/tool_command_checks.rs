@@ -124,3 +124,31 @@ fn files_that_gdb_sources_are_judged() {
         );
     }
 }
+
+/// tmux's `{ … }` is a command list of its own, also over several lines, and `if-shell` runs one of
+/// its two commands; each is read as a tmux line (with the depth limit of hooks). 0.40.68 gave
+/// nothing for these.
+#[test]
+fn tmux_blocks_and_the_commands_of_if_shell_are_read() {
+    for text in [
+        "set-hook -g session-created { run-shell \"/tmp/y\" }\n",
+        "if-shell true 'run-shell /tmp/z'\n",
+        "if-shell true { run-shell /tmp/w }\n",
+        "if-shell -b '[ -n x ]' 'display hi' 'run-shell /tmp/v'\n",
+        "if-shell true {\n  display hi\n  run-shell /tmp/u\n}\n",
+        "set-hook -g session-created {\n  run-shell /tmp/t\n}\nset -g mouse on\n",
+        "# a note {\nrun-shell /tmp/r\n",
+        "set -g status-left '{'\nrun-shell /tmp/q\n",
+    ] {
+        let (level, why) = judged("/home/anna/.tmux.conf", text);
+        assert!(level >= Some(Severity::High), "{text}: {level:?} {why}");
+    }
+    for text in [
+        "set-hook -g session-created { display-message hi }\n",
+        "if-shell true { set -g status on } { set -g status off }\n",
+        "if-shell -F '#{==:#{session_name},main}' { set status on }\n",
+        "set -g status-right '#{session_name}'\nset -g mouse on\n",
+    ] {
+        assert_eq!(judged("/home/anna/.tmux.conf", text).0, None, "{text}");
+    }
+}

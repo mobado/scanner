@@ -648,6 +648,11 @@ pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String]
             i += 1;
             continue;
         }
+        // `function f { … }` defines f, as `f() { … }` does: the body is the command
+        if word == "function" && i + 1 < words.len() {
+            i += 2;
+            continue;
+        }
         let name = crate::procinfo::basename(word);
         if let Some(wrapper) = WRAPPERS.iter().find(|w| w.name == name) {
             i = past_wrapper_options(wrapper, words, i + 1) + wrapper.words;
@@ -1837,6 +1842,32 @@ fn temp_folder_issues(cmd: &str, cfg: &Config) -> Vec<(Severity, String)> {
     out
 }
 
+/// The script a shell or an interpreter runs from the current folder (`bash x.sh`, `sh ./x.sh`,
+/// `python3 -u x.py`): its first word after plain flags, when that is a relative path. An option
+/// that gives the code or takes a value (`-c`, `-e`, `-m`, `-o` …) means there is no such script.
+fn script_of<'w>(program: &str, args: &'w [String]) -> Option<&'w str> {
+    let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    let runs_scripts = ["sh", "bash", "dash", "zsh", "ksh", "mksh", "python", "perl", "ruby", "node", "php", "lua"];
+    if !runs_scripts.contains(&base) {
+        return None;
+    }
+    for arg in args {
+        match arg.strip_prefix('-') {
+            Some(flags) if !flags.is_empty() && !flags.starts_with('-') => {
+                if flags.contains(['c', 'e', 'E', 'm', 'o', 'O', 'r', 'W', 'X', 'I', 's']) {
+                    return None;
+                }
+            }
+            Some(_) => return None,
+            None => {
+                return Some(arg.strip_prefix("./").unwrap_or(arg))
+                    .filter(|a| !a.is_empty() && !a.starts_with(['/', '~', '$']) && !a.starts_with("../"));
+            }
+        }
+    }
+    None
+}
+
 /// The programs a line starts from the folder an earlier `cd` of it went to (`cd /tmp && ./x` starts
 /// `/tmp/x`), as full paths.
 fn programs_after_cd(line: &str) -> Vec<String> {
@@ -1844,7 +1875,7 @@ fn programs_after_cd(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     for segment in segments(line) {
         let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
-        if program == "cd" {
+        if program == "cd" || program == "pushd" {
             folder = args.iter().find(|a| !a.starts_with('-')).filter(|d| d.starts_with('/')).cloned();
             continue;
         }
@@ -1854,6 +1885,7 @@ fn programs_after_cd(line: &str) -> Vec<String> {
             .iter()
             .find(|w| w.starts_with("./") && crate::procinfo::basename(w) == program)
             .and_then(|w| w.strip_prefix("./"))
+            .or_else(|| script_of(program, args))
         {
             out.push(format!("{}/{name}", dir.trim_end_matches('/')));
         }
