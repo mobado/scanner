@@ -64,6 +64,70 @@ const GUARDED: [&str; 40] = [
     "/root/.zlogout",
 ];
 
+/// More places whose files run as root or decide what does: start scripts, module and kernel
+/// settings, polkit and PAM settings, scripts of NetworkManager, the login message, logrotate,
+/// the boot image and the kernel's hooks, the boot menu and its settings, sudo's, doas's and
+/// dpkg's settings, D-Bus policies, autostart entries, udev's rules at run time, lingering users,
+/// and the kernel's programs for core dumps and new devices. Making one of these folders as root
+/// is common (`d /etc/polkit-1/rules.d 0755 root root`): a folder line is judged as one above a
+/// guarded place is ([`opens`]).
+const GUARDED_FILES: [&str; 27] = [
+    "/etc/rc.local",
+    "/etc/init.d",
+    "/etc/modules",
+    "/etc/modules-load.d",
+    "/etc/modprobe.d",
+    "/etc/sysctl.d",
+    "/etc/binfmt.d",
+    "/etc/polkit-1",
+    "/etc/security",
+    "/etc/NetworkManager/dispatcher.d",
+    "/etc/update-motd.d",
+    "/etc/logrotate.d",
+    "/etc/initramfs-tools",
+    "/etc/kernel",
+    "/etc/default/grub",
+    "/etc/default/grub.d",
+    "/etc/environment.d",
+    "/etc/sudo.conf",
+    "/etc/doas.conf",
+    "/etc/dpkg",
+    "/etc/dbus-1",
+    "/etc/xdg/autostart",
+    "/run/udev/rules.d",
+    "/var/lib/systemd/linger",
+    "/boot/grub",
+    "/proc/sys/kernel/core_pattern",
+    "/sys/kernel/uevent_helper",
+];
+
+/// The folders that are links to their place in `/usr` on Debian 13.
+const MERGED: [&str; 4] = ["/lib", "/bin", "/sbin", "/lib64"];
+
+/// The place a path is in for the rules: `/lib/x` is `/usr/lib/x`, and a file of a home folder is
+/// the file of root's (`/home/anna/.ssh/authorized_keys` as `/root/.ssh/authorized_keys`).
+fn as_guarded(path: &str) -> String {
+    for top in MERGED {
+        if path == top || path.starts_with(&format!("{top}/")) {
+            return format!("/usr{path}");
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/home/") {
+        if let Some((user, below)) = rest.split_once('/') {
+            if !user.is_empty() && !below.is_empty() {
+                return format!("/root/{below}");
+            }
+        }
+    }
+    path.to_string()
+}
+
+fn is_in(path: &str, places: &[&str]) -> bool {
+    places
+        .iter()
+        .any(|g| path == *g || path.starts_with(&format!("{g}/")) || (*g == "/etc/cron" && path.starts_with(g)))
+}
+
 /// Single files of these places, recorded for the baseline.
 const FILES: [&str; 2] = ["/etc/security/pam_env.conf", "/etc/nsswitch.conf"];
 
@@ -216,13 +280,19 @@ pub fn guarded_change(line: &str) -> Option<(&'static str, String)> {
     let words = tmpfiles_words(line, 6)?;
     let kind = words.first()?;
     let path = carried_out(words.get(1)?)?;
-    let inside = GUARDED
-        .iter()
-        .any(|g| path == *g || path.starts_with(&format!("{g}/")) || (*g == "/etc/cron" && path.starts_with(g)));
-    if inside {
+    let place = as_guarded(&path);
+    if is_in(&place, &GUARDED) {
         return Some((changes(kind)?, path));
     }
-    let above = GUARDED.iter().any(|g| path == "/" || g.starts_with(&format!("{path}/")));
+    let folder_line =
+        matches!(kind.trim_end_matches(['+', '!', '-', '=', '~', '^']), "d" | "D" | "e" | "v" | "q" | "Q" | "m");
+    if is_in(&place, &GUARDED_FILES) {
+        if !folder_line {
+            return Some((changes(kind)?, path));
+        }
+        return opens(&words).then_some(("opens the folder to others", path));
+    }
+    let above = GUARDED.iter().chain(&GUARDED_FILES).any(|g| place == "/" || g.starts_with(&format!("{place}/")));
     if !above {
         return None;
     }
@@ -289,7 +359,7 @@ pub fn check_tmpfiles(ctx: &ScanCtx, col: &mut Collector) {
                 .evidence(clip(&lines.join("\n"), 800))
                 .about(found.iter().map(|(_, line, _, _)| format!("{path}: {line}")))
                 .description(format!(
-                    "systemd-tmpfiles carries out these lines as root at every boot ({}). A file written this way in the rules of sudo or PAM, /etc/cron* or the crontabs, /etc/systemd or /run/systemd/system, the accounts or their passwords, sshd's or apt's settings, /etc/ld.so.preload, /etc/environment, /etc/profile, /etc/profile.d, /etc/udev, /usr, or root's keys or shell files (or a folder above them copied, linked, removed or opened) gives root, or a login as root, and comes back after it is removed. No package owns this file as it is.",
+                    "systemd-tmpfiles carries out these lines as root at every boot ({}). A file written this way in the rules of sudo or PAM, /etc/cron* or the crontabs, /etc/systemd or /run/systemd/system, the accounts or their passwords, sshd's or apt's settings, /etc/ld.so.preload, /etc/environment, /etc/profile, /etc/profile.d, /etc/udev, /usr (also by /lib, /bin, /sbin and /lib64), root's or a user's keys or shell files, start scripts, module, kernel, polkit, logrotate, boot and package-tool settings, or the kernel's core-dump and device programs (or a folder above them copied, linked, removed or opened) gives root, or a login as root, and comes back after it is removed. No package owns this file as it is.",
                     targets.join("; ")
                 ))
                 .verify(Verify::cmd("cat").arg(path))

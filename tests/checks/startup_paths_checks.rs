@@ -260,3 +260,64 @@ fn a_tmpfiles_line_that_opens_a_folder_above_or_a_guarded_file_is_high() {
         assert_eq!(tmpfiles_of(&format!("{line}\n")), [], "{line}");
     }
 }
+
+#[test]
+fn more_places_where_root_runs_or_reads_settings_are_guarded() {
+    for path in [
+        "/lib/systemd/system/x.service",
+        "/bin/sudo",
+        "/sbin/x",
+        "/lib64/ld-linux-x86-64.so.2",
+        "/etc/rc.local",
+        "/etc/init.d/x",
+        "/etc/modules-load.d/x.conf",
+        "/etc/modprobe.d/x.conf",
+        "/etc/sysctl.d/x.conf",
+        "/etc/binfmt.d/x.conf",
+        "/etc/polkit-1/rules.d/00.rules",
+        "/etc/security/pam_env.conf",
+        "/etc/NetworkManager/dispatcher.d/x",
+        "/etc/update-motd.d/x",
+        "/etc/logrotate.d/x",
+        "/etc/initramfs-tools/hooks/x",
+        "/etc/kernel/postinst.d/x",
+        "/etc/default/grub",
+        "/etc/default/grub.d/x.cfg",
+        "/etc/environment.d/x.conf",
+        "/etc/sudo.conf",
+        "/etc/doas.conf",
+        "/etc/dpkg/dpkg.cfg.d/x",
+        "/etc/dbus-1/system.d/x.conf",
+        "/etc/xdg/autostart/x.desktop",
+        "/run/udev/rules.d/x.rules",
+        "/home/anna/.ssh/authorized_keys",
+        "/home/anna/.bashrc",
+        "/var/lib/systemd/linger/anna",
+        "/boot/grub/custom.cfg",
+    ] {
+        let found = tmpfiles_of(&format!("f {path} 0644 root root - x\n"));
+        assert!(found.iter().any(|(s, e)| *s == Severity::High && e.contains(path)), "{path}: {found:?}");
+    }
+    for line in ["w /proc/sys/kernel/core_pattern - - - - |/tmp/x", "w /sys/kernel/uevent_helper - - - - /tmp/x"] {
+        let found = tmpfiles_of(&format!("{line}\n"));
+        assert!(found.iter().any(|(s, _)| *s == Severity::High), "{line}: {found:?}");
+    }
+    // making such a folder as root is common; opening it is not
+    for line in [
+        "d /etc/polkit-1/rules.d 0755 root root -",
+        "d /etc/logrotate.d 0755 root root -",
+        "d /var/lib/systemd/linger 0755 root root -",
+        "d /boot/grub 0700 - - -",
+        "d /home/anna/.cache 0700 anna anna -",
+        "f /home/anna/notes.txt 0644 anna anna - x",
+        "f /etc/default/grubx 0644 root root - x",
+        "f /libx/y 0644 root root - x",
+        "w /proc/sys/kernel/printk - - - - 4",
+    ] {
+        assert_eq!(tmpfiles_of(&format!("{line}\n")), [], "{line}");
+    }
+    for line in ["d /etc/logrotate.d 0777 root root -", "d /etc/polkit-1/rules.d 0755 anna root -", "R /boot - - - -"] {
+        let found = tmpfiles_of(&format!("{line}\n"));
+        assert!(found.iter().any(|(s, _)| *s == Severity::High), "{line}: {found:?}");
+    }
+}
