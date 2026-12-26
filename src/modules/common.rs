@@ -787,6 +787,11 @@ fn netcat_runs_a_program(words: &[String]) -> bool {
     after.iter().enumerate().any(|(i, a)| {
         let next = after.get(i + 1);
         ["-e", "-c", "--exec", "--sh-exec", "--lua-exec"].contains(&a.as_str())
+            || ["--exec=", "--sh-exec=", "--lua-exec="].iter().any(|p| a.starts_with(p))
+            // the program right after the letter (`-e/bin/sh`, `-ve/bin/sh`)
+            || a.strip_prefix('-').filter(|c| !c.starts_with('-')).is_some_and(|cluster| {
+                cluster.find(['e', 'c']).is_some_and(|at| cluster[at + 1..].starts_with('/'))
+            })
             || a.starts_with('-')
                 && !a.starts_with("--")
                 && a.ends_with('e')
@@ -1107,7 +1112,10 @@ fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
     let mut out: Vec<(Severity, String)> = Vec::new();
     let is_interp = |t: &str, interp: &str| {
         let b = crate::procinfo::basename(t);
-        b == interp || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
+        // Debian's other name of node
+        b == interp
+            || interp == "node" && b == "nodejs"
+            || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
     };
     let segments = all_segments(cmd);
     // `pty` as a word of its own, not in `empty`
@@ -1120,6 +1128,11 @@ fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
         || lower.contains("require(\"net\")")
         || lower.contains("require('net')")
         || lower.contains("fsockopen");
+    // code fetched from the network and run in the same breath (`exec(urlopen(…).read())`)
+    let fetches = ["urllib", "urlopen", "requests.get", "requests.post", "http.client", "urlretrieve"]
+        .iter()
+        .any(|n| lower.contains(n));
+    let runs = calls(lower, "exec(") || calls(lower, "eval(");
     for interp in &INTERPRETERS {
         let flag = segments.iter().find_map(|segment| {
             let words = &segment.words;
@@ -1129,7 +1142,9 @@ fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
         });
         if let Some(flag) = flag {
             let name = interp.name;
-            if connects {
+            if name == "python" && fetches && runs {
+                out.push((Severity::Critical, format!("{name} {flag} downloads code and runs it")));
+            } else if connects {
                 out.push((Severity::Critical, format!("{name} {flag} with socket/pty (reverse shell pattern)")));
             } else {
                 out.push((Severity::Medium, format!("runs inline {name} code ({flag})")));
@@ -1191,15 +1206,23 @@ fn modes_set(program: &str, args: &[String]) -> Vec<String> {
             if program == "install" && args.iter().any(|a| a == "-d" || a == "--directory") {
                 return Vec::new();
             }
+            // the short options that take a value (`install -Dm4755`, `-o root -m 4755`)
+            let valued = if program == "install" { "gmostS" } else { "m" };
             let mut out = Vec::new();
             let mut words = args.iter();
             while let Some(a) = words.next() {
-                if a == "-m" || a == "--mode" {
+                if a == "--mode" {
                     out.extend(words.next().cloned());
-                } else if let Some(mode) =
-                    a.strip_prefix("--mode=").or_else(|| a.strip_prefix("-m").filter(|m| !m.is_empty()))
-                {
+                } else if let Some(mode) = a.strip_prefix("--mode=") {
                     out.push(mode.to_string());
+                } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
+                    if let Some((at, c)) = cluster.char_indices().find(|(_, c)| valued.contains(*c)) {
+                        let rest = &cluster[at + 1..];
+                        let value = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
+                        if c == 'm' {
+                            out.extend(value);
+                        }
+                    }
                 }
             }
             out
@@ -1223,8 +1246,9 @@ const ROOT_CAPABILITIES: [&str; 11] = [
     "all=",
 ];
 
-/// The groups an account command adds a user to: `usermod -aG a,b`, `useradd -G a`, `gpasswd -a
-/// user group`, `adduser user group`.
+/// The groups an account command adds a user to: `usermod -aG a,b`, `useradd -G a`, the primary
+/// group of `-g`, `gpasswd -a user group`, `gpasswd -M users group`, `groupmems -a user -g group`,
+/// `adduser user group` and `adduser --ingroup group`.
 fn groups_added(program: &str, args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     match program {
@@ -1232,12 +1256,38 @@ fn groups_added(program: &str, args: &[String]) -> Vec<String> {
             for (name, value) in account_options(program, args) {
                 if name == "G" || name == "groups" {
                     out.extend(value.into_iter().flat_map(|l| l.split(',').map(String::from).collect::<Vec<_>>()));
+                } else if name == "g" || name == "gid" {
+                    out.extend(value);
                 }
             }
         }
         "gpasswd" => {
-            if let Some(at) = args.iter().position(|a| a == "-a" || a == "--add") {
+            // the group is the word after the user (`-a`) or the list of members (`-M`)
+            if let Some(at) = args.iter().position(|a| a == "-a" || a == "--add" || a == "-M" || a == "--members") {
                 out.extend(args.get(at + 2).cloned());
+            }
+        }
+        "groupmems" => {
+            let adds = args.iter().any(|a| a == "-a" || a == "--add" || a.starts_with("--add="));
+            let mut words = args.iter();
+            while let Some(a) = words.next() {
+                if a == "-g" || a == "--group" {
+                    out.extend(words.next().cloned().filter(|_| adds));
+                } else if let Some(group) =
+                    a.strip_prefix("--group=").or_else(|| a.strip_prefix("-g").filter(|g| !g.is_empty()))
+                {
+                    out.extend(adds.then(|| group.to_string()));
+                }
+            }
+        }
+        "adduser" | "addgroup" if args.iter().any(|a| a == "--ingroup" || a.starts_with("--ingroup=")) => {
+            let mut words = args.iter();
+            while let Some(a) = words.next() {
+                if a == "--ingroup" {
+                    out.extend(words.next().cloned());
+                } else if let Some(group) = a.strip_prefix("--ingroup=") {
+                    out.push(group.to_string());
+                }
             }
         }
         "adduser" | "addgroup" => {
@@ -1436,7 +1486,8 @@ fn account_options(program: &str, args: &[String]) -> Vec<(String, Option<String
 }
 
 /// The files a line writes: the word after `>` or `>>`, the files of `tee`, the last word of `cp`,
-/// `mv`, `install` and `ln`, `of=` of `dd`, and the files of `sed -i`.
+/// `mv`, `install` and `ln` or the folder of their `-t`, `of=` of `dd`, the files of `sed -i`, and
+/// sudo's rules when `visudo` is given a program that writes as its editor (`EDITOR='tee -a'`).
 fn files_written(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = line;
@@ -1455,7 +1506,12 @@ fn files_written(line: &str) -> Vec<String> {
         let plain = || args.iter().filter(|a| !a.starts_with('-')).cloned();
         match program {
             "tee" => out.extend(plain()),
-            "cp" | "mv" | "install" | "ln" | "rsync" | "scp" => out.extend(plain().next_back()),
+            "cp" | "mv" | "install" | "ln" | "rsync" | "scp" => {
+                out.extend(plain().next_back());
+                if program != "rsync" && program != "scp" {
+                    out.extend(target_directory(args));
+                }
+            }
             // the file a download is saved as
             "curl" | "wget" => {
                 let long = if program == "curl" { "--output" } else { "--output-document" };
@@ -1485,10 +1541,173 @@ fn files_written(line: &str) -> Vec<String> {
                 }
             }
             "dd" => out.extend(args.iter().filter_map(|a| a.strip_prefix("of=").map(String::from))),
-            "sed" if args.iter().any(|a| a.starts_with("-i") || a.starts_with("--in-place")) => {
-                out.extend(plain().skip(1))
+            "sed" => out.extend(sed_in_place_files(args)),
+            "visudo" if writes_through_editor(&segment.words) => {
+                out.push(sudoers_file(args));
             }
             _ => {}
+        }
+    }
+    out
+}
+
+/// The folder of `-t DIR`, `-tDIR` or `--target-directory=DIR` (`cp`, `mv`, `install`, `ln`).
+fn target_directory(args: &[String]) -> Option<String> {
+    let mut words = args.iter();
+    while let Some(a) = words.next() {
+        if a == "--target-directory" {
+            return words.next().cloned();
+        }
+        if let Some(dir) = a.strip_prefix("--target-directory=") {
+            return Some(dir.to_string());
+        }
+        if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-')) {
+            // `install -Dt DIR`; the other short options of these programs that take a value
+            let Some((at, c)) = cluster.char_indices().find(|(_, c)| "tSgmoZ".contains(*c)) else { continue };
+            let rest = &cluster[at + 1..];
+            let value = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
+            if c == 't' {
+                return value;
+            }
+        }
+    }
+    None
+}
+
+/// The files `sed` changes in place (`-i`, `-Ei`, `-ri.bak`, `--in-place`), past its script
+/// (the first plain word, unless `-e`, `-f`, `--expression` or `--file` gives it).
+fn sed_in_place_files(args: &[String]) -> Vec<String> {
+    let (mut in_place, mut script_given, mut plain) = (false, false, Vec::new());
+    let mut words = args.iter();
+    while let Some(a) = words.next() {
+        if a == "--" {
+            plain.extend(words.by_ref().cloned());
+            break;
+        }
+        if let Some(long) = a.strip_prefix("--") {
+            let name = long.split('=').next().unwrap_or("");
+            match name {
+                "in-place" => in_place = true,
+                "expression" | "file" => {
+                    script_given = true;
+                    if !long.contains('=') {
+                        words.next();
+                    }
+                }
+                "line-length" if !long.contains('=') => {
+                    words.next();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let Some(cluster) = a.strip_prefix('-').filter(|c| !c.is_empty()) else {
+            plain.push(a.clone());
+            continue;
+        };
+        for (at, c) in cluster.char_indices() {
+            match c {
+                // the rest of the word is the suffix of the copy (`-i.bak`, `-ie` is `-i` with `e`)
+                'i' => {
+                    in_place = true;
+                    break;
+                }
+                'e' | 'f' | 'l' => {
+                    script_given |= c != 'l';
+                    if cluster[at + 1..].is_empty() {
+                        words.next();
+                    }
+                    break;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !in_place {
+        return Vec::new();
+    }
+    plain.into_iter().skip(usize::from(!script_given)).collect()
+}
+
+/// Programs that write a file without asking anyone: as `visudo`'s editor they write sudo's rules.
+const WRITING_EDITORS: [&str; 14] =
+    ["tee", "sed", "cp", "mv", "dd", "cat", "sh", "bash", "dash", "install", "awk", "perl", "python3", "ed"];
+
+/// Whether `visudo` is given such a program as its editor (`EDITOR='tee -a' visudo`, `env
+/// VISUAL=… visudo`, `SUDO_EDITOR=…`).
+fn writes_through_editor(words: &[String]) -> bool {
+    words.iter().take_while(|w| crate::procinfo::basename(w) != "visudo").any(|w| {
+        ["EDITOR=", "VISUAL=", "SUDO_EDITOR="].iter().any(|name| {
+            w.strip_prefix(name).is_some_and(|value| {
+                let first = value.split_whitespace().next().unwrap_or("");
+                WRITING_EDITORS.contains(&crate::procinfo::basename(first))
+            })
+        })
+    })
+}
+
+/// The file `visudo` edits: `/etc/sudoers`, or the one of `-f`.
+fn sudoers_file(args: &[String]) -> String {
+    let mut words = args.iter();
+    while let Some(a) = words.next() {
+        if a == "-f" || a == "--file" {
+            if let Some(file) = words.next() {
+                return file.clone();
+            }
+        } else if let Some(file) = a.strip_prefix("--file=").or_else(|| a.strip_prefix("-f").filter(|f| !f.is_empty()))
+        {
+            return file.to_string();
+        }
+    }
+    "/etc/sudoers".to_string()
+}
+
+/// Programs in temporary folders, also one started from the folder `cd` went to (`cd /tmp && ./x`).
+fn temp_folder_issues(cmd: &str, cfg: &Config) -> Vec<(Severity, String)> {
+    let mut out = Vec::new();
+    let started_here = programs_after_cd(cmd);
+    let with_started = if started_here.is_empty() { None } else { Some(format!("{} {cmd}", started_here.join(" "))) };
+    let looked_at = with_started.as_deref().unwrap_or(cmd);
+    for d in &cfg.temp_dirs {
+        let needle = format!("{d}/");
+        // desktops keep sockets and settings under /run; only a program started from there counts
+        if (d == "/run/user" || d == "/run/lock")
+            && !program_words(cmd).iter().chain(&started_here).any(|w| w.starts_with(&needle))
+        {
+            continue;
+        }
+        if let Some(pos) = looked_at.find(&needle) {
+            let after = &looked_at[pos + needle.len()..];
+            let hidden = after.starts_with('.');
+            if d.contains("shm") || hidden {
+                out.push((Severity::Critical, format!("runs from {d}{}", if hidden { " (hidden file)" } else { "" })));
+            } else {
+                out.push((Severity::High, format!("points to temporary directory {d}")));
+            }
+        }
+    }
+    out
+}
+
+/// The programs a line starts from the folder an earlier `cd` of it went to (`cd /tmp && ./x` starts
+/// `/tmp/x`), as full paths.
+fn programs_after_cd(line: &str) -> Vec<String> {
+    let mut folder: Option<String> = None;
+    let mut out = Vec::new();
+    for segment in segments(line) {
+        let Some((program, args)) = program_and_arguments(&segment.words) else { continue };
+        if program == "cd" {
+            folder = args.iter().find(|a| !a.starts_with('-')).filter(|d| d.starts_with('/')).cloned();
+            continue;
+        }
+        let Some(dir) = &folder else { continue };
+        if let Some(name) = segment
+            .words
+            .iter()
+            .find(|w| w.starts_with("./") && crate::procinfo::basename(w) == program)
+            .and_then(|w| w.strip_prefix("./"))
+        {
+            out.push(format!("{}/{name}", dir.trim_end_matches('/')));
         }
     }
     out
@@ -1646,22 +1865,8 @@ fn analyze_line(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
         }
     };
 
-    // programs in temporary folders
-    for d in &cfg.temp_dirs {
-        let needle = format!("{d}/");
-        // desktops keep sockets and settings under /run; only a program started from there counts
-        if (d == "/run/user" || d == "/run/lock") && !program_words(cmd).iter().any(|w| w.starts_with(&needle)) {
-            continue;
-        }
-        if let Some(pos) = cmd.find(&needle) {
-            let after = &cmd[pos + needle.len()..];
-            let hidden = after.starts_with('.');
-            if d.contains("shm") || hidden {
-                add(Severity::Critical, &format!("runs from {d}{}", if hidden { " (hidden file)" } else { "" }));
-            } else {
-                add(Severity::High, &format!("points to temporary directory {d}"));
-            }
-        }
+    for (severity, reason) in temp_folder_issues(cmd, cfg) {
+        add(severity, &reason);
     }
     // a home folder in what runs: a program started from it, or a path that is given as what to
     // run (a setting, a unit). Not when it is only the folder that an ordinary tool is asked to
@@ -1724,8 +1929,8 @@ fn analyze_line(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     if netcat_runs_a_program {
         add(Severity::Critical, "netcat with -e/-c (starts a shell over the network)");
     }
-    if has_tool(&["socat"]) && (lower.contains("exec:") || lower.contains("system:")) {
-        add(Severity::Critical, "socat with exec:/system: (shell over the network)");
+    if has_tool(&["socat"]) && (lower.contains("exec:") || lower.contains("system:") || lower.contains("shell:")) {
+        add(Severity::Critical, "socat with exec:/system:/shell: (shell over the network)");
     }
     if lower.contains("mkfifo") || lower.contains("mknod") && lower.contains(" p") {
         add(Severity::High, "creates a named pipe (common in reverse shells)");

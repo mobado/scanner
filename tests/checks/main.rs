@@ -23,6 +23,7 @@ mod changelog_archive_checks;
 mod clean_program_checks;
 mod cmdline_cut_checks;
 mod command_analysis_checks;
+mod command_form_checks;
 mod command_fuzz_checks;
 mod command_link_checks;
 mod command_more_checks;
