@@ -305,3 +305,28 @@ fn a_root_suid_file_of_no_package_is_high() {
     // SGID alone stays Low
     assert_eq!(unknown_suid_severity(false, Some(&Verdict::NotPackaged)), Severity::Low);
 }
+
+#[test]
+fn mnt_and_media_are_walked_on_the_root_file_system() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for file in ["/mnt/.x/sysd", "/media/anna/.y"] {
+        write(root, file, "\u{7f}ELF a program of nobody");
+        mode(root, file, 0o2755);
+    }
+    let found = |report: &scanner::report::Report, file: &str| {
+        report.findings.iter().any(|f| f.rule.starts_with("FS-SUID") && f.title.contains(file))
+    };
+    let report = scan(root, &[ModuleId::FsPerms]);
+    assert!(found(&report, "/mnt/.x/sysd") && found(&report, "/media/anna/.y"), "{:?}", report.findings);
+    // a whitelist written before still names them: they are walked all the same
+    let mut cfg = Config::default();
+    assert!(!cfg.fs_exclude_paths.iter().any(|p| p == "/mnt" || p == "/media"));
+    cfg.fs_exclude_paths.extend(["/mnt".to_string(), "/media".to_string()]);
+    let report = scan_with(root, &cfg, &[ModuleId::FsPerms]);
+    assert!(found(&report, "/mnt/.x/sysd") && found(&report, "/media/anna/.y"), "{:?}", report.findings);
+    // a folder below them that the person excluded stays out
+    cfg.fs_exclude_paths.push("/mnt/.x".to_string());
+    let report = scan_with(root, &cfg, &[ModuleId::FsPerms]);
+    assert!(!found(&report, "/mnt/.x/sysd") && found(&report, "/media/anna/.y"));
+}

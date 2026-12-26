@@ -165,6 +165,9 @@ fn local_devices(ctx: &ScanCtx) -> Option<LocalDevices> {
     devices.any().then_some(devices)
 }
 
+/// The folders where people mount disks: walked only on the root's file system.
+const MOUNT_FOLDERS: [&str; 2] = ["/mnt", "/media"];
+
 fn in_dirs(path: &str, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| path == *d || path.starts_with(&format!("{d}/")))
 }
@@ -184,6 +187,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut errors = 0u64;
     let mut scanned = 0u64;
     let mut seen_roots = HashSet::new();
+    let root_dev = ctx.sys.metadata("/").ok().map(|m| m.dev());
 
     for root in &cfg.fs_roots {
         let real_root = ctx.sys.path(root);
@@ -192,7 +196,16 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         }
         let walker = ctx.sys.walk(&real_root).filter_entry(|e| {
             let shown = ctx.sys.display(e.path());
-            if cfg.is_fs_excluded(&shown) {
+            // /mnt and /media are walked while they are on the root's file system; what is
+            // mounted there is not, whatever the whitelist says of them
+            if in_dirs(&shown, &MOUNT_FOLDERS) {
+                if cfg.is_fs_excluded_besides(&shown, &MOUNT_FOLDERS) {
+                    return false;
+                }
+                if e.file_type().is_dir() && e.metadata().ok().map(|m| m.dev()) != root_dev {
+                    return false;
+                }
+            } else if cfg.is_fs_excluded(&shown) {
                 return false;
             }
             if let (Some(devs), true) = (&devs, e.file_type().is_dir()) {

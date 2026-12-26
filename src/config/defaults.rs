@@ -649,8 +649,6 @@ impl Default for Config {
                 "/var/lib/containers/storage/overlay",
                 "/snap",
                 "/var/lib/lxcfs",
-                "/media",
-                "/mnt",
                 "/var/lib/flatpak/repo",
                 "/timeshift",
                 "/.snapshots",

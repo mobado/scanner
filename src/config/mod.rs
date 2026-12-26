@@ -335,7 +335,13 @@ impl Config {
 
     /// Is the path skipped by the file system walk? Supports '*' like `is_suid_allowed`.
     pub fn is_fs_excluded(&self, path: &str) -> bool {
-        self.fs_exclude_paths.iter().any(|x| {
+        self.is_fs_excluded_besides(path, &[])
+    }
+
+    /// [`Self::is_fs_excluded`] by the entries other than `besides` (a whitelist written before
+    /// 0.40.68 still has `/mnt` and `/media`, which are now walked on the root's file system).
+    pub fn is_fs_excluded_besides(&self, path: &str, besides: &[&str]) -> bool {
+        self.fs_exclude_paths.iter().filter(|x| !besides.contains(&x.as_str())).any(|x| {
             glob_match(x, path)
                 || (!x.contains('*') && path.strip_prefix(x.as_str()).is_some_and(|rest| rest.starts_with('/')))
         })
