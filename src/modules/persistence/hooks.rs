@@ -530,22 +530,33 @@ pub fn assignments(line: &str) -> Vec<(String, String)> {
 
 /// The variables of `/etc/environment` as `pam_env` reads it (`readenv`): (the line, the name, the
 /// value). It is no shell file: the value is the whole rest of the line, blanks, `;` and `&&` too,
-/// up to a `#`. A line that ends in `\` goes on with the next, `export ` before the name is
-/// skipped, and of the quotes only one at the start of the value and one at its very end are taken
-/// away (`A="q r" s` is `q r" s`). Tried against libpam 1.7.
+/// up to a `#`, which also ends the line (a `\` before it goes on with nothing). A line that ends
+/// in `\` (blanks after it allowed) goes on with the next, one the file ends in gives nothing,
+/// `export ` before the name is skipped, and of the quotes only one at the start of the value and
+/// one at its very end are taken away (`A="q r" s` is `q r" s`). Tried against libpam 1.7.
 pub fn pam_env_file_values(text: &str) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
-    let mut pending = String::new();
+    // the line as written and what it gives, its comments cut
+    let (mut shown, mut pending) = (String::new(), String::new());
     for raw in text.split('\n') {
-        if let Some(before) = raw.strip_suffix('\\') {
-            pending.push_str(before);
-            continue;
+        // a `#` cuts the rest of its line and ends it, a `\` before it too; otherwise a `\` at the
+        // end (blanks after it allowed) goes on with the next line
+        let (part, commented) = match raw.find('#') {
+            Some(at) => (&raw[..at], true),
+            None => (raw, false),
+        };
+        if let Some(before) = part.trim_end_matches(|c: char| c.is_ascii_whitespace()).strip_suffix('\\') {
+            if !commented {
+                pending.push_str(before);
+                shown.push_str(before);
+                continue;
+            }
         }
-        pending.push_str(raw);
-        let line = std::mem::take(&mut pending);
-        let key = line.trim_start_matches(|c: char| c.is_ascii_whitespace());
+        pending.push_str(part);
+        shown.push_str(raw);
+        let (line, key) = (std::mem::take(&mut shown), std::mem::take(&mut pending));
+        let key = key.trim_start_matches(|c: char| c.is_ascii_whitespace());
         let key = key.strip_prefix("export ").unwrap_or(key);
-        let key = key.split('#').next().unwrap_or("");
         let Some((name, value)) = key.split_once('=') else { continue };
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
             continue;
