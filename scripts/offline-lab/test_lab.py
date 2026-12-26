@@ -877,6 +877,13 @@ class Comparison(unittest.TestCase):
         self.assertFalse(compare.env_hook("x-javaagent:/tmp/a.jar"))
         self.assertFalse(compare.env_hook(None))
 
+    def test_what_the_programs_print_is_read_even_when_it_is_no_utf8(self):
+        # a random `%cc` in an apt case made apt-config print bytes that are no UTF-8, and the
+        # comparison stopped (compare-error apt)
+        text = self.script.read_text()
+        self.assertGreater(text.count("text=True"), 5)
+        self.assertEqual(text.count("text=True"), text.count('text=True, errors="replace"'))
+
     def test_a_case_is_made_again_from_its_seed_and_number(self):
         for kind in ("pam", "sudo", "mut", "passwd", "apt", "env"):
             first = self.run_script("--print", kind, "--seed", "12345", "--case", "17")

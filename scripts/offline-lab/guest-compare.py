@@ -579,7 +579,7 @@ def run_lab(seed, cases, scanner):
             open(os.path.join(root, MODULE_DIR.lstrip("/"), name), "w").close()
     for name in ["passwd", "group", "sudoers"]:
         shutil.copy(f"/etc/{name}", os.path.join(root, "etc", name))
-    uid = str(subprocess.run(["id", "-u", "anna"], capture_output=True, text=True).stdout.strip())
+    uid = str(subprocess.run(["id", "-u", "anna"], capture_output=True, text=True, errors="replace").stdout.strip())
 
     # PAM: all services at once in /etc/pam.d, then libpam asked about each
     STAGE[0] = "pam"
@@ -609,8 +609,8 @@ def run_lab(seed, cases, scanner):
             f.write(text)
         os.chmod(rule, 0o440)
         got = subprocess.run(["runuser", "-u", "anna", "--", "timeout", "20", "sudo", "-n", "-k", "/usr/bin/whoami"],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
-        listed = subprocess.run(["timeout", "20", "sudo", "-l", "-U", "anna"], capture_output=True, text=True).stdout
+                             capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL).stdout.strip()
+        listed = subprocess.run(["timeout", "20", "sudo", "-l", "-U", "anna"], capture_output=True, text=True, errors="replace").stdout
         spared = spares_a_password(listed)
         sudo_truth[k] = (got == "root", spared)
         os.remove(rule)
@@ -635,8 +635,8 @@ def run_lab(seed, cases, scanner):
             f.write(text)
         os.chmod(rule, 0o440)
         got = subprocess.run(["runuser", "-u", "anna", "--", "timeout", "20", "sudo", "-n", "-k", "/usr/bin/whoami"],
-                             capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip()
-        listed = subprocess.run(["timeout", "20", "sudo", "-l", "-U", "anna"], capture_output=True, text=True).stdout
+                             capture_output=True, text=True, errors="replace", stdin=subprocess.DEVNULL).stdout.strip()
+        listed = subprocess.run(["timeout", "20", "sudo", "-l", "-U", "anna"], capture_output=True, text=True, errors="replace").stdout
         mut_truth[k] = (got == "root", spares_a_password(listed))
         os.remove(rule)
 
@@ -652,7 +652,7 @@ def run_lab(seed, cases, scanner):
     shutil.copy("/etc/group", os.path.join(other, "etc/group"))
     ask = ("import json, pwd\nprint(json.dumps({p.pw_name: p.pw_uid & 0xffffffff for p in pwd.getpwall()}))")
     said = subprocess.run(["unshare", "-m", "sh", "-c", 'mount --bind "$0" /etc/passwd && exec python3 -I -c "$1"',
-                           os.path.join(other, "etc/passwd"), ask], capture_output=True, text=True, timeout=120, check=False)
+                           os.path.join(other, "etc/passwd"), ask], capture_output=True, text=True, errors="replace", timeout=120, check=False)
     glibc = json.loads(said.stdout or "{}")
     names = [f"{lead}pw{k:04d}" for k in range(cases) for lead in ["", "+", "-"]]
     passwd_truth = {name: glibc.get(name) for name in names if name in glibc or not name.startswith(("+", "-"))}
@@ -665,7 +665,7 @@ def run_lab(seed, cases, scanner):
     with open(alone, "w") as f:
         f.write(f'Dir::Etc::Parts "{empty}";\n')
     base = subprocess.run(["apt-config", "dump"], env={"APT_CONFIG": alone, "PATH": "/usr/bin:/bin"},
-                          capture_output=True, text=True, timeout=20, check=False).stdout.splitlines()
+                          capture_output=True, text=True, errors="replace", timeout=20, check=False).stdout.splitlines()
     apt_truth = {}
     for k in range(cases):
         text = apt_case(seed, k)
@@ -674,7 +674,7 @@ def run_lab(seed, cases, scanner):
         with open(alone, "w") as f:
             f.write(f'Dir::Etc::Parts "{empty}";\n' + text)
         dumped = subprocess.run(["apt-config", "dump"], env={"APT_CONFIG": alone, "PATH": "/usr/bin:/bin"},
-                                capture_output=True, text=True, timeout=20, check=False)
+                                capture_output=True, text=True, errors="replace", timeout=20, check=False)
         # None: apt refuses the whole file (a syntax error), so a hook in it is neither missed nor false
         apt_truth[k] = apt_hook(dumped.stdout, base) if dumped.returncode == 0 and "\nE: " not in "\n" + dumped.stderr else None
 
