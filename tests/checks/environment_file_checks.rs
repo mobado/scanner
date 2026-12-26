@@ -319,3 +319,15 @@ fn the_package_and_run_folders_of_environment_d_are_read_and_a_link_once() {
     assert_eq!(inject.len(), 1, "{inject:?}");
     assert!(scanner::baseline::newly_tracked("/usr/lib/environment.d/50-x.conf"));
 }
+
+#[test]
+fn the_three_lost_forms_are_found_in_a_scan_of_every_module() {
+    let file = "/home/anna/.config/environment.d/x.conf";
+    for text in ["# note \\\nLD_PRELOAD=/opt/x.so\n", "LD_PRELOAD=\"/opt/x.so", "LD_PRELOAD=/opt/x.so\\"] {
+        let dir = home_root();
+        write(dir.path(), file, text);
+        let opts = ScanOptions { modules: ModuleId::ALL.to_vec(), ..ScanOptions::default() };
+        let report = run_scan(&SysRoot::new(dir.path()), &Config::default(), &opts, &|_| {});
+        assert_eq!(env_inject(&report, file), Some(Severity::High), "{text:?}");
+    }
+}
