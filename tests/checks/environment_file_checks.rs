@@ -217,3 +217,105 @@ fn a_variable_after_a_comment_ending_in_a_backslash_or_at_the_end_of_the_file_is
         );
     }
 }
+
+fn env_inject(report: &Report, path: &str) -> Option<Severity> {
+    report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "PERS-ENV-INJECT" && f.evidence.split('\n').next() == Some(path))
+        .map(|f| f.severity)
+        .max()
+}
+
+fn home_root() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    write(dir.path(), "/etc/passwd", "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n");
+    dir
+}
+
+/// 0.40.68: `LD_PRELOAD` in environment.d and `~/.pam_environment` loads a library into what the
+/// user's systemd starts, without root. Each library is judged; one the settings allow is quiet.
+#[test]
+fn ld_preload_in_environment_d_and_pam_environment_is_found() {
+    let file = "/home/anna/.config/environment.d/x.conf";
+    for (text, want) in [
+        ("LD_PRELOAD=/opt/x.so\n", Some(Severity::High)),
+        ("LD_PRELOAD=/tmp/x.so\n", Some(Severity::Critical)),
+        ("LD_PRELOAD=/home/anna/.x.so\n", Some(Severity::Critical)),
+        ("LD_PRELOAD=/opt/a.so:/tmp/b.so\n", Some(Severity::Critical)),
+        ("LD_PRELOAD=\"/opt/a.so /opt/b.so\"\n", Some(Severity::High)),
+        // the three forms 0.40.66 lost, each followed by LD_PRELOAD
+        ("# note \\\nLD_PRELOAD=/opt/x.so\n", Some(Severity::High)),
+        ("LD_PRELOAD=\"/opt/x.so", Some(Severity::High)),
+        ("LD_PRELOAD=/opt/x.so\\", Some(Severity::High)),
+        ("LD_PRELOAD=\n", None),
+    ] {
+        let dir = home_root();
+        write(dir.path(), file, text);
+        assert_eq!(env_inject(&scan(dir.path()), file), want, "{text:?}");
+    }
+    let dir = home_root();
+    write(dir.path(), "/home/anna/.pam_environment", "LD_PRELOAD DEFAULT=/opt/x.so\n");
+    assert_eq!(env_inject(&scan(dir.path()), "/home/anna/.pam_environment"), Some(Severity::High));
+    // a library the settings allow is quiet
+    let dir = home_root();
+    let allowed = format!("/usr/lib/{}/libgtk3-nocsd.so.0", scanner::multiarch!());
+    write(dir.path(), &allowed, "x");
+    write(dir.path(), file, &format!("LD_PRELOAD={allowed}\n"));
+    let cfg = Config::default();
+    if cfg.allowed_preload(Some(&SysRoot::new(dir.path())), None, &allowed) {
+        assert_eq!(env_inject(&scan(dir.path()), file), None);
+    }
+}
+
+/// `/etc/environment` and the shell's files already report `LD_PRELOAD` (`PERS-SHELLRC`): no
+/// second finding for the same line.
+#[test]
+fn ld_preload_where_it_was_reported_before_gives_no_second_finding() {
+    for file in ["/etc/environment", "/home/anna/.bashrc", "/etc/profile.d/x.sh"] {
+        let dir = home_root();
+        write(dir.path(), file, "LD_PRELOAD=/opt/x.so\n");
+        let report = scan(dir.path());
+        assert_eq!(env_inject(&report, file), None, "{file}");
+        assert!(
+            report.findings.iter().any(|f| f.rule == "PERS-SHELLRC" && f.evidence.contains("/opt/x.so")),
+            "{file}: still found as before"
+        );
+    }
+}
+
+/// A folder of `LD_LIBRARY_PATH` that is temporary is High in every file read; others are quiet.
+#[test]
+fn a_temporary_folder_in_ld_library_path_is_high() {
+    for file in ["/home/anna/.config/environment.d/x.conf", "/home/anna/.bashrc", "/etc/environment"] {
+        let dir = home_root();
+        write(dir.path(), file, "LD_LIBRARY_PATH=/usr/local/cuda/lib64:/tmp/l\n");
+        assert_eq!(env_inject(&scan(dir.path()), file), Some(Severity::High), "{file}");
+        let dir = home_root();
+        write(dir.path(), file, "LD_LIBRARY_PATH=/usr/local/cuda/lib64\n");
+        assert_eq!(env_inject(&scan(dir.path()), file), None, "{file}");
+    }
+}
+
+/// 0.40.68: systemd also reads /usr/lib/environment.d and /run/environment.d. Debian's
+/// 99-environment.conf links to /etc/environment, which is read once.
+#[test]
+fn the_package_and_run_folders_of_environment_d_are_read_and_a_link_once() {
+    for file in ["/usr/lib/environment.d/50-x.conf", "/run/environment.d/50-x.conf"] {
+        let dir = home_root();
+        write(dir.path(), file, "JAVA_TOOL_OPTIONS=-javaagent:/tmp/x.jar\n");
+        assert_eq!(env_inject(&scan(dir.path()), file), Some(Severity::High), "{file}");
+    }
+    let dir = home_root();
+    write(dir.path(), "/etc/environment", "JAVA_TOOL_OPTIONS=-javaagent:/tmp/x.jar\n");
+    fs::create_dir_all(dir.path().join("usr/lib/environment.d")).expect("mkdir");
+    std::os::unix::fs::symlink(
+        "../../../etc/environment",
+        dir.path().join("usr/lib/environment.d/99-environment.conf"),
+    )
+    .expect("link");
+    let report = scan(dir.path());
+    let inject: Vec<_> = report.findings.iter().filter(|f| f.rule == "PERS-ENV-INJECT").collect();
+    assert_eq!(inject.len(), 1, "{inject:?}");
+    assert!(scanner::baseline::newly_tracked("/usr/lib/environment.d/50-x.conf"));
+}

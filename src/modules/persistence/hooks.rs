@@ -798,7 +798,13 @@ pub fn assignment(line: &str) -> Option<(&str, &str)> {
 /// startup files. Variables there that load code are persistence.
 fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     let mut files: Vec<String> = crate::modules::common::SYSTEM_SHELL_FILES.map(String::from).to_vec();
-    let mut folders = vec!["/etc/environment.d".to_string(), "/usr/local/lib/environment.d".to_string()];
+    // the folders systemd's user environment generator reads, the package's own too
+    let mut folders = vec![
+        "/etc/environment.d".to_string(),
+        "/run/environment.d".to_string(),
+        "/usr/local/lib/environment.d".to_string(),
+        "/usr/lib/environment.d".to_string(),
+    ];
     files.extend(files_below(ctx, "/etc/profile.d", 1));
     for (_, _, home) in homes {
         folders.push(format!("{home}/.config/environment.d"));
@@ -807,7 +813,10 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
     for folder in folders {
         for path in files_below(ctx, &folder, 1) {
-            record(ctx, col, &path);
+            // what is in /run is gone at the next start
+            if !folder.starts_with("/run/") {
+                record(ctx, col, &path);
+            }
             files.push(path);
         }
     }
@@ -817,7 +826,25 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
     }
     // PAM's own file, in its own form (`LD_PRELOAD DEFAULT=/x`); `su` sets what it names
     files.push("/etc/security/pam_env.conf".to_string());
+    // the package's own files as it ships them are nothing to report
+    let usr: Vec<String> = files.iter().filter(|f| f.starts_with("/usr/lib/environment.d/")).cloned().collect();
+    let shipped = if usr.is_empty() || !ctx.sys.exists("/var/lib/dpkg/status") {
+        Default::default()
+    } else {
+        crate::pkgverify::owners(ctx.sys, &usr, crate::pkgverify::Check::Content)
+    };
+    // one file read once, under its first name (`/usr/lib/environment.d/99-environment.conf` is a
+    // link to `/etc/environment`)
+    let mut seen = std::collections::HashSet::new();
     for path in files {
+        if shipped.contains_key(&path) {
+            continue;
+        }
+        if let Ok(real) = ctx.sys.canonicalize_real(&ctx.sys.path(&path)) {
+            if !seen.insert(real) {
+                continue;
+            }
+        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         let pam_form = path.ends_with("/pam_env.conf") || path.ends_with("/.pam_environment");
         let mut worst = None;
@@ -848,7 +875,9 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
                 proxies.push((judge_proxy(value), clip_id(&hide_secrets(line.trim()), 220)));
             }
             // a line that appends to an existing value ("$PYTHONPATH:/x") still adds the rest
-            if let Some((severity, why)) = judge_variable_on(Some(ctx.sys), ctx.cfg, &name, value) {
+            let judged = judge_variable_on(Some(ctx.sys), ctx.cfg, &name, value)
+                .or_else(|| judge_loader_variable(ctx, &path, &name, value));
+            if let Some((severity, why)) = judged {
                 worst = worst.max(Some(severity));
                 lines.push(format!("{}  ← {}", clip_id(&hide_secrets(line.trim()), 220), hide_secrets(&why)));
             }
@@ -875,6 +904,33 @@ fn check_environment_files(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
             format!("{path}\n{}", clip(&lines.join("\n"), 700)),
             "Every program that starts with this environment loads or runs the named code. It is a way to stay on a machine that checks for LD_PRELOAD alone would miss.".into(),
         ));
+    }
+}
+
+/// `LD_PRELOAD` and `LD_LIBRARY_PATH` in the files [`check_environment_files`] reads. `LD_PRELOAD`
+/// is judged here only in environment.d and `~/.pam_environment` (the shell's files,
+/// `/etc/environment` and `pam_env.conf` report it as `PERS-SHELLRC`): each library it names that
+/// the settings do not allow is High, Critical in a temporary folder or a home folder. A folder of
+/// `LD_LIBRARY_PATH` that is temporary is High in every file; other folders are everyday (CUDA).
+fn judge_loader_variable(ctx: &ScanCtx, path: &str, name: &str, value: &str) -> Option<(Severity, String)> {
+    match name {
+        "LD_PRELOAD" if path.contains("/environment.d/") || path.ends_with("/.pam_environment") => {
+            let odd: Vec<&str> = value
+                .split([':', ' ', '\t'])
+                .filter(|l| !l.is_empty() && !ctx.cfg.allowed_preload(Some(ctx.sys), None, l))
+                .collect();
+            odd.first()?;
+            let bad_place = odd.iter().any(|l| ctx.cfg.is_temp_path(l) || l.starts_with("/home/"));
+            Some((
+                if bad_place { Severity::Critical } else { Severity::High },
+                format!("every program loads the library {}", odd.join(" ")),
+            ))
+        }
+        "LD_LIBRARY_PATH" => {
+            let temp = value.split(':').find(|p| ctx.cfg.is_temp_path(p))?;
+            Some((Severity::High, format!("programs load libraries from the temporary folder {temp}")))
+        }
+        _ => None,
     }
 }
 
