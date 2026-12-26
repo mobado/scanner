@@ -330,3 +330,32 @@ fn mnt_and_media_are_walked_on_the_root_file_system() {
     let report = scan_with(root, &cfg, &[ModuleId::FsPerms]);
     assert!(!found(&report, "/mnt/.x/sysd") && found(&report, "/media/anna/.y"));
 }
+
+/// A network disk in /mnt that does not answer would hold the walk the moment its mount point is
+/// opened or asked about, so the mount points under /mnt and /media are taken from the mount table
+/// and left before anything is asked (0.40.68 opened them first). Here the mount points are folders
+/// of the root's own file system, as a disk that is not yet mounted is: what the table names is
+/// left all the same, the rest of /mnt is walked.
+#[test]
+fn mount_points_in_mnt_and_media_are_left_before_they_are_opened() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for file in ["/mnt/.x/sysd", "/mnt/nas/.z/sysd", "/media/anna/usb/.y/sysd", "/mnt/sp ace/.w/sysd"] {
+        write(root, file, "\u{7f}ELF a program of nobody");
+        mode(root, file, 0o2755);
+    }
+    write(
+        root,
+        "/proc/mounts",
+        "/dev/sda1 / ext4 rw 0 0\nsrv:/x /mnt/nas nfs4 rw,hard 0 0\n/dev/sdb1 /media/anna/usb vfat rw 0 0\n\
+         //srv/share /mnt/sp\\040ace cifs rw 0 0\n",
+    );
+    let found = |report: &scanner::report::Report, file: &str| {
+        report.findings.iter().any(|f| f.rule.starts_with("FS-SUID") && f.title.contains(file))
+    };
+    let report = scan(root, &[ModuleId::FsPerms]);
+    assert!(found(&report, "/mnt/.x/sysd"), "{:?}", report.findings);
+    for left in ["/mnt/nas/.z/sysd", "/media/anna/usb/.y/sysd", "/mnt/sp ace/.w/sysd"] {
+        assert!(!found(&report, left), "{left}: {:?}", report.findings);
+    }
+}

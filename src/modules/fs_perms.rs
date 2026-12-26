@@ -194,6 +194,17 @@ fn walks_into(ctx: &ScanCtx, devs: Option<&LocalDevices>, root_dev: Option<u64>,
 /// The folders where people mount disks: walked only on the root's file system.
 const MOUNT_FOLDERS: [&str; 2] = ["/mnt", "/media"];
 
+/// The mount points under /mnt and /media, as the mount table names them: left before they are
+/// opened, since a network disk there that does not answer would hold the walk at the first
+/// question about it (what is mounted there is not walked anyway).
+fn mount_points_to_leave(ctx: &ScanCtx) -> HashSet<std::path::PathBuf> {
+    crate::mounttable::read(ctx.sys)
+        .into_iter()
+        .filter(|m| in_dirs(&m.point, &MOUNT_FOLDERS))
+        .map(|m| ctx.sys.path(&m.point))
+        .collect()
+}
+
 fn in_dirs(path: &str, dirs: &[&str]) -> bool {
     dirs.iter().any(|d| path == *d || path.starts_with(&format!("{d}/")))
 }
@@ -214,13 +225,18 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut scanned = 0u64;
     let mut seen_roots = HashSet::new();
     let root_dev = ctx.sys.metadata("/").ok().map(|m| m.dev());
+    let mount_points = mount_points_to_leave(ctx);
 
     for root in &cfg.fs_roots {
         let real_root = ctx.sys.path(root);
         if !seen_roots.insert(real_root.clone()) {
             continue;
         }
-        let walker = ctx.sys.walk(&real_root).filter_entry(|e| walks_into(ctx, devs.as_ref(), root_dev, e));
+        let walker = ctx
+            .sys
+            .walk(&real_root)
+            .keep_out_also(|path| mount_points.contains(path))
+            .filter_entry(|e| walks_into(ctx, devs.as_ref(), root_dev, e));
 
         for entry in walker {
             let entry = match entry {

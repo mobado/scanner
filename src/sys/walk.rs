@@ -177,6 +177,14 @@ impl<'a> Walk<'a> {
         self
     }
 
+    /// Leave these paths too, before anything is opened or asked about them (a mount point of a
+    /// network disk that does not answer would hold the walk at the first question).
+    pub fn keep_out_also(mut self, test: impl Fn(&Path) -> bool + 'a) -> Self {
+        let before = std::mem::replace(&mut self.keep_out, Box::new(|_| false));
+        self.keep_out = Box::new(move |path| before(path) || test(path));
+        self
+    }
+
     /// Yield only entries `wanted` accepts, and enter only such folders.
     pub fn filter_entry(mut self, wanted: impl FnMut(&Entry) -> bool + 'a) -> Self {
         self.wanted.push(Box::new(wanted));
