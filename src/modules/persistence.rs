@@ -92,6 +92,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_rc_local(ctx, col);
     check_ld_preload(ctx, col);
     check_ld_conf(ctx, col);
+    check_local_libraries(ctx, col);
     let akf = ssh::check_sshd_config(ctx, col);
     ssh::check_authorized_keys(ctx, col, &homes, &akf);
     system::check_pam(ctx, col);

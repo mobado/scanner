@@ -280,7 +280,13 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 164] = [
+pub const NEWLY_TRACKED: [(&str, &str); 170] = [
+    ("/usr/local/lib/lib", "0.40.68"),
+    ("/usr/local/lib/ld-", "0.40.68"),
+    ("/usr/local/lib/glibc-hwcaps/", "0.40.68"),
+    (concat!("/usr/local/lib/", crate::multiarch!(), "/lib"), "0.40.68"),
+    (concat!("/usr/local/lib/", crate::multiarch!(), "/ld-"), "0.40.68"),
+    (concat!("/usr/local/lib/", crate::multiarch!(), "/glibc-hwcaps/"), "0.40.68"),
     ("/usr/lib/environment.d/", "0.40.68"),
     ("/etc/sysctl.conf", "0.40.65"),
     ("/etc/sysctl.d/", "0.40.65"),

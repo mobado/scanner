@@ -196,3 +196,60 @@ pub(crate) fn check_ld_preload(ctx: &ScanCtx, col: &mut Collector) {
             .verify_all(libs.iter().map(|l| Verify::cmd("ls -l").arg(l).and(Verify::cmd("dpkg -S").arg(l)))),
     );
 }
+
+/// The folders of hand-installed libraries that Debian's `ld.so.conf.d` puts before `/usr/lib`.
+const LOCAL_LIBRARY_FOLDERS: [&str; 2] = ["/usr/local/lib", concat!("/usr/local/lib/", crate::multiarch!())];
+
+/// How many libraries of the local folders are read at most.
+const LOCAL_LIBRARIES: usize = 2000;
+
+/// Is this a library's file name (`libz.so.1`, `libx.so`, `ld-…`)?
+fn library_name(name: &str) -> bool {
+    (name.starts_with("lib") || name.starts_with("ld-")) && (name.ends_with(".so") || name.contains(".so."))
+}
+
+/// Libraries in /usr/local/lib and its multiarch folder, which the loader searches before the
+/// system's: each one (links and glibc's `glibc-hwcaps` folders too) is recorded, and one with the
+/// name of a library in /usr/lib's multiarch folder takes that library's place for every program,
+/// root's and setuid ones too: Medium, High for a library that logins and root's programs load.
+pub(crate) fn check_local_libraries(ctx: &ScanCtx, col: &mut Collector) {
+    let system = concat!("/usr/lib/", crate::multiarch!());
+    let system_names: std::collections::HashSet<String> = ctx.sys.dir_names(system).into_iter().collect();
+    let mut found = Vec::new();
+    for dir in LOCAL_LIBRARY_FOLDERS {
+        let mut folders = vec![dir.to_string()];
+        let hwcaps = format!("{dir}/glibc-hwcaps");
+        folders.extend(ctx.sys.dir_names(&hwcaps).into_iter().map(|n| format!("{hwcaps}/{n}")));
+        for folder in folders {
+            for name in ctx.sys.dir_names(&folder).into_iter().filter(|n| library_name(n)) {
+                if found.len() >= LOCAL_LIBRARIES {
+                    ctx.sys.note_cut_short(dir, LOCAL_LIBRARIES);
+                    break;
+                }
+                let path = format!("{folder}/{name}");
+                record(ctx, col, &path);
+                found.push((path, name));
+            }
+        }
+    }
+    for (path, name) in found {
+        if !system_names.contains(&name) {
+            continue;
+        }
+        let login = crate::modules::filemarks::LOGIN_LIBRARIES.iter().any(|p| name.starts_with(p));
+        col.push(
+            Finding::new(
+                if login { Severity::High } else { Severity::Medium },
+                MODULE,
+                "PERS-LIB-SHADOW",
+                format!("A library in /usr/local takes the place of the system's: {path}"),
+            )
+            .path(&path)
+            .evidence(format!("{path}\nhas the name of {system}/{name}, and the loader looks in /usr/local first"))
+            .about([format!("{path} {}", ctx.sys.sha256_real(&ctx.sys.path(&path), 256 * 1024 * 1024).unwrap_or_default())])
+            .description("Debian's loader settings put /usr/local/lib before /usr/lib, so after ldconfig every program that uses this library, root's and setuid programs too, loads this copy instead of the one Debian installed. Check that you built and installed it yourself.")
+            .verify(Verify::cmd("ls -l").arg(&path))
+            .verify(Verify::cmd("ldconfig -p | grep -F").arg(&name)),
+        );
+    }
+}

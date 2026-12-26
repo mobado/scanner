@@ -178,6 +178,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("PERS-LDPRELOAD", Severity::Critical),
     ("PERS-LDCONF", Severity::High),
     ("PERS-LDCACHE", Severity::High),
+    ("PERS-LIB-SHADOW", Severity::High),
     ("PERS-SSHD-INCLUDE-LIMIT", Severity::High),
     ("PERS-INCLUDE-LIMIT", Severity::High),
     ("PERS-SSH-COMMAND", Severity::Critical),
