@@ -245,7 +245,7 @@ fn opens(words: &[String]) -> bool {
     let mode = words.get(2).map(String::as_str).unwrap_or("-");
     let masked = mode.starts_with('~') || mode.trim_start_matches(':').starts_with('~');
     let bits = u32::from_str_radix(mode.trim_start_matches([':', '~']), 8).ok();
-    let writable = !masked && bits.is_some_and(|b| b & 0o022 != 0);
+    let writable = !masked && bits.is_some_and(crate::perms::group_or_others_write);
     let not_root =
         |word: Option<&String>| word.is_some_and(|w| !matches!(w.as_str(), "-" | "root" | "0" | ":root" | ":0"));
     writable || not_root(words.get(3)) || not_root(words.get(4))
