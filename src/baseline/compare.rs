@@ -9,6 +9,9 @@ pub use crate::baseline_terms::{
     PROTECTING_PACKAGES, PROTECTING_UNITS, UNIT_DISABLED, UNIT_ENABLED,
 };
 
+/// The editors' extension folders read since 0.40.68.
+const NEW_EXTENSION_ROOTS: [&str; 2] = [".vscode-insiders/extensions", ".windsurf/extensions"];
+
 /// The parts of a recorded SSH key that identify it: the file and the fingerprint.
 fn key_identity(entry: &str) -> (String, String) {
     let words: Vec<&str> = entry.split_whitespace().collect();
@@ -55,7 +58,12 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
         }
     }
     if let (true, Some(old), Some(new)) = (both("persistence"), &base.editor_plugins, &inv.editor_plugins) {
-        for plugin in new.iter().filter(|p| !old.contains(p)) {
+        // extension folders read only since 0.40.68 have nothing new to a baseline made before
+        let newly_read = |plugin: &str| {
+            older_than(&base.scanner_version, "0.40.68")
+                && NEW_EXTENSION_ROOTS.iter().any(|root| plugin.contains(&format!("/{root}: ")))
+        };
+        for plugin in new.iter().filter(|p| !old.contains(p) && !newly_read(p)) {
             out.push(
                 Finding::new(
                     Severity::Low,

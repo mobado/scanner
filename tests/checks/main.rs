@@ -49,6 +49,7 @@ mod dpkg_login_and_exception_checks;
 mod dropin_replace_checks;
 mod duplicate_checks;
 mod edge_checks;
+mod editor_place_checks;
 mod environment_checks;
 mod environment_desktops;
 mod environment_file_checks;

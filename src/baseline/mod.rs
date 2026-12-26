@@ -261,6 +261,13 @@ pub fn newly_tracked_since(path: &str) -> Option<&'static str> {
         .iter()
         // the environment generators' folders were recorded only from 0.40.62 (in NEWLY_TRACKED)
         .filter(|(_, p, _)| !(*p == "-generators/" && path.contains("-environment-generators/")))
+        // these folders of vim's were recorded only from 0.40.68 (in NEWLY_TRACKED)
+        .filter(|(_, p, _)| {
+            !(*p == "/.vim/"
+                && ["/.vim/ftdetect/", "/.vim/indent/", "/.vim/syntax/", "/.vim/colors/"]
+                    .iter()
+                    .any(|f| path.contains(f)))
+        })
         .filter(|(part, p, _)| match part {
             Part::Starts => path.starts_with(p),
             Part::Contains => path.contains(p),
@@ -285,7 +292,7 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 185] = [
+pub const NEWLY_TRACKED: [(&str, &str); 190] = [
     ("/usr/local/lib/lib", "0.40.68"),
     ("/usr/local/lib/ld-", "0.40.68"),
     ("/usr/local/lib/glibc-hwcaps/", "0.40.68"),
@@ -308,6 +315,11 @@ pub const NEWLY_TRACKED: [(&str, &str); 185] = [
     ("/.local/share/bash-completion/", "0.40.68"),
     ("/.config/fish/conf.d/", "0.40.68"),
     ("/.config/fish/functions/", "0.40.68"),
+    ("/.vim/ftdetect/", "0.40.68"),
+    ("/.vim/indent/", "0.40.68"),
+    ("/.vim/syntax/", "0.40.68"),
+    ("/.vim/colors/", "0.40.68"),
+    ("/.config/vim/vimrc", "0.40.68"),
     ("/etc/sysctl.conf", "0.40.65"),
     ("/etc/sysctl.d/", "0.40.65"),
     ("/usr/local/lib/sysctl.d/", "0.40.65"),

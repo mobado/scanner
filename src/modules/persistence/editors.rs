@@ -68,13 +68,20 @@ pub fn editor_commands(ctx: &ScanCtx, text: &str, lua: bool) -> Vec<(Severity, S
 fn script_files(ctx: &ScanCtx, homes: &Homes) -> Vec<String> {
     let mut files: Vec<String> = ["/etc/vim/vimrc.local", "/etc/xdg/nvim/sysinit.vim"].map(String::from).to_vec();
     for (_, _, home) in homes {
-        files.extend([".vimrc", ".vim/vimrc", ".gvimrc", ".exrc"].iter().map(|f| format!("{home}/{f}")));
+        files.extend(
+            [".vimrc", ".vim/vimrc", ".config/vim/vimrc", ".gvimrc", ".exrc"].iter().map(|f| format!("{home}/{f}")),
+        );
         // ".local/share/nvim/lazy" is where the lazy.nvim plugin manager installs plugins
         for (folder, depth) in [
             (".vim/plugin", 2),
             (".vim/after", 3),
             (".vim/autoload", 2),
             (".vim/ftplugin", 2),
+            // vim runs these when a file of their type is opened, and a colour scheme when chosen
+            (".vim/ftdetect", 2),
+            (".vim/indent", 2),
+            (".vim/syntax", 2),
+            (".vim/colors", 2),
             (".vim/pack", 6),
             (".config/nvim", 5),
             (".local/share/nvim/site", 6),
@@ -124,8 +131,10 @@ fn check_scripts(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
 }
 
 /// Folders where VS Code and its relatives keep extensions, below a home folder.
-const EXTENSION_ROOTS: [&str; 6] = [
+pub const EXTENSION_ROOTS: [&str; 8] = [
     ".vscode/extensions",
+    ".vscode-insiders/extensions",
+    ".windsurf/extensions",
     ".vscode-oss/extensions",
     ".vscode-server/extensions",
     ".cursor/extensions",
