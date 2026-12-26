@@ -937,7 +937,7 @@ fn groups_added(program: &str, args: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     match program {
         "usermod" | "useradd" => {
-            for (name, value) in account_options(args) {
+            for (name, value) in account_options(program, args) {
                 if name == "G" || name == "groups" {
                     out.extend(value.into_iter().flat_map(|l| l.split(',').map(String::from).collect::<Vec<_>>()));
                 }
@@ -976,7 +976,7 @@ fn makes_root_account(program: &str, args: &[String]) -> Option<&'static str> {
     if !matches!(program, "useradd" | "usermod" | "adduser") {
         return None;
     }
-    let options = account_options(args);
+    let options = account_options(program, args);
     let zero = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.is_empty() && v.bytes().all(|b| b == b'0'));
     if options.iter().any(|(name, value)| (name == "u" || name == "uid") && zero(value)) {
         return Some("makes an account with UID 0, which is root");
@@ -987,37 +987,129 @@ fn makes_root_account(program: &str, args: &[String]) -> Option<&'static str> {
     None
 }
 
+/// useradd's options: (the short ones that take a value, the long ones with whether they take
+/// one), from `useradd --help` of Debian 13 and its manual (`-l`).
+const USERADD_OPTIONS: (&str, &[(&str, bool)]) = (
+    "bcdefgGkKpRPsuZ",
+    &[
+        ("badname", false),
+        ("base-dir", true),
+        ("btrfs-subvolume-home", false),
+        ("comment", true),
+        ("home-dir", true),
+        ("defaults", false),
+        ("expiredate", true),
+        ("inactive", true),
+        ("add-subids-for-system", false),
+        ("gid", true),
+        ("groups", true),
+        ("help", false),
+        ("skel", true),
+        ("key", true),
+        ("no-log-init", false),
+        ("create-home", false),
+        ("no-create-home", false),
+        ("no-user-group", false),
+        ("non-unique", false),
+        ("password", true),
+        ("system", false),
+        ("root", true),
+        ("prefix", true),
+        ("shell", true),
+        ("uid", true),
+        ("user-group", false),
+        ("selinux-user", true),
+        ("selinux-range", true),
+    ],
+);
+
+/// usermod's options, from `usermod --help` of Debian 13.
+const USERMOD_OPTIONS: (&str, &[(&str, bool)]) = (
+    "cdefgGlpPRsuvVwWZ",
+    &[
+        ("append", false),
+        ("badname", false),
+        ("comment", true),
+        ("home", true),
+        ("expiredate", true),
+        ("inactive", true),
+        ("gid", true),
+        ("groups", true),
+        ("help", false),
+        ("login", true),
+        ("lock", false),
+        ("move-home", false),
+        ("non-unique", false),
+        ("password", true),
+        ("prefix", true),
+        ("remove", false),
+        ("root", true),
+        ("shell", true),
+        ("uid", true),
+        ("unlock", false),
+        ("add-subuids", true),
+        ("del-subuids", true),
+        ("add-subgids", true),
+        ("del-subgids", true),
+        ("selinux-user", true),
+        ("selinux-range", true),
+    ],
+);
+
+/// The options of either program that take a value, for the other account programs.
+const SHARED_ACCOUNT_OPTIONS: (&str, &[(&str, bool)]) = (
+    "bcdefgGkKlpPRsuZvVwW",
+    &[
+        ("base-dir", true),
+        ("comment", true),
+        ("home-dir", true),
+        ("home", true),
+        ("expiredate", true),
+        ("inactive", true),
+        ("gid", true),
+        ("groups", true),
+        ("skel", true),
+        ("key", true),
+        ("login", true),
+        ("password", true),
+        ("root", true),
+        ("prefix", true),
+        ("shell", true),
+        ("uid", true),
+        ("selinux-user", true),
+        ("add-subuids", true),
+        ("del-subuids", true),
+        ("add-subgids", true),
+        ("del-subgids", true),
+        ("selinux-range", true),
+    ],
+);
+
 /// The options of `useradd` or `usermod` as getopt reads them: short ones together (`-ou 0`,
 /// `-mou0`, `-aGsudo`), the value of one that takes it in the rest of the word or in the next
 /// word, so that the letters of a value (`-c "-o"`) are no options; long ones as `--name=value` or
-/// `--name value`. Each is (the letter or the long name, its value).
-fn account_options(args: &[String]) -> Vec<(String, Option<String>)> {
-    // the short options of either program that take a value
-    const VALUED: &str = "bcdefgGkKlpPRsuZvVwW";
-    const LONG_VALUED: [&str; 22] = [
-        "base-dir",
-        "comment",
-        "home-dir",
-        "home",
-        "expiredate",
-        "inactive",
-        "gid",
-        "groups",
-        "skel",
-        "key",
-        "login",
-        "password",
-        "root",
-        "prefix",
-        "shell",
-        "uid",
-        "selinux-user",
-        "add-subuids",
-        "del-subuids",
-        "add-subgids",
-        "del-subgids",
-        "selinux-range",
-    ];
+/// `--name value`, shortened as long as they fit one option (`--ui 0`). Each program has its own
+/// options (`-l` takes a value in usermod only, `-b` in useradd only), taken from `--help` of
+/// Debian 13's shadow (and useradd's `-l`, which its manual names); other programs (`adduser`)
+/// keep the shared list. Each is (the letter or the whole long name, its value).
+fn account_options(program: &str, args: &[String]) -> Vec<(String, Option<String>)> {
+    let (valued, longs) = match program {
+        "useradd" => USERADD_OPTIONS,
+        "usermod" => USERMOD_OPTIONS,
+        _ => SHARED_ACCOUNT_OPTIONS,
+    };
+    let shortened = program == "useradd" || program == "usermod";
+    // a long option by its whole name or, for useradd and usermod, by the start of only one
+    let long_option = |name: &str| -> Option<(&'static str, bool)> {
+        if let Some(&(whole, takes)) = longs.iter().find(|(whole, _)| *whole == name) {
+            return Some((whole, takes));
+        }
+        let mut fitting = longs.iter().filter(|(whole, _)| shortened && !name.is_empty() && whole.starts_with(name));
+        match (fitting.next(), fitting.next()) {
+            (Some(&(whole, takes)), None) => Some((whole, takes)),
+            _ => None,
+        }
+    };
     let mut out = Vec::new();
     let mut words = args.iter();
     while let Some(a) = words.next() {
@@ -1025,16 +1117,21 @@ fn account_options(args: &[String]) -> Vec<(String, Option<String>)> {
             break;
         }
         if let Some(long) = a.strip_prefix("--") {
-            match long.split_once('=') {
-                Some((name, value)) => out.push((name.to_string(), Some(value.to_string()))),
-                None if LONG_VALUED.contains(&long) => out.push((long.to_string(), words.next().cloned())),
-                None => out.push((long.to_string(), None)),
+            let (name, value) = match long.split_once('=') {
+                Some((name, value)) => (name, Some(value.to_string())),
+                None => (long, None),
+            };
+            match (long_option(name), value) {
+                (Some((whole, _)), Some(value)) => out.push((whole.to_string(), Some(value))),
+                (Some((whole, true)), None) => out.push((whole.to_string(), words.next().cloned())),
+                (Some((whole, false)), None) => out.push((whole.to_string(), None)),
+                (None, value) => out.push((name.to_string(), value)),
             }
             continue;
         }
         let Some(cluster) = a.strip_prefix('-').filter(|c| !c.is_empty()) else { continue };
         for (at, c) in cluster.char_indices() {
-            if VALUED.contains(c) {
+            if valued.contains(c) {
                 let rest = &cluster[at + c.len_utf8()..];
                 let value = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
                 out.push((c.to_string(), value));
