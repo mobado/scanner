@@ -562,7 +562,7 @@ fn leads_to(ctx: &ScanCtx, path: &str) -> String {
 /// `/usr/local/bin` comes before `/usr/bin` for everyone, and Debian's `.profile` puts `~/bin` and
 /// `~/.local/bin` first of all. Those that take a password (or a passphrase) are High, the others,
 /// which can hide or change what is shown or done, Medium.
-const SHADOWED_COMMANDS: [(&str, Severity); 18] = [
+const SHADOWED_COMMANDS: [(&str, Severity); 24] = [
     ("sudo", Severity::High),
     ("su", Severity::High),
     ("ssh", Severity::High),
@@ -581,6 +581,12 @@ const SHADOWED_COMMANDS: [(&str, Severity); 18] = [
     ("ss", Severity::Medium),
     ("lsof", Severity::Medium),
     ("scanner", Severity::Medium),
+    ("apt-get", Severity::Medium),
+    ("journalctl", Severity::Medium),
+    ("lsmod", Severity::Medium),
+    ("netstat", Severity::Medium),
+    ("find", Severity::Medium),
+    ("top", Severity::Medium),
 ];
 
 /// The folders where the system's own commands are.

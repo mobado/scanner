@@ -45,7 +45,7 @@ const DIGESTS: [&str; 4] = ["sha224", "sha256", "sha384", "sha512"];
 
 /// Programs that give root to whoever may run them as root with any arguments: an editor, a pager
 /// or a file tool can start a shell or write any file (GTFOBins lists the ways).
-const EASILY_ROOT: [&str; 77] = [
+const EASILY_ROOT: [&str; 92] = [
     "vi",
     "vim",
     "vim.basic",
@@ -123,6 +123,25 @@ const EASILY_ROOT: [&str; 77] = [
     "pip3",
     "curl",
     "wget",
+    // setcap gives a program root's powers, gpasswd and adduser put an account in a group,
+    // aptitude and snap install code, ip and busctl run programs or change the system, socat, scp
+    // and sftp read and write any file, sysctl sets core_pattern, logrotate runs scripts, sqlite3
+    // runs `.shell`, patch writes any file, update-alternatives points commands anywhere
+    "setcap",
+    "gpasswd",
+    "adduser",
+    "aptitude",
+    "ip",
+    "socat",
+    "scp",
+    "sftp",
+    "sysctl",
+    "logrotate",
+    "snap",
+    "sqlite3",
+    "patch",
+    "busctl",
+    "update-alternatives",
 ];
 
 /// Editors and pagers start a shell from within whatever file they are given (`:!sh`, `!sh`).

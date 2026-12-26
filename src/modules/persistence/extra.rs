@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 
 /// Groups that give (nearly) root power.
-pub const PRIVILEGED_GROUPS: [&str; 10] =
-    ["root", "sudo", "wheel", "adm", "shadow", "disk", "docker", "lxd", "libvirt", "kmem"];
+pub const PRIVILEGED_GROUPS: [&str; 12] =
+    ["root", "sudo", "wheel", "adm", "shadow", "disk", "docker", "lxd", "libvirt", "kmem", "incus-admin", "incus"];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountEntry {

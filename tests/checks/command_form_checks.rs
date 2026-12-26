@@ -74,3 +74,10 @@ fn the_ordinary_forms_stay_quiet() {
         assert!(worst(line) < Some(Severity::High), "{line}: {:?}", analyze_command(line, &Config::default()));
     }
 }
+
+#[test]
+fn incus_groups_are_nearly_root() {
+    for line in ["usermod -aG incus-admin anna", "gpasswd -a anna incus", "adduser anna incus-admin"] {
+        assert_eq!(worst(line), Some(Severity::High), "{line}");
+    }
+}

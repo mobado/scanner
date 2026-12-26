@@ -113,3 +113,18 @@ fn programs_in_bin_of_a_home_are_recorded_and_new_to_an_older_baseline_only_once
     assert_eq!(new_to("0.40.61"), 0);
     assert_eq!(new_to("0.40.62"), 1);
 }
+
+#[test]
+fn more_system_commands_that_can_be_shadowed_are_known() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    computer(root);
+    let names = ["apt-get", "journalctl", "lsmod", "netstat", "find", "top"];
+    for name in names {
+        program(root, &format!("/usr/local/bin/{name}"), "#!/bin/sh\n");
+    }
+    let found = shadows(root);
+    for name in names {
+        assert!(found.contains(&(format!("/usr/local/bin/{name}"), Severity::Medium)), "{name}: {found:?}");
+    }
+}

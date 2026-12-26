@@ -1725,3 +1725,33 @@ fn pam_env_conf_lines_are_judged_as_etc_environment() {
     let found = rules(dir.path());
     assert!(!found.iter().any(|(r, _)| r == "PERS-ENV-INJECT" || r == "PERS-SHELLRC"), "{found:?}");
 }
+
+#[test]
+fn more_programs_that_give_root_through_sudo_are_known() {
+    for program in [
+        "setcap",
+        "gpasswd",
+        "adduser",
+        "aptitude",
+        "ip",
+        "socat",
+        "scp",
+        "sftp",
+        "sysctl",
+        "logrotate",
+        "snap",
+        "sqlite3",
+        "patch",
+        "busctl",
+        "update-alternatives",
+    ] {
+        let line = format!("anna ALL=(ALL) NOPASSWD: /usr/bin/{program}");
+        let found = sudo_file(&format!("{line}\n"));
+        assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{line}: {found:?}");
+        // the reason names it
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/sudoers", &format!("{line}\n"));
+        let said: Vec<String> = found_in(dir.path()).findings.iter().map(|f| f.description.clone()).collect();
+        assert!(said.iter().any(|d| d.contains(&format!("runs {program} with any arguments"))), "{line}: {said:?}");
+    }
+}
