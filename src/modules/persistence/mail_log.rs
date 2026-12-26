@@ -165,9 +165,12 @@ fn rsyslog_kept(text: &str) -> Vec<String> {
     text.lines().map(|l| if l.trim_start().starts_with('#') { String::new() } else { l.to_string() }).collect()
 }
 
+/// One rsyslog statement: the line it begins on, as shown, and its parameters.
+type Statement = (usize, String, Vec<(String, String)>);
+
 /// Each `name(…)` statement of an rsyslog text (over several lines too, the name in any case): the
 /// line it begins on, the statement as shown, and its parameters.
-fn statements(joined: &str, name: &str) -> Vec<(usize, String, Vec<(String, String)>)> {
+fn statements(joined: &str, name: &str) -> Vec<Statement> {
     let lower = joined.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut from = 0;
