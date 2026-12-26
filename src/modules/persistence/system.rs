@@ -693,6 +693,23 @@ fn replacing_aliases(line: &str) -> Vec<CmdIssue> {
     out
 }
 
+/// The files a user's shell reads besides its start files: bash's completions (`~/.bash_completion`,
+/// the files of `~/.local/share/bash-completion/completions`, loaded when a command is completed)
+/// and fish's `conf.d` and `functions` (at every start, and when a function is called).
+fn completion_and_fish_files(ctx: &ScanCtx, home: &str) -> Vec<String> {
+    const FOLDERS: [&str; 3] =
+        [".local/share/bash-completion/completions", ".config/fish/conf.d", ".config/fish/functions"];
+    let mut out = vec![format!("{home}/.bash_completion")];
+    for folder in FOLDERS {
+        let folder = format!("{home}/{folder}");
+        let names = ctx.sys.dir_names(&folder);
+        out.extend(
+            crate::modules::common::capped(ctx.sys, names.into_iter(), 500, &folder).map(|n| format!("{folder}/{n}")),
+        );
+    }
+    out
+}
+
 /// PAM's file of variables for every login.
 const PAM_ENV: &str = "/etc/security/pam_env.conf";
 
@@ -707,6 +724,7 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
         for f in crate::modules::common::HOME_SHELL_FILES {
             files.push(format!("{home}/{f}"));
         }
+        files.extend(completion_and_fish_files(ctx, home));
     }
     let people = super::python::accounts(ctx);
     let trusted: BTreeSet<u32> = super::python::copy_owner(ctx).into_iter().collect();

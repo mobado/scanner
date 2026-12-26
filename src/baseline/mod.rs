@@ -285,7 +285,7 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 172] = [
+pub const NEWLY_TRACKED: [(&str, &str); 185] = [
     ("/usr/local/lib/lib", "0.40.68"),
     ("/usr/local/lib/ld-", "0.40.68"),
     ("/usr/local/lib/glibc-hwcaps/", "0.40.68"),
@@ -295,6 +295,19 @@ pub const NEWLY_TRACKED: [(&str, &str); 172] = [
     ("/usr/lib/environment.d/", "0.40.68"),
     ("/etc/initramfs-tools/initramfs.conf", "0.40.68"),
     ("/etc/initramfs-tools/conf.d/", "0.40.68"),
+    ("/etc/ca-certificates/update.d/", "0.40.68"),
+    ("/etc/dhcpcd.enter-hook", "0.40.68"),
+    ("/etc/dhcpcd.exit-hook", "0.40.68"),
+    ("/etc/libvirt/hooks/", "0.40.68"),
+    ("/etc/needrestart/", "0.40.68"),
+    ("/etc/letsencrypt/renewal-hooks/", "0.40.68"),
+    ("/etc/acpi/events/", "0.40.68"),
+    ("/etc/mdadm/mdadm.conf", "0.40.68"),
+    ("/etc/smartd.conf", "0.40.68"),
+    ("/.bash_completion", "0.40.68"),
+    ("/.local/share/bash-completion/", "0.40.68"),
+    ("/.config/fish/conf.d/", "0.40.68"),
+    ("/.config/fish/functions/", "0.40.68"),
     ("/etc/sysctl.conf", "0.40.65"),
     ("/etc/sysctl.d/", "0.40.65"),
     ("/usr/local/lib/sysctl.d/", "0.40.65"),

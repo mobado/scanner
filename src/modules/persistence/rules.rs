@@ -8,10 +8,13 @@ use crate::modules::{Collector, ScanCtx};
 use crate::pkgverify::owned_paths;
 use crate::verify::Verify;
 
-/// Folders with scripts that the system runs as root on network changes and on sleep:
-/// NetworkManager's, systemd's, ifupdown's, ppp's, dhclient's and resolvconf's.
-/// networkd-dispatcher's are found by name in its folder ([`machine_dirs`]).
-const MACHINE_DIRS: [&str; 18] = [
+/// Folders (and single files) with scripts that the system runs as root on network changes, on
+/// sleep and on other events: NetworkManager's, systemd's, ifupdown's, ppp's, dhclient's,
+/// dhcpcd's and resolvconf's; ca-certificates' after an update, libvirt's when a machine starts,
+/// needrestart's (its settings are Perl), certbot's at a renewal, and bash's completions, which
+/// every bash that completes a command reads. networkd-dispatcher's are found by name in its
+/// folder ([`machine_dirs`]).
+const MACHINE_DIRS: [&str; 29] = [
     "/etc/NetworkManager/dispatcher.d",
     "/etc/systemd/system-sleep",
     "/usr/lib/systemd/system-sleep",
@@ -30,7 +33,98 @@ const MACHINE_DIRS: [&str; 18] = [
     "/etc/dhcp/dhclient-exit-hooks.d",
     "/etc/resolvconf/update.d",
     "/etc/resolvconf/update-libc.d",
+    "/etc/dhcpcd.enter-hook",
+    "/etc/dhcpcd.exit-hook",
+    "/etc/ca-certificates/update.d",
+    "/etc/libvirt/hooks",
+    "/etc/needrestart/needrestart.conf",
+    "/etc/needrestart/conf.d",
+    "/etc/needrestart/hook.d",
+    "/etc/needrestart/notify.d",
+    "/etc/needrestart/restart.d",
+    "/etc/letsencrypt/renewal-hooks",
+    "/etc/bash_completion.d",
 ];
+
+/// The commands that settings files give to run as root on an event: `action=` of acpid's events,
+/// `PROGRAM` of mdadm's settings (any case, shortened to three letters or more), and `-M exec` of
+/// smartd's (a `\` at the end continues the line): (file, line, command).
+fn event_commands(ctx: &ScanCtx) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let events = ctx.sys.dir_names("/etc/acpi/events");
+    for name in capped(ctx.sys, events.into_iter(), 500, "/etc/acpi/events") {
+        let path = format!("/etc/acpi/events/{name}");
+        let Ok(text) = ctx.sys.read_string(&path) else { continue };
+        for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("action") && !value.trim().is_empty() {
+                    out.push((path.clone(), line.to_string(), value.trim().to_string()));
+                }
+            }
+        }
+    }
+    if let Ok(text) = ctx.sys.read_string("/etc/mdadm/mdadm.conf") {
+        for line in text.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+            let (word, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            let word = word.to_ascii_uppercase();
+            if word.len() >= 3 && "PROGRAM".starts_with(&word) && !rest.trim().is_empty() {
+                out.push(("/etc/mdadm/mdadm.conf".into(), line.to_string(), rest.trim().to_string()));
+            }
+        }
+    }
+    if let Ok(text) = ctx.sys.read_string("/etc/smartd.conf") {
+        let joined = text.replace("\\\n", " ");
+        for line in joined.lines().map(str::trim).filter(|l| !l.starts_with('#')) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            for pair in words.windows(3).filter(|w| w[0] == "-M" && w[1] == "exec") {
+                let program = pair[2].trim_matches('"');
+                out.push(("/etc/smartd.conf".into(), line.to_string(), program.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// [`event_commands`] that are suspicious; the files are recorded.
+fn check_event_commands(ctx: &ScanCtx, col: &mut Collector) {
+    for path in ["/etc/mdadm/mdadm.conf", "/etc/smartd.conf"] {
+        record(ctx, col, path);
+    }
+    for name in ctx.sys.dir_names("/etc/acpi/events") {
+        record(ctx, col, &format!("/etc/acpi/events/{name}"));
+    }
+    let mut by_file: std::collections::BTreeMap<String, (Vec<CmdIssue>, Vec<String>)> = Default::default();
+    for (path, line, command) in event_commands(ctx) {
+        let found: Vec<CmdIssue> =
+            analyze_command(&command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+        if found.is_empty() {
+            continue;
+        }
+        let entry = by_file.entry(path).or_default();
+        entry.1.push(line);
+        for i in found {
+            if !entry.0.contains(&i) {
+                entry.0.push(i);
+            }
+        }
+    }
+    for (path, (issues, lines)) in by_file {
+        let Some(severity) = max_severity(&issues) else { continue };
+        col.push(
+            session_finding(
+                severity,
+                format!("Suspicious command run on an event: {path}"),
+                format!("{path}\n{}", clip(&lines.join("\n"), 600)),
+                format!(
+                    "The system runs this command as root when the event happens (a button, a disk failure, a warning of a disk). Suspicious: {}.",
+                    reasons(&issues)
+                ),
+                &path,
+            )
+            .about(lines.iter().map(|l| format!("{path}: {l}"))),
+        );
+    }
+}
 
 /// [`MACHINE_DIRS`] and networkd-dispatcher's folders, one per state (`routable.d`, `off.d` …).
 fn machine_dirs(ctx: &ScanCtx) -> Vec<String> {
@@ -285,7 +379,7 @@ pub(crate) fn check_system_scripts(ctx: &ScanCtx, col: &mut Collector, places: &
                         format!("Suspicious command in a session script: {path}"),
                         format!("{path}\n{}", clip(&lines.join("\n"), 600)),
                         format!(
-                            "The system runs this script by itself at login, sleep or network changes. Suspicious: {}.",
+                            "The system runs this script by itself at login, sleep, network changes or another event. Suspicious: {}.",
                             reasons(&issues)
                         ),
                         &path,
@@ -463,5 +557,6 @@ pub(crate) fn check_machine_rules(ctx: &ScanCtx, col: &mut Collector, homes: &[(
     let dirs = machine_dirs(ctx);
     check_system_scripts(ctx, col, &dirs.iter().map(String::as_str).collect::<Vec<_>>(), has_dpkg);
     check_interfaces(ctx, col);
+    check_event_commands(ctx, col);
     check_polkit(ctx, col, homes, has_dpkg);
 }

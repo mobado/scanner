@@ -165,6 +165,32 @@ fn local_devices(ctx: &ScanCtx) -> Option<LocalDevices> {
     devices.any().then_some(devices)
 }
 
+/// Does the walk enter (or take) this entry: not an excluded path, not another file system.
+fn walks_into(ctx: &ScanCtx, devs: Option<&LocalDevices>, root_dev: Option<u64>, e: &crate::sys::walk::Entry) -> bool {
+    let cfg = ctx.cfg;
+    let shown = ctx.sys.display(e.path());
+    // /mnt and /media are walked while they are on the root's file system; what is mounted there
+    // is not, whatever the whitelist says of them
+    if in_dirs(&shown, &MOUNT_FOLDERS) {
+        if cfg.is_fs_excluded_besides(&shown, &MOUNT_FOLDERS) {
+            return false;
+        }
+        if e.file_type().is_dir() && e.metadata().ok().map(|m| m.dev()) != root_dev {
+            return false;
+        }
+    } else if cfg.is_fs_excluded(&shown) {
+        return false;
+    }
+    if let (Some(devs), true) = (devs, e.file_type().is_dir()) {
+        if let Ok(m) = e.metadata() {
+            if !devs.admits(&shown, m.dev()) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// The folders where people mount disks: walked only on the root's file system.
 const MOUNT_FOLDERS: [&str; 2] = ["/mnt", "/media"];
 
@@ -194,29 +220,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if !seen_roots.insert(real_root.clone()) {
             continue;
         }
-        let walker = ctx.sys.walk(&real_root).filter_entry(|e| {
-            let shown = ctx.sys.display(e.path());
-            // /mnt and /media are walked while they are on the root's file system; what is
-            // mounted there is not, whatever the whitelist says of them
-            if in_dirs(&shown, &MOUNT_FOLDERS) {
-                if cfg.is_fs_excluded_besides(&shown, &MOUNT_FOLDERS) {
-                    return false;
-                }
-                if e.file_type().is_dir() && e.metadata().ok().map(|m| m.dev()) != root_dev {
-                    return false;
-                }
-            } else if cfg.is_fs_excluded(&shown) {
-                return false;
-            }
-            if let (Some(devs), true) = (&devs, e.file_type().is_dir()) {
-                if let Ok(m) = e.metadata() {
-                    if !devs.admits(&shown, m.dev()) {
-                        return false;
-                    }
-                }
-            }
-            true
-        });
+        let walker = ctx.sys.walk(&real_root).filter_entry(|e| walks_into(ctx, devs.as_ref(), root_dev, e));
 
         for entry in walker {
             let entry = match entry {
@@ -466,6 +470,17 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
         );
         return;
     }
+    push_unknown_suid(ctx, e, (kind, ev, about), verify, col);
+}
+
+/// The finding of a SUID or SGID file that no list allows, at the level its package gives it.
+fn push_unknown_suid(
+    ctx: &ScanCtx,
+    e: &SuidEntry,
+    (kind, ev, about): (&str, String, String),
+    verify: Vec<Verify>,
+    col: &mut Collector,
+) {
     // a SUID root file is asked of its package, when dpkg's records exist
     let verdict = (e.suid && !ctx.sys.dir_names("/var/lib/dpkg/info").is_empty())
         .then(|| {
