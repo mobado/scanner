@@ -1705,3 +1705,40 @@ fn more_web_shell_spellings_are_found() {
         assert!(webshell_pattern(code).is_none(), "{code}");
     }
 }
+
+#[test]
+fn php_comments_are_no_web_shell() {
+    use scanner::modules::services::webshell_pattern;
+    // WordPress's own documentation of WP_REST_Request holds the first; 0.40.68 said Critical
+    for code in [
+        "<?php\n/**\n * Typically, this is set from `$_GET`.\n */\n",
+        "<?php\n/*\n * Values in `$_POST` and `$_REQUEST` are slashed.\n */\n",
+        "<?php\n// you must not include $_GET values in the output\n",
+        "<?php\n# include $_GET['p'] is never done here\n",
+        "<?php /* $f($_POST['x']) */ echo 1; ?>",
+        "<?php // `$_GET[c]` ?>\n<p>text</p>",
+    ] {
+        assert!(webshell_pattern(code).is_none(), "{code}");
+    }
+    for code in [
+        "<?php echo `$_GET[c]`; ?>",
+        "<?php $f($_POST['x']); ?>",
+        "<?php include($_GET['p']); ?>",
+        "<?php // a note\necho `$_GET[c]`; ?>",
+        "<?php # a note\n$f($_POST['x']); ?>",
+        "<?php /* a note */ include($_GET['p']); ?>",
+        "<?php /* a\n note */\ninclude($_GET['p']); ?>",
+        // a comment sign inside a string is no comment, and `#[` is an attribute
+        "<?php $u = 'http://x'; echo `$_GET[c]`; ?>",
+        "<?php $u = \"a // b\"; $f($_POST['x']); ?>",
+        "<?php #[Attr]\ninclude($_GET['p']); ?>",
+        "<?php #[Attr] include($_GET['p']); ?>",
+        // an apostrophe of the page outside `<?php … ?>` starts no string
+        "<p>Don't</p><?php echo `$_GET[c]`; ?><p>it's</p>",
+        "<?php echo 1; ?><p>Don't</p>\n<?php $f($_POST['x']); ?>",
+        // the older forms are read as before, comments and all
+        "<?php // eval($_POST['x']);\n",
+    ] {
+        assert!(webshell_pattern(code).is_some(), "{code}");
+    }
+}

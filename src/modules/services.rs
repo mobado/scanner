@@ -43,10 +43,18 @@ const VISITOR_INPUT: [&str; 4] = ["$_get", "$_post", "$_request", "$_cookie"];
 const PHP_INCLUDES: [&str; 4] = ["include", "include_once", "require", "require_once"];
 
 pub fn webshell_pattern(content: &str) -> Option<&'static str> {
-    let squeezed: String = content.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    if let Some(p) = SHELL_PATTERNS.iter().copied().find(|p| squeezed.contains(p)) {
+    pattern_in(content, &without_php_comments(content))
+}
+
+/// The pattern of a text: the older forms are looked for in the whole text, the forms that are
+/// also the usual way of writing code in a comment (`` `$_GET` ``) only in `code`, the text
+/// without its comments.
+fn pattern_in(content: &str, code: &str) -> Option<&'static str> {
+    let squeeze = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
+    if let Some(p) = SHELL_PATTERNS.iter().copied().find(|p| squeeze(content).contains(p)) {
         return Some(p);
     }
+    let squeezed = squeeze(code);
     // backquotes run their content as a shell command: `` `$_GET[c]` ``
     if VISITOR_INPUT.iter().any(|input| squeezed.contains(&format!("`{input}"))) {
         return Some("`$_GET[…]` (a shell command from the visitor)");
@@ -62,6 +70,67 @@ pub fn webshell_pattern(content: &str) -> Option<&'static str> {
         return Some("$f($_POST[…]) (a function the visitor names is called)");
     }
     None
+}
+
+/// PHP code without its comments (`//` and `#` to the end of the line or `?>`, `/* … */`); a
+/// comment sign in a string is none, nor is `#[`, an attribute. Line breaks are kept, so the
+/// lines of the result stand beside those of the code.
+fn without_php_comments(text: &str) -> String {
+    let (mut out, mut chars) = (String::with_capacity(text.len()), text.chars().peekable());
+    // outside `<?php … ?>` is the page itself, where an apostrophe starts no string; a file
+    // without `<?` is code throughout
+    let mut php = !text.contains("<?");
+    while let Some(c) = chars.next() {
+        if !php || c == '?' && chars.peek() == Some(&'>') {
+            php = c == '<' && chars.peek() == Some(&'?');
+            out.push(c);
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                out.push(c);
+                while let Some(s) = chars.next() {
+                    out.push(s);
+                    if s == '\\' {
+                        out.extend(chars.next());
+                    } else if s == c {
+                        break;
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut last = ' ';
+                for s in chars.by_ref() {
+                    if s == '\n' {
+                        out.push('\n');
+                    }
+                    if last == '*' && s == '/' {
+                        break;
+                    }
+                    last = s;
+                }
+                out.push(' ');
+            }
+            '/' | '#' if c == '#' && chars.peek() != Some(&'[') || c == '/' && chars.peek() == Some(&'/') => {
+                while let Some(&s) = chars.peek() {
+                    if s == '\n' || s == '?' && chars.clone().nth(1) == Some('>') {
+                        break;
+                    }
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The line of a text that holds its pattern.
+fn pattern_line(text: &str) -> &str {
+    let code = without_php_comments(text);
+    text.lines().zip(code.lines()).find(|(line, code)| pattern_in(line, code).is_some()).map_or("", |(line, _)| line)
 }
 
 /// A function named by a variable called with what a visitor sends: `$f($_POST['x'])`.
@@ -118,7 +187,7 @@ fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
                     continue;
                 }
                 let direct = pattern.contains("$_") || pattern.contains("request");
-                let line = text.lines().find(|l| webshell_pattern(l).is_some()).unwrap_or("");
+                let line = pattern_line(&text);
                 col.push(
                     Finding::new(if direct { Severity::Critical } else { Severity::High }, MODULE, "SVC-WEBSHELL", format!("Possible web shell: {shown}"))
                         .evidence(format!("{shown}: contains {pattern}\n{}", clip(line.trim(), 240)))
