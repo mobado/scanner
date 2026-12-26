@@ -692,6 +692,13 @@ pub(super) fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
         if (shell || python) && matches!(arg, "/dev/stdin" | "/dev/fd/0" | "/proc/self/fd/0") {
             return true;
         }
+        // `+e`, `+x`: a shell's option turned off, `+o` and `+O` with a value
+        if let Some(options) = arg.strip_prefix('+').filter(|o| shell && !o.is_empty()) {
+            if options.contains(['o', 'O']) {
+                words.next();
+            }
+            continue;
+        }
         if let Some(options) = arg.strip_prefix('-').filter(|o| !o.starts_with('-')) {
             if shell {
                 // a shell's code is given only by -c; -s reads it from stdin; -o and -O take a
@@ -814,12 +821,93 @@ fn netcat_runs_a_program(words: &[String]) -> bool {
     })
 }
 
+/// Is this a root shell without a command, which reads its commands from the pipe: `sudo -s`,
+/// `sudo -i`, `su`, `su - root`? With a command (`sudo -i ls`, `su -c ls`) or a password read from
+/// the pipe (`sudo -S`) what comes in is no code.
+fn root_shell_reads_stdin(words: &[String]) -> bool {
+    let mut rest = words;
+    while rest.first().is_some_and(|w| {
+        LEADING_KEYWORDS.contains(&w.as_str()) || w.split_once('=').is_some_and(|(name, _)| is_variable_name(name))
+    }) {
+        rest = &rest[1..];
+    }
+    let Some((program, args)) = rest.split_first() else { return false };
+    let (with_value, shell_options): (&[char], &[char]) = match crate::procinfo::basename(program) {
+        "sudo" => (&['u', 'g', 'C', 'D', 'p', 'r', 't', 'T', 'U', 'R', 'h'], &['s', 'i']),
+        "su" => (&['s', 'g', 'G', 'w'], &[]),
+        _ => return false,
+    };
+    let su = shell_options.is_empty();
+    let takes_value = |name: &str| {
+        let names: &[&str] = if su {
+            &["shell", "group", "supp-group", "whitelist-environment"]
+        } else {
+            &[
+                "user",
+                "group",
+                "close-from",
+                "chdir",
+                "prompt",
+                "role",
+                "type",
+                "command-timeout",
+                "other-user",
+                "chroot",
+                "host",
+            ]
+        };
+        names.contains(&name)
+    };
+    let (mut shell, mut args) = (su, args.iter());
+    while let Some(arg) = args.next() {
+        if arg == "-" || arg == "--" && su {
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            match long.split_once('=').map_or(long, |(name, _)| name) {
+                "shell" | "login" if !su => shell = true,
+                "login" | "preserve-environment" | "pty" | "fast" => {}
+                "stdin" | "command" | "session-command" => return false,
+                name if !long.contains('=') && takes_value(name) => {
+                    args.next();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let Some(cluster) = arg.strip_prefix('-') else {
+            // su's first word is the user; then its arguments go to the shell, which reads no pipe
+            // only when they give it a command
+            if su {
+                return args.next().is_none() && shell;
+            }
+            return false;
+        };
+        for (k, c) in cluster.char_indices() {
+            if c == 'S' && !su || c == 'c' && su || c == 'C' && su {
+                return false;
+            }
+            if shell_options.contains(&c) {
+                shell = true;
+            }
+            if with_value.contains(&c) {
+                if k + 1 == cluster.len() {
+                    args.next();
+                }
+                break;
+            }
+        }
+    }
+    shell
+}
+
 /// Does the line pipe something into a shell or an interpreter that runs it?
 fn pipes_into_code(segmented: &[Segment]) -> bool {
     segmented.iter().enumerate().filter(|(_, s)| s.piped).any(|(at, s)| {
         program_and_arguments(&s.words).is_some_and(|(program, args)| reads_code_from_stdin(program, args))
             || xargs_runs_its_input(&s.words)
             || loop_runs_its_input(segmented, at)
+            || root_shell_reads_stdin(&s.words)
     })
 }
 
@@ -855,6 +943,51 @@ fn calls(lower: &str, needle: &str) -> bool {
     lower
         .match_indices(needle)
         .any(|(at, _)| !lower[..at].chars().next_back().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Does Python give a shell what it fetches: `os.system(urlopen(…).read())`, also `os.popen` and
+/// `subprocess`? The fetch must stand inside the call: a fixed command after a download
+/// (`subprocess.run(["ls"])`) is none. A call inside one already read is not read again, so the
+/// look is linear.
+fn runs_what_it_fetches(lower: &str) -> bool {
+    const RUNS: [&str; 9] = [
+        "os.system(",
+        "os.popen(",
+        "subprocess.run(",
+        "subprocess.call(",
+        "subprocess.popen(",
+        "subprocess.check_call(",
+        "subprocess.check_output(",
+        "subprocess.getoutput(",
+        "subprocess.getstatusoutput(",
+    ];
+    const FETCHES: [&str; 6] = ["urllib", "urlopen", "requests.get", "requests.post", "http.client", "urlretrieve"];
+    let mut starts: Vec<usize> =
+        RUNS.iter().flat_map(|call| lower.match_indices(call).map(|(at, c)| at + c.len())).collect();
+    starts.sort_unstable();
+    let mut read_to = 0;
+    for start in starts {
+        if start < read_to {
+            continue;
+        }
+        let mut depth = 1;
+        let end = lower[start..]
+            .char_indices()
+            .find(|&(_, c)| {
+                depth += match c {
+                    '(' => 1,
+                    ')' => -1,
+                    _ => 0,
+                };
+                depth == 0
+            })
+            .map_or(lower.len(), |(at, _)| start + at);
+        read_to = end;
+        if FETCHES.iter().any(|f| lower[start..end].contains(f)) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The names netcat is installed under.
@@ -1147,7 +1280,7 @@ fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
     let fetches = ["urllib", "urlopen", "requests.get", "requests.post", "http.client", "urlretrieve"]
         .iter()
         .any(|n| lower.contains(n));
-    let runs = calls(lower, "exec(") || calls(lower, "eval(");
+    let runs = calls(lower, "exec(") || calls(lower, "eval(") || runs_what_it_fetches(lower);
     for interp in &INTERPRETERS {
         let flag = segments.iter().find_map(|segment| {
             let words = &segment.words;
