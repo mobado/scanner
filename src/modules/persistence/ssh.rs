@@ -745,6 +745,26 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
                     ));
                 }
             }
+            // a library sshd loads for security keys, and the program it runs for X11 forwarding
+            "securitykeyprovider" | "xauthlocation" => {
+                let (default, what) = if s.key == "securitykeyprovider" {
+                    ("internal", "loads this library for security keys")
+                } else {
+                    ("/usr/bin/xauth", "runs this program for X11 forwarding")
+                };
+                let file = s.value.trim().trim_matches('"').to_string();
+                if file != default {
+                    let owned = file.starts_with('/')
+                        && crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&file)).contains(&file);
+                    col.push(mk(
+                        if owned { Severity::Medium } else { Severity::High },
+                        "PERS-SSHD-HELPER",
+                        format!("sshd {what}: {}", s.value),
+                        s,
+                        &format!("sshd {what}, as root, instead of its own ({default}).{} Debian leaves it as it is.", if owned { "" } else { " No installed package ships it." }),
+                    ));
+                }
+            }
             "pamservicename" if s.value.trim() != "sshd" => col.push(mk(
                 Severity::Medium,
                 "PERS-SSHD-PAM-SERVICE",

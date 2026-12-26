@@ -125,3 +125,33 @@ fn the_initramfs_settings_are_new_in_the_baseline() {
     assert_eq!(newly_tracked_since("/etc/initramfs-tools/conf.d/resume"), Some("0.40.68"));
     assert_eq!(newly_tracked_since("/etc/initramfs-tools/hooks/x"), Some("0.7.0"));
 }
+
+#[test]
+fn boot_files_in_other_efi_folders_are_recorded() {
+    use scanner::baseline::{self, Baseline};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi", "MZ windows");
+    write(root, "/boot/efi/EFI/debian/grubx64.efi", "MZ grub");
+    let report = scan(root, &[ModuleId::Integrity]);
+    assert!(
+        report.inventory.boot.contains_key("efi_file /boot/efi/EFI/Microsoft/Boot/bootmgfw.efi"),
+        "{:?}",
+        report.inventory.boot
+    );
+    let base = Baseline::from_report(&report);
+    // a new file elsewhere and a changed one are told
+    write(root, "/boot/efi/EFI/tools/x.efi", "MZ new");
+    write(root, "/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi", "MZ changed");
+    let after = scan(root, &[ModuleId::Integrity]);
+    let (changes, _) = baseline::compare(&base, &after.inventory, &after.modules);
+    let titles: Vec<&str> =
+        changes.iter().filter(|f| f.rule == "BASE-EFI-FILE-CHANGED").map(|f| f.title.as_str()).collect();
+    assert!(titles.iter().any(|t| t.contains("new boot file") && t.ends_with("/EFI/tools/x.efi")), "{titles:?}");
+    assert!(titles.iter().any(|t| t.contains("changed") && t.ends_with("bootmgfw.efi")), "{titles:?}");
+    // a baseline of 0.40.67 did not read the other folders: nothing is new to it
+    let mut old = base.clone();
+    old.boot.retain(|k, _| k != "efi_read" && !k.contains("/Microsoft/"));
+    let (changes, _) = baseline::compare(&old, &after.inventory, &after.modules);
+    assert!(!changes.iter().any(|f| f.rule == "BASE-EFI-FILE-CHANGED"), "{changes:?}");
+}

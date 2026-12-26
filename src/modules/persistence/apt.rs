@@ -701,6 +701,23 @@ fn outside_system_folders(ctx: &ScanCtx, value: &str) -> bool {
     !["/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"].iter().any(|d| real.starts_with(d))
 }
 
+/// The command an apt setting (its name in small letters) runs as root, if it is a hook: the
+/// `…Invoke` lists and `Pre-Install-Pkgs`, the program of `Acquire::<method>::Proxy-Auto-Detect`
+/// (run before each download), and dpkg's `--pre-invoke=` and `--post-invoke=` given in
+/// `DPkg::Options`.
+fn hook_command<'a>(lower: &str, value: &'a str) -> Option<&'a str> {
+    if lower.contains("invoke") || lower.contains("pre-install-pkgs") && !lower.contains("tools::options") {
+        return Some(value);
+    }
+    if lower.contains("acquire::") && (lower.ends_with("::proxy-auto-detect") || lower.ends_with("::proxyautodetect")) {
+        return (!value.is_empty()).then_some(value);
+    }
+    if lower.ends_with("dpkg::options") {
+        return ["--pre-invoke=", "--post-invoke="].iter().find_map(|option| value.strip_prefix(option));
+    }
+    None
+}
+
 /// apt runs no empty hook and takes its own program for an empty program name.
 fn runs_nothing(key: &str, value: &str) -> bool {
     let lower = key.to_ascii_lowercase();
@@ -722,10 +739,10 @@ fn check_hooks(ctx: &ScanCtx, col: &mut Collector, files: &[(String, String)]) {
         let mut suspicious = Vec::new();
         for (key, value) in apt_settings(text).into_iter().filter(|(k, v)| !runs_nothing(k, v)) {
             let lower = key.to_ascii_lowercase();
-            if lower.contains("invoke") || lower.contains("pre-install-pkgs") && !lower.contains("tools::options") {
+            if let Some(command) = hook_command(&lower, &value) {
                 let line = format!("{key} \"{value}\"");
                 let found: Vec<CmdIssue> =
-                    analyze_command(&value, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
+                    analyze_command(command, ctx.cfg).into_iter().filter(|i| i.severity >= Severity::High).collect();
                 if !found.is_empty() {
                     suspicious.push(line.clone());
                 }

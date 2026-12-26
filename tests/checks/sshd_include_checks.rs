@@ -649,7 +649,7 @@ fn settings_that_change_what_sshd_runs_or_how_it_checks_a_login_are_found() {
     // Debian 13's own sshd_config, and the defaults written out, give nothing
     let debian = "Include /etc/ssh/sshd_config.d/*.conf\nKbdInteractiveAuthentication no\nUsePAM yes\nX11Forwarding yes\nPrintMotd no\nAcceptEnv LANG LC_* COLORTERM NO_COLOR\nSubsystem\tsftp\t/usr/lib/openssh/sftp-server\n";
     assert_eq!(found(debian), []);
-    let defaults = "SshdSessionPath /usr/lib/openssh/sshd-session\nSshdAuthPath /usr/lib/openssh/sshd-auth\nPAMServiceName sshd\nHostbasedAuthentication no\nIgnoreRhosts yes\nStrictModes yes\n";
+    let defaults = "SshdSessionPath /usr/lib/openssh/sshd-session\nSshdAuthPath /usr/lib/openssh/sshd-auth\nSecurityKeyProvider internal\nXAuthLocation /usr/bin/xauth\nPAMServiceName sshd\nHostbasedAuthentication no\nIgnoreRhosts yes\nStrictModes yes\n";
     assert_eq!(found(defaults), []);
     for (line, rule, severity) in [
         ("SshdSessionPath /usr/local/lib/sshd-session\n", "PERS-SSHD-HELPER", High),
@@ -659,6 +659,9 @@ fn settings_that_change_what_sshd_runs_or_how_it_checks_a_login_are_found() {
         ("IgnoreRhosts no\n", "PERS-SSHD-HOSTBASED", Medium),
         ("IgnoreRhosts shosts-only\n", "PERS-SSHD-HOSTBASED", Medium),
         ("StrictModes no\n", "PERS-SSHD-STRICTMODES", Medium),
+        // 0.40.67 read neither
+        ("SecurityKeyProvider /tmp/.sk.so\n", "PERS-SSHD-HELPER", High),
+        ("XAuthLocation /usr/local/bin/xauth\n", "PERS-SSHD-HELPER", High),
     ] {
         assert!(found(line).contains(&(rule.to_string(), severity)), "{line:?}: {:?}", found(line));
     }

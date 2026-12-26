@@ -393,6 +393,33 @@ fn efi_originals(name: &str) -> Vec<String> {
     }
 }
 
+/// The most boot files of other folders on the EFI partition that are recorded.
+const OTHER_EFI_FILES: usize = 500;
+
+/// The boot files (`.efi`) in the EFI partition's other folders (another system's, a firmware
+/// updater's, one put there by hand), recorded in the baseline with their content, so that a new
+/// or changed one is noticed. Unified kernel images in `Linux` are recorded with the persistence
+/// checks. `efi_read` says the partition was read, so that a later baseline knows what was there.
+fn record_other_efi_files(ctx: &ScanCtx, col: &mut Collector, esp: &str) {
+    col.inventory.boot.insert("efi_read".into(), "yes".into());
+    let others: Vec<String> = ctx
+        .sys
+        .dir_names(esp)
+        .into_iter()
+        .filter(|v| !["debian", "boot", "linux"].contains(&v.to_ascii_lowercase().as_str()))
+        .map(|v| format!("{esp}/{v}"))
+        .collect();
+    let walk = others.iter().flat_map(|folder| {
+        ctx.sys.walk(&ctx.sys.path(folder)).max_depth(4).filter_map(|e| e.ok()).filter(|e| {
+            e.file_type().is_file() && e.file_name().to_string_lossy().to_ascii_lowercase().ends_with(".efi")
+        })
+    });
+    for entry in capped(ctx.sys, walk, OTHER_EFI_FILES, format!("{esp} for boot files")) {
+        let Some(hash) = ctx.sys.sha256_real(entry.path(), LARGE_READ) else { continue };
+        col.inventory.boot.insert(format!("efi_file {}", ctx.sys.display(entry.path())), hash);
+    }
+}
+
 /// Compare Debian's boot files on the EFI partition with the copies the packages installed.
 fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
     let Some(esp) = ["/boot/efi/EFI", "/efi/EFI", "/boot/EFI"].into_iter().find(|d| !ctx.sys.dir_names(d).is_empty())
@@ -402,6 +429,7 @@ fn check_efi_files(ctx: &ScanCtx, col: &mut Collector) {
         }
         return;
     };
+    record_other_efi_files(ctx, col, esp);
     let mut files = Vec::new();
     for vendor in ctx
         .sys
