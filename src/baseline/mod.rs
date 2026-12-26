@@ -251,6 +251,8 @@ pub fn newly_tracked_since(path: &str) -> Option<&'static str> {
         .filter(|(p, _)| if p.starts_with("/.") { path.contains(p) } else { path.starts_with(p) })
         // KWin's folder was listed before its effects were recorded (0.12.0, in ALSO_TRACKED)
         .filter(|(p, _)| !(*p == "/.local/share/kwin/" && path.contains("/kwin/effects/")))
+        // sway's config.d was recorded only from 0.40.68
+        .filter(|(p, _)| !(*p == "/.config/sway/" && path.contains("/.config/sway/config.d/")))
         // the initramfs settings were recorded only from 0.40.68, the hooks and scripts long before
         .filter(|(p, _)| {
             !(*p == "/etc/initramfs-tools/"
@@ -292,7 +294,7 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 190] = [
+pub const NEWLY_TRACKED: [(&str, &str); 195] = [
     ("/usr/local/lib/lib", "0.40.68"),
     ("/usr/local/lib/ld-", "0.40.68"),
     ("/usr/local/lib/glibc-hwcaps/", "0.40.68"),
@@ -320,6 +322,11 @@ pub const NEWLY_TRACKED: [(&str, &str); 190] = [
     ("/.vim/syntax/", "0.40.68"),
     ("/.vim/colors/", "0.40.68"),
     ("/.config/vim/vimrc", "0.40.68"),
+    ("/.config/sway/config.d/", "0.40.68"),
+    ("/.config/bspwm/", "0.40.68"),
+    ("/.config/awesome/", "0.40.68"),
+    ("/.config/qtile/", "0.40.68"),
+    ("/.config/river/", "0.40.68"),
     ("/etc/sysctl.conf", "0.40.65"),
     ("/etc/sysctl.d/", "0.40.65"),
     ("/usr/local/lib/sysctl.d/", "0.40.65"),

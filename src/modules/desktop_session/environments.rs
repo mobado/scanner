@@ -564,13 +564,22 @@ fn quoted(line: &str) -> impl Iterator<Item = &str> {
 pub fn is_window_manager_file(path: &str) -> bool {
     HOME_MANAGERS.iter().any(|f| path.ends_with(&format!("/{f}")))
         || path.starts_with("/etc/sway/")
+        || path.contains("/.config/sway/config.d/")
         || path.ends_with("/autostart") && (path.contains("/openbox/") || path.contains("/lxsession/"))
 }
 
 /// The commands a window manager or idle daemon configuration starts. Shell-like files (openbox,
 /// LXDE, labwc, fluxbox autostart) contain one command per line.
 pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
-    let shell_like = path.ends_with("/autostart") || path.ends_with("/startup");
+    // bspwm's, river's and qtile's start scripts are shell scripts
+    let shell_like = path.ends_with("/autostart")
+        || path.ends_with("/startup")
+        || path.ends_with("/bspwmrc")
+        || path.ends_with("/river/init")
+        || path.ends_with("/qtile/autostart.sh");
+    if path.ends_with("/awesome/rc.lua") || path.ends_with("/qtile/config.py") {
+        return code_commands(text);
+    }
     let idle = path.ends_with("swayidle/config");
     let mut out = Vec::new();
     let mut section = String::new();
@@ -605,6 +614,11 @@ pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
                 .any(|k| line.starts_with(k))
             {
                 line.split_once('=').map(|(_, v)| v)
+            } else if let Some(rest) =
+                ["status_command ", "swaybar_command ", "i3bar_command "].iter().find_map(|k| line.strip_prefix(k))
+            {
+                // the bar's program, started with the bar (in a `bar { }` block)
+                Some(rest)
             } else {
                 line.split_once(", exec, ").or_else(|| line.split_once(" exec ")).map(|(_, v)| v)
             };
@@ -614,7 +628,66 @@ pub fn window_manager_commands(path: &str, text: &str) -> Vec<String> {
     out
 }
 
-const HOME_MANAGERS: [&str; 11] = [
+/// The commands of awesome's `rc.lua` and qtile's `config.py`: the quoted text of a line that
+/// starts a program (`awful.spawn(…)`, `awful.spawn.with_shell(…)`, `os.execute(…)`,
+/// `io.popen(…)`, `subprocess.…(…)`, `os.system(…)`, `lazy.spawn(…)`).
+fn code_commands(text: &str) -> Vec<String> {
+    const CALLS: [&str; 10] = [
+        "spawn(",
+        "spawn.with_shell(",
+        "spawn.easy_async(",
+        "os.execute(",
+        "io.popen(",
+        "subprocess.",
+        "os.system(",
+        "os.popen(",
+        "lazy.spawn(",
+        "check_output(",
+    ];
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("--") && !l.starts_with('#'))
+        .filter(|l| CALLS.iter().any(|c| l.contains(c)))
+        .flat_map(|l| quoted(l).map(str::to_string).collect::<Vec<_>>())
+        .collect()
+}
+
+/// The files that a sway, i3 or Hyprland configuration takes in: `include <path>` (sway and i3,
+/// `~/` the home folder, `*` and `?` in the file's name) and Hyprland's `source = <path>`.
+fn included_configs(ctx: &ScanCtx, text: &str, home: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let target = line
+            .strip_prefix("include ")
+            .or_else(|| line.strip_prefix("source").and_then(|r| r.trim_start().strip_prefix('=')))
+            .map(|t| t.trim().trim_matches('"'));
+        let Some(target) = target.filter(|t| !t.is_empty()) else { continue };
+        let target = match target.strip_prefix("~/").or_else(|| target.strip_prefix("$HOME/")) {
+            Some(rest) => format!("{}/{rest}", home.trim_end_matches('/')),
+            None => target.to_string(),
+        };
+        let Some((dir, name)) = target.rsplit_once('/').filter(|_| target.starts_with('/')) else { continue };
+        if name.contains(['*', '?']) {
+            let wanted: Vec<char> = name.chars().collect();
+            let mut names: Vec<String> = ctx
+                .sys
+                .dir_names(dir)
+                .into_iter()
+                .filter(|n| crate::config::wildcard_match(&wanted, &n.chars().collect::<Vec<_>>(), Some('?')))
+                .collect();
+            names.sort();
+            out.extend(names.into_iter().map(|n| format!("{dir}/{n}")));
+        } else {
+            out.push(target);
+        }
+    }
+    out
+}
+
+/// The most files that window manager settings take in, for all homes.
+const INCLUDED_CONFIGS: usize = 100;
+
+const HOME_MANAGERS: [&str; 16] = [
     ".config/sway/config",
     ".config/i3/config",
     ".i3/config",
@@ -626,6 +699,11 @@ const HOME_MANAGERS: [&str; 11] = [
     ".config/wayfire.ini",
     ".fluxbox/startup",
     ".xscreensaver",
+    ".config/bspwm/bspwmrc",
+    ".config/awesome/rc.lua",
+    ".config/qtile/config.py",
+    ".config/qtile/autostart.sh",
+    ".config/river/init",
 ];
 
 fn check_window_managers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
@@ -634,21 +712,50 @@ fn check_window_managers(ctx: &ScanCtx, col: &mut Collector, homes: &Homes) {
         ctx.sys.dir_names("/etc/xdg/lxsession").into_iter().map(|p| format!("/etc/xdg/lxsession/{p}/autostart")),
     );
     files.extend(ctx.sys.dir_names("/etc/sway/config.d").into_iter().map(|n| format!("/etc/sway/config.d/{n}")));
+    // each file with the home folder its `~/` stands for, and whether it is recorded
+    let mut queue: std::collections::VecDeque<(String, String, bool)> =
+        files.into_iter().map(|f| (f, "/root".to_string(), true)).collect();
     for (_, _, home) in homes {
-        files.extend(HOME_MANAGERS.iter().map(|f| format!("{home}/{f}")));
+        let mut own: Vec<String> = HOME_MANAGERS.iter().map(|f| format!("{home}/{f}")).collect();
         let lx = format!("{home}/.config/lxsession");
-        files.extend(ctx.sys.dir_names(&lx).into_iter().map(|p| format!("{lx}/{p}/autostart")));
+        own.extend(ctx.sys.dir_names(&lx).into_iter().map(|p| format!("{lx}/{p}/autostart")));
+        let sway = format!("{home}/.config/sway/config.d");
+        own.extend(ctx.sys.dir_names(&sway).into_iter().map(|n| format!("{sway}/{n}")));
+        queue.extend(own.into_iter().map(|f| (f, home.clone(), true)));
     }
-    for path in files {
+    let mut seen = std::collections::HashSet::new();
+    let mut included = 0usize;
+    while let Some((path, home, recorded)) = queue.pop_front() {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
         let Ok(text) = ctx.sys.read_string(&path) else { continue };
         // a session's copy of the system's own list, made at the first login, starts nothing new
         let copied = path.split_once("/.config/lxsession/").is_some_and(|(_, rest)| {
             ctx.sys.read_string(format!("/etc/xdg/lxsession/{rest}")).is_ok_and(|usual| usual == text)
         });
-        if !copied {
+        if recorded && !copied {
             record(ctx, col, &path);
         }
-        report_commands(ctx, col, &path, "The window manager or screen lock", &window_manager_commands(&path, &text));
+        // what sway, i3 and Hyprland take in is read as their own settings
+        let reads_includes = path.contains("/sway/") || path.contains("/i3/") || path.contains("/hypr/");
+        if reads_includes {
+            for next in included_configs(ctx, &text, &home) {
+                included += 1;
+                if included > INCLUDED_CONFIGS {
+                    if included == INCLUDED_CONFIGS + 1 {
+                        ctx.sys.note_cut_short("the files window manager settings include", INCLUDED_CONFIGS);
+                    }
+                    break;
+                }
+                queue.push_back((next, home.clone(), false));
+            }
+        }
+        // an included file is read in the syntax of the file that took it in (sway's, i3's and
+        // Hyprland's are read alike)
+        let as_path = if recorded { path.clone() } else { format!("{home}/.config/sway/config") };
+        let commands = window_manager_commands(&as_path, &text);
+        report_commands(ctx, col, &path, "The window manager or screen lock", &commands);
     }
 }
 
