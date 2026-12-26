@@ -575,6 +575,46 @@ pub fn sshd_effective<'a>(settings: &'a [SshdSetting], key: &str) -> Option<&'a 
     settings.iter().find(|s| s.key == key && !s.in_match)
 }
 
+/// A program or library sshd uses in place of its own: the programs it runs for every connection
+/// and every login (`SshdSessionPath`, `SshdAuthPath`, OpenSSH 10; the manual says they are
+/// "intended for use by tests"), the library it loads for security keys and the program it runs
+/// for X11 forwarding (High when no package ships it, else Medium): (level, title, description).
+fn sshd_helper(ctx: &ScanCtx, key: &str, value: &str) -> Option<(Severity, String, String)> {
+    if key == "sshdsessionpath" || key == "sshdauthpath" {
+        let (default, what) = if key == "sshdsessionpath" {
+            ("/usr/lib/openssh/sshd-session", "every connection")
+        } else {
+            ("/usr/lib/openssh/sshd-auth", "every login")
+        };
+        return (value.trim() != default).then(|| {
+            (
+                Severity::High,
+                format!("sshd runs another program for {what}: {value}"),
+                format!("sshd hands {what} to this program, as root, instead of {default}. The manual says the setting is meant for tests; a program of someone else's here sees every password and decides every login."),
+            )
+        });
+    }
+    let (default, what) = if key == "securitykeyprovider" {
+        ("internal", "loads this library for security keys")
+    } else {
+        ("/usr/bin/xauth", "runs this program for X11 forwarding")
+    };
+    let file = value.trim().trim_matches('"').to_string();
+    if file == default {
+        return None;
+    }
+    let owned =
+        file.starts_with('/') && crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&file)).contains(&file);
+    Some((
+        if owned { Severity::Medium } else { Severity::High },
+        format!("sshd {what}: {value}"),
+        format!(
+            "sshd {what}, as root, instead of its own ({default}).{} Debian leaves it as it is.",
+            if owned { "" } else { " No installed package ships it." }
+        ),
+    ))
+}
+
 /// Review sshd_config and return the AuthorizedKeysFile patterns.
 pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
     let settings = read_sshd_config(ctx, col);
@@ -727,42 +767,9 @@ pub fn check_sshd_config(ctx: &ScanCtx, col: &mut Collector) -> Vec<Vec<u8>> {
                 s,
                 "A command runs at every SSH login.",
             )),
-            // the programs sshd runs for every connection and every login (OpenSSH 10); the manual
-            // says the settings are "intended for use by tests"
-            "sshdsessionpath" | "sshdauthpath" => {
-                let (default, what) = if s.key == "sshdsessionpath" {
-                    ("/usr/lib/openssh/sshd-session", "every connection")
-                } else {
-                    ("/usr/lib/openssh/sshd-auth", "every login")
-                };
-                if s.value.trim() != default {
-                    col.push(mk(
-                        Severity::High,
-                        "PERS-SSHD-HELPER",
-                        format!("sshd runs another program for {what}: {}", s.value),
-                        s,
-                        &format!("sshd hands {what} to this program, as root, instead of {default}. The manual says the setting is meant for tests; a program of someone else's here sees every password and decides every login."),
-                    ));
-                }
-            }
-            // a library sshd loads for security keys, and the program it runs for X11 forwarding
-            "securitykeyprovider" | "xauthlocation" => {
-                let (default, what) = if s.key == "securitykeyprovider" {
-                    ("internal", "loads this library for security keys")
-                } else {
-                    ("/usr/bin/xauth", "runs this program for X11 forwarding")
-                };
-                let file = s.value.trim().trim_matches('"').to_string();
-                if file != default {
-                    let owned = file.starts_with('/')
-                        && crate::pkgverify::owned_paths(ctx.sys, std::slice::from_ref(&file)).contains(&file);
-                    col.push(mk(
-                        if owned { Severity::Medium } else { Severity::High },
-                        "PERS-SSHD-HELPER",
-                        format!("sshd {what}: {}", s.value),
-                        s,
-                        &format!("sshd {what}, as root, instead of its own ({default}).{} Debian leaves it as it is.", if owned { "" } else { " No installed package ships it." }),
-                    ));
+            "sshdsessionpath" | "sshdauthpath" | "securitykeyprovider" | "xauthlocation" => {
+                if let Some((severity, title, text)) = sshd_helper(ctx, &s.key, &s.value) {
+                    col.push(mk(severity, "PERS-SSHD-HELPER", title, s, &text));
                 }
             }
             "pamservicename" if s.value.trim() != "sshd" => col.push(mk(

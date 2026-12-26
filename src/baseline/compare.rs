@@ -171,35 +171,8 @@ fn compare_access(base: &Baseline, inv: &Inventory, both: &dyn Fn(&str) -> bool,
             );
         }
     }
-    // boot files built on this machine have no package copy; the baseline records them
     if both("integrity") {
-        for (key, hash) in inv.boot.iter().filter(|(k, _)| k.starts_with("efi_file ")) {
-            // a file the baseline did not have, when that baseline read the partition (0.40.68)
-            if !base.boot.contains_key(key) && base.boot.contains_key("efi_read") {
-                let path = key.trim_start_matches("efi_file ");
-                out.push(
-                    Finding::new(Severity::Medium, MODULE, "BASE-EFI-FILE-CHANGED", format!("A new boot file since the baseline: {path}"))
-                        .path(path)
-                        .evidence(format!("{path}\nsha256 {hash}\n(compared with {src})"))
-                        .about([format!("{path} sha256 {hash}")])
-                        .description("The file is on the EFI partition, where the firmware starts what comes before the operating system. Another operating system, a firmware update or a boot tool puts files here; check that you know this one.")
-                        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
-                        .verify("efibootmgr -v"),
-                );
-            }
-            if let Some(before) = base.boot.get(key).filter(|b| *b != hash) {
-                let path = key.trim_start_matches("efi_file ");
-                out.push(
-                    Finding::new(Severity::Medium, MODULE, "BASE-EFI-FILE-CHANGED", format!("A boot file built on this computer changed since the baseline: {path}"))
-                        .path(path)
-                        .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {before}\n(compared with {src})"))
-                        .about([format!("{path} sha256 {hash}")])
-                        .description("grub-install writes this file again after a GRUB update. If GRUB was not updated, something else changed what starts before the operating system.")
-                        .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
-                        .verify("grep -E ' (upgrade|install) grub' /var/log/dpkg.log | tail"),
-                );
-            }
-        }
+        compare_efi_files(base, inv, src, out);
     }
     if let (true, Some(old), Some(new)) = (both("kernel"), &base.peripherals, &inv.peripherals) {
         for device in new.iter().filter(|d| !old.contains(d)) {
@@ -1160,5 +1133,37 @@ fn compare_accounts(old: &[AccountEntry], new: &[AccountEntry], src: &str, out: 
             "The account no longer exists.",
             &o.name,
         ));
+    }
+}
+
+/// Boot files on the EFI partition that the baseline records by their content (built on this
+/// computer, or in other folders): a changed one, and one new to a baseline that read the partition.
+fn compare_efi_files(base: &Baseline, inv: &crate::modules::Inventory, src: &str, out: &mut Vec<Finding>) {
+    for (key, hash) in inv.boot.iter().filter(|(k, _)| k.starts_with("efi_file ")) {
+        // a file the baseline did not have, when that baseline read the partition (0.40.68)
+        if !base.boot.contains_key(key) && base.boot.contains_key("efi_read") {
+            let path = key.trim_start_matches("efi_file ");
+            out.push(
+                Finding::new(Severity::Medium, MODULE, "BASE-EFI-FILE-CHANGED", format!("A new boot file since the baseline: {path}"))
+                    .path(path)
+                    .evidence(format!("{path}\nsha256 {hash}\n(compared with {src})"))
+                    .about([format!("{path} sha256 {hash}")])
+                    .description("The file is on the EFI partition, where the firmware starts what comes before the operating system. Another operating system, a firmware update or a boot tool puts files here; check that you know this one.")
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
+                    .verify("efibootmgr -v"),
+            );
+        }
+        if let Some(before) = base.boot.get(key).filter(|b| *b != hash) {
+            let path = key.trim_start_matches("efi_file ");
+            out.push(
+                Finding::new(Severity::Medium, MODULE, "BASE-EFI-FILE-CHANGED", format!("A boot file built on this computer changed since the baseline: {path}"))
+                    .path(path)
+                    .evidence(format!("{path}\nnow sha256 {hash}\npreviously sha256 {before}\n(compared with {src})"))
+                    .about([format!("{path} sha256 {hash}")])
+                    .description("grub-install writes this file again after a GRUB update. If GRUB was not updated, something else changed what starts before the operating system.")
+                    .verify(Verify::cmd("ls -l --time-style=full-iso").arg(path))
+                    .verify("grep -E ' (upgrade|install) grub' /var/log/dpkg.log | tail"),
+            );
+        }
     }
 }
