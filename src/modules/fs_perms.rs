@@ -452,41 +452,100 @@ fn judge_suid(ctx: &ScanCtx, e: &SuidEntry, mode: u32, whitelisted: bool, col: &
     );
 }
 
-fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
-    let checks: [(&str, u32, Severity, &str); 5] = [
-        ("/etc/passwd", 0o022, Severity::Critical, "is writable by others than root"),
-        ("/etc/group", 0o022, Severity::Critical, "is writable by others than root"),
-        ("/etc/shadow", 0o007, Severity::High, "is readable or writable by everyone"),
-        ("/etc/gshadow", 0o007, Severity::High, "is readable or writable by everyone"),
-        ("/etc/sudoers", 0o022, Severity::Critical, "is writable by others than root"),
-    ];
-    for (path, mask, sev, what) in checks {
-        if let Ok(m) = ctx.sys.symlink_metadata(path) {
-            let bad_owner = m.uid() != 0;
-            if m.mode() & mask != 0 || bad_owner {
-                col.push(
-                    Finding::new(if bad_owner { Severity::Critical } else { sev }, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {path}"))
-                        .path(path)
-.evidence(format!("{path} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
-                        .description(format!("The file {what}{}. The Debian default is root-owned and 0644 (passwd/group), 0640 (shadow/gshadow) or 0440 (sudoers).", if bad_owner { " and is not owned by root" } else { "" }))
-                        .verify(Verify::cmd("stat").arg(path))
-                        .verify("dpkg --verify passwd sudo"),
-                );
-            }
+/// What is wrong with the rights of an account or sudo file: its owner, its mode, the group of the
+/// password files (root or shadow), and an access list (`setfacl`) that lets another account read
+/// the password files or write any of them. `acl` holds the list's entries (tag, rights, id), none
+/// for a plain file; `shadow_gid` is the group shadow's number.
+pub fn sensitive_file_problems(
+    path: &str,
+    (uid, gid, mode): (u32, u32, u32),
+    acl: &[(u16, u16, u32)],
+    shadow_gid: Option<u32>,
+) -> Vec<(Severity, String)> {
+    let secret = path == "/etc/shadow" || path == "/etc/gshadow";
+    let mut out = Vec::new();
+    if uid != 0 {
+        out.push((Severity::Critical, "is not owned by root".to_string()));
+    }
+    let mask = if secret { 0o007 } else { 0o022 };
+    if mode & mask != 0 {
+        let (severity, what) = if secret {
+            (Severity::High, "is readable or writable by everyone")
+        } else {
+            (Severity::Critical, "is writable by others than root")
+        };
+        out.push((severity, what.to_string()));
+    }
+    if secret && gid != 0 && Some(gid) != shadow_gid {
+        out.push((Severity::High, format!("belongs to group {gid}, not root or shadow, whose members can read it")));
+    }
+    // the mask limits what named entries and the owning group get
+    let limit = acl.iter().find(|(tag, _, _)| *tag == 0x10).map_or(7, |(_, rights, _)| *rights);
+    for (tag, rights, id) in acl {
+        let who = match *tag {
+            0x02 if *id != 0 => format!("user {id}"),
+            0x08 if *id != 0 && Some(*id) != shadow_gid => format!("group {id}"),
+            _ => continue,
+        };
+        let rights = rights & limit;
+        let (reads, writes) = (rights & 4 != 0, rights & 2 != 0);
+        if writes {
+            let severity = if secret { Severity::High } else { Severity::Critical };
+            out.push((severity, format!("has an access list that lets {who} write to it")));
+        } else if secret && reads {
+            out.push((Severity::High, format!("has an access list that lets {who} read it")));
         }
     }
-    for name in ctx.sys.dir_names("/etc/sudoers.d") {
-        let p = format!("/etc/sudoers.d/{name}");
-        if let Ok(m) = ctx.sys.symlink_metadata(&p) {
-            if crate::perms::group_or_others_write(m.mode()) || m.uid() != 0 {
-                col.push(
-                    Finding::new(Severity::Critical, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {p}"))
-                        .evidence(format!("{p} mode {} owner {}:{}", mode_string(m.mode()), m.uid(), m.gid()))
-                        .description("A sudoers file that others than root can change gives full root access.")
-                        .verify(Verify::cmd("stat").arg(&p))
-                        .verify("visudo -c"),
-                );
-            }
+    out
+}
+
+/// The number of the group shadow, from /etc/group.
+fn shadow_gid(sys: &SysRoot) -> Option<u32> {
+    let text = sys.read_string("/etc/group").ok()?;
+    text.lines().find_map(|line| {
+        let mut fields = line.split(':');
+        (fields.next() == Some("shadow")).then(|| fields.nth(1)?.parse().ok()).flatten()
+    })
+}
+
+fn check_sensitive_files(ctx: &ScanCtx, col: &mut Collector) {
+    let shadow = shadow_gid(ctx.sys);
+    let mut paths: Vec<String> =
+        ["/etc/passwd", "/etc/group", "/etc/shadow", "/etc/gshadow", "/etc/sudoers"].map(String::from).to_vec();
+    paths.extend(ctx.sys.dir_names("/etc/sudoers.d").into_iter().map(|name| format!("/etc/sudoers.d/{name}")));
+    for path in paths {
+        let Ok(m) = ctx.sys.symlink_metadata(&path) else { continue };
+        let acl = match ctx.sys.acl_of(&path, false) {
+            crate::sys::Acl::Entries(entries) => entries,
+            _ => Vec::new(),
+        };
+        let problems = sensitive_file_problems(&path, (m.uid(), m.gid(), m.mode()), &acl, shadow);
+        let Some(severity) = problems.iter().map(|p| p.0).max() else { continue };
+        let what: Vec<&str> = problems.iter().map(|p| p.1.as_str()).collect();
+        let sudoers_file = path.starts_with("/etc/sudoers.d/");
+        let mut finding = Finding::new(severity, MODULE, "FS-SENSITIVE-PERMS", format!("Wrong permissions on {path}"))
+            .evidence(format!(
+                "{path} mode {} owner {}:{}\n{}",
+                mode_string(m.mode()),
+                m.uid(),
+                m.gid(),
+                what.join("\n")
+            ))
+            .verify(Verify::cmd("stat").arg(&path))
+            .verify(Verify::cmd("getfacl").arg(&path));
+        if sudoers_file {
+            finding = finding
+                .description(format!(
+                    "The file {}. A sudoers file that others than root can change gives full root access.",
+                    what.join(", ")
+                ))
+                .verify("visudo -c");
+        } else {
+            finding = finding
+                .path(&path)
+                .description(format!("The file {}. The Debian default is root-owned and 0644 (passwd/group), 0640 root:shadow (shadow/gshadow) or 0440 (sudoers), without an access list.", what.join(", ")))
+                .verify("dpkg --verify passwd sudo");
         }
+        col.push(finding);
     }
 }

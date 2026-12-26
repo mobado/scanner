@@ -450,7 +450,7 @@ saving a baseline as root clears only the baseline's change, not the whitelist's
 | `FS-SUID-TEMP` | Critical | A SUID/SGID file in `/tmp`, `/dev/shm`, `/home` or `/var/www` |
 | `FS-SUID-WRITABLE` | Critical | A world-writable SUID/SGID file |
 | `FS-WORLD-WRITABLE` | High | A world-writable file or folder in a system location |
-| `FS-SENSITIVE-PERMS` | Critical/High | Wrong permissions on `passwd`, `shadow`, `sudoers` … |
+| `FS-SENSITIVE-PERMS` | Critical/High | Wrong permissions on `passwd`, `group`, `shadow`, `gshadow`, `sudoers` and `sudoers.d`: not owned by root, a mode that lets others write (or read the password files), `shadow`/`gshadow` in a group other than root or shadow (High), or an access list that lets another account read the password files (High) or write any of them |
 | `FS-SUID-SHELL` | Critical | A shell, interpreter, `find`, `vim` … with SUID root |
 | `FS-TMP-EXEC` | High–Low | Executable programs or scripts in `temp_dirs`, grouped per folder (High in `/dev/shm` or hidden); also when `/tmp` is held in memory. Git's sample hooks (`.git/hooks/*.sample`, byte for byte the templates in `/usr/share/git-core/templates/hooks`) are left out: git never runs them |
 | `FS-CAPABILITY` | Critical–Low | A file with capabilities that is not in `allowed_capability_files`; Critical for root-level rights on a shell/interpreter or in a temporary or home folder. The rights Debian's own packages give (such as `slock` of `suckless-tools`) are expected while the file is exactly what the package ships |

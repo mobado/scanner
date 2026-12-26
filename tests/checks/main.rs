@@ -119,6 +119,7 @@ mod saving_checks;
 mod scan_state_checks;
 mod scanner_dialogs_checks;
 mod sched_table_checks;
+mod sensitive_acl_checks;
 mod session_checks;
 mod shell_files_checks;
 mod shell_start_checks;
