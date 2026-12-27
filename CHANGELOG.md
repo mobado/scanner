@@ -2,6 +2,20 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.70
+Fixes only, from a review of 0.40.69. No new rules and no new exceptions. Two things may show again: findings whose text now hides more secrets, and modules that now say what they could not read.
+* **`--baseline-save` saves nothing when a module failed** or did not finish (failed, stopped at its time limit or not checked, and failed steps): it names them and leaves the old baseline as it was, as the automatic baseline already did. `tests/checks/baseline_save_checks.rs`.
+* **A socket without an owner is looked at three times** (a second apart) before it is reported (`NET-ORPHAN-LISTEN`, `NET-RAW-SOCKET`, `NET-SNIFFER`): one whose owner turns up is judged with that owner, one that is gone is counted in a note. `tests/checks/orphan_socket_checks.rs`.
+* **The built-in ports no longer silence a listener without an owner**: tcp/22 or tcp/1716 without a visible process is High again; only ports the whitelist adds itself are quiet. `tests/checks/orphan_socket_checks.rs`.
+* **More secrets are hidden**: the id and token of a Discord or Slack webhook and a Telegram bot's token in their addresses (the host stays), a `Cookie` header, curl's `-b`/`--cookie` with a `name=value`, a GitHub or Slack token standing by itself (`ghp_…`, `github_pat_…`, `xoxb-…`), and `ldapsearch -w`. The login part of an address now ends where its host does, so `https://x.example?mail=a@b.example` is shown as it is. A finding whose text changes this way is a new finding to an approval: **approved findings that held such a value may show again**. `tests/checks/redaction_checks.rs`.
+* **A file that could not be read is a gap**: an error of the disk or a network file system, a loop of links, a file root may not read. The module is `limited`, the file is named once, and the automatic baseline waits. Missing files, `/proc`, `/sys`, `/dev`, files that are not regular and files skipped for a person who may not read them are no gap, and without root nothing is named file by file. **A module may now say "limited" where it said "complete".** A FUSE file system mounted by root is still not opened and is named once; FUSE file systems no longer keep the automatic baseline back, and what the baseline holds in one is not reported as removed. `tests/checks/unreadable_checks.rs`, `scripts/fuse-test.sh`.
+* **The password dialog names the rule and level before the title**, and a title can no longer end its quote to show another rule, level or hash. `tests/checks/helper_checks.rs`.
+* **A history linked to `/dev/null` is looked for in every home** (`INT-LOG-DEVNULL`), also of accounts with their home outside `/home`, each once. `tests/checks/integration_test.rs`.
+* **A file root has written as a person is replaced whole**: a new file beside it is renamed over it, so a write that fails leaves the old file; a link at its place is refused. `tests/checks/saving_checks.rs`, `scripts/root-write-test.sh`.
+* **Decisions read a finding's values, not its text**: the explanations by apt, the automatic baseline, debsums and the grouping of ports go by the package, link, file and port recorded with the finding, which a name cannot shape. Texts, levels and subjects are as before, so approvals hold. `tests/checks/fact_checks.rs`.
+* **The nightly service and the helper may not make namespaces** (`RestrictNamespaces=yes`). `tests/helper_sandbox_checks.rs`.
+* `autobaseline::complete_existing` is split by part of the baseline, with no change in what it does. `tests/checks/baseline_completion_checks.rs`.
+
 ## 0.40.69
 Fixes only: three regressions of 0.40.68 and gaps in the same code. Every finding of 0.40.67 and 0.40.68 stays at least at its level, except the false web shells in PHP comments.
 * **A GRUB setting is read as the shell reads it** (`INT-BOOT-OPTIONS`): a comment after `GRUB_CMDLINE_LINUX="quiet init=/bin/sh"`, a later `; export …`, a quoted part glued to another (`"quiet "'init=/bin/sh'`) or a variable after the quotes hid the options in 0.40.68; 0.40.67 found them. `tests/checks/boot_option_checks.rs`.
