@@ -1302,7 +1302,7 @@ class Summary(Scripts):
         r"^  program file: [A-Za-z0-9 ,._-]{1,100}, (ELF program|script|launcher), \d{1,12} bytes$",
         r"^  nothing new at medium or above$",
         r"^no run came back$",
-        r"^  verdict: (the sample left nothing behind \(no process, file or connection\): nothing to find, not a miss|the sample left nothing behind but name lookups through the machine's resolver: nothing lasting to find, not a miss|found, the worst is (critical|high|medium)|the sample did something the scanner did not report: look closer)$",
+        r"^  verdict: (the sample left nothing behind \(no process, file or connection\): nothing to find, not a miss|the sample only tried to look up an address \(through the machine's resolver\): nothing lasting to find, not a miss|found, the worst is (critical|high|medium)|the sample did something the scanner did not report: look closer)$",
     ]
 
     def only_allowed(self, text):
@@ -1426,30 +1426,37 @@ class Summary(Scripts):
                 self.assertNotIn(forbidden, text)
             time.sleep(1.1)
 
-    def test_name_lookups_through_the_machines_resolver_are_no_miss(self):
-        # 7 of 20 samples (series of 2026-12-27) ended at once and left only the sockets the
-        # machine's resolver opened for their lookups; summarized as a miss until 0.40.70
+    def test_a_sample_that_only_looked_up_a_name_has_a_verdict_of_its_own(self):
+        # 13 of 40 samples (series of 2026-12-27) ended at once and left only the sockets the
+        # machine's resolver opened for their lookups; summarized as a miss until then
         self.set_up()
         resolver = "/usr/lib/systemd/systemd-resolved"
         lookup = {"proto": "udp", "state": "ESTABLISHED", "remote_addr": "10.77.0.1", "remote_port": 53, "local_port": 40000, "exe": resolver, "cmdline": resolver}
-        report = {"findings": [{"rule": "BASE-HOME-PROGRAM-NEW", "severity": "medium", "title": "a"}], "inventory": {"connections": [lookup]}}
         quiet = (f"LAB: lab shell 500\nLAB: processes before:\nroot 1 0\nLAB: starting {HASH} as anna\nLAB: files made or changed since the start:\n"
                  "LAB: processes and sockets after 180 s:\nroot 1 0 /sbin/init\nLAB: all processes after:\nroot 1 0\nLAB: done\n")
+        only_looked_up = "verdict: the sample only tried to look up an address (through the machine's resolver)"
+        unseen = "verdict: the sample did something the scanner did not report"
         for console, connection, expected in [
-            (quiet, lookup, "verdict: the sample left nothing behind but name lookups through the machine's resolver"),
-            # as root it could have changed the resolver: the socket counts
-            (quiet.replace(" as anna", " as root"), lookup, "verdict: the sample did something the scanner did not report"),
-            # any other program's socket counts as before
-            (quiet, dict(lookup, exe="/usr/bin/curl", cmdline="/usr/bin/curl"), "verdict: the sample did something the scanner did not report"),
+            (quiet, lookup, only_looked_up),
+            # the sample's own programs: whatever system program it uses, the socket is the sample's
+            (quiet, dict(lookup, exe="/usr/bin/curl", cmdline="/usr/bin/curl"), unseen),
+            (quiet, dict(lookup, exe="/usr/bin/python3", cmdline="/usr/bin/python3"), unseen),
+            (quiet, dict(lookup, exe="/usr/bin/bash", cmdline="/usr/bin/bash"), unseen),
+            # the resolver by another path, to another address or another port
+            (quiet, dict(lookup, exe="/tmp/systemd-resolved", cmdline="/tmp/systemd-resolved"), unseen),
+            (quiet, dict(lookup, remote_addr="203.0.113.9"), unseen),
+            (quiet, dict(lookup, remote_port=853), unseen),
+            # as root it could have changed the resolver: its socket counts
+            (quiet.replace(" as anna", " as root"), lookup, unseen),
         ]:
             self.fixture([], console=console.encode())
-            (self.root / "fixture" / "report.json").write_text(json.dumps(dict(report, inventory={"connections": [connection]})))
+            report = {"findings": [{"rule": "BASE-HOME-PROGRAM-NEW", "severity": "medium", "title": "a"}], "inventory": {"connections": [connection]}}
+            (self.root / "fixture" / "report.json").write_text(json.dumps(report))
             done, _ = self.run_script("as-scanlab.sh")
             self.assertEqual(done.returncode, 0, done.stderr)
             text = sorted(p for p in self.results() if p.is_dir())[-1].joinpath("summary.txt").read_text()
             self.only_allowed(text)
-            self.assertIn(expected, text)
-            self.assertIn("(system folder, the name", text)
+            self.assertIn(expected, text, connection)
             time.sleep(1.1)
 
     def test_a_sample_that_left_nothing_is_no_miss_and_one_that_did_something_unseen_is_told(self):
