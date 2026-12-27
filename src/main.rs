@@ -745,8 +745,7 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
 
     if let Some(path) = &cli.baseline_save {
-        // the same decision as the automatic baseline's: the old baseline, its backup and the
-        // nightly run's references are left as they are
+        // as the automatic baseline decides; the old baseline and the nightly references stay
         let cut = report.kept_from_a_baseline();
         if !cut.is_empty() {
             bail!(

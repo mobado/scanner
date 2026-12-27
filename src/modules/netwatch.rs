@@ -232,9 +232,63 @@ struct Holding<'a> {
 
 /// Raw sockets: a program with one builds its own packets, which the connection tables do not show.
 /// Mirai and similar malware scan for new victims this way.
+/// A raw socket as it is looked at again ([`super::net_proc::orphans`]): IPv6 or not, its protocol
+/// and its address.
+type RawKey = (bool, u16, IpAddr);
+/// Raw sockets as (what they are, inode).
+type RawSockets = Vec<(RawKey, u64)>;
+
+/// The raw sockets of a look: by what they are, with the process that holds each.
+fn raw_look(ctx: &ScanCtx) -> Option<BTreeMap<RawKey, Option<u32>>> {
+    let owners = crate::procinfo::socket_owners(ctx.sys)?;
+    let mut all = Vec::new();
+    for (file, v6) in [("/proc/net/raw", false), ("/proc/net/raw6", true)] {
+        match ctx.sys.read_string(file) {
+            Ok(text) => all.extend(
+                raw_sockets(&text, v6)
+                    .into_iter()
+                    .map(|(protocol, address, _, inode)| ((v6, protocol, address), owners.get(&inode).copied())),
+            ),
+            Err(e) if e.is_not_found() => {}
+            Err(_) => return None,
+        }
+    }
+    Some(super::net_proc::orphans::by_identity(all))
+}
+
+/// The raw sockets without an owner, confirmed on the running system: those still without one, and
+/// those whose owner turned up, with it.
+fn confirm_raw(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    unowned: Vec<(RawKey, u64)>,
+) -> (RawSockets, Vec<(RawKey, u64, u32)>) {
+    use super::net_proc::orphans;
+    if unowned.is_empty() || !ctx.sys.is_live() {
+        return (unowned, Vec::new());
+    }
+    let keys: Vec<RawKey> = unowned.iter().map(|(k, _)| *k).collect::<BTreeSet<_>>().into_iter().collect();
+    let confirmed = orphans::confirm(keys, orphans::PAUSE, || raw_look(ctx));
+    if confirmed.gone > 0 {
+        col.note(format!(
+            "{} raw socket(s) had no owner process only for a moment (opened or closed while the scan read the processes) \u{2013} not reported",
+            confirmed.gone
+        ));
+    }
+    let late = unowned
+        .iter()
+        .filter_map(|(k, inode)| confirmed.owned.iter().find(|(o, _)| o == k).map(|(_, pid)| (*k, *inode, *pid)))
+        .collect();
+    (unowned.into_iter().filter(|(k, _)| confirmed.unowned.contains(k)).collect(), late)
+}
+
 fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSet<String>) {
+    // the owners that turned up only when the raw sockets were looked at again; declared before
+    // `found`, which holds them
+    #[allow(clippy::needless_late_init)]
+    let later: Vec<ProcInfo>;
     let mut found: BTreeMap<String, Holding> = BTreeMap::new();
-    let mut unowned: BTreeSet<(u16, u64)> = BTreeSet::new();
+    let mut unowned: RawSockets = Vec::new();
     let mut cmdlines = super::net_proc::Cmdlines::default();
     for (file, v6) in [("/proc/net/raw", false), ("/proc/net/raw6", true)] {
         let Ok(text) = ctx.sys.read_string(file) else { continue };
@@ -258,7 +312,7 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
                 exe: first.and_then(|p| p.exe.clone()),
             });
             if owners.is_empty() && SENDING.contains(&protocol) {
-                unowned.insert((protocol, inode));
+                unowned.push(((v6, protocol, address), inode));
             }
             for p in owners {
                 let program = p.exe_path().map(str::to_string).unwrap_or_else(|| p.display_name());
@@ -271,6 +325,28 @@ fn check_raw_sockets(ctx: &ScanCtx, col: &mut Collector, of_no_package: &BTreeSe
             }
         }
     }
+    let (unowned, late) = confirm_raw(ctx, col, unowned);
+    later = late
+        .iter()
+        .filter(|(_, _, pid)| !ctx.processes.iter().any(|p| p.pid == *pid))
+        .filter_map(|(_, _, pid)| crate::procinfo::read_proc(ctx.sys, *pid))
+        .collect();
+    for ((_, protocol, _), inode, pid) in late {
+        let Some(p) = ctx.processes.iter().chain(&later).find(|p| p.pid == pid) else { continue };
+        if let Some(c) = col.inventory.connections.iter_mut().find(|c| c.inode == inode && c.proto.starts_with("raw")) {
+            (c.pid, c.process, c.cmdline, c.exe) =
+                (Some(p.pid), Some(p.display_name()), Some(cmdlines.of(p)), p.exe.clone());
+        }
+        let program = p.exe_path().map(str::to_string).unwrap_or_else(|| p.display_name());
+        let entry = found.entry(program).or_default();
+        if !entry.processes.iter().any(|known| known.pid == p.pid) {
+            entry.processes.push(p);
+        }
+        entry.protocols.insert(protocol);
+        entry.sockets.insert(inode);
+    }
+    let unowned: BTreeSet<(u16, u64)> =
+        unowned.into_iter().map(|((_, protocol, _), inode)| (protocol, inode)).collect();
     for (program, Holding { processes, protocols, sockets }) in found {
         let Some(first) = processes.first() else { continue };
         let sends = protocols.iter().any(|p| SENDING.contains(p));
@@ -363,7 +439,7 @@ fn packet_protocol(protocol: u16) -> Option<&'static str> {
 fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
     let Ok(text) = ctx.sys.read_string("/proc/net/packet") else { return };
     let mut seen = BTreeSet::new();
-    let mut unowned = 0;
+    let mut unowned: Vec<(u16, u64)> = Vec::new();
     for (protocol, inode) in packet_sockets(&text) {
         // all protocols, or IPv4 or IPv6 alone (BPFDoor's listener reads IP packets); ARP and
         // 802.1X are left out
@@ -372,27 +448,45 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
         // a DHCP client's IPv4 socket cannot be told apart from others without root: only the
         // sockets for all protocols are counted then
         if owners.is_empty() && (protocol == 0x0003 || ctx.privileged) {
-            unowned += 1;
+            unowned.push((protocol, inode));
         }
         for p in owners {
-            let exe = p.exe_path().unwrap_or("");
-            let installed = crate::exceptions::is_package_program(exe);
-            let name = p.display_name();
-            if (installed && p.is_program(&NETWORK_SERVICES)) || !seen.insert(p.pid) {
-                continue;
-            }
-            let capture = installed && p.is_program(&["tcpdump", "dumpcap", "tshark", "wireshark"]);
-            col.push(
-                Finding::new(if capture { Severity::Medium } else { Severity::High }, MODULE, "NET-SNIFFER", format!("Program reads all network traffic: {name}"))
-                    .pid(p.pid)
-.evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket ({what}), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
-                    .about([p.subject(ctx)])
-                    .description("A raw packet socket sees every frame on the network card, including unencrypted logins. tcpdump and Wireshark do that when you run them; anything else doing it needs an explanation.")
-                    .verify("ss -f link -a -p")
-                    .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid)),
-            );
+            sniffer(ctx, col, p, what, inode, &mut seen);
         }
     }
+    // on the running system, confirmed before they are reported; an owner that turns up is
+    // judged as the others
+    if !unowned.is_empty() && ctx.sys.is_live() {
+        use super::net_proc::orphans;
+        let keys: Vec<u16> = unowned.iter().map(|(p, _)| *p).collect::<BTreeSet<_>>().into_iter().collect();
+        let confirmed = orphans::confirm(keys, orphans::PAUSE, || {
+            let owners = crate::procinfo::socket_owners(ctx.sys)?;
+            let text = ctx.sys.read_string("/proc/net/packet").ok()?;
+            Some(orphans::by_identity(
+                packet_sockets(&text).into_iter().map(|(p, inode)| (p, owners.get(&inode).copied())),
+            ))
+        });
+        for (protocol, pid) in &confirmed.owned {
+            let found = ctx
+                .processes
+                .iter()
+                .find(|p| p.pid == *pid)
+                .cloned()
+                .or_else(|| crate::procinfo::read_proc(ctx.sys, *pid));
+            let (Some(p), Some(what)) = (found, packet_protocol(*protocol)) else { continue };
+            for (_, inode) in unowned.iter().filter(|(q, _)| q == protocol) {
+                sniffer(ctx, col, &p, what, *inode, &mut seen);
+            }
+        }
+        if confirmed.gone > 0 {
+            col.note(format!(
+                "{} raw packet socket(s) had no owner process only for a moment (opened or closed while the scan read the processes) \u{2013} not reported",
+                confirmed.gone
+            ));
+        }
+        unowned.retain(|(p, _)| confirmed.unowned.contains(p));
+    }
+    let unowned = unowned.len();
     if unowned > 0 {
         let (severity, why) = if ctx.privileged {
             (Severity::High, "no process owns it, although the scan runs as root")
@@ -408,6 +502,27 @@ fn check_packet_sockets(ctx: &ScanCtx, col: &mut Collector) {
                 .verify("cat /proc/net/packet"),
         );
     }
+}
+
+/// A process that holds a raw packet socket: a finding, unless it is an installed network service
+/// or was already told.
+fn sniffer(ctx: &ScanCtx, col: &mut Collector, p: &ProcInfo, what: &str, inode: u64, seen: &mut BTreeSet<u32>) {
+    let exe = p.exe_path().unwrap_or("");
+    let installed = crate::exceptions::is_package_program(exe);
+    let name = p.display_name();
+    if (installed && p.is_program(&NETWORK_SERVICES)) || !seen.insert(p.pid) {
+        return;
+    }
+    let capture = installed && p.is_program(&["tcpdump", "dumpcap", "tshark", "wireshark"]);
+    col.push(
+        Finding::new(if capture { Severity::Medium } else { Severity::High }, MODULE, "NET-SNIFFER", format!("Program reads all network traffic: {name}"))
+            .pid(p.pid)
+            .evidence(format!("PID {} UID {} exe={}\ncmdline=\"{}\"\nraw packet socket ({what}), inode {inode}", p.pid, p.uid, p.exe.as_deref().unwrap_or("?"), clip(&p.cmdline_str(), 300)))
+            .about([p.subject(ctx)])
+            .description("A raw packet socket sees every frame on the network card, including unencrypted logins. tcpdump and Wireshark do that when you run them; anything else doing it needs an explanation.")
+            .verify("ss -f link -a -p")
+            .verify(Verify::cmd("ps -o pid,user,lstart,cmd -p").arg(p.pid)),
+    );
 }
 
 /// Firewall rules in `nft list ruleset` that redirect traffic. Rules managed by Docker, libvirt and

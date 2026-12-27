@@ -502,6 +502,22 @@ pub fn list_pids(sys: &SysRoot) -> Vec<u32> {
     pids
 }
 
+/// Which process holds each socket now: inode -> the first process id found with it. Every
+/// process's descriptors are read once; the running step's time limit (`deadline`) ends the look
+/// early, and then `None`, since a cut look cannot tell that a socket has no owner.
+pub fn socket_owners(sys: &SysRoot) -> Option<std::collections::HashMap<u64, u32>> {
+    let mut owners = std::collections::HashMap::new();
+    for pid in list_pids(sys) {
+        if crate::deadline::passed() {
+            return None;
+        }
+        for (_, inode) in socket_fds(sys, &format!("/proc/{pid}")).1 {
+            owners.entry(inode).or_insert(pid);
+        }
+    }
+    Some(owners)
+}
+
 /// The descriptor number a path refers to in the process that names it.
 pub(crate) fn descriptor(path: &str) -> Option<u32> {
     if path == "/dev/stdin" {

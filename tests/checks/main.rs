@@ -99,6 +99,7 @@ mod new_checks;
 mod night_flow_checks;
 mod nightly_checks;
 mod nightly_single_read;
+mod orphan_socket_checks;
 mod output_cap_checks;
 mod own_source_checks;
 mod ownership_checks;

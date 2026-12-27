@@ -28,6 +28,8 @@ mod hidden;
 pub use hidden::find_hidden_deep;
 pub use hidden::*;
 
+pub mod orphans;
+
 pub const MODULE: &str = "net_proc";
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
@@ -62,6 +64,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let of_no_package = correlate::of_no_package(ctx, &programs.into_iter().collect::<Vec<_>>());
 
     let mut cmdlines = sockets::Cmdlines::default();
+    // listeners without an owner: confirmed after the loop, with their place in `connections`
+    let mut orphans: Vec<(usize, &SocketEntry)> = Vec::new();
     for (done, s) in sockets.iter().enumerate() {
         // the module's time is up: the sockets that are left are not looked at (see `deadline`)
         if crate::deadline::passed() {
@@ -90,7 +94,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         });
 
         if pids.is_empty() {
-            check_orphan(ctx, s, col);
+            if orphan_candidate(ctx, s) {
+                orphans.push((connections.len() - 1, s));
+            }
             continue;
         }
         // socket activation: systemd (PID 1) and the service both hold the socket; report the service
@@ -102,6 +108,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             }
         }
     }
+    let mut judged = Judged { reported: &mut reported, of_no_package: &of_no_package, cmdlines: &mut cmdlines };
+    judge_orphans(ctx, col, &orphans, &mut connections, &mut judged);
     col.inventory.connections = connections;
     show_all_sockets(&mut col.findings[first_finding..], &sockets, &by_pid);
     super::net_group::group_listener_findings(col, first_finding);
@@ -617,11 +625,81 @@ pub fn local_only_service(names: &[String], cmdline: &str, port: u16) -> Option<
     None
 }
 
-fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
-    if !s.is_listening() || s.inode == 0 || !ctx.privileged {
+/// What the listeners whose owner turns up late are judged with, as the others were.
+struct Judged<'a> {
+    reported: &'a mut HashSet<(String, u32)>,
+    of_no_package: &'a BTreeSet<String>,
+    cmdlines: &'a mut sockets::Cmdlines,
+}
+
+/// A listener of the scan's own reading without an owner, as it is looked at again: by its protocol,
+/// address and port.
+fn listener_key(s: &SocketEntry) -> (&'static str, IpAddr, u16) {
+    (s.proto.name(), s.local.ip(), s.local.port())
+}
+
+/// The listeners without an owner: on the running system confirmed first ([`orphans`]), then
+/// reported, or judged with the owner that turned up; on another root reported at once, as before.
+fn judge_orphans(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    found: &[(usize, &SocketEntry)],
+    connections: &mut [Connection],
+    judged: &mut Judged,
+) {
+    if found.is_empty() {
         return;
     }
-    if ctx.cfg.is_listen_allowed(s.proto.family(), s.local.port()) {
+    if !ctx.sys.is_live() {
+        for (_, s) in found {
+            check_orphan(ctx, s, col);
+        }
+        return;
+    }
+    let keys: Vec<_> = found.iter().map(|(_, s)| listener_key(s)).collect::<BTreeSet<_>>().into_iter().collect();
+    let confirmed = orphans::confirm(keys, orphans::PAUSE, || {
+        let sockets = hidden::sockets_now(ctx).ok()?;
+        let owners = crate::procinfo::socket_owners(ctx.sys)?;
+        Some(orphans::by_identity(
+            sockets.iter().filter(|s| s.is_listening()).map(|s| (listener_key(s), owners.get(&s.inode).copied())),
+        ))
+    });
+    for (at, s) in found {
+        let key = listener_key(s);
+        if confirmed.unowned.contains(&key) {
+            check_orphan(ctx, s, col);
+        } else if let Some((_, pid)) = confirmed.owned.iter().find(|(k, _)| *k == key) {
+            let Some(p) = ctx
+                .processes
+                .iter()
+                .find(|p| p.pid == *pid)
+                .cloned()
+                .or_else(|| crate::procinfo::read_proc(ctx.sys, *pid))
+            else {
+                continue;
+            };
+            let c = &mut connections[*at];
+            (c.pid, c.process, c.cmdline, c.exe) =
+                (Some(p.pid), Some(p.display_name()), Some(judged.cmdlines.of(&p)), p.exe.clone());
+            check_socket_owner(ctx, s, &p, col, judged.reported, judged.of_no_package);
+        }
+    }
+    if confirmed.gone > 0 {
+        col.note(format!(
+            "{} listening socket(s) had no owner process only for a moment (opened or closed while the scan read the processes) \u{2013} not reported",
+            confirmed.gone
+        ));
+    }
+}
+
+/// Is this socket one [`check_orphan`] would judge: a listener with an inode, seen as root, on a
+/// port no setting allows?
+fn orphan_candidate(ctx: &ScanCtx, s: &SocketEntry) -> bool {
+    s.is_listening() && s.inode != 0 && ctx.privileged && !ctx.cfg.is_listen_allowed(s.proto.family(), s.local.port())
+}
+
+fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
+    if !orphan_candidate(ctx, s) {
         return;
     }
     // kernel NFS services (the NFSv4.0 callback, lockd) listen without a process; if their kernel

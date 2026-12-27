@@ -145,7 +145,7 @@ pub fn stays_hidden<T: Ord + Clone>(
 }
 
 /// The four /proc/net files as they are now.
-fn sockets_now(ctx: &ScanCtx) -> Result<Vec<SocketEntry>> {
+pub(crate) fn sockets_now(ctx: &ScanCtx) -> Result<Vec<SocketEntry>> {
     let mut all = Vec::new();
     for proto in Proto::ALL {
         match ctx.sys.read_string_max(proto.proc_file(), LARGE_READ) {
