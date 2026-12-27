@@ -801,3 +801,51 @@ fn hide_after_secret_option(line: &str) -> String {
     }
     line.to_string()
 }
+
+/// What a text is replaced by when hiding its secrets failed inside ([`hide_guarded`]): nothing of
+/// the text is shown, since nobody can tell what in it was secret.
+pub const UNCHECKED: &str = "<hidden: this text could not be checked for secrets>";
+
+thread_local! {
+    /// Is this thread hiding a text with [`hide_guarded`]? Then a crash prints nothing of it.
+    static GUARDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`Known::hide`] and [`hide`] on `text`, and if that crashes, `text` replaced by [`UNCHECKED`].
+/// True when it crashed. The message of such a crash is not printed: a panic's message may quote
+/// the text it was given. `crash_on`: for tests, a text that makes it crash (see
+/// `TimeLimits::test_redaction_crash`).
+pub fn hide_guarded(text: &mut String, spaced: &Known, crash_on: Option<&str>) -> bool {
+    static QUIET: std::sync::Once = std::sync::Once::new();
+    QUIET.call_once(|| {
+        let before = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if GUARDING.with(std::cell::Cell::get) {
+                eprintln!("scanner: hiding the secrets of a text failed inside; the text is left out");
+            } else {
+                before(info);
+            }
+        }));
+    });
+    GUARDING.with(|g| g.set(true));
+    let mut work = std::mem::take(text);
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if crash_on.is_some_and(|c| !c.is_empty() && work.contains(c)) {
+            panic!("a crash for a test");
+        }
+        spaced.hide(&mut work);
+        hide(&mut work);
+        work
+    }));
+    GUARDING.with(|g| g.set(false));
+    match ran {
+        Ok(done) => {
+            *text = done;
+            false
+        }
+        Err(_) => {
+            *text = UNCHECKED.to_string();
+            true
+        }
+    }
+}

@@ -76,6 +76,9 @@ pub struct TimeLimits {
     /// For tests: what a module's process may send back instead of [`worker::MODULE_OUTPUT`].
     /// Only on a test root.
     pub test_module_output: Option<u64>,
+    /// For tests: a text that makes the hiding of secrets crash in every text that holds it. Only
+    /// on a test root.
+    pub test_redaction_crash: Option<String>,
 }
 
 /// The steps of a scan besides the modules, each with a time limit of its own (a module's) and
@@ -526,14 +529,26 @@ fn steps_after_modules(
     (compared, failed_steps)
 }
 
-/// Pass everything that carries text from the system through [`crate::redact`].
-fn hide_secrets(col: &mut Collector, modules: &mut [crate::report::ModuleStatus], spaced: &crate::redact::Known) {
+/// The failed step when hiding the secrets of a text failed inside (see [`hide_secrets`]).
+pub const HIDING_FAILED: &str = "the hiding of secrets";
+
+/// Pass everything that carries text from the system through [`crate::redact`]. A text whose
+/// hiding fails inside is replaced by [`crate::redact::UNCHECKED`] and the rest goes on; true when
+/// that happened. `crash_on`: for tests (see [`TimeLimits::test_redaction_crash`]).
+fn hide_secrets(
+    col: &mut Collector,
+    modules: &mut [crate::report::ModuleStatus],
+    spaced: &crate::redact::Known,
+    crash_on: Option<&str>,
+) -> bool {
+    let failed = std::cell::Cell::new(false);
     let hide = |text: &mut String| {
-        spaced.hide(text);
-        crate::redact::hide(text);
+        if crate::redact::hide_guarded(text, spaced, crash_on) {
+            failed.set(true);
+        }
     };
     for f in &mut col.findings {
-        f.hide_secrets(spaced);
+        f.hide_secrets_with(&hide);
     }
     col.notes.iter_mut().chain(&mut col.gaps).for_each(hide);
     for module in modules {
@@ -551,6 +566,7 @@ fn hide_secrets(col: &mut Collector, modules: &mut [crate::report::ModuleStatus]
     for unit in &mut col.inventory.units {
         unit.exec.iter_mut().for_each(hide);
     }
+    failed.get()
 }
 
 /// What the tools and the post-module checks (the baseline's package checks) left out.
@@ -631,6 +647,7 @@ pub fn run_scan(sys: &SysRoot, cfg: &Config, opts: &ScanOptions, progress: &dyn 
         processes_read_at: None,
         spaced: crate::redact::Known::default(),
         key,
+        redaction_crash: opts.time.test_redaction_crash.clone().filter(|_| !sys.is_live()),
     };
     let asked: Vec<ModuleId> = ModuleId::ALL.iter().copied().filter(|m| opts.modules.contains(m)).collect();
     let watch = opts.time.on_hang.clone().map(|on_hang| Watch::start(header.clone(), cfg.clone(), asked, on_hang));
@@ -1166,6 +1183,8 @@ struct Header {
     spaced: crate::redact::Known,
     /// What hidden values are told apart by (see `redact::set_key`).
     key: Option<Vec<u8>>,
+    /// For tests: see [`TimeLimits::test_redaction_crash`].
+    redaction_crash: Option<String>,
 }
 
 impl Header {
@@ -1182,6 +1201,7 @@ impl Header {
             processes_read_at: None,
             spaced: crate::redact::Known::default(),
             key: None,
+            redaction_crash: None,
         }
     }
 }
@@ -1196,7 +1216,7 @@ fn finish(
     modules_run: Vec<String>,
     tools_run: Vec<String>,
     compared: Compared,
-    failed_steps: Vec<String>,
+    mut failed_steps: Vec<String>,
     processes_age_secs: Option<u64>,
 ) -> Report {
     crate::redact::set_key(header.key.clone());
@@ -1208,7 +1228,14 @@ fn finish(
     col.findings.iter_mut().for_each(Finding::make_visible);
     col.notes = col.notes.iter().map(|n| crate::display::text(n)).collect();
     // no secret value goes into the report: everything has been judged on the original text by now
-    hide_secrets(&mut col, &mut module_status, &header.spaced);
+    if hide_secrets(&mut col, &mut module_status, &header.spaced, header.redaction_crash.as_deref()) {
+        // the report is incomplete, and no baseline is made of it (`Report::kept_from_a_baseline`)
+        failed_steps.push(HIDING_FAILED.to_string());
+        col.gap(format!(
+            "scan: NOT CHECKED \u{2013} {HIDING_FAILED} failed inside for some texts; each is replaced by {:?}, and the rest of the report is kept",
+            crate::redact::UNCHECKED
+        ));
+    }
     let Compared {
         baseline_compared, upgraded_files, updated_packages, new_since_baseline, baseline_unreadable, ..
     } = compared;

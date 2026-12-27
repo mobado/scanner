@@ -426,10 +426,14 @@ impl Finding {
     /// read as they were built. `spaced` are the secrets with spaces of the processes' command lines
     /// ([`crate::redact::Known`]).
     pub fn hide_secrets(&mut self, spaced: &crate::redact::Known) {
-        let hide = |text: &mut String| {
+        self.hide_secrets_with(&|text: &mut String| {
             spaced.hide(text);
             crate::redact::hide(text);
-        };
+        });
+    }
+
+    /// [`Self::hide_secrets`] with `hide` doing the hiding of each text.
+    pub fn hide_secrets_with(&mut self, hide: &dyn Fn(&mut String)) {
         hide(&mut self.title);
         hide(&mut self.evidence);
         hide(&mut self.description);
