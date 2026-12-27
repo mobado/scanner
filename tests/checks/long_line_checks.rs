@@ -30,8 +30,10 @@ fn long(pattern: &str, share: usize) -> String {
     pattern.repeat(size * 1024 / share / pattern.len())
 }
 
-/// The patterns whose line took more than 5 s of processor time, or more than three times as long
+/// The patterns whose line took more than 15 s of processor time, or more than three times as long
 /// as a line of half the length (a search that starts over at every place takes four times as long).
+/// The 15 s leave room for a slower or busier machine (a CI runner took 6 s for `a|`, which takes
+/// 4.4 s here); a search that starts over at every place still fails, by the growth.
 /// Each length is measured three times and the least taken: one slow run is no slow search.
 fn too_slow(work: impl Fn(&str)) -> Vec<String> {
     let mut slow = Vec::new();
@@ -40,7 +42,7 @@ fn too_slow(work: impl Fn(&str)) -> Vec<String> {
         let half = best_of_three(|| work(&short));
         let took = best_of_three(|| work(&full));
         eprintln!("{pattern:?}: {took:?} (half the length: {half:?})");
-        if took > Duration::from_secs(5) || !grows_linearly(half, took) {
+        if took > Duration::from_secs(15) || !grows_linearly(half, took) {
             slow.push(format!("{pattern:?}: {took:?}, half the length {half:?}"));
         }
     }
