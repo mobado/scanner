@@ -39,6 +39,8 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
         "ProtectHostname=yes",
         "RestrictRealtime=yes",
         "RestrictSUIDSGID=yes",
+        // a scan makes no namespaces of its own (not IPAddressDeny=, see the nightly service)
+        "RestrictNamespaces=yes",
         "LockPersonality=yes",
         "MemoryDenyWriteExecute=yes",
         "SystemCallArchitectures=native",

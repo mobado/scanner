@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 /// The lines of the nightly service that make it a sandbox.
 fn service_lines() -> Vec<String> {
     let text = fs::read_to_string("packaging/scanner-diff.service").expect("service");
-    const KEYS: [&str; 23] = [
+    const KEYS: [&str; 25] = [
         "ProtectSystem=",
         "ProtectHome=",
         "PrivateTmp=",
@@ -38,8 +38,27 @@ fn service_lines() -> Vec<String> {
         "RuntimeDirectory=",
         "StateDirectory=",
         "RuntimeDirectoryPreserve=",
+        "RestrictNamespaces=",
+        "IPAddressDeny=",
     ];
     text.lines().map(str::trim).filter(|l| KEYS.iter().any(|k| l.starts_with(k))).map(str::to_string).collect()
+}
+
+#[test]
+fn the_service_and_the_helper_make_no_namespaces_and_keep_the_network() {
+    // a scan makes no namespaces of its own; one that is made can hide what is in it
+    let service = service_lines();
+    assert!(service.iter().any(|l| l == "RestrictNamespaces=yes"), "{service:?}");
+    for mode in [Mode::Read, Mode::Change] {
+        assert!(sandbox_properties(mode).iter().any(|p| p == "RestrictNamespaces=yes"));
+    }
+    // no IPAddressDeny=: it holds for the whole unit, ExecStopPost=+ included, and would keep the
+    // alarm from going out over the network
+    let text = fs::read_to_string("packaging/scanner-diff.service").expect("service");
+    assert!(!text.lines().any(|l| l.trim().starts_with("IPAddressDeny=")));
+    for mode in [Mode::Read, Mode::Change] {
+        assert!(!sandbox_properties(mode).iter().any(|p| p.starts_with("IPAddressDeny=")));
+    }
 }
 
 #[test]

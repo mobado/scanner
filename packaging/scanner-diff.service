@@ -69,6 +69,10 @@ ProtectClock=yes
 ProtectHostname=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
+# A scan makes no namespaces of its own (it reads those of others through /proc). Not
+# IPAddressDeny=: it holds for the whole unit, ExecStopPost=+ included, and would stop the alarm
+# from going out over the network.
+RestrictNamespaces=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
