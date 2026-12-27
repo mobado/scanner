@@ -693,9 +693,14 @@ fn judge_orphans(
 }
 
 /// Is this socket one [`check_orphan`] would judge: a listener with an inode, seen as root, on a
-/// port no setting allows?
+/// port no setting allows? The built-in ports of applications hold only for packaged programs, and
+/// a listener without an owner is no packaged program: a hidden process on tcp/22 is reported. A
+/// port the person added holds for it, as before (the kernel's NFS server has no process).
 fn orphan_candidate(ctx: &ScanCtx, s: &SocketEntry) -> bool {
-    s.is_listening() && s.inode != 0 && ctx.privileged && !ctx.cfg.is_listen_allowed(s.proto.family(), s.local.port())
+    s.is_listening()
+        && s.inode != 0
+        && ctx.privileged
+        && !ctx.cfg.is_listen_allowed_for(s.proto.family(), s.local.port(), false)
 }
 
 fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
