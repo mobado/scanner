@@ -8,8 +8,21 @@ use scanner::modules::common::analyze_command;
 use std::time::Duration;
 
 /// Patterns that a line may repeat, each a trap for a search that starts over at every place.
-const PATTERNS: [&str; 12] =
-    ["nc ", "nc -", "$(", "<(", "`", "--password ", "-p", "a|", "' ", "\\x", "sh -c ", "curl "];
+const PATTERNS: [&str; 13] = [
+    "nc ",
+    "nc -",
+    "$(",
+    "<(",
+    "`",
+    "--password ",
+    "-p",
+    "a|",
+    "' ",
+    "\\x",
+    "sh -c ",
+    "curl ",
+    "://discord.com/api/webhooks/1/a,",
+];
 
 /// The pattern repeated to `share` of the size (4 MiB, or LONG_LINE_KIB).
 fn long(pattern: &str, share: usize) -> String {

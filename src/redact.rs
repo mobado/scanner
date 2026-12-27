@@ -590,7 +590,7 @@ fn service_secret(word: &str) -> Option<(usize, usize)> {
     let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
     let rest = &word[host_end..];
     let path = &rest[..rest
-        .find(|c: char| matches!(c, '?' | '#' | '"' | '\'' | '<' | '>') || c.is_whitespace())
+        .find(|c: char| matches!(c, '?' | '#' | '"' | '\'' | '<' | '>' | ',') || c.is_whitespace())
         .unwrap_or(rest.len())];
     let (a, b) = if DISCORD.contains(&host.as_str()) && path.starts_with("/api/") {
         let at = path.find("/webhooks/")? + "/webhooks/".len();
@@ -608,12 +608,22 @@ fn service_secret(word: &str) -> Option<(usize, usize)> {
 
 /// The line with the secret in each service's address ([`service_secret`]) hidden. It is looked
 /// for in the whole line, after the words, so an address is read the same in every place it stands.
+/// Each address is read only up to the next `://`, so the line is read once however many there are,
+/// and where two secrets touch, they are hidden as one.
 fn services(line: &str) -> String {
-    let ranges: Vec<(usize, usize)> = line
-        .match_indices("://")
-        .filter_map(|(at, _)| service_secret(&line[at..]).map(|(a, b)| (at + a, at + b)))
-        .filter(|&(a, _)| !line[a..].starts_with(HIDDEN))
-        .collect();
+    let starts: Vec<usize> = line.match_indices("://").map(|(at, _)| at).collect();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (i, &at) in starts.iter().enumerate() {
+        let end = starts.get(i + 1).map_or(line.len(), |&next| next);
+        let Some((a, b)) = service_secret(&line[at..end]).map(|(a, b)| (at + a, at + b)) else { continue };
+        if line[a..].starts_with(HIDDEN) {
+            continue;
+        }
+        match ranges.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => ranges.push((a, b)),
+        }
+    }
     if ranges.is_empty() {
         return line.to_string();
     }

@@ -384,3 +384,68 @@ fn what_only_looks_like_a_cookie_a_token_or_a_login_stays_as_it_is() {
         assert_eq!(hide_command_secrets(text), text);
     }
 }
+
+#[test]
+fn several_service_addresses_in_one_word_are_all_hidden_without_a_crash() {
+    for line in [
+        "DISCORD_WEBHOOKS=https://discord.com/api/webhooks/11/Zq9aaa,https://discord.com/api/webhooks/22/Zq9bbb",
+        "https://hooks.slack.com/services/https://hooks.slack.com/services/Zq9b",
+        "https://hooks.slack.com/services/T1/B1/Zq9a,https://hooks.slack.com/services/T2/B2/Zq9b",
+        "https://api.telegram.org/botZq9a,https://api.telegram.org/botZq9b/sendMessage",
+        "https://api.telegram.org/bothttps://api.telegram.org/botZq9b",
+        "x=https://discord.com/api/webhooks/1/Zq9a,https://hooks.slack.com/services/T/B/Zq9b,https://api.telegram.org/bot1:Zq9c/x",
+    ] {
+        let shown = hide_command_secrets(line);
+        assert!(!shown.contains("Zq9"), "{line} -> {shown}");
+        assert_eq!(hide_command_secrets(&shown), shown, "hidden once is hidden: {line}");
+    }
+}
+
+#[test]
+fn no_mix_of_the_forms_that_are_hidden_makes_the_hiding_crash() {
+    // pieces of every form the redaction knows, glued together in random orders and with random
+    // separators: whatever comes out, it comes out
+    const PIECES: [&str; 24] = [
+        "https://discord.com/api/webhooks/1/a",
+        "https://hooks.slack.com/services/",
+        "https://api.telegram.org/bot",
+        "://",
+        "https://u:p@h/x",
+        "?mail=a@b",
+        "-H",
+        "'Cookie: s=1'",
+        "Cookie:",
+        "a=b;",
+        "curl",
+        "-b",
+        "--cookie=",
+        "ghp_aaaaaaaaaaaaaaaaaaaaaaaa",
+        "xoxb-1111111111111111",
+        "ldapsearch",
+        "-w",
+        "PASSWORD=",
+        "--password",
+        "\"",
+        "'",
+        "{\"token\": \"",
+        "<hidden>",
+        "é",
+    ];
+    const GLUE: [&str; 7] = ["", " ", ",", "/", "\"", "=", "\n"];
+    let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut next = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    for _ in 0..20_000 {
+        let mut line = String::new();
+        for _ in 0..1 + next(8) {
+            line.push_str(PIECES[next(PIECES.len())]);
+            line.push_str(GLUE[next(GLUE.len())]);
+        }
+        let shown = std::panic::catch_unwind(|| hide_command_secrets(&line));
+        assert!(shown.is_ok(), "the hiding crashed on {line:?}");
+    }
+}
