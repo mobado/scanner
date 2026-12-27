@@ -22,6 +22,8 @@ pub struct Reported {
     odd_names: BTreeSet<String>,
     big_dirs: BTreeSet<String>,
     deep_dirs: BTreeSet<String>,
+    #[serde(default)]
+    unreadable: BTreeSet<String>,
 }
 
 /// What a file whose name is not text holds, checked here, since the checks that go by name left it
@@ -165,7 +167,6 @@ impl Reported {
                     .verify(Verify::cmd("find").arg(&dir).arg("-maxdepth").arg("300").arg("-type").arg("f")),
             );
         }
-        let mounts = log.fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
         let odd: Vec<(String, std::path::PathBuf)> =
             log.odd_names.into_iter().filter(|(shown, _)| self.odd_names.insert(shown.clone())).collect();
         let (system, elsewhere): (Vec<_>, Vec<_>) =
@@ -238,7 +239,7 @@ impl Reported {
                 .collect(),
             col,
         );
-        add_notes(module, mounts.map(|(point, user)| format!("{point} is a FUSE file system that user {user} mounted: nothing in it was looked at, since its program decides whether a question is ever answered")).collect(), col);
+        self.report_unread(module, (log.fuse, log.root_fuse), log.unreadable, log.unreadable_more, &log.unread, col);
         let mut notes = Vec::new();
         for (path, refusal) in log.refused {
             if !self.refused.insert(path.clone()) {
@@ -281,6 +282,35 @@ impl Reported {
                     .verify(Verify::cmd("ls -ls").arg(&first))
                     .verify(Verify::cmd("tail -c 4096").arg(&first)),
             );
+        }
+    }
+}
+
+impl Reported {
+    /// The FUSE file systems that were met (a user's, and those root mounted), and the files that could not be read
+    /// (those that could not be compared with their package are named there), each once.
+    fn report_unread(
+        &mut self,
+        module: &str,
+        (fuse, root_fuse): (std::collections::BTreeMap<String, String>, BTreeSet<String>),
+        unreadable: std::collections::BTreeMap<String, String>,
+        more: usize,
+        unread: &BTreeSet<String>,
+        col: &mut Collector,
+    ) {
+        let mounts = fuse.into_iter().filter(|(point, _)| self.fuse.insert(point.clone()));
+        add_notes(module, mounts.map(|(point, user)| format!("{point} is a FUSE file system that user {user} mounted: nothing in it was looked at, since its program decides whether a question is ever answered")).collect(), col);
+        let root_mounts = root_fuse.into_iter().filter(|point| self.fuse.insert(point.clone()));
+        add_notes(module, root_mounts.map(|point| format!("{point} is a FUSE file system that root mounted: no file in it was opened, since its program decides when a read ends")).collect(), col);
+        let unreadable =
+            unreadable.into_iter().filter(|(path, _)| !unread.contains(path) && self.unreadable.insert(path.clone()));
+        add_notes(
+            module,
+            unreadable.map(|(path, why)| format!("{path} could not be read: {}", clip(&why, 120))).collect(),
+            col,
+        );
+        if more > 0 {
+            col.note(format!("{module}: and {more} more files that could not be read"));
         }
     }
 }

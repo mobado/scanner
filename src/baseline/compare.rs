@@ -876,7 +876,31 @@ pub fn compare_with(
     comparing.compare_access_and_boot(&mut out);
 
     comparing.lower_what_the_baseline_did_not_track(&mut out);
+    keep_what_was_not_read(&mut out, &mut notes, inv);
     (out, notes)
+}
+
+/// Nothing below a FUSE file system that was not read is gone: it was not looked at. Those findings
+/// are left out, and a note says how many.
+fn keep_what_was_not_read(out: &mut Vec<Finding>, notes: &mut Vec<String>, inv: &Inventory) {
+    if inv.left_alone.is_empty() {
+        return;
+    }
+    let below = |path: &str| {
+        inv.left_alone
+            .iter()
+            .any(|point| path == point || path.strip_prefix(point.as_str()).is_some_and(|rest| rest.starts_with('/')))
+    };
+    let before = out.len();
+    out.retain(|f| gone_from(f).is_none() || !f.path.as_deref().is_some_and(below));
+    let left_out = before - out.len();
+    if left_out > 0 {
+        let points: Vec<&str> = inv.left_alone.iter().map(String::as_str).collect();
+        notes.push(format!(
+            "{left_out} thing(s) that the baseline holds were NOT reported as removed: they are in a FUSE file system that was not read ({})",
+            points.join(", ")
+        ));
+    }
 }
 
 /// [`compare_with`] for a scan in which the modules `partial` were stopped at their time limit: what

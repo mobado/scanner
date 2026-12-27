@@ -120,6 +120,10 @@ pub struct Inventory {
     pub peripherals: Option<Vec<String>>,
     pub process_count: usize,
     pub fs_files_scanned: u64,
+    /// The mount points of FUSE file systems that were not read (a user's, or one mounted by root):
+    /// what the baseline holds below them is not reported as gone (see `baseline::compare_with`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub left_alone: std::collections::BTreeSet<String>,
 }
 
 /// Collects the findings and notes of the modules.

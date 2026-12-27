@@ -730,20 +730,36 @@ fn stale_processes_note(read_at: &str, age_secs: u64) -> String {
 const STALE_PROCESSES: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// What a module's read log says was not looked at, in a few words each.
-fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
+/// What reading left out, as gaps of the module: (all of them, those that keep no baseline from
+/// being saved). A FUSE file system is not read however often the scan runs, and nothing in it is
+/// saved as known or reported as gone (see `baseline::compare_with`), so it keeps no baseline back.
+fn gaps_of(log: &crate::sys::ReadLog) -> (Vec<String>, Vec<String>) {
     let count = |n: usize, one: &str, many: &str| match n {
         0 => None,
         1 => Some(format!("1 {one}")),
         n => Some(format!("{n} {many}")),
     };
-    [
+    let fuse: Vec<String> = [
+        count(log.fuse.len(), "FUSE file system left alone", "FUSE file systems left alone"),
+        count(
+            log.root_fuse.len(),
+            "FUSE file system mounted by root whose files were not opened",
+            "FUSE file systems mounted by root whose files were not opened",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // a file the module also could not compare with its package is said once, there
+    let unreadable = log.unreadable.keys().filter(|path| !log.unread.contains(*path)).count() + log.unreadable_more;
+    let mut all: Vec<String> = [
         count(log.cut.len(), "file read only in part", "files read only in part"),
         count(
             log.refused.len(),
             "file not read for a user who may not read it",
             "files not read for users who may not read them",
         ),
-        count(log.fuse.len(), "FUSE file system left alone", "FUSE file systems left alone"),
+        count(unreadable, "file that could not be read", "files that could not be read"),
         count(
             log.tables.len(),
             "mount table not read in full (FUSE file systems were not entered where it could not tell)",
@@ -764,7 +780,9 @@ fn gaps_of(log: &crate::sys::ReadLog) -> Vec<String> {
     ]
     .into_iter()
     .flatten()
-    .collect()
+    .collect();
+    all.extend(fuse.iter().cloned());
+    (all, fuse)
 }
 
 /// Run one module, so that an internal error in it loses only its own checks, and say how it went:
@@ -800,7 +818,8 @@ pub(crate) fn run_module(
         col.push(crate::modules::common::cut_place_finding(m.id(), &what, limit));
     }
     let log = ctx.sys.take_read_log();
-    let mut gaps = gaps_of(&log);
+    let (mut gaps, fuse_gaps) = gaps_of(&log);
+    col.inventory.left_alone.extend(log.fuse.keys().chain(&log.root_fuse).cloned());
     reads.report(m.id(), log, col, ctx.sys, ctx.cfg);
     // what the module itself said it could not look at (`Collector::gap`), not guessed from text
     gaps.extend(col.gaps[gaps_before.min(col.gaps.len())..].iter().map(|n| crate::modules::common::clip(n, 200)));
@@ -811,6 +830,7 @@ pub(crate) fn run_module(
         .iter()
         .map(|n| crate::modules::common::clip(n, 200))
         .filter(|n| gaps.contains(n))
+        .chain(fuse_gaps)
         .collect();
     match ran {
         Ok(()) => {

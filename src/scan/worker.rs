@@ -405,6 +405,7 @@ fn merge(into: &mut Inventory, from: Inventory) {
         peripherals,
         process_count,
         fs_files_scanned,
+        left_alone,
     } = from;
     into.connections.extend(connections);
     into.suid.extend(suid);
@@ -435,6 +436,7 @@ fn merge(into: &mut Inventory, from: Inventory) {
         into.process_count = process_count;
     }
     into.fs_files_scanned += fs_files_scanned;
+    into.left_alone.extend(left_alone);
 }
 
 /// The module's process: read the work from stdin, run the module, write what it found to stdout.

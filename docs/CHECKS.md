@@ -153,7 +153,22 @@ On top of that, every step of every path and folder walk compares the mount id o
 opened with the folder it came from (`statx` with nothing asked for and `AT_STATX_DONT_SYNC`, which
 the kernel answers without the program). A step onto a mount the table does not know yet makes it
 read the running system's table again at once, so a FUSE file system mounted during the scan is
-recognised before anything in it is asked (`scripts/fuse-test.sh` checks both cases).
+recognised before anything in it is asked (`scripts/fuse-test.sh` checks both cases). In a FUSE
+file system that root mounted, the scanner may look up names and list folders, but opens no file:
+the program decides when a read ends. Such a mount is named once in the notes, however many files
+lead there. Both kinds make the module that met them `limited`, but keep no automatic baseline
+from being saved, since they are never read however often the scan runs: what is in them is not
+saved as known, and what the baseline holds below one of them is not reported as removed (a note
+says how many things were left out that way).
+
+**Files that could not be read.** A file a check tried to read or a folder it tried to list, and
+could not for any other reason (an error of the disk or of a network file system, a loop of
+links, a file root may not read), is named in a note, and the module is `limited`; such a gap
+keeps the automatic baseline back, as any other. These are not gaps: a file that is not there,
+the kernel's files under `/proc`, `/sys` and `/dev`, what is not a regular file, a file skipped
+for a person who may not read it (see "Reading for others"), and a file a process named in its
+command line. Without root no file is named for being unreadable: the note that the scan ran
+without root says so once.
 
 **Tools.** Programs the scanner runs have a time limit; when it is reached, everything they
 started is stopped with them, also what left their process group (`setsid`, coreutils'

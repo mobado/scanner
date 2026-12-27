@@ -83,6 +83,7 @@ pub const MULTIARCH: &str = crate::multiarch!();
 mod access;
 pub mod dpkg_index;
 pub mod mounttable;
+mod unread;
 pub mod walk;
 pub use access::*;
 
@@ -166,6 +167,8 @@ struct Shared {
     host_mounts: Mutex<Option<HostMounts>>,
     /// The root with every link in its own path resolved, as the kernel names the files in it.
     canonical_root: OnceLock<PathBuf>,
+    /// Mount points of FUSE file systems mounted by root, by mount id (see `sys::unread`).
+    fuse_points: Mutex<BTreeMap<u64, Option<String>>>,
     /// The removals in the dpkg logs, read once for a scan (see [`SysRoot::dpkg_removals`]).
     removals: Mutex<Option<Removals>>,
     removal_reads: std::sync::atomic::AtomicUsize,
@@ -288,7 +291,16 @@ pub struct ReadLog {
     pub replaced_by_link: BTreeMap<String, String>,
     /// Folders a walk did not enter because they lie deeper than [`crate::walk::MAX_DEPTH`], as shown.
     pub deep_dirs: BTreeSet<String>,
+    /// Files that could not be read for another reason than that they are missing, as shown -> why
+    /// (see `sys::unread`); at most [`UNREADABLE_KEPT`], the rest counted in `unreadable_more`.
+    pub unreadable: BTreeMap<String, String>,
+    pub unreadable_more: usize,
+    /// FUSE file systems mounted by root whose files were not opened, by mount point as shown.
+    pub root_fuse: BTreeSet<String>,
 }
+
+/// The most unreadable files a read log names; a user may make any number of them.
+pub const UNREADABLE_KEPT: usize = 1000;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Cut {
@@ -424,7 +436,10 @@ impl SysRoot {
             }
             Ok((data, cut))
         };
-        read().map_err(|e| ScanError::io(&p, e))
+        read().map_err(|e| {
+            self.note_unreadable(&p, &e);
+            ScanError::io(&p, e)
+        })
     }
 
     /// Open a regular file for reading. Nothing but regular files is opened, and nothing on behalf
@@ -436,7 +451,9 @@ impl SysRoot {
 
     /// [`Self::open`] for a real path under the root (from a walk).
     pub fn open_real(&self, real: &Path) -> io::Result<fs::File> {
-        read_found(&self.find_for_reading(real)?.0)
+        self.find_for_reading(real)
+            .and_then(|(found, _)| read_found(&found))
+            .inspect_err(|e| self.note_unreadable(real, e))
     }
 
     /// Open a regular file whose path a process named in its command line. In addition to the
@@ -457,7 +474,7 @@ impl SysRoot {
         }
         let place = self.display(&fs::read_link(format!("/proc/self/fd/{}", way.found.as_raw_fd()))?);
         if ["/proc/", "/sys/", "/dev/"].iter().any(|d| place.starts_with(d)) {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "one of the kernel's files"));
+            return Err(unread::left_out(io::ErrorKind::InvalidInput, "one of the kernel's files"));
         }
         read_found(&way.found)
     }
@@ -508,7 +525,7 @@ impl SysRoot {
     fn inside<'p>(&self, real: &'p Path) -> io::Result<&'p Path> {
         real.strip_prefix(&self.root)
             .or_else(|_| real.strip_prefix(self.canonical_root()))
-            .map_err(|_| io::Error::new(io::ErrorKind::PermissionDenied, "outside the root the scanner was given"))
+            .map_err(|_| unread::left_out(io::ErrorKind::PermissionDenied, "outside the root the scanner was given"))
     }
 
     /// The SHA-256 of an open file, computed once per file state however often it is asked for:
@@ -760,7 +777,10 @@ impl SysRoot {
                 if !may {
                     let shown = self.display(real);
                     self.log().refused.insert(shown, Refusal { user: name, through_link });
-                    return Err(io::Error::other("whoever chose this path may not read what it leads to"));
+                    return Err(unread::left_out(
+                        io::ErrorKind::PermissionDenied,
+                        "whoever chose this path may not read what it leads to",
+                    ));
                 }
             }
         }
@@ -782,8 +802,9 @@ impl SysRoot {
             trail.through_link,
             entry.handle(),
             entry.path(),
-        )?;
-        read_found(entry.handle())
+        )
+        .and_then(|_| read_found(entry.handle()))
+        .inspect_err(|e| self.note_unreadable(entry.path(), e))
     }
 
     /// The start of a walk: a handle on the start itself (a link is not followed), its metadata and
@@ -1171,7 +1192,7 @@ impl SysRoot {
     }
 
     fn list_os(&self, abs: &Path) -> Vec<OsString> {
-        self.list_checked(abs).unwrap_or_default()
+        self.list_checked(abs).inspect_err(|e| self.note_unreadable(&self.path(abs), e)).unwrap_or_default()
     }
 
     /// The names in a folder, or why they could not be listed: a folder that is not there
@@ -1248,12 +1269,12 @@ pub fn find_file(path: &Path) -> io::Result<fs::File> {
 pub fn read_found(found: &fs::File) -> io::Result<fs::File> {
     use rustix::fs::{Mode, OFlags};
     if !found.metadata()?.is_file() {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a plain file"));
+        return Err(unread::left_out(io::ErrorKind::InvalidInput, "not a plain file"));
     }
     // a second guard, not built on the tables: whatever a mount table said (or failed to say), a file
     // in a FUSE file system is not opened, since its program decides when a read ends
     if is_fuse(found) {
-        return Err(io::Error::other("in a FUSE file system: not opened"));
+        return Err(io::Error::other(unread::OnFuse(mount_of(found))));
     }
     // the kernel's link back to exactly the file the handle refers to
     let same = format!("/proc/self/fd/{}", found.as_raw_fd());
@@ -1318,7 +1339,7 @@ fn follow(
     let mut at = start(absolute)?;
     // the path of `at`
     let mut here = if absolute { top.to_path_buf() } else { PathBuf::new() };
-    let kept_out = || io::Error::other("in a FUSE file system that somebody mounted");
+    let kept_out = || unread::left_out(io::ErrorKind::Other, "in a FUSE file system that somebody mounted");
     // a step onto another mount is checked by its id, which needs no request to that file system:
     // a user FUSE mount that appeared since the table was read is caught before it is asked
     // A mount that is not in the table is not entered while the table is not to be trusted
@@ -1364,7 +1385,7 @@ fn follow(
                 // "/proc/self" or a process's open files: only the kernel can follow these, and it
                 // follows them on the host's root, never inside another root
                 if root.is_some() {
-                    return Err(io::Error::new(
+                    return Err(unread::left_out(
                         io::ErrorKind::PermissionDenied,
                         "a link of the kernel's leads outside the root",
                     ));
@@ -1416,7 +1437,7 @@ fn within(root: Option<&Path>, way: Way) -> io::Result<Way> {
     if place.starts_with(root) {
         Ok(way)
     } else {
-        Err(io::Error::new(io::ErrorKind::PermissionDenied, "what the path leads to is no longer under the root"))
+        Err(unread::left_out(io::ErrorKind::PermissionDenied, "what the path leads to is no longer under the root"))
     }
 }
 
