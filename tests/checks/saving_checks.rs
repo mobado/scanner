@@ -44,8 +44,14 @@ fn the_person_who_used_sudo_writes_the_file() {
     assert_eq!(owner_of(Path::new("/usr/bin/true")), None);
 }
 
+/// The program that writes a file as a user: the scanner, as `main` sets it.
+fn writer_program() {
+    scanner::saving::enable(std::path::PathBuf::from(env!("CARGO_BIN_EXE_scanner")));
+}
+
 #[test]
 fn a_child_process_writes_with_the_kernels_ordinary_permissions() {
+    writer_program();
     let dir = tempfile::tempdir().expect("tempdir");
     let user = me(dir.path());
     // folders are created, the content arrives whole, an older file is replaced
@@ -67,6 +73,60 @@ fn a_child_process_writes_with_the_kernels_ordinary_permissions() {
         assert!(refused.to_string().contains("not as root"), "{refused}");
         assert_eq!(fs::read(&locked).expect("read"), b"root:x:0:0");
     }
+}
+
+#[test]
+fn a_file_written_as_the_user_replaces_the_old_one_whole() {
+    use scanner::saving::write_own;
+    writer_program();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let user = me(dir.path());
+    let path = dir.path().join("report.json");
+    // a new file gets the mode asked for, an old one keeps its own
+    save_as(user, &path, b"old").expect("write");
+    assert_eq!(fs::metadata(&path).expect("meta").mode() & 0o777, 0o600);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).expect("chmod");
+    write_own(&path, b"newer", 0o600).expect("write");
+    assert_eq!(
+        (fs::read(&path).expect("read"), fs::metadata(&path).expect("meta").mode() & 0o777),
+        (b"newer".to_vec(), 0o640)
+    );
+    // a write that fails (here: a folder where the new file beside it goes) leaves the old file whole
+    let beside = dir.path().join(format!(".report.json.new-{}", std::process::id()));
+    fs::create_dir(&beside).expect("mkdir");
+    fs::write(beside.join("x"), "x").expect("write");
+    assert!(write_own(&path, b"lost", 0o600).is_err());
+    assert_eq!(fs::read(&path).expect("read"), b"newer");
+    fs::remove_dir_all(&beside).expect("rm");
+    // ... also in the child: a folder it may not write in keeps the old file as it was
+    if user.uid != 0 {
+        let shut = dir.path().join("shut");
+        fs::create_dir(&shut).expect("mkdir");
+        fs::write(shut.join("report.json"), "old report").expect("write");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o555)).expect("chmod");
+        let refused = save_as(user, &shut.join("report.json"), b"half").expect_err("no file beside it");
+        assert!(refused.to_string().contains("not as root"), "{refused}");
+        assert_eq!(fs::read(shut.join("report.json")).expect("read"), b"old report");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    // a link at its place is neither written through nor replaced
+    let other = dir.path().join("other");
+    fs::write(&other, "the user's own").expect("write");
+    let link = dir.path().join("linked.json");
+    symlink(&other, &link).expect("link");
+    let refused = save_as(user, &link, b"x").expect_err("a link");
+    assert!(refused.to_string().contains("is a link"), "{refused}");
+    assert_eq!(fs::read(&other).expect("read"), b"the user's own");
+    assert!(fs::symlink_metadata(&link).expect("meta").file_type().is_symlink());
+    // a device is written directly, and the user's own output too
+    write_own(Path::new("/dev/null"), b"report", 0o600).expect("a device");
+    // nothing is left beside the file
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .expect("list")
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.contains(".new-")), "{names:?}");
 }
 
 #[test]

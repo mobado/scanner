@@ -178,8 +178,22 @@ fn replace_whole(path: &Path, data: &[u8], new_mode: u32) -> io::Result<()> {
     atomic_write(path, data, FileMode::KeepOrNew(new_mode))
 }
 
-/// Create the folders and write the file in child processes that run as `user`; privileges are
-/// dropped before `mkdir` and `tee` start.
+/// The argument that makes the scanner write one file as the user it runs as, for [`save_as`]:
+/// `--write-as-user PATH MODE`, with what to write on its standard input. Nothing else may be on
+/// its command line.
+pub const WRITE_ARG: &str = "--write-as-user";
+
+static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Write the files of [`save_as`] with `program` (the scanner itself, started with [`WRITE_ARG`]).
+/// Called once, by `main`; a library user that sets nothing cannot have a file written as a user.
+pub fn enable(program: std::path::PathBuf) {
+    let _ = PROGRAM.set(program);
+}
+
+/// Create the folders and write the file in a child process that runs as `user`: the scanner
+/// itself, started again with [`WRITE_ARG`], which drops root (`setgroups`, `setgid`, `setuid`)
+/// before it starts. Root never writes there.
 pub fn save_as(user: User, path: &Path, data: &[u8]) -> io::Result<()> {
     save_as_mode(user, path, data, 0o600)
 }
@@ -187,42 +201,29 @@ pub fn save_as(user: User, path: &Path, data: &[u8]) -> io::Result<()> {
 /// [`save_as`] with the mode a new file gets (0600 or 0644).
 fn save_as_mode(user: User, path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
     let full = std::path::absolute(path)?;
-    if let Some(parent) = full.parent() {
-        run_as(user, "/usr/bin/mkdir", &["-p"], parent, None, mode)?;
-    }
-    run_as(user, "/usr/bin/tee", &[], &full, Some(data), mode)
-}
-
-fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option<&[u8]>, mode: u32) -> io::Result<()> {
-    // a file written by `tee` is the writer's alone: the child sets the umask before it creates it
-    // (a file that exists keeps its mode)
-    let mut command = if program == "/usr/bin/tee" {
-        let mut sh = crate::external_tools::trusted_command("/bin/sh").map_err(io::Error::other)?;
-        // the umask that gives a new file the mode asked for: 077 for 0600, 022 for 0644
-        let umask = if mode & 0o044 != 0 { "umask 022" } else { "umask 077" };
-        sh.args(["-c", &format!("{umask} && exec /usr/bin/tee -- \"$1\""), "sh"]);
-        sh
-    } else {
-        let mut plain = crate::external_tools::trusted_command(program).map_err(io::Error::other)?;
-        plain.args(options).arg("--");
-        plain
-    };
-    let mut child = command
-        .arg(path)
+    let program = PROGRAM
+        .get()
+        .ok_or_else(|| io::Error::other("no program to write a file as a user with (see saving::enable)"))?;
+    // the scanner itself, as `main` restarts itself to update a whitelist as its owner
+    #[allow(clippy::disallowed_methods)]
+    let mut child = std::process::Command::new(program)
+        .arg(WRITE_ARG)
+        .arg(&full)
+        .arg(format!("{mode:o}"))
         // the standard library also drops root's supplementary groups (setgroups) before setuid
         .gid(user.gid)
         .uid(user.uid)
         .current_dir("/")
         .env_clear()
         .env("LC_ALL", "C")
-        .stdin(if data.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
     // the pipe closes when it goes out of scope, which ends the input
-    let sent = match (data, child.stdin.take()) {
-        (Some(data), Some(mut input)) => input.write_all(data),
-        _ => Ok(()),
+    let sent = match child.stdin.take() {
+        Some(mut input) => input.write_all(data),
+        None => Ok(()),
     };
     let out = child.wait_with_output()?;
     if !out.status.success() {
@@ -233,4 +234,49 @@ fn run_as(user: User, program: &str, options: &[&str], path: &Path, data: Option
         ));
     }
     sent
+}
+
+/// The scanner started with [`WRITE_ARG`]: write what comes on standard input to `path` with
+/// [`write_own`]. Refused as root: this is how root has a file written by somebody else. The exit
+/// code: 0 written, 1 not.
+pub fn serve_write(path: &Path, mode: Option<&str>) -> u8 {
+    use std::io::Read;
+    let Some(mode) = mode.and_then(|m| u32::from_str_radix(m, 8).ok()).filter(|m| *m <= 0o777) else {
+        eprintln!("scanner: {WRITE_ARG} takes a path and a mode");
+        return 1;
+    };
+    if crate::sys::is_root() {
+        eprintln!("scanner: {WRITE_ARG} is not for root");
+        return 1;
+    }
+    let mut data = Vec::new();
+    let written = io::stdin().read_to_end(&mut data).and_then(|_| write_own(path, &data, mode));
+    match written {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("{}: {e}", path.display());
+            1
+        }
+    }
+}
+
+/// Write a file as this process may (the user that root became): its folders, then the file
+/// replaced whole, as [`atomic_write`] does it (a new file beside it, renamed over it), so the old
+/// file stays whole if the new one cannot be written. A file that exists keeps its mode, a new one
+/// gets `mode`. A device or a pipe (a report to `/dev/fd/3`) is written directly; a link at the
+/// file's place is refused, not followed and not replaced.
+pub fn write_own(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    if is_stream(path) {
+        return std::fs::write(path, data);
+    }
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{} is a link, so it is not written through or replaced", path.display()),
+        ));
+    }
+    atomic_write(path, data, FileMode::KeepOrNew(mode))
 }

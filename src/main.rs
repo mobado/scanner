@@ -193,8 +193,20 @@ fn main() -> ExitCode {
         }
         return ExitCode::from(scanner::scan::worker::serve());
     }
+    // a file written for root as the user it started as (see scanner::saving::save_as)
+    if words.first().is_some_and(|w| w == scanner::saving::WRITE_ARG) {
+        return ExitCode::from(match words.as_slice() {
+            [_, path, mode] => scanner::saving::serve_write(std::path::Path::new(path), mode.to_str()),
+            _ => {
+                eprintln!("scanner: {} takes a path and a mode", scanner::saving::WRITE_ARG);
+                3
+            }
+        });
+    }
     // every scan of this program runs each module in a process of its own: this very program
     scanner::scan::worker::enable(std::path::PathBuf::from("/proc/self/exe"));
+    // and writes a file for root as a user with it too
+    scanner::saving::enable(std::path::PathBuf::from("/proc/self/exe"));
     if words.iter().any(|w| w.to_string_lossy().starts_with("--scan-helper")) {
         // `--scan-helper=MODE`, and for a change also `--described=TEXT`: what the password dialog showed
         let (mode, described) = match words.as_slice() {
