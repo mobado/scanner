@@ -286,6 +286,27 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
     }
     let Ok(mut base) = Baseline::load(path) else { return (AutoBaseline::NotNeeded, None) };
     let mut added = Vec::new();
+    // each part in its turn: what one adds, the next may rely on
+    add_core_modules(&mut base, report, &mut added);
+    add_missing_parts(&mut base, report, &mut added);
+    add_listener_paths(&mut base, report, &mut added);
+    add_built_boot_files(&mut base, report, &mut added);
+    add_packages(&mut base, report, &mut added);
+    if let Some(done) = add_newly_tracked(&mut base, report, &mut added, path) {
+        return done;
+    }
+    if added.is_empty() {
+        return (AutoBaseline::NotNeeded, None);
+    }
+    match base.save(path) {
+        Ok(digest) => (AutoBaseline::Completed(path.to_path_buf(), added), Some(digest)),
+        Err(_) => (AutoBaseline::NotNeeded, None),
+    }
+}
+
+/// The core modules the baseline lacks and the scan ran: their parts (SUID files, listening ports,
+/// persistence files, the desktop).
+fn add_core_modules(base: &mut Baseline, report: &Report, added: &mut Vec<String>) {
     for m in ModuleId::CORE {
         let id = m.id();
         if base.modules.iter().any(|x| x == id) || !report.modules.iter().any(|x| x == id) {
@@ -314,6 +335,10 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         base.modules.push(id.to_string());
         added.push(id.to_string());
     }
+}
+
+/// Parts that later versions record and the baseline lacks, from the module that saw them.
+fn add_missing_parts(base: &mut Baseline, report: &Report, added: &mut Vec<String>) {
     let ran = |id: &str| report.modules.iter().any(|m| m == id);
     if base.firewall_rules.is_none() && report.inventory.firewall_rules.is_some() && ran("net_proc") {
         base.firewall_rules = report.inventory.firewall_rules.clone();
@@ -339,7 +364,11 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
         base.local_programs = report.inventory.local_programs.clone();
         added.push("the programs in /usr/local".to_string());
     }
-    // listening ports recorded before their program paths were: add the paths of installed programs
+}
+
+/// Listening ports recorded before their program paths were: the paths of installed programs.
+fn add_listener_paths(base: &mut Baseline, report: &Report, added: &mut Vec<String>) {
+    let ran = |id: &str| report.modules.iter().any(|m| m == id);
     if ran("net_proc") {
         let now = crate::baseline::listener_keys(&report.inventory);
         let mut paths = Vec::new();
@@ -363,6 +392,11 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             added.push("the program paths of listening ports".to_string());
         }
     }
+}
+
+/// The boot files built on this computer, recorded once by a newer version.
+fn add_built_boot_files(base: &mut Baseline, report: &Report, added: &mut Vec<String>) {
+    let ran = |id: &str| report.modules.iter().any(|m| m == id);
     if base.scanner_version != env!("CARGO_PKG_VERSION") && ran("integrity") {
         let fresh: Vec<_> = report
             .inventory
@@ -375,6 +409,11 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             added.push("the boot files built on this computer".to_string());
         }
     }
+}
+
+/// The installed packages and their fingerprints.
+fn add_packages(base: &mut Baseline, report: &Report, added: &mut Vec<String>) {
+    let ran = |id: &str| report.modules.iter().any(|m| m == id);
     if ran("persistence") {
         // packages that the comparison still has to report are not recorded as known
         let name = |p: &str| p.strip_suffix(crate::modules::persistence::packages::RETIRED).unwrap_or(p).to_string();
@@ -423,7 +462,16 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             added.push("the package fingerprints".to_string());
         }
     }
-    // kinds of files that later versions started to track
+}
+
+/// Kinds of files and parts that later versions started to track, and the baseline's version.
+/// `Some` when that ends the completion (the baseline was saved with nothing added).
+fn add_newly_tracked(
+    base: &mut Baseline,
+    report: &Report,
+    added: &mut Vec<String>,
+    path: &std::path::Path,
+) -> Option<(AutoBaseline, Option<String>)> {
     if base.scanner_version != env!("CARGO_PKG_VERSION") && report.modules.iter().any(|m| m == "persistence") {
         let mut new_files = 0;
         // a file made or changed after the baseline is new, whatever its kind: it is not taken in
@@ -499,16 +547,10 @@ fn complete_existing(report: &Report, path: &std::path::Path) -> (AutoBaseline, 
             base.scanner_version = env!("CARGO_PKG_VERSION").to_string();
             if added.is_empty() {
                 if let Ok(digest) = base.save(path) {
-                    return (AutoBaseline::NotNeeded, Some(digest));
+                    return Some((AutoBaseline::NotNeeded, Some(digest)));
                 }
             }
         }
     }
-    if added.is_empty() {
-        return (AutoBaseline::NotNeeded, None);
-    }
-    match base.save(path) {
-        Ok(digest) => (AutoBaseline::Completed(path.to_path_buf(), added), Some(digest)),
-        Err(_) => (AutoBaseline::NotNeeded, None),
-    }
+    None
 }

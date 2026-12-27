@@ -10,6 +10,7 @@ mod anon_exec_checks;
 mod apt_conf_checks;
 mod auth_journal_failures;
 mod auto_baseline_limited;
+mod baseline_completion_checks;
 mod baseline_file_checks;
 mod baseline_refresh_checks;
 mod baseline_save_checks;

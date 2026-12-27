@@ -13,7 +13,6 @@ const LIMIT: usize = 130;
 /// most lines they may have. Lower a number when a function is made shorter; remove the line when
 /// it is within the limit. (`default` is the table of the default whitelist: data, one entry a line.)
 const LONGER: &[(&str, &str, usize)] = &[
-    ("src/autobaseline.rs", "complete_existing", 236),
     ("src/baseline/compare.rs", "compare_access", 184),
     ("src/config/defaults.rs", "default", 904),
     ("src/gui/findings.rs", "finding_detail", 138),
