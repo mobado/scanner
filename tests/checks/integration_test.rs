@@ -1255,6 +1255,28 @@ fn log_and_time_integrity_and_account_events() {
 }
 
 #[test]
+fn a_history_thrown_away_is_found_in_every_home_and_named_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(
+        root,
+        "/etc/passwd",
+        "root:x:0:0:root:/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\nsvc:x:1001:1001::/srv/svc:/bin/bash\nalso:x:1002:1002::/home/anna:/bin/bash\n",
+    );
+    for home in ["home/anna", "srv/svc"] {
+        fs::create_dir_all(root.join(home)).expect("mkdir");
+        symlink("/dev/null", root.join(home).join(".bash_history")).expect("link");
+    }
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts(&[ModuleId::Integrity]), &|_| {});
+    let mut paths: Vec<&str> =
+        report.findings.iter().filter(|f| f.rule == "INT-LOG-DEVNULL").filter_map(|f| f.path.as_deref()).collect();
+    paths.sort_unstable();
+    assert_eq!(paths, ["/home/anna/.bash_history", "/srv/svc/.bash_history"]);
+    // the level is as before: a history is Medium
+    assert!(report.findings.iter().filter(|f| f.rule == "INT-LOG-DEVNULL").all(|f| f.severity == Severity::Medium));
+}
+
+#[test]
 fn logs_are_read_four_weeks_back_and_no_further() {
     use scanner::modules::common::{log_line_time, recent_lines};
     assert_eq!(Config::default().log_days, 28);

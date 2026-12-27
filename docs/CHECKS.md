@@ -394,7 +394,7 @@ commands findings offer use `journalctl` instead.
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `INT-LOG-DEVNULL` | High/Medium | A log or shell history linked to `/dev/null` |
+| `INT-LOG-DEVNULL` | High/Medium | A log (High) or shell history (Medium) linked to `/dev/null`; histories are looked for in every home the other checks of a home look in (each account's home, `/root`, `/home/*`), each once |
 | `INT-LOG-EMPTY` | Medium | A log empty for days although older logs have content |
 | `INT-WTMP` | Medium/Low | Damaged or blanked login records |
 | `INT-TIME-BACKWARDS` | Medium | Log time jumps back more than an hour; lists logins and administrator actions within 10 minutes of the jump |

@@ -40,8 +40,10 @@ fn check_silenced_logs(ctx: &ScanCtx, col: &mut Collector) {
     .iter()
     .map(|p| (p.to_string(), Severity::High))
     .collect();
-    let mut homes = vec!["/root".to_string()];
-    homes.extend(ctx.sys.dir_names("/home").into_iter().map(|n| format!("/home/{n}")));
+    // the same homes as the other checks of a home look in: every account's, /root and /home/*,
+    // each once
+    let homes: Vec<String> =
+        super::persistence::home_dirs(ctx, &ctx.accounts).into_iter().map(|(_, _, home)| home).collect();
     for h in &homes {
         for f in [".bash_history", ".zsh_history"] {
             paths.push((format!("{h}/{f}"), Severity::Medium));
