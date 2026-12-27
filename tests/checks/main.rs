@@ -57,6 +57,7 @@ mod environment_file_checks;
 mod event_place_checks;
 mod exec_change_checks;
 mod extension_checks;
+mod fact_checks;
 mod firefox_autoconfig_checks;
 mod firewall_files_checks;
 mod firewall_on_checks;

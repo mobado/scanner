@@ -8,6 +8,7 @@ pub use crate::baseline_terms::{
     protecting_package, FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REMOVED, PACKAGE_REPLACED,
     PROTECTING_PACKAGES, PROTECTING_UNITS, UNIT_DISABLED, UNIT_ENABLED,
 };
+use crate::finding::Facts;
 
 /// The editors' extension folders read since 0.40.68.
 const NEW_EXTENSION_ROOTS: [&str; 2] = [".vscode-insiders/extensions", ".windsurf/extensions"];
@@ -216,6 +217,7 @@ fn compare_package_sums(base: &Baseline, inv: &Inventory, src: &str, out: &mut V
         out.push(
             Finding::new(severity, MODULE, PACKAGE_REPLACED, format!("A package changed without a new version since the baseline: {package}"))
                 .evidence(format!("{key}\nfingerprint now {sum}\nbefore {before}{which}\n(compared with {src})"))
+                .facts(Facts { package: Some(key.clone()), only_list, ..Facts::default() })
                 .about([format!("{key} fingerprint {sum}")])
                 .description(if only_list {
                     "The list of files that dpkg keeps for this package is different, but nothing else, and apt did not write it. A line added to such a list makes a planted file look as if the package had installed it."
@@ -348,6 +350,7 @@ fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
         out.push(
             Finding::new(Severity::High, MODULE, UNIT_ENABLED, title)
                 .evidence(format!("{link}\n-> {target}{was}\n(compared with {src})"))
+                .facts(Facts { link: Some(link.clone()), target: Some(target.clone()), ..Facts::default() })
                 .about([format!("{link} -> {target}")])
                 .description("A switched-on unit starts by itself, at boot or at login. No apt install or upgrade since the baseline explains this one: check that you switched it on.")
                 .verify(Verify::cmd("ls -l").arg(link))
@@ -375,6 +378,7 @@ fn compare_enabled_units(base: &Baseline, inv: &Inventory, src: &str, out: &mut 
         out.push(
             Finding::new(severity, MODULE, UNIT_DISABLED, format!("A unit was switched off since the baseline: {name}"))
                 .evidence(format!("{link}\n-> {target}\n(link in {src}, gone now)"))
+                .facts(Facts { link: Some(link.clone()), target: Some(target.clone()), ..Facts::default() })
                 .about([format!("{link} -> {target} switched off")])
                 .description(format!("A unit that started by itself when the baseline was made no longer does. No apt removal since the baseline explains it: check that you switched it off.{why}"))
                 .verify(Verify::cmd("systemctl is-enabled").arg(name))
@@ -466,6 +470,12 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
             )
             .about([format!("{name} {}", list(versions))])
             .evidence(format!("{name}\nbefore: {was}  now: {}{arch}\n{source}\n(compared with {src})", list(versions)))
+            .facts(Facts {
+                package: Some(name.clone()),
+                versions: versions.iter().cloned().collect(),
+                offered: source == FROM_A_SOURCE,
+                ..Facts::default()
+            })
             .description("The installed package is not the one the baseline recorded.")
             .verify(Verify::cmd("apt-cache policy").arg(name))
             .verify(Verify::cmd("grep -E").arg(format!(" (install|upgrade) {name}:")).fixed("/var/log/dpkg.log")),
@@ -490,6 +500,7 @@ fn compare_package_versions(base: &Baseline, inv: &Inventory, src: &str, out: &m
             )
             .about([format!("{name} removed")])
             .evidence(format!("{name}\nbefore: {}  now: not installed\n(compared with {src})", list(versions)))
+            .facts(Facts { package: Some(name.clone()), ..Facts::default() })
             .description(format!("The package that the baseline recorded is no longer installed, and apt's history does not show that apt removed it after the baseline. Removing it with dpkg does this.{why}"))
             .verify(Verify::cmd("grep -B4 -A2").arg(format!("{bare}:")).fixed("/var/log/apt/history.log"))
             .verify(Verify::cmd("grep -E").arg(format!(" (remove|purge) {bare}:")).fixed("/var/log/dpkg.log")),

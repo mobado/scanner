@@ -153,6 +153,51 @@ pub struct Finding {
     /// (`Config::finding_keys`). Without one, the key is made of the rule and the title, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// What the code that decides on the finding afterwards needs, as values set where it is made
+    /// (see [`Facts`]). Travels with it from a module's process and in the report.
+    #[serde(default, skip_serializing_if = "Facts::is_empty")]
+    pub facts: Facts,
+}
+
+/// Facts of a finding as values, set where the finding is made, for the code that decides on it
+/// afterwards: the explanations by apt (`pkgverify`), the automatic baseline, debsums and the
+/// grouping of ports. That code reads these, never the evidence or the title, which are text to
+/// show and which a file, package or program name can shape. A report from before they were
+/// recorded reads with none.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Facts {
+    /// The package (`name` or `name:arch`, as dpkg's records name it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
+    /// Its versions now.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<String>,
+    /// A software source offers the package.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offered: bool,
+    /// Only the list of the package's files changed, nothing else of dpkg's records of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub only_list: bool,
+    /// The link that enables a unit, and where it leads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// A package's file the finding is about (debsums).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The listening port, as `tcp/111`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<String>,
+    /// A kernel thread of the NFS client and an NFS mount explain a socket without an owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kernel_thread: bool,
+}
+
+impl Facts {
+    pub fn is_empty(&self) -> bool {
+        *self == Facts::default()
+    }
 }
 
 /// Marks a subject that cannot identify what it refers to: a process that has already exited,
@@ -216,7 +261,14 @@ impl Finding {
             program: None,
             program_path: None,
             key: None,
+            facts: Facts::default(),
         }
+    }
+
+    /// Set the facts that code deciding on the finding reads (see [`Facts`]).
+    pub fn facts(mut self, facts: Facts) -> Self {
+        self.facts = facts;
+        self
     }
 
     /// Set the process the finding is about.
@@ -385,6 +437,8 @@ impl Finding {
         for command in &mut self.verify {
             command.change_values(&hide);
         }
+        let facts = &mut self.facts;
+        facts.link.iter_mut().chain(&mut facts.target).chain(&mut facts.file).for_each(hide);
     }
 
     pub fn verify_all<I, S>(mut self, cmds: I) -> Self

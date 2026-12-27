@@ -137,7 +137,12 @@ fn a_unit_seen_to_be_switched_off_is_struck_out_by_a_clean_scan_only() {
     nightly.inventory.enabled_units = Some(Default::default());
     nightly.findings.push(
         Finding::new(Severity::Medium, "baseline", "BASE-UNIT-DISABLED", "switched off")
-            .evidence(format!("{link}\n-> /usr/lib/systemd/system/demo.service")),
+            .evidence(format!("{link}\n-> /usr/lib/systemd/system/demo.service"))
+            .facts(scanner::finding::Facts {
+                link: Some(link.into()),
+                target: Some("/usr/lib/systemd/system/demo.service".into()),
+                ..Default::default()
+            }),
     );
     nightly.findings.push(Finding::new(Severity::High, "net_proc", "NET-REVSHELL", "a shell talks to the internet"));
     nightly.finalize();

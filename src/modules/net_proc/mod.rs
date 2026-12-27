@@ -396,6 +396,7 @@ impl SocketOwner<'_> {
             .pid(p.pid)
             .program(p.display_name(), p.exe_path())
             .key(format!("NET-LISTEN-UNKNOWN#{}/{}#{}", s.proto.family(), s.local.port(), p.display_name()))
+            .facts(crate::finding::Facts { port: Some(format!("{}/{}", s.proto.family(), s.local.port())), ..Default::default() })
             .evidence(format!("{}\nreachable from {}", proc_evidence(p, s), exposure(&s.local.ip())))
             .about([self.about()])
             .description(if steam {
@@ -735,6 +736,11 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
             "NET-ORPHAN-LISTEN",
             format!("Listening socket without a visible owner process: {}/{}", s.proto.family(), s.local.port()),
         )
+        .facts(crate::finding::Facts {
+            port: Some(format!("{}/{}", s.proto.family(), s.local.port())),
+            kernel_thread: nfs_thread.is_some() && nfs_mount.is_some(),
+            ..Default::default()
+        })
         .about([format!(
             "uid {}: {} port {} without an owner process, reachable from {} {}",
             s.uid,

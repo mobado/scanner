@@ -17,27 +17,22 @@ fn service_note(name: &str) -> Option<&'static str> {
     }
 }
 
-fn pid_of_evidence(evidence: &str) -> Option<&str> {
-    evidence.strip_prefix("PID ")?.split_whitespace().next()
+// What is grouped, and how, goes by the finding's values (program, process, port), never by its
+// title or evidence, which a program's name or command line shapes.
+
+/// The process of a finding, as text for the commands to verify it.
+fn pid_of(f: &Finding) -> String {
+    f.pid.map_or_else(|| "?".to_string(), |pid| pid.to_string())
 }
 
-/// The key port findings are grouped by: the program file, or the process when the file is unknown.
-fn program_of_evidence(evidence: &str) -> String {
-    let first = evidence.lines().next().unwrap_or("");
-    match first.split_once(" exe=").and_then(|(_, rest)| rest.split_once(" cmdline=")) {
-        Some((exe, _)) if exe != "?" => exe.trim_end_matches(" (deleted)").to_string(),
-        _ => pid_of_evidence(evidence).unwrap_or("?").to_string(),
-    }
+/// The key port findings are grouped by: the program, its file, or the process when both are unknown.
+fn program_of(f: &Finding) -> String {
+    f.program.clone().or_else(|| f.program_path.clone()).unwrap_or_else(|| pid_of(f))
 }
 
-/// "Unknown listening port tcp/111 (rpcbind)" -> "tcp/111"
-fn port_in_title(title: &str) -> String {
-    title.split("port ").nth(1).and_then(|r| r.split(" (").next()).unwrap_or("?").to_string()
-}
-
-/// "Listening socket without a visible owner process: tcp/37393" -> "tcp/37393"
-fn orphan_port(title: &str) -> String {
-    title.rsplit(": ").next().unwrap_or("?").to_string()
+/// The port of a finding: "tcp/111".
+fn port_of(f: &Finding) -> String {
+    f.facts.port.clone().unwrap_or_else(|| "?".to_string())
 }
 
 /// Group the findings added since index `from`.
@@ -48,12 +43,12 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
     let mut orphans: Vec<Finding> = Vec::new();
     for f in tail {
         if f.rule == "NET-LISTEN-UNKNOWN" {
-            let program = f.program.clone().unwrap_or_else(|| program_of_evidence(&f.evidence));
+            let program = program_of(&f);
             match by_program.iter_mut().find(|(p, _)| *p == program) {
                 Some((_, v)) => v.push(f),
                 None => by_program.push((program, vec![f])),
             }
-        } else if f.rule == "NET-ORPHAN-LISTEN" && f.severity == Severity::Low && f.evidence.contains("kernel thread") {
+        } else if f.rule == "NET-ORPHAN-LISTEN" && f.severity == Severity::Low && f.facts.kernel_thread {
             orphans.push(f);
         } else {
             keep.push(f);
@@ -61,18 +56,18 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
     }
     for (_, mut group) in by_program {
         let mut first = group.remove(0);
-        let mut pids = vec![pid_of_evidence(&first.evidence).unwrap_or("?").to_string()];
+        let mut pids = vec![pid_of(&first)];
         let name = first.program.clone().unwrap_or_default();
-        let mut ports = vec![port_in_title(&first.title)];
+        let mut ports = vec![port_of(&first)];
         for g in &group {
-            ports.push(port_in_title(&g.title));
+            ports.push(port_of(g));
             if g.severity > first.severity {
                 first.severity = g.severity;
                 first.description.clone_from(&g.description);
             }
             first.add_subjects(&g.subjects);
             // another process of the same program is named before its first socket
-            let pid = pid_of_evidence(&g.evidence).unwrap_or("?").to_string();
+            let pid = pid_of(g);
             let known = pids.contains(&pid);
             for line in g.evidence.lines().take(2).skip(usize::from(known)) {
                 first.evidence.push('\n');
@@ -104,10 +99,10 @@ pub fn group_listener_findings(col: &mut Collector, from: usize) {
     }
     if !orphans.is_empty() {
         let mut first = orphans.remove(0);
-        let mut ports = vec![orphan_port(&first.title)];
+        let mut ports = vec![port_of(&first)];
         let mut sockets = vec![first.evidence.lines().next().unwrap_or("").to_string()];
         for o in &orphans {
-            ports.push(orphan_port(&o.title));
+            ports.push(port_of(o));
             sockets.push(o.evidence.lines().next().unwrap_or("").to_string());
         }
         ports.sort();

@@ -255,7 +255,7 @@ pub fn refresh_upgraded_written(report: &Report, path: &std::path::Path) -> Resu
         .findings
         .iter()
         .filter(|f| f.rule == crate::baseline::UNIT_DISABLED)
-        .filter_map(|f| f.evidence.lines().next())
+        .filter_map(|f| f.facts.link.as_deref())
         .collect();
     if let Some(known) = base.enabled_units.as_mut() {
         let before = known.len();

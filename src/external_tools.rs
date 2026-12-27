@@ -5,7 +5,7 @@
 
 use crate::display::clip;
 use crate::error::ScanError;
-use crate::finding::{Finding, Severity};
+use crate::finding::{Facts, Finding, Severity};
 use crate::notes::Notes;
 use crate::offspring;
 use crate::verify::Verify;
@@ -521,7 +521,7 @@ pub fn run_tool(tool: Tool, timeout_secs: u64, col: &mut dyn Notes) -> bool {
             }
             // record a changed file with its current content, so that a further change is reported again
             for f in &mut found {
-                if let Some(path) = f.title.strip_prefix("Changed package file: ").map(str::to_string) {
+                if let Some(path) = f.facts.file.clone().filter(|_| f.rule == "EXT-DEBSUMS-CHANGED") {
                     let hash = live
                         .sha256_real(std::path::Path::new(&path), 256 * 1024 * 1024)
                         .unwrap_or_else(|| "(content not checked)".into());
@@ -597,11 +597,8 @@ pub fn settle_missing(
     files_of: &dyn Fn(&str) -> Option<usize>,
     removed: &dyn Fn(&str) -> bool,
 ) -> (Vec<Finding>, Vec<String>) {
-    let package_of = |f: &Finding| -> Option<String> {
-        let rest = f.evidence.split("(from ").nth(1)?;
-        rest.split_whitespace().next().map(str::to_string)
-    };
-    let path_of = |f: &Finding| f.title.trim_start_matches("Missing package file: ").to_string();
+    let package_of = |f: &Finding| f.facts.package.clone();
+    let path_of = |f: &Finding| f.facts.file.clone().unwrap_or_default();
     let is_missing = |f: &Finding| f.rule == "EXT-DEBSUMS-MISSING";
     let mut per_package: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     for f in findings.iter().filter(|f| is_missing(f)) {
@@ -693,8 +690,10 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
             return;
         }
         let sev = debsums_severity(path);
+        let facts = Facts { file: Some(path.to_string()), package: pkg.map(str::to_string), ..Facts::default() };
         out.push(
             Finding::new(sev, &module, "EXT-DEBSUMS-CHANGED", format!("Changed package file: {path}"))
+                .facts(facts)
                 .evidence(format!("debsums -c: {path}{}", pkg.map(|p| format!(" (package {p})")).unwrap_or_default()))
                 .description("The file's checksum does not match the installed .deb package. System binaries and libraries changed outside apt are a strong sign of intrusion (or a local change that should be documented).")
                 .verify(Verify::cmd("dpkg -S").arg(path))
@@ -718,6 +717,7 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
             let path = r.split(" (from").next().unwrap_or(r).trim();
             out.push(
                 Finding::new(Severity::Low, &module, "EXT-DEBSUMS-MISSING", format!("Missing package file: {path}"))
+                    .facts(Facts { file: Some(path.to_string()), package: pkg.map(str::to_string), ..Facts::default() })
                     .evidence(line.to_string())
                     .description("A file the package installed no longer exists. Usually removed documentation (dpkg path-exclude), but a removed system file can also be a trace of an intrusion.")
                     .verify(Verify::cmd("dpkg -S").arg(path)),
@@ -728,8 +728,7 @@ pub fn parse_debsums(stdout: &str, stderr: &str) -> Vec<Finding> {
     let (low, mut rest): (Vec<Finding>, Vec<Finding>) =
         out.into_iter().partition(|f| f.rule == "EXT-DEBSUMS-CHANGED" && f.severity == Severity::Low);
     if low.len() >= 3 {
-        let files: Vec<String> =
-            low.iter().map(|f| f.title.trim_start_matches("Changed package file: ").to_string()).collect();
+        let files: Vec<String> = low.iter().filter_map(|f| f.facts.file.clone()).collect();
         rest.push(
             Finding::new(Severity::Low, &module, "EXT-DEBSUMS-CHANGED", format!("{} documentation/data files differ from their packages", files.len()))
                 .about(&files)

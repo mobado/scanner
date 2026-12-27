@@ -13,8 +13,8 @@
 
 use crate::apt_history::{explained_by_apt, removed_by_apt, written_during_apt, written_while_removing};
 use crate::baseline_terms::{
-    protecting_package, FROM_A_SOURCE, ONLY_THE_LIST, PACKAGE_CHANGED, PACKAGE_REMOVED, PACKAGE_REPLACED,
-    PROTECTING_UNITS, UNIT_DISABLED, UNIT_ENABLED,
+    protecting_package, PACKAGE_CHANGED, PACKAGE_REMOVED, PACKAGE_REPLACED, PROTECTING_UNITS, UNIT_DISABLED,
+    UNIT_ENABLED,
 };
 use crate::clock;
 use crate::finding::{Finding, Severity};
@@ -498,23 +498,25 @@ pub struct Applied {
 /// Drop the package changes that apt's history explains, and collect the others in one finding.
 fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
     let (changed, mut kept): (Vec<Finding>, Vec<Finding>) = findings.drain(..).partition(|f| f.rule == PACKAGE_CHANGED);
-    // evidence: the name, "before: x  now: y", whether a source offers it
+    // what is decided goes by the facts (the package, its versions now, whether a source offers it);
+    // the evidence's second line, "before: x  now: y", is only shown
     let parts = |f: &Finding| {
-        let mut lines = f.evidence.lines();
-        let name = lines.next().unwrap_or("").to_string();
-        let change = lines.next().unwrap_or("").to_string();
-        let offered = lines.next() == Some(FROM_A_SOURCE);
-        (name, change, offered)
+        let name = f.facts.package.clone().unwrap_or_default();
+        let change = f.evidence.lines().nth(1).unwrap_or("").to_string();
+        (name, change, f.facts.offered)
     };
-    let versions = |change: &str| {
-        let now = change.split_once("now: ").map(|(_, v)| v.split(" (new files").next().unwrap_or(v)).unwrap_or("");
-        now.split(", ").map(String::from).collect::<Vec<_>>()
+    let versions_of = |name: &str| {
+        changed
+            .iter()
+            .find(|f| f.facts.package.as_deref() == Some(name))
+            .map(|f| f.facts.versions.clone())
+            .unwrap_or_default()
     };
     let wanted: Vec<(String, String)> = changed
         .iter()
-        .map(parts)
-        .filter(|p| p.2)
-        .flat_map(|(name, change, _)| versions(&change).into_iter().map(move |v| (name.clone(), v)))
+        .filter(|f| f.facts.offered)
+        .filter_map(|f| Some((f.facts.package.clone()?, &f.facts.versions)))
+        .flat_map(|(name, versions)| versions.iter().map(move |v| (name.clone(), v.clone())))
         .collect();
     let explained = explained_by_apt(sys, created, &wanted);
     let mut open = Vec::new();
@@ -546,8 +548,8 @@ fn explain_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemT
             .about(about)
             .evidence(open.join("\n"))
             .description(format!("{itself}apt's history does not show that apt installed these versions from a software source after the baseline, or dpkg's files for them were written again afterwards. Installing a .deb file or using dpkg does this, so does very old history that has been removed. Check each one; when they are yours, save a new baseline. A very long list can mean that the system was moved to a new disk or restored from a backup, which makes all of dpkg's files look rewritten: after such a move, check a few and save a new baseline."));
-        if let Some((_, change, _)) = &own {
-            let version = versions(change).first().cloned().unwrap_or_default();
+        if let Some((name, _, _)) = &own {
+            let version = versions_of(name).first().cloned().unwrap_or_default();
             let file = format!("scanner_{version}_amd64.deb");
             finding = finding.verify(Verify::cmd("gh attestation verify").arg(&file).fixed("--repo mobado/scanner"));
         }
@@ -592,11 +594,7 @@ fn explain_boot_files(sys: &SysRoot, findings: &mut [Finding], created: SystemTi
 /// link was made while apt ran: installing a package enables its services. That the package was
 /// upgraded says nothing about who made the link.
 fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
-    // evidence: the link, then "-> its target"
-    let parts = |f: &Finding| {
-        let mut lines = f.evidence.lines();
-        Some((lines.next()?.to_string(), lines.next()?.strip_prefix("-> ")?.to_string()))
-    };
+    let parts = |f: &Finding| Some((f.facts.link.clone()?, f.facts.target.clone()?));
     let targets: Vec<String> =
         findings.iter().filter(|f| f.rule == UNIT_ENABLED).filter_map(|f| Some(parts(f)?.1)).collect();
     if targets.is_empty() {
@@ -625,16 +623,20 @@ fn explain_enabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: Sy
 /// Medium (whoever had root could have run apt too). Removed otherwise (`dpkg -r`), they stay as
 /// they are.
 fn explain_removed_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime) {
-    let name = |f: &Finding| f.evidence.lines().next().unwrap_or("").to_string();
+    let name = |f: &Finding| f.facts.package.clone().unwrap_or_default();
     let bare = |n: &str| n.split(':').next().unwrap_or(n).to_string();
-    let names: Vec<String> = findings.iter().filter(|f| f.rule == PACKAGE_REMOVED).map(|f| bare(&name(f))).collect();
+    let names: Vec<String> = findings
+        .iter()
+        .filter(|f| f.rule == PACKAGE_REMOVED && f.facts.package.is_some())
+        .map(|f| bare(&name(f)))
+        .collect();
     let by_apt = removed_by_apt(sys, created, &names);
     if by_apt.is_empty() {
         return;
     }
     let mut ordinary = Vec::new();
     findings.retain_mut(|f| {
-        if f.rule != PACKAGE_REMOVED || !by_apt.contains(&bare(&name(f))) {
+        if f.rule != PACKAGE_REMOVED || f.facts.package.is_none() || !by_apt.contains(&bare(&name(f))) {
             return true;
         }
         if protecting_package(&name(f)) {
@@ -674,11 +676,7 @@ fn explain_removed_packages(sys: &SysRoot, findings: &mut Vec<Finding>, created:
 /// the folder of its link was last changed during an apt run after the baseline, went with its
 /// package: Info, or Medium for one that protects the system.
 fn explain_disabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
-    // evidence: the link, then "-> its target"
-    let parts = |f: &Finding| {
-        let mut lines = f.evidence.lines();
-        Some((lines.next()?.to_string(), lines.next()?.strip_prefix("-> ")?.to_string()))
-    };
+    let parts = |f: &Finding| Some((f.facts.link.clone()?, f.facts.target.clone()?));
     let gone = |path: &str| matches!(sys.symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     // the nearest folder above the link that is still there
     let folder = |link: &str| {
@@ -719,11 +717,8 @@ fn explain_disabled_units(sys: &SysRoot, findings: &mut Vec<Finding>, created: S
 /// A package's file list is rewritten when another package takes over one of its files. Drop
 /// changes of only the list that were written while apt was installing.
 fn explain_file_lists(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
-    // evidence: the key dpkg uses for the package's files, ..., ONLY_THE_LIST
-    let key = |f: &Finding| {
-        (f.rule == PACKAGE_REPLACED && f.evidence.contains(ONLY_THE_LIST))
-            .then(|| f.evidence.lines().next().unwrap_or("").to_string())
-    };
+    // the key dpkg uses for the package's files
+    let key = |f: &Finding| f.facts.package.clone().filter(|_| f.rule == PACKAGE_REPLACED && f.facts.only_list);
     let keys: Vec<String> = findings.iter().filter_map(key).collect();
     if keys.is_empty() {
         return;
