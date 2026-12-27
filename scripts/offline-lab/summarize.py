@@ -102,7 +102,9 @@ def counted(findings):
 PATH = re.compile(r"/[A-Za-z0-9._@+:/-]{1,300}")
 SYSTEM_NAMES = frozenset("""sshd ssh systemd init bash sh dash zsh cron crond atd apache2 httpd nginx kworker kthreadd
 python python3 perl udevd dbus-daemon rsyslogd agetty login sudo su nc ncat wget curl ls ps top netstat ss cat
-bin busybox getty syslogd klogd watchdog mysqld php-fpm ntpd dhclient NetworkManager""".split())
+bin busybox getty syslogd klogd watchdog mysqld php-fpm ntpd dhclient NetworkManager systemd-resolved
+systemd-timesyncd systemd-networkd http https apt apt-get unattended-upgrade unattended-upgrades packagekitd
+avahi-daemon chronyd dnsmasq dirmngr gpg fwupd snapd""".split())
 KINDS = ["connections", "home_programs", "local_programs", "persistence_files", "suid", "units", "enabled_units", "accounts",
          "ssh_keys", "addons", "shell_addons"]
 
@@ -390,13 +392,25 @@ def own_copy_only(made):
     return bool(made) and sum(made.values()) == 1 and all(kind.startswith("download folder") for kind in made)
 
 
+# The machine's own programs that make connections for others: the resolver asks the pretend
+# network for a name any program looks up, apt's method fetches for the daily timer. Their sockets
+# show a lookup or apt's work, nothing of the sample that lasts.
+MACHINES_OWN = ("(system folder, the name systemd-resolved)", "(system folder, the name http)", "(system folder, the name https)")
+
+
 def verdict(new, connections, log):
     """Did the sample do anything that lasted, and did the scanner say so?"""
-    made, left, _, _ = activity(log.decode("utf-8", "replace").replace("\r", ""))
+    text = log.decode("utf-8", "replace").replace("\r", "")
+    made, left, _, _ = activity(text)
     if own_copy_only(made):
         made = {}
+    # (a sample that may have had root could have changed those programs: then they count)
+    lookups = [c for c in connections if not sample_had_root(text) and any(own in c for own in MACHINES_OWN)]
+    connections = [c for c in connections if c not in lookups]
     worst = [str(f.get("severity", "")).lower() for f in new if not (isinstance(f.get("rule"), str) and f["rule"] in ABOUT_THE_FILE)]
     did = bool(connections) or bool(made) or bool(left) or any(level in SEVERITIES[:3] for level in worst)
+    if not did and lookups:
+        return "verdict: the sample left nothing behind but name lookups through the machine's resolver: nothing lasting to find, not a miss"
     if not did:
         return "verdict: the sample left nothing behind (no process, file or connection): nothing to find, not a miss"
     for level in SEVERITIES[:3]:
