@@ -2,11 +2,17 @@
 //! are quoted as evidence, and passwords and tokens are typed into all of them.
 //!
 //! [`text`] hides what it recognizes: `NAME=value` with a name that says it is secret (`DB_PWD`,
-//! `PRIVATE_KEY`; not `PWD`, and not a key given as the file that holds it), the value of an option
-//! that names a secret (`--password x`, `--key=x`, `-u user:password`, `mysql -px`, `sshpass -p x`,
-//! `redis-cli -a x`, `docker login -p x`), an
-//! `Authorization` or `X-Api-Key` header, a password in a URL and in JSON. A scan passes every finding,
-//! note and gap through it once, after everything has been judged on the original text
+//! `PRIVATE_KEY`; not `PWD`, and not a key given as the file that holds it), also among several
+//! pairs (`?user=1&token=x`), the value of an option that names a secret (`--password x`,
+//! `--key=x`, `-u user:password`, `mysql -px`, `7z -px`, `smbclient -U user%password`,
+//! `sshpass -p x`, `redis-cli -a x`, `docker login -p x`, `ldapsearch -w x`), an `Authorization`,
+//! `Proxy-Authorization`, `Api-Key`, `Private-Token` or `X-...-Key`/`-Token` header, a `Cookie`
+//! header to its end, curl's `-b`/`--cookie` when its value has a `=` (not a cookie file), the
+//! login part of a URL (it ends where the host does, at `/`, `\`, `?` or `#`), the id and token of
+//! a Discord or Slack webhook and a Telegram bot's token in their addresses (the host stays), a
+//! GitHub or Slack token standing by itself (`ghp_...`, `github_pat_...`, `xoxb-...`), and a secret
+//! in JSON. A scan passes every finding, note and gap through it once, after everything has been
+//! judged on the original text
 //! (see `scan::run_scan`).
 //!
 //! A hidden value is shown as `<hidden>`, during a scan followed by `#` and eight digits made from the
@@ -37,6 +43,40 @@ const PASSWORD_A: [&str; 2] = ["redis-cli", "keydb-cli"];
 const LOGIN_P: [&str; 3] = ["docker", "podman", "nerdctl"];
 /// Headers whose value is a credential, besides `X-...` headers with a secret name.
 const HEADERS: [&str; 5] = ["authorization", "proxy-authorization", "api-key", "apikey", "private-token"];
+/// The header whose value is a session: `Cookie: session=x`, hidden to the end of the header.
+const COOKIE: &str = "cookie";
+/// OpenLDAP's programs: `-w PASSWORD`, `-wPASSWORD` is the password to bind with.
+const LDAP: [&str; 9] = [
+    "ldapsearch",
+    "ldapmodify",
+    "ldapadd",
+    "ldapdelete",
+    "ldapmodrdn",
+    "ldapcompare",
+    "ldapwhoami",
+    "ldappasswd",
+    "ldapexop",
+];
+/// Prefixes of tokens that stand for themselves (GitHub's and Slack's), hidden wherever they stand
+/// as a word of their own or after a sign, when at least [`TOKEN_LEAST`] characters follow.
+const TOKEN_PREFIXES: [&str; 13] = [
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxr-",
+    "xoxs-",
+    "xoxe-",
+    "xapp-",
+];
+const TOKEN_LEAST: usize = 16;
+/// Discord's hosts: `https://discord.com/api/webhooks/ID/TOKEN`.
+const DISCORD: [&str; 4] = ["discord.com", "discordapp.com", "ptb.discord.com", "canary.discord.com"];
 const SCHEMES: [&str; 3] = ["bearer", "basic", "token"];
 const MYSQL: [&str; 7] =
     ["mysql", "mysqldump", "mysqladmin", "mysqlimport", "mariadb", "mariadb-dump", "mariadb-admin"];
@@ -69,7 +109,41 @@ fn marker(value: &str) -> String {
 
 /// The text with its secret values hidden. Nothing else of it changes.
 pub fn text(s: &str) -> String {
-    s.split_inclusive('\n').map(|line| words(&json(line), 0)).collect()
+    s.split_inclusive('\n').map(|line| tokens(&services(&words(&json(line), 0)))).collect()
+}
+
+/// The tokens of [`TOKEN_PREFIXES`] in a line put in their hidden form. The line is searched once
+/// for each prefix.
+fn tokens(line: &str) -> String {
+    let token_char = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for prefix in TOKEN_PREFIXES {
+        for (at, _) in line.match_indices(prefix) {
+            if line[..at].chars().next_back().is_some_and(token_char) {
+                continue;
+            }
+            let tail = &line[at + prefix.len()..];
+            let length = tail.find(|c: char| !token_char(c)).unwrap_or(tail.len());
+            if length >= TOKEN_LEAST {
+                ranges.push((at, at + prefix.len() + length));
+            }
+        }
+    }
+    if ranges.is_empty() {
+        return line.to_string();
+    }
+    ranges.sort_unstable();
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    for (a, b) in ranges {
+        if a >= copied {
+            out.push_str(&line[copied..a]);
+            out.push_str(&marker(&line[a..b]));
+            copied = b;
+        }
+    }
+    out.push_str(&line[copied..]);
+    out
 }
 
 /// [`text`] in place; says whether anything was hidden.
@@ -310,6 +384,8 @@ fn words(line: &str, depth: usize) -> String {
     let mut login = false;
     // Samba's `-U`: the next word is `user%password`
     let mut samba_user = false;
+    // curl's `-b`/`--cookie`: the next word is a cookie when it has a `=` (else it is a file)
+    let mut cookie_next = false;
     let mut after_header = false;
     let mut program = "";
     let spans = split(line);
@@ -325,6 +401,10 @@ fn words(line: &str, depth: usize) -> String {
         if std::mem::take(&mut samba_user) {
             if let Some(at) = core.find('%') {
                 change = secret(from + at + 1, to);
+            }
+        } else if std::mem::take(&mut cookie_next) {
+            if core.contains('=') {
+                change = secret(from, to);
             }
         } else if std::mem::take(&mut after_header) {
             if SCHEMES.contains(&lower.as_str()) {
@@ -343,7 +423,8 @@ fn words(line: &str, depth: usize) -> String {
             let at = from + name.len() + 1;
             let (a, b) = unquoted(value);
             let user = ["-u", "--user"].contains(&name) && value.contains(':')
-                || SAMBA.contains(&program) && name == "--user" && value.contains('%');
+                || SAMBA.contains(&program) && name == "--user" && value.contains('%')
+                || program == "curl" && name == "--cookie" && value.contains('=');
             if (secret_value(name, value) || user) && !value.is_empty() {
                 change = secret(at + a, at + b);
             } else if a > 0 && value.contains(char::is_whitespace) && depth < 3 {
@@ -355,6 +436,12 @@ fn words(line: &str, depth: usize) -> String {
             }
         } else if let Some((a, b)) = url(core) {
             change = secret(from + a, from + b);
+        } else if let Some(at) = cookie_value(line, &spans, i, start + from, &lower) {
+            // a cookie header's value is hidden to its end, all its `name=value` pairs
+            out.push_str(&line[copied..at]);
+            out.push_str(&marker(&line[at..line.trim_end().len()]));
+            copied = line.trim_end().len();
+            break;
         } else if lower.strip_suffix(':').is_some_and(header_name) {
             after_header = true;
         } else if let Some((name, value)) = core.split_once(':').filter(|(name, _)| header_name(name)) {
@@ -367,48 +454,20 @@ fn words(line: &str, depth: usize) -> String {
             || ["-u", "--user"].contains(&core) && spans.get(i + 1).is_some_and(|&(a, b)| line[a..b].contains(':'))
         {
             next_is_secret = true;
-        } else if program == "curl" && core.starts_with('-') && !core.starts_with("--") {
-            // `-uname:password`, also after other letters: `-sSuname:password`
-            let letters = core[1..].find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(0) + 1;
-            if let Some(u) = core[1..letters].find('u').map(|u| u + 2).filter(|&u| core[u..].contains(':')) {
-                change = secret(from + u, to);
+        } else if let Some(said) = program_option(program, core, login) {
+            match said {
+                Said::Hide(at) => change = secret(from + at, to),
+                Said::Next => next_is_secret = true,
+                Said::SambaUser => samba_user = true,
+                Said::Cookie => cookie_next = true,
+                Said::Login => login = true,
+                Said::NoProgram => program = "",
             }
-        } else if (MYSQL.contains(&program) || SEVEN_ZIP.contains(&program)) && core.starts_with("-p") {
-            change = secret(from + 2, to);
-        } else if SAMBA.contains(&program) && core == "-U" {
-            samba_user = true;
-        } else if SAMBA.contains(&program) && core.starts_with("-U") && core.contains('%') {
-            change = core.find('%').and_then(|at| secret(from + at + 1, to));
-        } else if program == "sshpass" {
-            if core == "-p" {
-                next_is_secret = true;
-            } else if core.starts_with("-p") {
-                change = secret(from + 2, to);
-            } else if !core.starts_with('-') {
-                program = "";
-            }
-        } else if PASSWORD_A.contains(&program) && core == "-a" {
-            next_is_secret = true;
-        } else if LOGIN_P.contains(&program) && core == "login" {
-            login = true;
-        } else if login && core == "-p" {
-            next_is_secret = true;
-        } else if login && core.starts_with("-p") && !core.starts_with("--") {
-            change = secret(from + 2, to);
         } else if core.starts_with('-') && secret_name(core) {
             next_is_secret = true;
             next_may_be_file = key_name(&lower);
         }
-        let name = program_name(core.trim_end_matches(';'));
-        if let Some(known) = MYSQL
-            .iter()
-            .chain(&["sshpass", "curl"])
-            .chain(&PASSWORD_A)
-            .chain(&LOGIN_P)
-            .chain(&SEVEN_ZIP)
-            .chain(&SAMBA)
-            .find(|k| **k == name)
-        {
+        if let Some(known) = known_program(program_name(core.trim_end_matches(';'))) {
             program = known;
             login = false;
         } else if matches!(core, "|" | "||" | "&&" | ";" | "&") || core.ends_with(';') {
@@ -425,17 +484,148 @@ fn words(line: &str, depth: usize) -> String {
     out
 }
 
+/// What an option of a program the words know says of the words after it.
+enum Said {
+    /// The rest of this word, from this place in it, is a secret.
+    Hide(usize),
+    /// The next word is a secret.
+    Next,
+    /// The next word is Samba's `user%password`.
+    SambaUser,
+    /// The next word is a cookie when it has a `=`.
+    Cookie,
+    /// `docker login`: its `-p` is a password from here on.
+    Login,
+    /// The word is no option of the program: the program's words have ended (`sshpass`).
+    NoProgram,
+}
+
+/// What this word says as an option of the program the words are in; `None` when it says nothing
+/// of its own, and is read as any other word.
+fn program_option(program: &str, core: &str, login: bool) -> Option<Said> {
+    let short = core.starts_with('-') && !core.starts_with("--");
+    if program == "curl" && ["-b", "--cookie"].contains(&core) {
+        Some(Said::Cookie)
+    } else if program == "curl" && short {
+        // `-uname:password`, also after other letters: `-sSuname:password`
+        let letters = core[1..].find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(0) + 1;
+        core[1..letters].find('u').map(|u| u + 2).filter(|&u| core[u..].contains(':')).map(Said::Hide)
+    } else if (MYSQL.contains(&program) || SEVEN_ZIP.contains(&program)) && core.starts_with("-p") {
+        Some(Said::Hide(2))
+    } else if LDAP.contains(&program) && core == "-w" {
+        Some(Said::Next)
+    } else if LDAP.contains(&program) && core.starts_with("-w") {
+        Some(Said::Hide(2))
+    } else if SAMBA.contains(&program) && core == "-U" {
+        Some(Said::SambaUser)
+    } else if SAMBA.contains(&program) && core.starts_with("-U") && core.contains('%') {
+        core.find('%').map(|at| Said::Hide(at + 1))
+    } else if program == "sshpass" {
+        match core {
+            "-p" => Some(Said::Next),
+            _ if core.starts_with("-p") => Some(Said::Hide(2)),
+            _ if !core.starts_with('-') => Some(Said::NoProgram),
+            _ => None,
+        }
+    } else if PASSWORD_A.contains(&program) && core == "-a" || login && core == "-p" {
+        Some(Said::Next)
+    } else if LOGIN_P.contains(&program) && core == "login" {
+        Some(Said::Login)
+    } else if login && short && core.starts_with("-p") {
+        Some(Said::Hide(2))
+    } else {
+        None
+    }
+}
+
+/// The program of this name, when it is one whose options the words know.
+fn known_program(name: &str) -> Option<&'static str> {
+    MYSQL
+        .iter()
+        .chain(&["sshpass", "curl"])
+        .chain(&PASSWORD_A)
+        .chain(&LOGIN_P)
+        .chain(&SEVEN_ZIP)
+        .chain(&SAMBA)
+        .chain(&LDAP)
+        .find(|k| **k == name)
+        .copied()
+}
+
+/// Where the value of a `Cookie` header begins in the line, when this word is its name
+/// (`Cookie: a=b`, `Cookie:a=b`) and the value has a `=`; it is hidden to the end of the line.
+fn cookie_value(line: &str, spans: &[(usize, usize)], i: usize, at: usize, lower: &str) -> Option<usize> {
+    let rest = lower.strip_prefix(COOKIE)?.strip_prefix(':')?;
+    let from = if rest.is_empty() { spans.get(i + 1)?.0 } else { at + COOKIE.len() + 1 };
+    let end = line.trim_end().len();
+    (from < end && line[from..end].contains('=') && !line[from..].starts_with(HIDDEN)).then_some(from)
+}
+
 /// The file name of a program given by its path.
 fn program_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// Where the part of an address that names its host ends, as in `common::without_credentials`.
+fn authority_end(rest: &str) -> usize {
+    rest.find(|c: char| matches!(c, '/' | '\\' | '?' | '#' | '"' | '\'' | '<' | '>') || c.is_whitespace())
+        .unwrap_or(rest.len())
+}
+
 /// The credentials of a URL in this word: what stands between `://` and the `@` of the host.
 fn url(word: &str) -> Option<(usize, usize)> {
     let start = word.find("://")? + 3;
-    let authority = &word[start..];
-    let authority = &authority[..authority.find('/').unwrap_or(authority.len())];
+    let authority = &word[start..start + authority_end(&word[start..])];
     Some((start, start + authority.rfind('@')?))
+}
+
+/// The secret in the path of a service's address: the id and token of a Discord or Slack webhook
+/// (`https://discord.com/api/webhooks/ID/TOKEN`, `https://hooks.slack.com/services/T/B/TOKEN`) and a
+/// Telegram bot's token (`https://api.telegram.org/botTOKEN/sendMessage`). The host stays.
+fn service_secret(word: &str) -> Option<(usize, usize)> {
+    let start = word.find("://")? + 3;
+    let host_end = start + authority_end(&word[start..]);
+    let authority = &word[start..host_end];
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host.split(':').next().unwrap_or(host).to_ascii_lowercase();
+    let rest = &word[host_end..];
+    let path = &rest[..rest
+        .find(|c: char| matches!(c, '?' | '#' | '"' | '\'' | '<' | '>') || c.is_whitespace())
+        .unwrap_or(rest.len())];
+    let (a, b) = if DISCORD.contains(&host.as_str()) && path.starts_with("/api/") {
+        let at = path.find("/webhooks/")? + "/webhooks/".len();
+        (at, path.len())
+    } else if host == "hooks.slack.com" {
+        (path.strip_prefix("/services/").map(|_| "/services/".len())?, path.len())
+    } else if host == "api.telegram.org" {
+        let at = ["/bot", "/file/bot"].iter().find(|p| path.starts_with(**p))?.len();
+        (at, path[at..].find('/').map_or(path.len(), |n| at + n))
+    } else {
+        return None;
+    };
+    (b > a).then_some((host_end + a, host_end + b))
+}
+
+/// The line with the secret in each service's address ([`service_secret`]) hidden. It is looked
+/// for in the whole line, after the words, so an address is read the same in every place it stands.
+fn services(line: &str) -> String {
+    let ranges: Vec<(usize, usize)> = line
+        .match_indices("://")
+        .filter_map(|(at, _)| service_secret(&line[at..]).map(|(a, b)| (at + a, at + b)))
+        .filter(|&(a, _)| !line[a..].starts_with(HIDDEN))
+        .collect();
+    if ranges.is_empty() {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut copied = 0;
+    for (a, b) in ranges {
+        out.push_str(&line[copied..a]);
+        out.push_str(&marker(&line[a..b]));
+        copied = b;
+    }
+    out.push_str(&line[copied..]);
+    out
 }
 
 /// The arguments of a process that are secrets and hold spaces, each with what stands before it in
@@ -453,6 +643,7 @@ pub fn spaced_arguments(args: &[String]) -> Vec<(String, String)> {
             || before == "-p" && (program == "sshpass" || login)
             || before == "-a" && PASSWORD_A.contains(&program)
             || ["-u", "--user"].contains(&before) && arg.contains(':')
+            || before == "-w" && LDAP.contains(&program)
         {
             Some((format!("{before} "), arg.as_str()))
         } else if MYSQL.contains(&program) {

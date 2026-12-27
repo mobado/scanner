@@ -177,9 +177,30 @@ secret value. The fields that carry text from the system are `title`, `evidence`
 inventory. `scan::run_scan` passes all of them through `redact::text` once, after everything has been
 judged on the original text, so a new check cannot leave one out. A hidden value reads
 `<hidden>#1a2b3c4d`; the digits are made from the value and the computer's `machine-id`, so two
-commands that differ only in a password stay apart. What is recognized is listed at the top of
-`src/redact.rs`; a secret typed in another way (a bare argument of a program the scanner does not
-know) is not recognized. `tests/checks/redaction_checks.rs` shows the forms.
+commands that differ only in a password stay apart. What is recognized (also listed at the top
+of `src/redact.rs`):
+
+* `NAME=value` with a name that says it is secret (`DB_PWD`, `API_TOKEN`, `PRIVATE_KEY`; not
+  `PWD`, and not a key given as the file that holds it), also among several pairs
+  (`?user=1&token=x`, `host=h;password=x`);
+* the value of an option that names a secret (`--password x`, `--key=x`) and of `-u user:password`,
+  `mysql -px`, `7z -px`, `smbclient -U user%password`, `sshpass -p x`, `redis-cli -a x`,
+  `docker login -p x` and `ldapsearch -w x` (and OpenLDAP's other programs);
+* the headers `Authorization`, `Proxy-Authorization`, `Api-Key`, `Private-Token` and `X-...` headers
+  with a secret name, and a `Cookie` header to its end;
+* curl's `-b`/`--cookie` when the value has a `=` (`-b cookies.txt` is a file and stays);
+* the login part of a URL, which ends where the host does, at `/`, `\`, `?` or `#`
+  (`https://x.example?mail=a@b.example` stays);
+* the id and token of a Discord or Slack webhook and a Telegram bot's token in their addresses; the
+  host stays (`https://discord.com/api/webhooks/<hidden>`);
+* a GitHub or Slack token standing by itself (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
+  `github_pat_`, `xoxb-`, `xoxp-`, `xoxa-`, `xoxr-`, `xoxs-`, `xoxe-`, `xapp-`, with at least 16
+  characters after the prefix);
+* a secret key's value in JSON.
+
+A secret typed in another way (a bare argument of a program the scanner does not know, an AWS key
+id, a `/` in a URL's password) is not recognized. `tests/checks/redaction_checks.rs` shows the
+forms.
 
 ## Known limits
 

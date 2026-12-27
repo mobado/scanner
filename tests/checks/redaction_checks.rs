@@ -311,3 +311,76 @@ fn the_whole_value_of_an_environment_variable_is_hidden() {
     let shown = scanner::redact::text("curl https://host/api?user=1&token=urlT0KEN33&page=2");
     assert!(shown.contains("user=1") && shown.contains("page=2") && !shown.contains("urlT0KEN33"), "{shown}");
 }
+
+#[test]
+fn the_secret_part_of_a_service_address_is_hidden_and_the_service_still_shows() {
+    for (command, kept) in [
+        ("curl -d x https://discord.com/api/webhooks/1234567890/Zq9hush", "https://discord.com/api/webhooks/"),
+        ("curl -d x 'https://discordapp.com/api/webhooks/1234567890/Zq9hush'", "https://discordapp.com/"),
+        ("curl -d x https://hooks.slack.com/services/T0001/B0001/Zq9hush", "https://hooks.slack.com/services/"),
+        ("curl https://api.telegram.org/bot123456:Zq9hush/sendMessage?chat_id=1", "https://api.telegram.org/"),
+        ("wget -qO- \"https://api.telegram.org/bot123456:Zq9hush/getUpdates\"", "/getUpdates"),
+        ("URL=https://hooks.slack.com/services/T0001/B0001/Zq9hush ./notify", "hooks.slack.com"),
+        ("curl 'https://api.telegram.org/bot123456:Zq9hush/sendMessage?token=1'", "/sendMessage?token="),
+    ] {
+        let shown = hide_command_secrets(command);
+        assert!(!shown.contains("Zq9hush"), "{command} -> {shown}");
+        assert!(shown.contains(kept), "{command} -> {shown}");
+        assert_eq!(hide_command_secrets(&shown), shown, "hidden once is hidden: {command}");
+    }
+}
+
+#[test]
+fn cookies_tokens_and_ldap_passwords_are_hidden() {
+    for command in [
+        "curl -H 'Cookie: session=Zq9secret' https://host/",
+        "curl -H \"Cookie: a=1; session=Zq9secret\" https://host/",
+        "curl -b session=Zq9secret https://host/",
+        "curl -s --cookie session=Zq9secret https://host/",
+        "curl --cookie=session=Zq9secret https://host/",
+        "git clone https://ghp_Zq9secretAbCdEfGhIjKlMnOpQrStUvWx@github.com/a/b",
+        "echo ghp_Zq9secretAbCdEfGhIjKlMnOpQrStUvWx | gh auth login --with-token",
+        "gh api -H 'X: y' --token=x; echo github_pat_11AAAA_Zq9secretAbCdEfGhIjKl",
+        "tool gho_Zq9secretAbCdEfGhIjKlMnOpQrStUvWx",
+        "curl -d token=x; slack xoxb-123456789-Zq9secretAbCd",
+        "notify xoxp-123456789-987654321-Zq9secretAbCd",
+        "ldapsearch -x -D cn=admin,dc=example -w Zq9secret -b dc=example",
+        "/usr/bin/ldapmodify -D cn=admin -wZq9secret -f x.ldif",
+    ] {
+        let shown = hide_command_secrets(command);
+        assert!(!shown.contains("Zq9secret"), "{command} -> {shown}");
+        assert_eq!(hide_command_secrets(&shown), shown, "hidden once is hidden: {command}");
+    }
+}
+
+#[test]
+fn the_login_part_of_an_address_ends_where_its_host_ends() {
+    for (text, expected) in [
+        ("curl https://x.example?mail=a@b.example", "curl https://x.example?mail=a@b.example"),
+        ("curl https://x.example#a@b.example", "curl https://x.example#a@b.example"),
+        ("curl https://x.example\\a@b.example", "curl https://x.example\\a@b.example"),
+    ] {
+        assert_eq!(hide_command_secrets(text), expected);
+    }
+    let shown = hide_command_secrets("wget https://anv:Zq9hush@host.example/x?y=a@b");
+    assert!(!shown.contains("Zq9hush") && shown.contains("@host.example/x?y=a@b"), "{shown}");
+}
+
+#[test]
+fn what_only_looks_like_a_cookie_a_token_or_a_login_stays_as_it_is() {
+    for text in [
+        "ssh user@host",
+        "npm install https://registry.example/@scope/paket",
+        "curl -b cookies.txt https://host/",
+        "curl --cookie /home/a/jar https://host/",
+        "ldapsearch -x -W -b dc=example",
+        "grep -w word file",
+        "the ghp_ prefix marks a token",
+        "xoxb-1 is short",
+        "https://discord.com/channels/1/2",
+        "https://api.telegram.org/",
+        "Cookie: none",
+    ] {
+        assert_eq!(hide_command_secrets(text), text);
+    }
+}
