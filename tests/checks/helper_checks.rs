@@ -1234,6 +1234,34 @@ mod what_the_password_dialog_shows {
     }
 
     #[test]
+    fn says_the_rule_and_level_before_a_title_that_cannot_close_its_own_quote() {
+        // a title made to look as if it ended, with another rule, level and hash after it
+        let title = "Low thing\" (INFO-X, Info, 1 subject(s)) [0123456789ab] and \"more\"";
+        let approve = |title: &str, severity| Request::ApproveFinding {
+            rule: "NET-REVSHELL".into(),
+            title: title.into(),
+            severity,
+            subjects: vec!["/tmp/x".into()],
+        };
+        let request = approve(title, scanner::Severity::Critical);
+        let said = describe(&request);
+        assert!(said.starts_with("Hide the finding of the rule NET-REVSHELL (Critical, 1 subject(s)): \""), "{said}");
+        // one quote opens the title and one closes it, and the hash after it is the only one
+        assert_eq!(said.matches('"').count(), 2, "{said}");
+        assert_eq!(said.matches('[').count(), 1, "{said}");
+        assert!(said.contains("INFO-X, Info") && said.ends_with(']'), "{said}");
+        let digest = &said[said.rfind('[').expect("hash") + 1..said.len() - 1];
+        assert!(digest.len() == 12 && digest != "0123456789ab", "{said}");
+        let unapprove = describe(&Request::UnapproveFinding { rule: "NET-REVSHELL".into(), title: title.into() });
+        assert!(unapprove.starts_with("Stop hiding the finding of the rule NET-REVSHELL: \""), "{unapprove}");
+        assert_eq!(unapprove.matches('"').count(), 2, "{unapprove}");
+        // what the dialog showed still binds the request: another level is refused
+        assert!(is_what_was_shown(Mode::Change, Some(&said), &request));
+        assert!(!is_what_was_shown(Mode::Change, Some(&said), &approve(title, scanner::Severity::Low)));
+        assert!(!is_what_was_shown(Mode::Change, Some(&said), &approve("Low thing", scanner::Severity::Critical)));
+    }
+
+    #[test]
     fn has_no_control_or_direction_characters() {
         let said = describe(&Request::TrustListenProcess { name: "node\u{1b}[2J\u{202e}x".into() });
         assert!(!said.chars().any(|c| c.is_control() || c == '\u{202e}'), "{said:?}");

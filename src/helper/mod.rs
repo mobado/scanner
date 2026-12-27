@@ -249,15 +249,34 @@ impl Request {
 /// the request after the person has seen the dialog cannot change what the dialog said. The words are
 /// the request's own (rule, title, program name), cleaned of control and direction characters
 /// (`display::line`), and a hash of the whole request ends it, so that nothing that the words leave out
-/// (the subjects of an approval, the rest of a long title) can be changed either.
+/// (the subjects of an approval, the rest of a long title) can be changed either. A finding's rule and
+/// level come before its title, and the title is quoted without quotes or brackets of its own, so a
+/// title cannot end its quote and pose as another rule, level or hash.
 pub fn describe(request: &Request) -> String {
     use sha2::{Digest, Sha256};
     let words = |text: &str| crate::display::clip(&crate::display::line(text), 90);
+    let quoted = |text: &str| {
+        let plain: String = words(text)
+            .chars()
+            .map(|c| match c {
+                '"' => '\'',
+                '[' => '(',
+                ']' => ')',
+                c => c,
+            })
+            .collect();
+        format!("\"{plain}\"")
+    };
     let human = match request {
-        Request::ApproveFinding { rule, title, severity, subjects } => {
-            format!("Hide the finding \"{}\" ({rule}, {severity:?}, {} subject(s))", words(title), subjects.len())
+        Request::ApproveFinding { rule, title, severity, subjects } => format!(
+            "Hide the finding of the rule {} ({severity:?}, {} subject(s)): {}",
+            words(rule),
+            subjects.len(),
+            quoted(title)
+        ),
+        Request::UnapproveFinding { rule, title } => {
+            format!("Stop hiding the finding of the rule {}: {}", words(rule), quoted(title))
         }
-        Request::UnapproveFinding { rule, title } => format!("Stop hiding the finding \"{}\" ({rule})", words(title)),
         Request::HideRule { rule, .. } => format!(
             "Hide EVERY finding of the rule {}{}",
             words(rule),

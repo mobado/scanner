@@ -82,8 +82,10 @@ The window may be compromised, and it writes the request. So the dialog's text, 
 steer once `pkexec` has started, says what is asked for, and the helper does only that. For a change the
 window starts `pkexec /usr/libexec/scanner/scan-helper-change "<description>"`, where the description is
 made from the request (`helper::describe`): the request in words (the rule, the finding's title, the
-program name, for an approval also how many subjects), cleaned of control and direction characters, and
-ending with a hash of the whole request. The polkit message (`$(command_line)` in
+program name, for an approval also the level and how many subjects), cleaned of control and direction
+characters, and ending with a hash of the whole request. A finding's rule and level come before its title,
+and the title is quoted with its own quotes and brackets replaced (`"` by `'`, `[ ]` by `( )`), so a
+title cannot end its quote and pose as another rule, level or hash. The polkit message (`$(command_line)` in
 `org.scanner.helper.policy`) shows it. The wrapper passes it to the helper as `--described=`, and the
 helper compares it with the description of the request that it reads on standard input: not exactly the
 same, nothing is done (and the journal says so). A window that changes the request after the dialog came
