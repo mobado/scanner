@@ -93,6 +93,7 @@ Rules for it:
   | `firewall_rules` | `firewall` |
   | `peripherals` | `hardware` |
   | `boot` | `bootchain`, `firewall`, `kernelstate` (each its own keys) |
+  | `left_alone` | `scan::run_module`, from the read log: FUSE file systems that were not read, whose contents the comparison does not report as gone |
 
 * A new field needs a reason: it is compared with a baseline (then `Baseline` gets it too, as an
   `Option` with a default, so older baselines still load), or the window shows it. Data only one
