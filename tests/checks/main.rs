@@ -12,6 +12,7 @@ mod auth_journal_failures;
 mod auto_baseline_limited;
 mod baseline_file_checks;
 mod baseline_refresh_checks;
+mod baseline_save_checks;
 mod baseline_size_and_whitelist_read_checks;
 mod baseline_upgrade;
 mod big_dir_checks;

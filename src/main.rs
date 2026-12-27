@@ -606,7 +606,7 @@ fn on_hang(
 /// The time limits of a command line scan: all modules together within the nightly service's
 /// limit when it is the nightly run, and the watchdog. On a test root (not "/") only, a test may
 /// shorten the limits and make modules hang (`SCANNER_TEST_MODULE_SECS=limit,grace`,
-/// `SCANNER_TEST_STALL=module:lines|never,...`); the scan ignores both on the real system.
+/// `SCANNER_TEST_STALL=module:lines|never|abort,...`); the scan ignores both on the real system.
 fn time_limits(cli: &Cli, on_hang: scanner::scan::OnHang) -> scanner::scan::TimeLimits {
     let mut time = scanner::scan::TimeLimits {
         all_modules: cli.nightly_mark.is_some().then_some(scanner::scan::NIGHTLY_MODULE_TIME),
@@ -626,6 +626,8 @@ fn time_limits(cli: &Cli, on_hang: scanner::scan::OnHang) -> scanner::scan::Time
             let stall = match how {
                 "lines" => scanner::scan::Stall::Lines,
                 "never" => scanner::scan::Stall::Never,
+                // the module's own process ends without a result
+                "abort" => scanner::scan::Stall::Abort,
                 _ => continue,
             };
             if let Some(m) = ModuleId::ALL.iter().find(|m| m.id() == module) {
@@ -743,11 +745,12 @@ fn cli_scan(cli: &Cli) -> Result<u8> {
     }
 
     if let Some(path) = &cli.baseline_save {
-        let cut: Vec<&str> =
-            report.cut_by_time().into_iter().chain(report.failed_steps.iter().map(String::as_str)).collect();
+        // the same decision as the automatic baseline's: the old baseline, its backup and the
+        // nightly run's references are left as they are
+        let cut = report.kept_from_a_baseline();
         if !cut.is_empty() {
             bail!(
-                "the baseline {} was not saved: {} did not finish, and a baseline from this scan would count what was not seen as known (scan again, or raise module_time_limit_secs in the whitelist)",
+                "the baseline {} was not saved: {} failed or did not finish, and a baseline from this scan would count what was not seen as known (scan again, or raise module_time_limit_secs in the whitelist)",
                 path.display(),
                 cut.join(", ")
             );

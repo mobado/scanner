@@ -1314,13 +1314,8 @@ pub fn guarded_step(name: &str, col: &mut Collector, failed: &mut Vec<String>, s
 /// failed, or a module failed or did not end: a baseline made from an incomplete picture would take
 /// its gaps for normal.
 pub fn no_baseline_after_failed_steps(report: &Report) -> Option<String> {
-    let failed: Vec<String> = report
-        .module_status
-        .iter()
-        .filter(|s| s.outcome == "failed" || s.outcome == NOT_CHECKED)
-        .map(|s| s.module.clone())
-        .chain(report.failed_steps.iter().cloned())
-        .collect();
+    // the same decision as a baseline saved by hand (`--baseline-save`)
+    let failed = report.kept_from_a_baseline();
     (!failed.is_empty()).then(|| {
         format!(
             "The automatic baseline was not saved or updated in this run, because {} failed or did not end: a baseline made now would take what is missing for normal.",

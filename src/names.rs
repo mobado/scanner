@@ -21,6 +21,8 @@ pub const AUTOMATIC_BASELINE: &str = "/var/lib/scanner/baseline.json";
 pub const LOST: &str = "its process ended without a result";
 /// How the reason of a module whose own process sent back too much begins (`scan::worker`).
 pub const TOO_MUCH: &str = "sent back more than";
+/// The outcome of a module that stopped with an error: a crash, its memory or output limit.
+pub const FAILED: &str = "failed";
 /// The outcome of a module stopped at its time limit (`scan::STOPPED`).
 pub const STOPPED: &str = "stopped";
 /// The outcome of a module that did not run or did not end (`scan::NOT_CHECKED`).

@@ -338,6 +338,22 @@ impl Report {
             .collect()
     }
 
+    /// The modules and steps whose trouble keeps any baseline from being made from this report, by
+    /// hand or automatically: a module that failed (a crash, its memory or output limit), was
+    /// stopped at its time limit or was not checked, and a step after the modules that failed. A
+    /// baseline made from it would count what was not seen as known. A module that is only
+    /// `limited` is not among them: the automatic baseline weighs its gaps itself.
+    pub fn kept_from_a_baseline(&self) -> Vec<&str> {
+        self.module_status
+            .iter()
+            .filter(|s| {
+                [crate::names::FAILED, crate::names::STOPPED, crate::names::NOT_CHECKED].contains(&s.outcome.as_str())
+            })
+            .map(|s| s.module.as_str())
+            .chain(self.failed_steps.iter().map(String::as_str))
+            .collect()
+    }
+
     /// 0 = nothing serious, 1 = at least one High, 2 = at least one Critical, 3 = nothing serious
     /// found but the scan was incomplete ([`Self::incomplete`]): a code of its own, so that an alarm
     /// program and the notice can tell it from findings.
