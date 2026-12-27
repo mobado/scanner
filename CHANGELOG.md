@@ -2,6 +2,14 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.71
+Fixes only, from a review of 0.40.70. No new rules and no new exceptions.
+* **Two service addresses in one word no longer crash the hiding of secrets** (a regression of 0.40.70): `https://discord.com/api/webhooks/1/a,https://discord.com/api/webhooks/2/b` and the like lost the whole report; now both secrets are hidden, in time that grows with the line. `tests/checks/redaction_checks.rs`, `tests/checks/long_line_checks.rs`.
+* **A crash in the hiding of secrets costs only that text**: the text is replaced by a fixed marker and never written out, the rest of the report is kept, and the report is incomplete, names "the hiding of secrets" and makes no baseline. The same holds for the report the watchdog writes. `tests/checks/redaction_checks.rs`, `tests/checks/time_limit_checks.rs`.
+* **Every form of a cookie is hidden, and only the cookie**: `'Cookie:session=x'`, `curl -bsession=x`, `curl -sb session=x`. A `Cookie` header without quotes of its own hides its own `name=value` pairs (the next one only after a `;`), not the address after it. `curl -b cookies.txt` is shown as before. `tests/checks/redaction_checks.rs`.
+* **An interrupted write as a person leaves the old file whole**: the process that writes it is told the length, and replaces the file only when all of it came. `tests/checks/saving_checks.rs`.
+* The time test of a 4 MiB line allows 15 s instead of 5 s (a CI runner took 6 s; the analysis is as fast as in 0.40.69); the check of growth with the length is unchanged.
+
 ## 0.40.70
 Fixes only, from a review of 0.40.69. No new rules and no new exceptions. Two things may show again: findings whose text now hides more secrets, and modules that now say what they could not read.
 * **`--baseline-save` saves nothing when a module failed** or did not finish (failed, stopped at its time limit or not checked, and failed steps): it names them and leaves the old baseline as it was, as the automatic baseline already did. `tests/checks/baseline_save_checks.rs`.
