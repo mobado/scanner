@@ -453,7 +453,7 @@ if [ -n "${HELPER_TEST:-}" ]; then
     kill "$monitor" 2>/dev/null
     hide_text=no
     grep -F 'org.scanner.helper.change' /root/lab-polkit.txt >/dev/null 2>&1 \
-        && grep -F 'Hide the finding "' /root/lab-polkit.txt >/dev/null 2>&1 \
+        && grep -F 'Hide the finding of the rule ' /root/lab-polkit.txt >/dev/null 2>&1 \
         && grep -F "$hide_name" /root/lab-polkit.txt >/dev/null 2>&1 && hide_text=yes
     check hide-dialog-text $hide_text
     # the helper took the change: what the dialog showed is what it compared
