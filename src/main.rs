@@ -196,9 +196,11 @@ fn main() -> ExitCode {
     // a file written for root as the user it started as (see scanner::saving::save_as)
     if words.first().is_some_and(|w| w == scanner::saving::WRITE_ARG) {
         return ExitCode::from(match words.as_slice() {
-            [_, path, mode] => scanner::saving::serve_write(std::path::Path::new(path), mode.to_str()),
+            [_, path, mode, length] => {
+                scanner::saving::serve_write(std::path::Path::new(path), mode.to_str(), length.to_str())
+            }
             _ => {
-                eprintln!("scanner: {} takes a path and a mode", scanner::saving::WRITE_ARG);
+                eprintln!("scanner: {} takes a path, a mode and a length", scanner::saving::WRITE_ARG);
                 3
             }
         });

@@ -309,3 +309,49 @@ mod one_way_to_replace_a_file {
         assert!(copies.is_empty(), "use saving::atomic_write instead: {copies:?}");
     }
 }
+
+/// The child that writes as a user, started by hand as `save_as` starts it, with `input` on its
+/// standard input and `length` as the length it is told to expect.
+#[allow(clippy::disallowed_methods)] // the scanner itself
+fn write_as_user(path: &Path, length: usize, input: &[u8]) -> bool {
+    use std::io::Write;
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_scanner"))
+        .arg(scanner::saving::WRITE_ARG)
+        .arg(path)
+        .arg("600")
+        .arg(length.to_string())
+        .stdin(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("start");
+    child.stdin.take().expect("input").write_all(input).expect("send");
+    child.wait().expect("wait").success()
+}
+
+#[test]
+fn an_interrupted_write_leaves_the_old_file_whole() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("report.json");
+    fs::write(&path, b"the old report, whole").expect("write");
+    // the input ends before all of it came (the writer was ended halfway), or more came than said
+    assert!(!write_as_user(&path, 1000, b"the new rep"));
+    assert!(!write_as_user(&path, 3, b"the new report"));
+    assert_eq!(fs::read(&path).expect("read"), b"the old report, whole");
+    let left: Vec<_> = fs::read_dir(dir.path()).expect("list").map(|e| e.expect("entry").file_name()).collect();
+    assert_eq!(left, ["report.json"], "no file is left beside it");
+    // what came whole replaces it
+    assert!(write_as_user(&path, 14, b"the new report"));
+    assert_eq!(fs::read(&path).expect("read"), b"the new report");
+}
+
+#[test]
+fn an_empty_file_can_still_be_written_as_a_user() {
+    writer_program();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("empty.txt");
+    fs::write(&path, b"something").expect("write");
+    save_as(me(dir.path()), &path, b"").expect("write");
+    assert_eq!(fs::read(&path).expect("read"), b"");
+    assert!(write_as_user(&dir.path().join("new.txt"), 0, b""));
+    assert_eq!(fs::read(dir.path().join("new.txt")).expect("read"), b"");
+}

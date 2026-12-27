@@ -179,8 +179,8 @@ fn replace_whole(path: &Path, data: &[u8], new_mode: u32) -> io::Result<()> {
 }
 
 /// The argument that makes the scanner write one file as the user it runs as, for [`save_as`]:
-/// `--write-as-user PATH MODE`, with what to write on its standard input. Nothing else may be on
-/// its command line.
+/// `--write-as-user PATH MODE LENGTH`, with what to write on its standard input, `LENGTH` bytes.
+/// Nothing else may be on its command line.
 pub const WRITE_ARG: &str = "--write-as-user";
 
 static PROGRAM: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
@@ -210,6 +210,8 @@ fn save_as_mode(user: User, path: &Path, data: &[u8], mode: u32) -> io::Result<(
         .arg(WRITE_ARG)
         .arg(&full)
         .arg(format!("{mode:o}"))
+        // so that the child can tell an input that was cut off from a whole one
+        .arg(data.len().to_string())
         // the standard library also drops root's supplementary groups (setgroups) before setuid
         .gid(user.gid)
         .uid(user.uid)
@@ -237,12 +239,17 @@ fn save_as_mode(user: User, path: &Path, data: &[u8], mode: u32) -> io::Result<(
 }
 
 /// The scanner started with [`WRITE_ARG`]: write what comes on standard input to `path` with
-/// [`write_own`]. Refused as root: this is how root has a file written by somebody else. The exit
-/// code: 0 written, 1 not.
-pub fn serve_write(path: &Path, mode: Option<&str>) -> u8 {
+/// [`write_own`], when exactly `length` bytes came; an input that ended early (the writer was ended
+/// halfway) or brought more replaces nothing. Refused as root: this is how root has a file written
+/// by somebody else. The exit code: 0 written, 1 not.
+pub fn serve_write(path: &Path, mode: Option<&str>, length: Option<&str>) -> u8 {
     use std::io::Read;
     let Some(mode) = mode.and_then(|m| u32::from_str_radix(m, 8).ok()).filter(|m| *m <= 0o777) else {
-        eprintln!("scanner: {WRITE_ARG} takes a path and a mode");
+        eprintln!("scanner: {WRITE_ARG} takes a path, a mode and a length");
+        return 1;
+    };
+    let Some(length) = length.and_then(|l| l.parse::<u64>().ok()) else {
+        eprintln!("scanner: {WRITE_ARG} takes a path, a mode and a length");
         return 1;
     };
     if crate::sys::is_root() {
@@ -250,7 +257,18 @@ pub fn serve_write(path: &Path, mode: Option<&str>) -> u8 {
         return 1;
     }
     let mut data = Vec::new();
-    let written = io::stdin().read_to_end(&mut data).and_then(|_| write_own(path, &data, mode));
+    // one byte more than said, to see that no more came
+    let read = io::stdin().take(length.saturating_add(1)).read_to_end(&mut data);
+    let written = read.and_then(|_| {
+        if data.len() as u64 == length {
+            write_own(path, &data, mode)
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("{} bytes came, not {length}, so the file was not replaced", data.len()),
+            ))
+        }
+    });
     match written {
         Ok(()) => 0,
         Err(e) => {
