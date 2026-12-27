@@ -7,7 +7,8 @@
 //! `--key=x`, `-u user:password`, `mysql -px`, `7z -px`, `smbclient -U user%password`,
 //! `sshpass -p x`, `redis-cli -a x`, `docker login -p x`, `ldapsearch -w x`), an `Authorization`,
 //! `Proxy-Authorization`, `Api-Key`, `Private-Token` or `X-...-Key`/`-Token` header, a `Cookie`
-//! header to its end, curl's `-b`/`--cookie` when its value has a `=` (not a cookie file), the
+//! header (in quotes of its own to their end, else its `name=value` pairs, the next one only after a
+//! `;`), curl's `-b`/`--cookie`/`-bVALUE`/`-sb` when its value has a `=` (not a cookie file), the
 //! login part of a URL (it ends where the host does, at `/`, `\`, `?` or `#`), the id and token of
 //! a Discord or Slack webhook and a Telegram bot's token in their addresses (the host stays), a
 //! GitHub or Slack token standing by itself (`ghp_...`, `github_pat_...`, `xoxb-...`), and a secret
@@ -390,6 +391,10 @@ fn words(line: &str, depth: usize) -> String {
     let mut program = "";
     let spans = split(line);
     for (i, &(start, end)) in spans.iter().enumerate() {
+        if start < copied {
+            // a pair of the cookie hidden before it
+            continue;
+        }
         let word = &line[start..end];
         let (from, to) = unquoted(word);
         let core = &word[from..to];
@@ -419,6 +424,20 @@ fn words(line: &str, depth: usize) -> String {
         } else if from > 0 && core.contains(char::is_whitespace) && depth < 3 {
             // a command line or a header of its own: `sh -c '...'`, `-H "X-Api-Key: ..."`
             change = Some((from, to, words(core, depth + 1)));
+        } else if let Some(at) = cookie_value(line, &spans, i, start + from, &lower) {
+            // a cookie header's value: in quotes of their own to their end, else its own pairs
+            let Some(end) = (if depth > 0 { Some(line.trim_end().len()) } else { cookie_end(line, &spans, at) }) else {
+                continue;
+            };
+            out.push_str(&line[copied..at]);
+            out.push_str(&marker(&line[at..end]));
+            copied = end;
+            if depth > 0 {
+                break;
+            }
+            continue;
+        } else if let Some(Said::Hide(at)) = curl_short(program, core) {
+            change = secret(from + at, to);
         } else if let Some((name, value)) = core.split_once('=') {
             let at = from + name.len() + 1;
             let (a, b) = unquoted(value);
@@ -436,12 +455,6 @@ fn words(line: &str, depth: usize) -> String {
             }
         } else if let Some((a, b)) = url(core) {
             change = secret(from + a, from + b);
-        } else if let Some(at) = cookie_value(line, &spans, i, start + from, &lower) {
-            // a cookie header's value is hidden to its end, all its `name=value` pairs
-            out.push_str(&line[copied..at]);
-            out.push_str(&marker(&line[at..line.trim_end().len()]));
-            copied = line.trim_end().len();
-            break;
         } else if lower.strip_suffix(':').is_some_and(header_name) {
             after_header = true;
         } else if let Some((name, value)) = core.split_once(':').filter(|(name, _)| header_name(name)) {
@@ -507,9 +520,7 @@ fn program_option(program: &str, core: &str, login: bool) -> Option<Said> {
     if program == "curl" && ["-b", "--cookie"].contains(&core) {
         Some(Said::Cookie)
     } else if program == "curl" && short {
-        // `-uname:password`, also after other letters: `-sSuname:password`
-        let letters = core[1..].find(|c: char| !c.is_ascii_alphabetic()).unwrap_or(0) + 1;
-        core[1..letters].find('u').map(|u| u + 2).filter(|&u| core[u..].contains(':')).map(Said::Hide)
+        curl_short(program, core)
     } else if (MYSQL.contains(&program) || SEVEN_ZIP.contains(&program)) && core.starts_with("-p") {
         Some(Said::Hide(2))
     } else if LDAP.contains(&program) && core == "-w" {
@@ -538,6 +549,22 @@ fn program_option(program: &str, core: &str, login: bool) -> Option<Said> {
     }
 }
 
+/// curl's short options that take a login or a cookie, also after other letters: `-uname:password`,
+/// `-sSuname:password`, `-bname=value`, `-sbname=value`, and `-sb` before the cookie's word.
+fn curl_short(program: &str, core: &str) -> Option<Said> {
+    if program != "curl" || !core.starts_with('-') || core.starts_with("--") {
+        return None;
+    }
+    let letters = core[1..].find(|c: char| !c.is_ascii_alphabetic()).map_or(core.len(), |at| at + 1);
+    let at = core[1..letters].find(['u', 'b'])? + 2;
+    let rest = &core[at..];
+    match core.as_bytes()[at - 1] {
+        b'b' if rest.is_empty() => Some(Said::Cookie),
+        b'b' => rest.contains('=').then_some(Said::Hide(at)),
+        _ => rest.contains(':').then_some(Said::Hide(at)),
+    }
+}
+
 /// The program of this name, when it is one whose options the words know.
 fn known_program(name: &str) -> Option<&'static str> {
     MYSQL
@@ -553,12 +580,27 @@ fn known_program(name: &str) -> Option<&'static str> {
 }
 
 /// Where the value of a `Cookie` header begins in the line, when this word is its name
-/// (`Cookie: a=b`, `Cookie:a=b`) and the value has a `=`; it is hidden to the end of the line.
+/// (`Cookie: a=b`, `Cookie:a=b`) and the value has a `=`.
 fn cookie_value(line: &str, spans: &[(usize, usize)], i: usize, at: usize, lower: &str) -> Option<usize> {
     let rest = lower.strip_prefix(COOKIE)?.strip_prefix(':')?;
     let from = if rest.is_empty() { spans.get(i + 1)?.0 } else { at + COOKIE.len() + 1 };
     let end = line.trim_end().len();
     (from < end && line[from..end].contains('=') && !line[from..].starts_with(HIDDEN)).then_some(from)
+}
+
+/// Where the pairs of a cookie header that stands without quotes of its own end, its value beginning
+/// at `at`: the word it begins in, then each next word with a `=` while the one before ended with
+/// `;` (`Cookie: a=1; b=2 https://host/` keeps the address). `None` when its first word has no `=`.
+fn cookie_end(line: &str, spans: &[(usize, usize)], at: usize) -> Option<usize> {
+    let mut j = spans.iter().position(|&(a, b)| a <= at && at < b)?;
+    let end_of = |j: usize| spans[j].0 + unquoted(&line[spans[j].0..spans[j].1]).1;
+    if !line[at..end_of(j)].contains('=') {
+        return None;
+    }
+    while line[..end_of(j)].ends_with(';') && spans.get(j + 1).is_some_and(|&(a, b)| line[a..b].contains('=')) {
+        j += 1;
+    }
+    Some(end_of(j))
 }
 
 /// The file name of a program given by its path.

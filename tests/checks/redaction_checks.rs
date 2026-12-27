@@ -475,3 +475,41 @@ fn a_text_whose_hiding_crashes_is_left_out_and_the_rest_of_the_report_is_kept() 
     assert!(report.incomplete().is_some_and(|why| why.contains(scanner::scan::HIDING_FAILED)));
     assert!(report.kept_from_a_baseline().contains(&scanner::scan::HIDING_FAILED));
 }
+
+#[test]
+fn every_form_of_a_cookie_is_hidden() {
+    for command in [
+        "curl -H 'Cookie:session=Zq9secret' https://host/",
+        "curl -H \"Cookie:session=Zq9secret\" https://host/",
+        "curl -H Cookie:session=Zq9secret https://host/",
+        "curl -bsession=Zq9secret https://host/",
+        "curl -sbsession=Zq9secret https://host/",
+        "curl -sb session=Zq9secret https://host/",
+        "curl -sSb session=Zq9secret https://host/",
+        "curl -H Cookie: a=1; session=Zq9secret https://host/",
+        "curl -H Cookie: a=1;session=Zq9secret https://host/",
+    ] {
+        let shown = hide_command_secrets(command);
+        assert!(!shown.contains("Zq9secret"), "{command} -> {shown}");
+        assert!(shown.contains("https://host/"), "{command} -> {shown}");
+        assert_eq!(hide_command_secrets(&shown), shown, "hidden once is hidden: {command}");
+    }
+}
+
+#[test]
+fn an_unquoted_cookie_hides_only_its_own_pairs() {
+    for (command, kept) in [
+        ("curl -H Cookie: a=Zq9secret https://evil.example/x", " https://evil.example/x"),
+        ("curl -H Cookie: a=Zq9a; b=Zq9b https://evil.example/x?q=1", " https://evil.example/x?q=1"),
+        ("curl -H Cookie:a=Zq9secret -o out.txt https://evil.example/x", " -o out.txt https://evil.example/x"),
+        ("Cookie: a=Zq9secret x=visible", " x=visible"),
+    ] {
+        let shown = hide_command_secrets(command);
+        assert!(!shown.contains("Zq9"), "{command} -> {shown}");
+        assert!(shown.ends_with(kept), "{command} -> {shown}");
+        assert_eq!(hide_command_secrets(&shown), shown, "hidden once is hidden: {command}");
+    }
+    for text in ["curl -b cookies.txt https://host/", "curl -sb cookies.txt https://host/", "Cookie: none"] {
+        assert_eq!(hide_command_secrets(text), text);
+    }
+}
