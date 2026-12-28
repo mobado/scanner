@@ -1,6 +1,6 @@
 # Testing, contributing and limitations
 
-How the scanner is tested, how to contribute, and what it cannot see. Back to the [README](../README.md).
+How the scanner is tested, how to help, and what it cannot see. Back to the [README](../README.md).
 
 ## Testing
 
@@ -75,12 +75,26 @@ administrator, gets a plain no and a scan without root, and that the window says
 
 ## Contributing and licence
 
-Issues and pull requests are welcome at <https://github.com/mobado/scanner>. Please keep the
-scanner **read-only** (it must never change the system), run `cargo test` and add a test with
-made-up `/proc`/`/etc` files for every new rule. New false alarms are best fixed in the
-default whitelist (`src/config/defaults.rs`) with a short comment on why the thing is normal.
+**This project does not accept code.** Pull requests are closed without being merged, however good
+they are.
 
-Licensed under the **GNU General Public License v3.0** – see [LICENSE](../LICENSE).
+Code used to be expensive to write, and a finished patch was a real gift. Today it costs almost
+nothing to produce, so a patch saves little work. What remains is the risk: this program reads the
+whole system as root, and every line from outside has to be checked as if it were hostile.
+
+What helps is what you have seen. Please open an issue at <https://github.com/mobado/scanner/issues>
+for:
+
+* a false alarm: the rule, the finding's text, and why the thing is normal on your system
+* something the scanner missed, and how it can be recognised
+* a crash, a wrong result or an unclear text
+* an idea for a check
+
+Describe the problem rather than the solution, and leave patches out. Remove passwords, names and
+addresses from anything you paste: issues are public.
+
+You are free to fork the scanner and change it as you like, under the GNU General Public License
+v3.0 – see [LICENSE](../LICENSE).
 
 ## Limitations
 
