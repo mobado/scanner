@@ -7,8 +7,8 @@
 //! `--key=x`, `-u user:password`, `mysql -px`, `7z -px`, `smbclient -U user%password`,
 //! `sshpass -p x`, `redis-cli -a x`, `docker login -p x`, `ldapsearch -w x`), an `Authorization`,
 //! `Proxy-Authorization`, `Api-Key`, `Private-Token` or `X-...-Key`/`-Token` header, a `Cookie`
-//! header (in quotes of its own to their end, else its `name=value` pairs, the next one only after a
-//! `;`), curl's `-b`/`--cookie`/`-bVALUE`/`-sb` when its value has a `=` (not a cookie file), the
+//! header (in quotes that begin with it to their end, else its `name=value` pairs, the next one only
+//! after a `;`, and never an address), curl's `-b`/`--cookie`/`-bVALUE`/`-sb` when its value has a `=` (not a cookie file), the
 //! login part of a URL (it ends where the host does, at `/`, `\`, `?` or `#`), the id and token of
 //! a Discord or Slack webhook and a Telegram bot's token in their addresses (the host stays), a
 //! GitHub or Slack token standing by itself (`ghp_...`, `github_pat_...`, `xoxb-...`), and a secret
@@ -425,14 +425,17 @@ fn words(line: &str, depth: usize) -> String {
             // a command line or a header of its own: `sh -c '...'`, `-H "X-Api-Key: ..."`
             change = Some((from, to, words(core, depth + 1)));
         } else if let Some(at) = cookie_value(line, &spans, i, start + from, &lower) {
-            // a cookie header's value: in quotes of their own to their end, else its own pairs
-            let Some(end) = (if depth > 0 { Some(line.trim_end().len()) } else { cookie_end(line, &spans, at) }) else {
+            // a cookie header's value: in quotes that begin with the header (its own) to their end,
+            // else its own pairs
+            let own_quotes = depth > 0 && i == 0;
+            let Some(end) = (if own_quotes { Some(line.trim_end().len()) } else { cookie_end(line, &spans, at) })
+            else {
                 continue;
             };
             out.push_str(&line[copied..at]);
             out.push_str(&marker(&line[at..end]));
             copied = end;
-            if depth > 0 {
+            if own_quotes {
                 break;
             }
             continue;
@@ -590,14 +593,16 @@ fn cookie_value(line: &str, spans: &[(usize, usize)], i: usize, at: usize, lower
 
 /// Where the pairs of a cookie header that stands without quotes of its own end, its value beginning
 /// at `at`: the word it begins in, then each next word with a `=` while the one before ended with
-/// `;` (`Cookie: a=1; b=2 https://host/` keeps the address). `None` when its first word has no `=`.
+/// `;` (`Cookie: a=1; b=2 https://host/` keeps the address). A word with `://` is an address, never
+/// a pair. `None` when its first word is no pair.
 fn cookie_end(line: &str, spans: &[(usize, usize)], at: usize) -> Option<usize> {
+    let pair = |word: &str| word.contains('=') && !word.contains("://");
     let mut j = spans.iter().position(|&(a, b)| a <= at && at < b)?;
     let end_of = |j: usize| spans[j].0 + unquoted(&line[spans[j].0..spans[j].1]).1;
-    if !line[at..end_of(j)].contains('=') {
+    if !pair(&line[at..end_of(j)]) {
         return None;
     }
-    while line[..end_of(j)].ends_with(';') && spans.get(j + 1).is_some_and(|&(a, b)| line[a..b].contains('=')) {
+    while line[..end_of(j)].ends_with(';') && spans.get(j + 1).is_some_and(|&(a, b)| pair(&line[a..b])) {
         j += 1;
     }
     Some(end_of(j))
