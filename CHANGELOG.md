@@ -2,6 +2,11 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.72
+Holds everything of 0.40.71, which was tagged but not published: its CI stopped at a new advisory for a library of the window. Fixes only; no new rules and no new exceptions in the scanner.
+* **RUSTSEC-2026-0724 is ignored in `deny.toml`, and only it**: zbus 5.19.0 comes in only through the window's screen reader support (eframe → accesskit_unix, which requires zbus 5), where another local program can at most cut that link to D-Bus until the window is opened again. The nightly service, the administrator helper and the command line do not use it. The exception goes as soon as the window libraries use zbus 6.9.0 or later; the screen reader support stays.
+* **The address after a cookie stays visible inside other quotes**: in a command line quoted in a finding (`cmdline="… -H Cookie: a=b https://…"`) or in `sh -c '…'`, only the cookie's pairs are hidden. Quotes that begin with `Cookie:` are hidden to their end as before, and an address is never taken as a pair. `tests/checks/redaction_checks.rs`.
+
 ## 0.40.71
 Fixes only, from a review of 0.40.70. No new rules and no new exceptions.
 * **Two service addresses in one word no longer crash the hiding of secrets** (a regression of 0.40.70): `https://discord.com/api/webhooks/1/a,https://discord.com/api/webhooks/2/b` and the like lost the whole report; now both secrets are hidden, in time that grows with the line. `tests/checks/redaction_checks.rs`, `tests/checks/long_line_checks.rs`.
