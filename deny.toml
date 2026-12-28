@@ -10,7 +10,21 @@ all-features = true
 # exception needs a reason, and is to be removed when it no longer applies.
 [advisories]
 yanked = "deny"
-ignore = []
+# Only this advisory is ignored; every other one still stops a release.
+#
+# RUSTSEC-2026-0724 (zbus before 6.9.0): a local program can send a message with an unknown header
+# field that makes zbus stop reading, which cuts the program off from D-Bus. It leaks nothing and
+# changes nothing; only availability is hit (CVSS 5.5). Here zbus 5.19.0 comes in only through the
+# window's screen reader support: eframe -> egui-winit -> accesskit_winit -> accesskit_unix (and
+# its atspi crates), and accesskit_unix 0.24.1 requires zbus 5. The worst outcome is that a screen
+# reader loses the window until it is opened again. The nightly service (--cli), the administrator
+# helper (--scan-helper) and the command line never start the window, and the desktop notice is
+# sent with notify-send, so none of them uses zbus.
+#
+# Remove this as soon as the window libraries use zbus 6.9.0 or later (cargo tree -i zbus).
+ignore = [
+    { id = "RUSTSEC-2026-0724", reason = "zbus only in the window's screen reader support (eframe -> accesskit_unix, which requires zbus 5); a local peer can only cut that link to D-Bus. Remove when the window libraries use zbus >= 6.9.0." },
+]
 
 # The program is GPL-3.0-only: only licences that can be combined with it.
 [licenses]
