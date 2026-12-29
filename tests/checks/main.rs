@@ -124,6 +124,7 @@ mod report_checks;
 mod review_checks;
 mod root_malware_checks;
 mod rules_checks;
+mod running_code_checks;
 mod saving_checks;
 mod scan_state_checks;
 mod scanner_dialogs_checks;

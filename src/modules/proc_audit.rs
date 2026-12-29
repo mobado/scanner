@@ -71,6 +71,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         audit_place(ctx, col, p);
     }
     check_writable_programs(ctx, col, &writable);
+    audit_command_code(ctx, col, uptime);
     cut_command_lines(ctx, col);
     super::procwatch::check_tracing(ctx, col);
     super::procwatch::check_mounts(ctx, col);
@@ -134,6 +135,86 @@ fn one_for_each_program(col: &mut Collector, from: usize) {
             pids.len(),
             others.join(", ")
         ));
+    }
+}
+
+/// How long a process must have run before the code on its command line is judged: an
+/// installation that pipes a download into a shell is over by then, a backdoor's loop is not.
+const CODE_RUNS_FOR: f64 = 5.0;
+
+/// The code on the command line of a running shell or interpreter (`sh -c 'while :; do curl … | sh;
+/// done'`, `python3 -c 'import socket,pty …'`), judged as a cron line is; only High and Critical
+/// are reported. The program must be its package's own file, so that the name says what runs the
+/// code, and the process must still be there, as the same process, when it has run for
+/// [`CODE_RUNS_FOR`] seconds. The command line is what the process says of itself: the finding's
+/// subject is marked as a claim, so it can raise a verdict but approving it never hides it.
+fn audit_command_code(ctx: &ScanCtx, col: &mut Collector, uptime: Option<f64>) {
+    let Some(uptime) = uptime else { return };
+    let started = |p: &ProcInfo| {
+        let stat = p.read_file(ctx.sys, "stat")?;
+        crate::procinfo::start_ticks_of(&stat)
+    };
+    let mut candidates = Vec::new();
+    for p in ctx.processes {
+        if p.is_kernel_thread() || p.state == 'Z' || p.forged() || p.cmdline_cut.is_some() {
+            continue;
+        }
+        let Some(exe) = p.exe_path().filter(|e| !p.exe_deleted() && e.starts_with('/')) else { continue };
+        let Some(args) = p.cmdline.get(1..) else { continue };
+        if !super::common::command_line_code(crate::procinfo::basename(exe), args) {
+            continue;
+        }
+        let line: Vec<String> = p.cmdline.iter().map(|a| super::common::shq(a)).collect();
+        // a person's own process points into their home folder, as their own files do
+        let judged = if p.uid >= 1000 && p.uid != 65534 {
+            super::common::analyze_user_command(&line.join(" "), ctx.cfg)
+        } else {
+            super::common::analyze_command(&line.join(" "), ctx.cfg)
+        };
+        let issues: Vec<_> = judged.into_iter().filter(|i| i.severity >= Severity::High).collect();
+        if issues.is_empty() || !super::correlate::unpackaged(ctx, &[exe.to_string()]).is_empty() {
+            continue;
+        }
+        candidates.push((p, issues));
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let age = |p: &ProcInfo, now: f64| p.start_ticks.map(|t| now - t as f64 / 100.0);
+    // on the running system, wait (once, a few seconds at most) for the youngest to be old enough
+    if ctx.sys.is_live() {
+        let youngest = candidates.iter().filter_map(|(p, _)| age(p, uptime)).fold(f64::MAX, f64::min);
+        if youngest < CODE_RUNS_FOR {
+            std::thread::sleep(std::time::Duration::from_secs_f64(
+                (CODE_RUNS_FOR - youngest.max(0.0)).min(CODE_RUNS_FOR),
+            ));
+        }
+    }
+    let now = if ctx.sys.is_live() {
+        ctx.sys
+            .read_string("/proc/uptime")
+            .ok()
+            .and_then(|t| t.split_whitespace().next()?.parse().ok())
+            .unwrap_or(uptime)
+    } else {
+        uptime
+    };
+    for (p, issues) in candidates {
+        // still there, as the same process, and old enough
+        if started(p).is_none() || started(p) != p.start_ticks || age(p, now).is_none_or(|a| a < CODE_RUNS_FOR) {
+            continue;
+        }
+        let severity = super::common::max_severity(&issues).unwrap_or(Severity::High);
+        let why = super::common::reasons(&issues);
+        col.push(
+            Finding::new(severity, MODULE, "PROC-CMDLINE-CODE", format!("A running {} was given code that looks like a backdoor: {}", crate::procinfo::basename(p.exe_path().unwrap_or("?")), p.display_name()))
+                .pid(p.pid)
+                .evidence(format!("{}
+{why}", evidence(p)))
+                .about([format!("{} {}: runs code: {why}]", p.subject(ctx), crate::procinfo::CLAIM)])
+                .description("A shell or an interpreter of the system was started with its code on the command line, and that code does what a backdoor does (a download run by a shell, a reverse shell), as a cron job or a unit would be judged. The process has kept running. The command line is what the process says of itself, so it can be made up; it is still worth a look at what started it.")
+                .verify_all(verify(p)),
+        );
     }
 }
 

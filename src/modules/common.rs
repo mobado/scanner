@@ -1289,6 +1289,41 @@ fn code_option(interp: &Interpreter, words: &[String], at: usize) -> Option<Stri
     None
 }
 
+/// Is this program a shell or an interpreter that its command line gives its code to: `sh -c '…'`,
+/// `bash -lc '…'`, `python3 -c '…'`, `perl -e '…'`, `node -e '…'`? `program` is the name of the
+/// program file (`dash`, `python3.13`), `args` what follows the program's own name.
+pub(crate) fn command_line_code(program: &str, args: &[String]) -> bool {
+    let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    if ["sh", "bash", "dash", "zsh", "ash", "ksh", "mksh", "busybox"].contains(&base) {
+        let mut words = args.iter();
+        while let Some(arg) = words.next() {
+            if arg == "--" || arg == "-" {
+                return false;
+            }
+            let Some(options) = arg.strip_prefix('-').or_else(|| arg.strip_prefix('+')) else { return false };
+            if options.starts_with('-') {
+                // a long option: `--rcfile` and `--init-file` take a value
+                if matches!(arg.as_str(), "--rcfile" | "--init-file") {
+                    words.next();
+                }
+                continue;
+            }
+            if options.contains('c') {
+                return true;
+            }
+            if options.contains(['o', 'O']) {
+                words.next();
+            }
+        }
+        return false;
+    }
+    let words: Vec<String> = std::iter::once(program.to_string()).chain(args.iter().cloned()).collect();
+    INTERPRETERS
+        .iter()
+        .filter(|interp| base == interp.name || interp.name == "node" && base == "nodejs")
+        .any(|interp| code_option(interp, &words, 0).is_some())
+}
+
 /// Code given to an interpreter on its command line (`python3 -c`, `perl -e`, `node -e` …), and
 /// whether it opens a connection or a terminal, as a reverse shell does. The words are read as the
 /// shell splits them (a quoted value with a blank is one word), in every command of the line.
