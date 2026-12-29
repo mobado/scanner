@@ -2,6 +2,19 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.74
+New places where a backdoor starts, and fixes. Tested in the offline lab: the lexers, `clean`, `clean --desktop all`, `nightly` and `helper --desktop all`.
+* **A shell that reads a pipe stays a shell after a redirection**: `curl … | sh >/dev/null 2>&1`, `| bash 2>&1`, `| sh &>/dev/null` are Critical, as without it. `2>&1` is one word, not a command that ends at `&`. `tests/checks/redirect_after_shell_checks.rs`.
+* **The scripts that starter files run are judged by what they hold** (`PERS-STARTS-SCRIPT`, up to Critical): a unit, cron job, autostart file or `ForceCommand` that runs a shell, Python or Perl script of no package raises its finding to what the script does (a reverse shell, a download that is run), up to three steps deep. `src/modules/correlate/scripts.rs`.
+* **SysV init scripts** in `/etc/init.d` and the `rc?.d` links are read (`PERS-INIT-SCRIPT`): a script of no package is Medium when it starts at boot, Low otherwise; a packaged one only for a Critical line. The units of portable services (`/etc/systemd/system.attached`, `/run/systemd/system.attached`) are read as other units.
+* **The code on the command line of a running shell or interpreter** (`sh -c …`, `python3 -c …`) is judged (`PROC-CMDLINE-CODE`, High and Critical only), for programs of a package that run for at least 5 seconds.
+* **Programs of no package that run from where programs do not belong** (`/etc`, `/dev`, `/run`, a web server's folder, a hidden folder outside the home folders, or a place that the system account running it can write) are reported (`PROC-ODD-PLACE`): High with a connection to a public address, Medium otherwise.
+* **TCP wrappers, the system bus's services and the packages' scripts**: a command in `/etc/hosts.allow` or `/etc/hosts.deny` (`PERS-TCPWRAP`), a D-Bus system service of no package (`PERS-DBUS-SYSTEM`) and a maintainer script in `/var/lib/dpkg/info` written after its package was unpacked (`PERS-DPKG-SCRIPT`) are judged; all are in the baseline, and a change apt made is explained.
+* **Kernel module files that no package installed** (`KERN-MODULE-FILE`): High when `/etc/modules` or a `modules-load.d` file loads it at boot (the line is in the evidence), Medium otherwise. DKMS is known by its own records in `/var/lib/dkms`, with the same content; `allowed_out_of_tree_modules` applies as before. Such files are in the baseline.
+* **Tunnels that cron, a unit or a login start** are Medium: `ssh`/`autossh` with `-R` (also `-fNR`) or `RemoteForward`, and the programs of `tunnel_programs`, which now holds `gs-netcat`. An ordinary `ssh`, `scp` or `rsync` stays quiet.
+* **`scripts/build-deb.sh` gives the same package with rustup's rust-src installed** (the standard library's sources are named `/rustc/<commit>`), and stops when the program holds a folder of the computer that built it.
+* **The window's bottom bar**: a long status no longer runs under "Report file:"; it ends in … and is shown whole on hover, down to the smallest window (960×620).
+
 ## 0.40.73
 Licences and Debian's requirements. No change in what the scanner finds.
 * **The window writes with Debian's DejaVu fonts**, read from the system (`fonts-dejavu-core`, `fonts-dejavu-mono`, both recommended), instead of egui's built-in fonts, one of which (Ubuntu-Light) is under a licence Debian counts as non-free. A missing file is replaced by another font of the system; with no font at all the window does not start and says to run `sudo apt install fonts-dejavu-core fonts-dejavu-mono` (`scanner --cli` works without). The text is a little wider. 🔑, 🧪, ⏵ and ⏷, which DejaVu lacks, are gone or replaced by ▸ and ▾. The screen reader support stays. `src/gui/fonts.rs`, `tests/checks/build_pins.rs`.
