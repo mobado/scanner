@@ -24,6 +24,7 @@ mod pam_eval;
 mod perl;
 pub mod pycode;
 pub mod python;
+pub mod root_starters;
 pub mod rules;
 pub mod ssh;
 pub mod startup;
@@ -93,6 +94,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_cron(ctx, col);
     check_rc_local(ctx, col);
     sysv::check_init_scripts(ctx, col);
+    root_starters::check_tcp_wrappers(ctx, col);
+    root_starters::check_system_dbus_services(ctx, col);
+    root_starters::check_maintainer_scripts(ctx, col);
     check_ld_preload(ctx, col);
     check_ld_conf(ctx, col);
     check_local_libraries(ctx, col);

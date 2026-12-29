@@ -735,6 +735,51 @@ fn explain_file_lists(sys: &SysRoot, findings: &mut Vec<Finding>, created: Syste
     });
 }
 
+/// The scripts dpkg runs as root for a package, by the ends of their names.
+pub const MAINTAINER_SCRIPTS: [&str; 4] = [".preinst", ".postinst", ".prerm", ".postrm"];
+
+/// Is this one of the packages' maintainer scripts (`/var/lib/dpkg/info/<package>.postinst` …)?
+pub fn is_maintainer_script(path: &str) -> bool {
+    path.strip_prefix("/var/lib/dpkg/info/").is_some_and(|name| {
+        !name.contains('/') && MAINTAINER_SCRIPTS.iter().any(|end| name.ends_with(end) && name.len() > end.len())
+    })
+}
+
+/// [`explain_file_lists`] and [`explain_maintainer_scripts`]: what dpkg itself wrote in its folder.
+fn explain_lists_and_scripts(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
+    explain_file_lists(sys, findings, created, applied);
+    explain_maintainer_scripts(sys, findings, created, applied);
+}
+
+/// A package's maintainer script that changed, came or went since the baseline: dpkg has no
+/// checksums of these, so one written while apt ran is apt's doing (and goes into the baseline),
+/// and one that is gone went with its package. A change without an apt run stays a finding.
+fn explain_maintainer_scripts(sys: &SysRoot, findings: &mut Vec<Finding>, created: SystemTime, applied: &mut Applied) {
+    let script = |f: &Finding| {
+        f.path.clone().filter(|p| {
+            ["BASE-PERSIST-CHANGED", "BASE-PERSIST-NEW", "BASE-PERSIST-REMOVED"].contains(&f.rule.as_str())
+                && is_maintainer_script(p)
+        })
+    };
+    let paths: Vec<String> = findings.iter().filter_map(script).collect();
+    if paths.is_empty() {
+        return;
+    }
+    let during = written_during_apt(sys, created, &paths);
+    findings.retain(|f| {
+        let Some(path) = script(f) else { return true };
+        if f.rule == "BASE-PERSIST-REMOVED" {
+            return false;
+        }
+        if !during.contains(&path) {
+            return true;
+        }
+        let package = path.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map_or("", |(p, _)| p);
+        applied.upgraded.push((path.clone(), bare(package).to_string()));
+        false
+    });
+}
+
 /// Drop the baseline findings that apt explains, and annotate the others with what was checked.
 pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str) -> Applied {
     let mut applied = Applied::default();
@@ -744,7 +789,7 @@ pub fn apply(sys: &SysRoot, findings: &mut Vec<Finding>, baseline_created: &str)
     explain_enabled_units(sys, findings, created, &mut applied);
     explain_removed_packages(sys, findings, created);
     explain_disabled_units(sys, findings, created, &mut applied);
-    explain_file_lists(sys, findings, created, &mut applied);
+    explain_lists_and_scripts(sys, findings, created, &mut applied);
     let paths: Vec<String> =
         findings.iter().filter(|f| CHECKED.contains(&f.rule.as_str())).filter_map(|f| f.path.clone()).collect();
     if paths.is_empty() {

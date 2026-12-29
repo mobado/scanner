@@ -91,8 +91,8 @@ fn check_dbus_and_portals(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has
         .filter_map(|n| ctx.sys.read_string(format!("/usr/share/dbus-1/services/{n}")).ok())
         .flat_map(|t| parse_unit(&t).into_iter().filter(|(_, k, _)| k == "Name").map(|(_, _, v)| v))
         .collect();
-    let mut dirs =
-        vec!["/usr/local/share/dbus-1/services".to_string(), "/usr/local/share/dbus-1/system-services".to_string()];
+    // (the system bus's services are persistence's: PERS-DBUS-SYSTEM)
+    let mut dirs = vec!["/usr/local/share/dbus-1/services".to_string()];
     dirs.extend(homes.iter().map(|(_, _, h)| format!("{h}/.local/share/dbus-1/services")));
     for dir in dirs {
         for name in ctx.sys.dir_names(&dir).into_iter().filter(|n| n.ends_with(".service")) {
