@@ -28,6 +28,7 @@ pub fn parse_modules(text: &str) -> BTreeMap<String, String> {
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_modules(ctx, col);
+    check_module_files(ctx, col);
     check_sysctl(ctx, col);
     check_sysctl_files(ctx, col);
     check_modprobe_config(ctx, col);
@@ -396,5 +397,144 @@ fn check_modprobe_config(ctx: &ScanCtx, col: &mut Collector) {
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- module files on the disk
+
+/// The ends of a kernel module's file name, compressed or not.
+const MODULE_SUFFIXES: [&str; 4] = [".ko", ".ko.xz", ".ko.zst", ".ko.gz"];
+/// The most module files read for each kernel's folder (a Debian kernel has about 6,000).
+const MODULE_FILES: usize = 100_000;
+/// The most files reported one by one.
+const MODULE_FINDINGS: usize = 40;
+/// The most of a module file hashed to compare it with what DKMS built.
+const MODULE_HASH: u64 = 256 * 1024 * 1024;
+
+/// A module's name from its file name, as the kernel and modprobe write it (`-` as `_`).
+fn module_name(file: &str) -> Option<String> {
+    let name = crate::procinfo::basename(file);
+    let stem = MODULE_SUFFIXES.iter().find_map(|end| name.strip_suffix(end))?;
+    (!stem.is_empty()).then(|| stem.replace('-', "_"))
+}
+
+/// The modules that are loaded at boot by name: (module, the file and line that load it), from
+/// /etc/modules and the modules-load.d folders.
+fn boot_modules(ctx: &ScanCtx) -> BTreeMap<String, String> {
+    let mut files = vec!["/etc/modules".to_string()];
+    for dir in
+        ["/etc/modules-load.d", "/run/modules-load.d", "/usr/local/lib/modules-load.d", "/usr/lib/modules-load.d"]
+    {
+        let names = ctx.sys.dir_names(dir);
+        files.extend(names.into_iter().filter(|n| n.ends_with(".conf")).take(500).map(|n| format!("{dir}/{n}")));
+    }
+    let mut out = BTreeMap::new();
+    for file in files {
+        let Ok(text) = ctx.sys.read_string(&file) else { continue };
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(['#', ';'])) {
+            if let Some(name) = line.split_whitespace().next() {
+                out.entry(name.replace('-', "_")).or_insert_with(|| format!("{file}: {line}"));
+            }
+        }
+    }
+    out
+}
+
+/// What DKMS built, by its own records: (kernel, file name) -> the file DKMS keeps
+/// (`/var/lib/dkms/<module>/<version>/<kernel>/<arch>/module/<file>`).
+fn dkms_built(ctx: &ScanCtx) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    let top = ctx.sys.path("/var/lib/dkms");
+    let walk = ctx.sys.walk(&top).max_depth(6).filter_map(|e| e.ok()).filter(|e| e.depth() == 6);
+    for e in crate::modules::common::capped(ctx.sys, walk, 10_000, "/var/lib/dkms") {
+        let path = ctx.sys.display(e.path());
+        let parts: Vec<&str> = path.trim_start_matches("/var/lib/dkms/").split('/').collect();
+        if let [_, _, kernel, _, "module", file] = parts.as_slice() {
+            if module_name(file).is_some() {
+                out.insert((kernel.to_string(), file.to_string()), path.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Module files in /usr/lib/modules (and /lib/modules, when it is not the same folder) that no
+/// package installed: High when a line in /etc/modules or modules-load.d loads it at boot, Medium
+/// otherwise. A rootkit that hides from the module list still has its file and that line on the
+/// disk. Modules that DKMS built (its own records in /var/lib/dkms, with the same content) and the
+/// names in allowed_out_of_tree_modules are left out.
+/// The module files in /usr/lib/modules (and /lib/modules, when it is not the same folder) that no
+/// package installed: (kernel, path). The baseline keeps them too (`persistence`), so that a module
+/// that is allowed by its name or built by DKMS is still seen when it changes.
+pub(crate) fn unpackaged_module_files(ctx: &ScanCtx) -> Vec<(String, String)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut files: Vec<(String, String)> = Vec::new();
+    for top in ["/usr/lib/modules", "/lib/modules"] {
+        let real = ctx.sys.path(top);
+        if !seen.insert(ctx.sys.canonicalize_real(&real).unwrap_or(real.clone())) {
+            continue;
+        }
+        for kernel in ctx.sys.dir_names(top) {
+            let folder = ctx.sys.path(format!("{top}/{kernel}"));
+            let walk = ctx.sys.walk(&folder).max_depth(12).filter_map(|e| e.ok()).filter(|e| e.file_type().is_file());
+            let what = format!("{top}/{kernel}");
+            for e in crate::modules::common::capped(ctx.sys, walk, MODULE_FILES, what) {
+                let path = ctx.sys.display(e.path());
+                if module_name(&path).is_some() {
+                    files.push((kernel.clone(), path));
+                }
+            }
+        }
+    }
+    if files.is_empty() {
+        return files;
+    }
+    let paths: Vec<String> = files.iter().map(|(_, p)| p.clone()).collect();
+    let owned = crate::pkgverify::owners(ctx.sys, &paths, crate::pkgverify::Check::Recorded);
+    files.retain(|(_, p)| !owned.contains_key(p));
+    files
+}
+
+fn check_module_files(ctx: &ScanCtx, col: &mut Collector) {
+    let files = unpackaged_module_files(ctx);
+    let (boot, dkms) = (boot_modules(ctx), dkms_built(ctx));
+    let same = |a: &str, b: &str| {
+        let of = |p: &str| crate::content::Content::of_file(ctx.sys, &ctx.sys.path(p), MODULE_HASH);
+        let (a, b) = (of(a), of(b));
+        a == b && a != crate::content::Content::Unreadable
+    };
+    let mut reported = 0;
+    let mut more = 0;
+    for (kernel, path) in &files {
+        let Some(name) = module_name(path) else { continue };
+        if ctx.cfg.is_out_of_tree_module_allowed(&name) {
+            continue;
+        }
+        let file = crate::procinfo::basename(path).to_string();
+        if dkms.get(&(kernel.clone(), file)).is_some_and(|built| same(built, path)) {
+            continue;
+        }
+        if reported == MODULE_FINDINGS {
+            more += 1;
+            continue;
+        }
+        reported += 1;
+        let loads = boot.get(&name);
+        let severity = if loads.is_some() { Severity::High } else { Severity::Medium };
+        let how = loads
+            .map_or_else(|| "nothing loads it by name at boot".to_string(), |line| format!("loaded at boot by {line}"));
+        col.push(
+            Finding::new(severity, MODULE, "KERN-MODULE-FILE", format!("A kernel module that no package installed: {name}"))
+                .path(path)
+                .evidence(format!("{path}\nno package installed it, and DKMS did not build it\n{how}"))
+                .about([format!("{path} {how}")])
+                .description("A kernel module runs with all the rights there are. This one is on the disk without a package or DKMS behind it. Drivers built by hand look like this; so does a kernel rootkit, which hides itself from the list of loaded modules but needs its file and a line that loads it at every boot. If it is yours, add its name to allowed_out_of_tree_modules.")
+                .verify(Verify::cmd("modinfo").arg(path))
+                .verify(Verify::cmd("dpkg -S").arg(path))
+                .verify("dkms status 2>/dev/null"),
+        );
+    }
+    if more > 0 {
+        col.note(format!("kernel: {more} more kernel module file(s) of no package were not reported one by one"));
     }
 }

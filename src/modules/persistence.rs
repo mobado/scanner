@@ -167,6 +167,10 @@ fn record_system_files(ctx: &ScanCtx, col: &mut Collector) {
     for path in ["/var/lib/dpkg/diversions", "/etc/modules", "/etc/sysctl.conf", crate::names::ALERT_PROGRAM] {
         record(ctx, col, path);
     }
+    // kernel module files of no package (judged in `kernel`)
+    for (_, path) in crate::modules::kernel::unpackaged_module_files(ctx) {
+        record(ctx, col, &path);
+    }
     // Firefox's own default settings and the autoconfig script they may name (judged in `browsers`)
     for path in crate::modules::browsers::firefox_system_files(ctx) {
         record(ctx, col, &path);

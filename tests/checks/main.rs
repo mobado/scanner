@@ -94,6 +94,7 @@ mod long_line_checks;
 mod mail_log_program_checks;
 mod malware_checks;
 mod mirai_checks;
+mod module_file_checks;
 mod mount_table_checks;
 mod multiarch_checks;
 mod namespace_checks;

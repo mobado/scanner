@@ -56,6 +56,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("KERN-MODULE-HIDDEN", Severity::High),
     ("KERN-ROOTKIT-NAME", Severity::Critical),
     ("KERN-MODULE-UNTRUSTED", Severity::Medium),
+    ("KERN-MODULE-FILE", Severity::High),
     ("KERN-SYSCTL", Severity::Critical),
     ("KERN-FUSE-ALLOW-OTHER", Severity::Low),
     ("KERN-PTRACE-SCOPE", Severity::Low),
