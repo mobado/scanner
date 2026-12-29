@@ -134,6 +134,7 @@ mod shell_start_checks;
 mod specifier_checks;
 mod sshd_include_checks;
 mod start_path_checks;
+mod started_script_checks;
 mod startup_checks;
 mod startup_paths_checks;
 mod steam_checks;

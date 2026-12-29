@@ -54,6 +54,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+pub(crate) use perl::perl_code_issues;
 pub use ssh::{parse_authorized_key, AuthKey};
 pub use system::{pam_lines, parse_pam_line};
 

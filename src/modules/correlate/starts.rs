@@ -234,7 +234,7 @@ pub(super) fn found_in(ctx: &ScanCtx, name: &str, path: &str) -> Option<String> 
 }
 
 /// The path a command word refers to.
-fn written_out(word: &str, home: Option<&str>, file: &str) -> Option<String> {
+pub(super) fn written_out(word: &str, home: Option<&str>, file: &str) -> Option<String> {
     let in_home = ["~/", "$HOME/", "${HOME}/", "%h/"]
         .iter()
         .find_map(|start| word.strip_prefix(start))
@@ -255,12 +255,22 @@ pub(super) fn followed(ctx: &ScanCtx, path: &str) -> String {
     at
 }
 
+/// What the files that start things start: (file, program) -> (the line, the home folder the file
+/// refers to, the word as written).
+pub(super) type Starts = BTreeMap<(String, String), (String, Option<String>, String)>;
+
 /// Whatever automatically starts a compiled program of no package is High, with or without a
-/// baseline: the findings about it are raised, and where there is none, one is created.
+/// baseline: the findings about it are raised, and where there is none, one is created. A script
+/// it starts is judged by its content ([`super::scripts::raise_started_scripts`]).
 pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
-    let own = crate::procinfo::own_exe(ctx.sys);
-    // (file, program) -> (the line, the home folder the file refers to, the word as written)
-    let mut starts: BTreeMap<(String, String), (String, Option<String>, String)> = BTreeMap::new();
+    let starts = gather_starts(ctx, col);
+    raise_compiled_starts(ctx, col, &starts);
+    super::scripts::raise_started_scripts(ctx, col, &starts);
+}
+
+/// The programs that the recorded starter files start, and a note of the names not found.
+fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
+    let mut starts: Starts = BTreeMap::new();
     // names no folder of their path has
     let mut missing: BTreeSet<(String, String)> = BTreeSet::new();
     for file in col.inventory.persistence_files.keys() {
@@ -299,6 +309,12 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
             if missing.len() > shown.len() { ", …" } else { "" }
         ));
     }
+    starts
+}
+
+/// [`raise_unpackaged_starts`] for the compiled programs.
+fn raise_compiled_starts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
+    let own = crate::procinfo::own_exe(ctx.sys);
     let targets: BTreeMap<&str, String> =
         starts.keys().map(|(_, program)| (program.as_str(), followed(ctx, program))).collect();
     let paths: BTreeSet<String> = targets.values().cloned().collect();
@@ -310,7 +326,7 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
         .filter(|path| ctx.sys.open(path).is_ok_and(|file| programs::starts_as(&file).0))
         .collect();
     let mut made = Vec::new();
-    for ((file, program), (line, home, written)) in &starts {
+    for ((file, program), (line, home, written)) in starts {
         let Some(target) = targets.get(program.as_str()).filter(|t| compiled.contains(*t)) else { continue };
         let facts = programs::at(ctx.sys, target);
         let content = facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into());

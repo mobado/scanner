@@ -28,6 +28,7 @@ use std::net::IpAddr;
 use std::os::unix::fs::MetadataExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+mod scripts;
 mod starts;
 pub use starts::*;
 
@@ -36,6 +37,9 @@ pub const MODULE: &str = "correlation";
 pub const SAME_PROGRAM: &str = crate::names::SAME_PROGRAM;
 /// Rule id: something automatically starts a program of no package, and no other finding covers it.
 pub const STARTS_UNOWNED: &str = "PERS-STARTS-UNOWNED";
+/// Rule id: something automatically starts a script that holds a backdoor's line, and no other
+/// finding is about the start.
+pub const STARTS_SCRIPT: &str = "PERS-STARTS-SCRIPT";
 /// Rule id: a program of no package runs from the download folder and connects to the internet.
 pub const DOWNLOAD_CALLS_OUT: &str = "CORR-DOWNLOAD-CALLS-OUT";
 

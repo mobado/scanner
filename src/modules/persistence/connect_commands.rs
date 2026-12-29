@@ -243,6 +243,19 @@ pub(crate) fn connect_file_commands(file: &str, text: &str) -> Option<Vec<(Strin
         file == "/etc/ssh/ssh_config" || file.starts_with("/etc/ssh/ssh_config.d/") || file.ends_with("/.ssh/config");
     let found = if ssh {
         ssh_commands(text, permits_local_command(text))
+    } else if file == "/etc/ssh/sshd_config" || file.starts_with("/etc/ssh/sshd_config.d/") {
+        // sshd's ForceCommand runs at every login it applies to, as the user who logs in
+        return Some(
+            text.lines()
+                .map(str::trim)
+                .filter_map(|line| {
+                    let (key, value) = line.split_once(|c: char| c.is_whitespace() || c == '=')?;
+                    let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim();
+                    (key.eq_ignore_ascii_case("forcecommand") && !value.is_empty() && value != "none")
+                        .then(|| (line.to_string(), value.to_string()))
+                })
+                .collect(),
+        );
     } else if file.starts_with("/etc/wireguard/") && file.ends_with(".conf") {
         wireguard_commands(text)
     } else if file.starts_with("/etc/openvpn/") && (file.ends_with(".conf") || file.ends_with(".ovpn")) {

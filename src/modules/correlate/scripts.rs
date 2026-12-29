@@ -1,0 +1,258 @@
+//! The scripts that starter files run, judged by what they hold. A unit with
+//! `ExecStart=/opt/a/run.sh`, a cron job that runs `/usr/local/sbin/x` or a `. ~/.cache/.x` in a
+//! `.bashrc` only names a file; the reverse shell is in the file. Each such script is read (through
+//! the shell or interpreter that runs it, and the scripts it runs in turn, up to three steps), and
+//! what it holds counts as if the line stood in the starter file itself.
+
+use super::starts::{bare_name, defined_functions, found_in, written_out, Starts};
+#[allow(unused_imports)]
+use super::*;
+
+/// How many steps of scripts that start scripts are read: the starter's script and two more.
+const STEPS: usize = 3;
+/// The part of each script that is read.
+const SCRIPT_BYTES: u64 = 1024 * 1024;
+/// How many scripts are read in one scan, at most.
+const SCRIPTS_READ: usize = 400;
+/// The shell's own search path, for a script that names a program without a path.
+const SHELL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// The language a script is written in, from its first line (`#!`) or its name.
+#[derive(Clone, Copy, PartialEq)]
+enum Language {
+    Shell,
+    Python,
+    Perl,
+}
+
+fn language(path: &str, text: &str) -> Option<Language> {
+    let first = text.lines().next().unwrap_or("");
+    let named = |what: &str| {
+        first.strip_prefix("#!").is_some_and(|rest| {
+            rest.split_whitespace().any(|w| {
+                let base = basename(w);
+                base.starts_with(what) && base[what.len()..].chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
+        })
+    };
+    if named("python") || first.is_empty() && path.ends_with(".py") || !first.starts_with("#!") && path.ends_with(".py")
+    {
+        Some(Language::Python)
+    } else if named("perl") || !first.starts_with("#!") && path.ends_with(".pl") {
+        Some(Language::Perl)
+    } else if !first.starts_with("#!") || ["sh", "bash", "dash", "zsh", "ash", "busybox"].iter().any(|s| named(s)) {
+        // a file without `#!` that is run is run by /bin/sh
+        Some(Language::Shell)
+    } else {
+        None
+    }
+}
+
+/// What a Python script does that only a backdoor does: a reverse shell (a socket made the
+/// program's input and output, and a shell or terminal started), or code fetched and run.
+fn python_issues(text: &str) -> Vec<(Severity, String, String)> {
+    let lower = text.to_ascii_lowercase();
+    let connects = lower.contains("socket") && lower.contains("connect");
+    let redirected = lower.contains("dup2(");
+    let shell = lower.contains("pty.spawn")
+        || ["/bin/sh", "/bin/bash", "\"sh\"", "'sh'", "\"bash\"", "'bash'"].iter().any(|s| lower.contains(s));
+    let mut out = Vec::new();
+    // the first needle that a line holds, in the order given
+    let line_with = |needles: &[&str]| {
+        needles.iter().find_map(|n| text.lines().map(str::trim).find(|l| l.contains(n))).unwrap_or("").to_string()
+    };
+    if connects && redirected && shell {
+        let line = line_with(&["pty.spawn", "/bin/sh", "/bin/bash", "dup2"]);
+        out.push((
+            Severity::Critical,
+            "a reverse shell: a network socket made the program's input and a shell started".to_string(),
+            line,
+        ));
+    }
+    for (at, why) in crate::modules::persistence::pycode::dangers(text) {
+        if why == "runs text as code" {
+            let line = text.lines().nth(at).unwrap_or("").trim();
+            let fetches = ["urlopen", "requests.get", "urllib", "http.client"].iter().any(|n| lower.contains(n));
+            if fetches {
+                out.push((Severity::Critical, "downloads code and runs it".to_string(), line.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// What one script holds that a starter file would be judged by: (severity, reason, line).
+fn judge(ctx: &ScanCtx, path: &str, text: &str, language: Language, in_home: bool) -> Vec<(Severity, String, String)> {
+    match language {
+        Language::Shell => {
+            let mut out = Vec::new();
+            for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                let (issues, _) = crate::modules::persistence::rules::script_issues(ctx, line, in_home);
+                for issue in issues {
+                    out.push((issue.severity, issue.reason, line.to_string()));
+                }
+            }
+            out
+        }
+        Language::Python => python_issues(text),
+        Language::Perl => crate::modules::persistence::perl_code_issues(ctx, text)
+            .into_iter()
+            .map(|reason| (Severity::Critical, reason, format!("(in {path})")))
+            .collect(),
+    }
+}
+
+/// What reading the scripts of one start found.
+#[derive(Default)]
+struct Chain {
+    /// The worst script on the way, with the steps that lead to it.
+    worst: Option<(Severity, Vec<String>)>,
+    /// (script, line, reason) for each serious line.
+    lines: Vec<(String, String, String)>,
+    /// `<script> content <fingerprint>` for each script read.
+    subjects: Vec<String>,
+    /// The scripts that lead to the one read now.
+    way: Vec<String>,
+    /// Every file met on the way, each read once (a script that starts itself ends there).
+    seen: BTreeSet<String>,
+}
+
+/// The shared state of a scan's script reading: what may still be read, and what could not be.
+struct Reading<'a> {
+    ctx: &'a ScanCtx<'a>,
+    left: usize,
+    unreadable: BTreeSet<String>,
+    /// script -> its verdict, so that a script started from many places is read once
+    owned: BTreeMap<String, bool>,
+}
+
+impl Reading<'_> {
+    /// Is this file a package's, as the package ships it? Those are not read.
+    fn packaged(&mut self, path: &str) -> bool {
+        if let Some(&known) = self.owned.get(path) {
+            return known;
+        }
+        let packaged = unpackaged(self.ctx, &[path.to_string()]).is_empty();
+        self.owned.insert(path.to_string(), packaged);
+        packaged
+    }
+
+    /// Read the script at `path` (step `step`, the first is 1) and what it starts, into `chain`.
+    fn follow(&mut self, path: &str, home: Option<&str>, in_home: bool, step: usize, chain: &mut Chain) {
+        let ctx = self.ctx;
+        let target = followed(ctx, path);
+        if step > STEPS || !chain.seen.insert(target.clone()) {
+            return;
+        }
+        // nothing but regular files (no FIFO, no device), and no compiled program: those are
+        // `raise_compiled_starts`'s; then nothing a package ships as it is
+        if !ctx.sys.metadata(&target).is_ok_and(|m| m.is_file())
+            || ctx.sys.open(&target).is_ok_and(|file| programs::starts_as(&file).0)
+            || self.packaged(&target)
+        {
+            return;
+        }
+        if self.left == 0 {
+            crate::modules::common::cut_short(ctx.sys, "scripts that starter files run", SCRIPTS_READ);
+            return;
+        }
+        self.left -= 1;
+        let Ok(text) = ctx.sys.read_string_max(&target, SCRIPT_BYTES) else {
+            self.unreadable.insert(path.to_string());
+            return;
+        };
+        let Some(language) = language(&target, &text) else { return };
+        chain.way.push(path.to_string());
+        chain.subjects.push(format!("{path} content {}", crate::display::fingerprint(&text)));
+        for (severity, reason, line) in judge(ctx, path, &text, language, in_home) {
+            if chain.worst.as_ref().is_none_or(|(worst, _)| severity > *worst) {
+                chain.worst = Some((severity, chain.way.clone()));
+            }
+            chain.lines.push((path.to_string(), line, reason));
+        }
+        if language == Language::Shell && step < STEPS {
+            let defined = defined_functions(&text);
+            for line in
+                text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("alias "))
+            {
+                for word in run_by(line) {
+                    let next = written_out(&word, home, "").or_else(|| {
+                        let name = bare_name(&word).filter(|name| !defined.contains(*name))?;
+                        found_in(ctx, name, SHELL_PATH)
+                    });
+                    if let Some(next) = next {
+                        self.follow(&next, home, in_home, step + 1, chain);
+                    }
+                }
+            }
+        }
+        chain.way.pop();
+    }
+}
+
+/// Raise the findings about each start whose script holds a serious line (or make one), as if
+/// the line stood in the starter file: the steps to the script and its lines are the evidence,
+/// and each script read is a subject, so that an approved finding comes back when one changes.
+pub(super) fn raise_started_scripts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
+    let mut reading = Reading { ctx, left: SCRIPTS_READ, unreadable: BTreeSet::new(), owned: BTreeMap::new() };
+    let mut made = Vec::new();
+    for ((file, program), (line, home, written)) in starts {
+        let in_home = ["/home/", "/root/"].iter().any(|d| file.starts_with(d));
+        let mut chain = Chain::default();
+        reading.follow(program, home.as_deref(), in_home, 1, &mut chain);
+        let Some((severity, way)) = chain.worst.clone() else { continue };
+        if severity < Severity::High {
+            continue;
+        }
+        let shown: Vec<String> = chain
+            .lines
+            .iter()
+            .take(8)
+            .map(|(script, line, why)| format!("{script}: {} ({why})", clip(line, 200)))
+            .collect();
+        let told = format!("\n{file} starts {}, which runs:\n{}", way.join(" -> "), shown.join("\n"));
+        let mut ways = forms(program, home.as_deref(), file);
+        ways.push(written.clone());
+        let about_it: Vec<usize> = (0..col.findings.len())
+            .filter(|&at| {
+                let f = &col.findings[at];
+                [persistence::MODULE, desktop_session::MODULE].contains(&f.module.as_str())
+                    && f.evidence.contains(file.as_str())
+                    && ways.iter().any(|way| names(&f.evidence, way))
+            })
+            .collect();
+        // the finding of the start carries it, as far as its rule reaches; one whose rule cannot
+        // reach the script's level gets a finding of its own beside it
+        let mut carried = false;
+        for &at in &about_it {
+            let f = &mut col.findings[at];
+            let reach = crate::rules::most(&f.rule).unwrap_or(f.severity);
+            f.severity = f.severity.max(severity.min(reach));
+            carried |= reach >= severity;
+            f.evidence.push_str(&told);
+            f.add_subjects(&chain.subjects);
+        }
+        if !carried {
+            made.push(
+                Finding::new(severity, persistence::MODULE, STARTS_SCRIPT, format!("{file} starts a script that looks like a backdoor: {program}"))
+                    .path(file)
+                    .evidence(format!("{file}: {}{told}", clip(line, 300)))
+                    .about([format!("{file}: {line}")])
+                    .about(&chain.subjects)
+                    .description("Something starts this script by itself, and the script holds what the scanner would call a backdoor if it stood in the starting file. Check both the line that starts it and the script.")
+                    .verify(Verify::cmd("cat").arg(file))
+                    .verify(Verify::cmd("cat").arg(program)),
+            );
+        }
+    }
+    col.findings.extend(made);
+    if !reading.unreadable.is_empty() {
+        let shown: Vec<&str> = reading.unreadable.iter().take(8).map(String::as_str).collect();
+        col.note(format!(
+            "{} script(s) that something starts could not be read, so what they hold was not judged: {}{}",
+            reading.unreadable.len(),
+            shown.join(", "),
+            if reading.unreadable.len() > shown.len() { ", …" } else { "" }
+        ));
+    }
+}
