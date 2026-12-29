@@ -247,6 +247,12 @@ fn ends_a_word(next: Option<&char>, in_double: bool) -> bool {
     }
 }
 
+/// Is an `&` part of a redirection, not an operator: right after `<` or `>` (`2>&1`, `<&0`) or right
+/// before `>` (`&>file`)? `curl x | sh 2>&1` is two commands, not `sh 2>` and `1`.
+fn in_redirection(cur: &str, next: Option<&char>) -> bool {
+    cur.ends_with(['<', '>']) || next == Some(&'>')
+}
+
 /// The one reader of words for [`segments`] and [`split_quoted`]: a quote (`"` or `'`) holds spaces
 /// and is taken away. Without `operators`, nothing else is special (no backslash, no substitution)
 /// and all the line's words are one command. With `operators`, the line is also split into commands
@@ -345,6 +351,7 @@ fn shell_words(line: &str, operators: bool) -> Vec<Segment> {
                 }
             }
             None if c.is_whitespace() => end_word(&mut words, &mut cur),
+            None if operators && c == '&' && in_redirection(&cur, chars.peek()) => cur.push(c),
             None if operators && (c == '|' || c == ';' || c == '&') => {
                 end_word(&mut words, &mut cur);
                 // `||`, `&&` and `|&` are one operator
@@ -604,6 +611,11 @@ fn past_wrapper_options(wrapper: &Wrapper, words: &[String], mut at: usize) -> u
         if w == "--" {
             return at + 1;
         }
+        // a redirection between a wrapper and its program (`sudo 2>/dev/null bash`)
+        if let Some(file_follows) = redirection(w) {
+            at += 1 + usize::from(file_follows);
+            continue;
+        }
         if let Some(long) = w.strip_prefix("--") {
             let takes = !long.contains('=') && wrapper.long.contains(&long);
             at += 1 + usize::from(takes);
@@ -648,6 +660,11 @@ pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String]
             i += 1;
             continue;
         }
+        // a redirection may stand before the program (`2>/dev/null curl …`); it is no program
+        if let Some(file_follows) = redirection(word) {
+            i += 1 + usize::from(file_follows);
+            continue;
+        }
         // `function f { … }` defines f, as `f() { … }` does: the body is the command
         if word == "function" && i + 1 < words.len() {
             i += 2;
@@ -685,6 +702,13 @@ pub(super) fn reads_code_from_stdin(program: &str, args: &[String]) -> bool {
     let python = base == "python";
     let mut words = args.iter().map(String::as_str);
     while let Some(arg) = words.next() {
+        // a redirection (`>/dev/null`, `2>&1`, `> log`) is no script file: the shell removes it
+        if let Some(file_follows) = redirection(arg) {
+            if file_follows {
+                words.next();
+            }
+            continue;
+        }
         if arg == "-" || arg == "-s" {
             // read from stdin, said so
             return true;
@@ -865,6 +889,13 @@ fn root_shell_reads_stdin(words: &[String]) -> bool {
     };
     let (mut shell, mut args) = (su, args.iter());
     while let Some(arg) = args.next() {
+        // a redirection (`sudo -s 2>&1`) is no argument
+        if let Some(file_follows) = redirection(arg) {
+            if file_follows {
+                args.next();
+            }
+            continue;
+        }
         if arg == "-" || arg == "--" && su {
             continue;
         }

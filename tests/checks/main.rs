@@ -117,6 +117,7 @@ mod pycode_checks;
 mod reach_checks;
 mod reading_checks;
 mod redaction_checks;
+mod redirect_after_shell_checks;
 mod removed_protection_checks;
 mod report_checks;
 mod review_checks;
