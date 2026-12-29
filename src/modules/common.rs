@@ -850,6 +850,68 @@ fn netcat_runs_a_program(words: &[String]) -> bool {
     })
 }
 
+/// ssh's options that take a value: in a cluster (`-fNR`, `-i/key`) the rest of the word, or the
+/// next word, is that value.
+const SSH_VALUE_OPTIONS: &str = "BbcDEeFIiJLlmOopQRSWw";
+
+/// Does ssh (or autossh, whose own `-M` takes a port) open a reverse tunnel with these arguments:
+/// `-R`, alone or at the end of a cluster (`-fNR`), or `-o RemoteForward`? Only options before the
+/// host count; what follows is the command run on the other side.
+fn opens_reverse_ssh_tunnel(autossh: bool, args: &[String]) -> bool {
+    let remote_forward = |value: &str| value.trim_start().to_ascii_lowercase().starts_with("remoteforward");
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        let Some(cluster) = word.strip_prefix('-').filter(|c| !c.is_empty() && !c.starts_with('-')) else {
+            // `--` ends the options; the first word that is no option is the host
+            return false;
+        };
+        for (at, letter) in cluster.char_indices() {
+            if letter == 'R' {
+                return true;
+            }
+            if letter == 'o' {
+                let rest = &cluster[at + 1..];
+                let value = if rest.is_empty() { args.get(i + 1).map(String::as_str).unwrap_or("") } else { rest };
+                if remote_forward(value) {
+                    return true;
+                }
+            }
+            if SSH_VALUE_OPTIONS.contains(letter) || autossh && letter == 'M' {
+                // the value is the rest of the word, or the next word
+                i += usize::from(at + 1 == cluster.len());
+                break;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// A tunnel that this command opens to the outside: a reverse SSH tunnel, or a program of
+/// `tunnel_programs`. The reason, or `None`.
+fn tunnel_of(words: &[String], cfg: &Config) -> Option<String> {
+    let (program, args) = program_and_arguments(words)?;
+    if matches!(program, "ssh" | "autossh") && opens_reverse_ssh_tunnel(program == "autossh", args) {
+        return Some(format!(
+            "opens a reverse SSH tunnel ({program} -R or RemoteForward): the other side reaches this computer"
+        ));
+    }
+    cfg.tunnel_programs
+        .iter()
+        .any(|t| t == program)
+        .then(|| format!("{TUNNEL_PROGRAM} {program}, which opens this computer to the outside"))
+}
+
+/// How the reasons of [`tunnel_of`] start.
+const REVERSE_TUNNEL: &str = "opens a reverse SSH tunnel";
+const TUNNEL_PROGRAM: &str = "starts the tunnel program";
+
+/// Is this the issue of a tunnel ([`tunnel_of`])? Places that report only High and above from a
+/// line (shell files) still report a tunnel that starts at every login.
+pub(crate) fn opens_a_tunnel(issue: &CmdIssue) -> bool {
+    issue.reason.starts_with(REVERSE_TUNNEL) || issue.reason.starts_with(TUNNEL_PROGRAM)
+}
+
 /// Is this a root shell without a command, which reads its commands from the pipe: `sudo -s`,
 /// `sudo -i`, `su`, `su - root`? With a command (`sudo -i ls`, `su -c ls`) or a password read from
 /// the pipe (`sudo -S`) what comes in is no code.
@@ -2192,7 +2254,8 @@ fn analyze_line(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     } else if downloads {
         add(Severity::Medium, "downloads files (curl/wget)");
     }
-    for (severity, reason) in inline_code(cmd, &lower) {
+    let tunnel = segmented.iter().find_map(|s| tunnel_of(&s.words, cfg)).map(|reason| (Severity::Medium, reason));
+    for (severity, reason) in inline_code(cmd, &lower).into_iter().chain(tunnel) {
         add(severity, &reason);
     }
     if lower.contains("chmod +s")

@@ -546,6 +546,7 @@ remote_desktop_programs = [
 tunnel_programs = [
     "ngrok", "cloudflared", "chisel", "frpc", "frps", "bore", "rathole", "gost", "pagekite", "zrok", "inlets",
     "sish", "pinggy", "ligolo", "ligolo-agent", "revsocks", "iodine", "dnscat", "ptunnel", "wstunnel",
+    "gs-netcat",
 ]
 # Programs that may have file capabilities ('*' matches one name).
 allowed_capability_files = [

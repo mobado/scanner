@@ -757,7 +757,11 @@ pub fn check_shell_files(ctx: &ScanCtx, col: &mut Collector, homes: &[(String, u
             // files in a home folder naturally mention that folder
             let own = path.starts_with("/home/") || path.starts_with("/root/");
             let judged = if own { analyze_user_command(line, ctx.cfg) } else { analyze_command(line, ctx.cfg) };
-            let mut found: Vec<CmdIssue> = judged.into_iter().filter(|i| i.severity >= Severity::High).collect();
+            // a tunnel started at every login is reported at its own level
+            let mut found: Vec<CmdIssue> = judged
+                .into_iter()
+                .filter(|i| i.severity >= Severity::High || crate::modules::common::opens_a_tunnel(i))
+                .collect();
             if !environment {
                 found.extend(replacing_aliases(line));
                 for name in replacing_functions(line) {

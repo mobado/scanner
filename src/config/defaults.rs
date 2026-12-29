@@ -638,6 +638,7 @@ impl Default for Config {
                 "dnscat",
                 "ptunnel",
                 "wstunnel",
+                "gs-netcat",
             ]),
             fs_roots: s(&["/"]),
             fs_exclude_paths: s(&[
