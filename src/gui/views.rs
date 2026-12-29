@@ -22,7 +22,7 @@ impl ScannerApp {
                     ("● Not root – limited view", WARN)
                 };
                 if self.helper {
-                    let b = egui::Button::new(RichText::new("🔑  Scan as administrator").strong().color(Color32::WHITE)).fill(ACCENT);
+                    let b = egui::Button::new(RichText::new("Scan as administrator").strong().color(Color32::WHITE)).fill(ACCENT);
                     if ui
                         .add_enabled(!self.busy(), b)
                         .on_hover_text("The desktop asks for the administrator password; the scan then runs as root in a small helper, and this window stays yours. The helper uses the system whitelist, /etc/scanner/whitelist.toml.")
@@ -164,7 +164,7 @@ impl ScannerApp {
             if ui.add_enabled(!busy, big).clicked() {
                 self.start_scan(&ctx);
             }
-            let st = egui::Button::new("🧪  Run self-test in a sandbox").min_size(egui::vec2(ui.available_width(), 30.0));
+            let st = egui::Button::new("Run self-test in a sandbox").min_size(egui::vec2(ui.available_width(), 30.0));
             if ui.add_enabled(!busy, st).on_hover_text("Builds a made-up system with harmless test artefacts in a temporary directory and checks that the rules fire. Nothing on the computer is changed.").clicked() {
                 self.start_self_test(&ctx);
             }

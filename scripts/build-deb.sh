@@ -138,7 +138,7 @@ Architecture: $ARCH
 Maintainer: mobado <mobado@users.noreply.github.com>
 Installed-Size: $SIZE
 Depends: $DEPENDS
-Recommends: pkexec, polkitd, sudo, debsums, libnotify-bin, libgl1, libegl1, libxkbcommon0, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2
+Recommends: pkexec, polkitd, sudo, debsums, libnotify-bin, fonts-dejavu-core, fonts-dejavu-mono, libgl1, libegl1, libxkbcommon0, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrandr2
 Suggests: lynis
 Section: admin
 Priority: optional

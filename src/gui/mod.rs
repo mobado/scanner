@@ -13,6 +13,7 @@
 
 mod changes;
 mod findings;
+pub mod fonts;
 mod scan;
 mod theme;
 mod views;
@@ -375,6 +376,8 @@ pub fn run(
         viewport = viewport.with_active(false);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
+    // without a font the window would show only boxes: it does not start, and says what to install
+    let font_definitions = fonts::definitions().map_err(|why| anyhow::anyhow!("the window could not start: {why}"))?;
     // Debian lets a program attach to the same user's other processes (kernel.yama.ptrace_scope =
     // 0). A non-dumpable process can only be attached to by root. This narrows the attack surface;
     // it is not what keeps the whitelist safe (the helper accepts one validated change at a time,
@@ -391,6 +394,7 @@ pub fn run(
         "scanner",
         options,
         Box::new(move |cc| {
+            cc.egui_ctx.set_fonts(font_definitions);
             let mut app = ScannerApp::new(&cc.egui_ctx, cfg, cfg_path, screenshot, sudo_note, show_nightly);
             if let Some(shot) = &mut app.shot {
                 shot.done = pictured;
@@ -422,6 +426,10 @@ fn picture_without_screen_after(
             "scanner: the window could not be painted (is the screen locked?) – drawing the picture without a screen"
         );
         let ctx = egui::Context::default();
+        // the window's fonts, which it was able to load before it started
+        if let Ok(defs) = fonts::definitions() {
+            ctx.set_fonts(defs);
+        }
         // arrows and icons come from the system fonts, which the window adds the same way
         ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new()));
         let mut app = ScannerApp::new(&ctx, cfg, cfg_path, None, None, false);

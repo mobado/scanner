@@ -147,9 +147,9 @@ impl ScannerApp {
             let (label, hover) = if self.is_root {
                 ("Show report", "Opens the full report of the last nightly scan.")
             } else if self.helper {
-                ("🔑  Show report", "The full report can only be read as root: the desktop asks for your password and the report opens here.")
+                ("Show report", "The full report can only be read as root: the desktop asks for your password and the report opens here.")
             } else {
-                ("🔑  Show report", "The full report can only be read as root, and the administrator helper is not installed (sudo apt install pkexec polkitd).")
+                ("Show report", "The full report can only be read as root, and the administrator helper is not installed (sudo apt install pkexec polkitd).")
             };
             clicked = ui.add_enabled(enabled, egui::Button::new(label)).on_hover_text(hover).clicked();
         });

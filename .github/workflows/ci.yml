@@ -74,7 +74,7 @@ jobs:
       - name: Tests of the version check
         run: python3 -I scripts/test_release_checks.py
       - name: Install window libraries
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev fonts-dejavu-core fonts-dejavu-mono
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: ${{ env.RUST_VERSION }}

@@ -514,7 +514,7 @@ impl ScannerApp {
                                     Row::Fold { index, count, open } => {
                                         let label = format!(
                                             "{}  {}",
-                                            if open { "⏷" } else { "⏵" },
+                                            if open { "▾" } else { "▸" },
                                             scanner::report::related(count)
                                         );
                                         let button = egui::Button::new(RichText::new(label).color(MUTED)).frame(false);
@@ -684,6 +684,8 @@ mod tests {
     #[test]
     fn a_long_list_is_drawn_without_working_it_out_or_drawing_every_row_each_frame() {
         let ctx = egui::Context::default();
+        // the fonts the window writes with, loaded as the window loads them
+        ctx.set_fonts(crate::gui::fonts::definitions().expect("fonts"));
         let mut app = ScannerApp::new(&ctx, Config::default(), None, None, None, false);
         // no scan of this computer: the made-up report is the one shown
         app.first_scan_pending = false;

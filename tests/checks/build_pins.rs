@@ -121,3 +121,32 @@ fn the_nightly_timer_comes_back_as_it_was() {
     // the first-installation branch is not taken for a package that comes back
     assert!(postinst.contains("[ -z \"${2:-}\" ] && [ -z \"$remembered\" ]"));
 }
+
+/// egui's built-in fonts hold Ubuntu-Light, under a licence Debian counts as non-free. The window
+/// writes with Debian's DejaVu fonts instead, which the package recommends (as the window's other
+/// libraries, so that a server without a screen is not made to install them), and which the CI job
+/// that draws the window installs.
+#[test]
+fn no_built_in_font_is_linked_and_the_dejavu_fonts_are_recommended_and_installed_where_the_window_is_drawn() {
+    assert!(!read("Cargo.lock").contains("epaint_default_fonts"), "egui's built-in fonts are back in Cargo.lock");
+    let program = std::fs::read(env!("CARGO_BIN_EXE_scanner")).expect("the program");
+    assert!(!program.windows(b"Ubuntu-Light".len()).any(|w| w == b"Ubuntu-Light"), "the program holds Ubuntu-Light");
+    let deny = read("deny.toml");
+    assert!(!deny.contains("Ubuntu-font-1.0"), "deny.toml lets the Ubuntu font licence through");
+    assert!(deny.contains("name = \"epaint_default_fonts\""), "deny.toml does not keep the built-in fonts out");
+    let recommends = value(&read("scripts/build-deb.sh"), "Recommends:").to_string();
+    let depends = value(&read("scripts/build-deb.sh"), "Depends:").to_string();
+    for package in ["fonts-dejavu-core", "fonts-dejavu-mono"] {
+        assert!(recommends.split(", ").any(|p| p == package), "{package} is not recommended: {recommends}");
+        assert!(!depends.contains(package), "{package} is a dependency: {depends}");
+    }
+    let ci = read(".github/workflows/ci.yml");
+    let install = ci
+        .lines()
+        .skip_while(|l| !l.contains("name: Install window libraries"))
+        .nth(1)
+        .expect("the step that installs the window's libraries");
+    for package in ["fonts-dejavu-core", "fonts-dejavu-mono"] {
+        assert!(install.contains(package), "CI draws the window without {package}: {install}");
+    }
+}

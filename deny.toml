@@ -40,13 +40,17 @@ allow = [
     "Zlib",
     "Unicode-3.0",
 ]
-# the fonts the window draws with, which are data under font licences
-exceptions = [{ crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] }]
 
 [bans]
 # several versions of one crate are common and harmless: shown, not refused
 multiple-versions = "warn"
 wildcards = "deny"
+deny = [
+    # egui's built-in fonts: Ubuntu-Light is under the Ubuntu Font Licence 1.0, which Debian counts as
+    # non-free (fonts-ubuntu is in non-free). The window writes with Debian's DejaVu fonts instead
+    # (src/gui/fonts.rs); eframe is built without its default_fonts feature so that this stays out.
+    { name = "epaint_default_fonts", reason = "Ubuntu Font Licence 1.0 is non-free for Debian; the window uses the system's DejaVu fonts" },
+]
 
 # Nothing but crates.io: no git repositories and no other registries.
 [sources]

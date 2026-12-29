@@ -22,6 +22,9 @@ if [ "$hold" != hold ]; then
 fi
 apt-get purge -y openssh-server
 apt-get install -y 7zip netcat-openbsd || fail "tools"
+# the fonts the scanner's window writes with (it has none of its own), which the package recommends:
+# in the layer before the scanner, so that the helper test sees the window as a person does
+apt-get install -y --no-install-recommends fonts-dejavu-core fonts-dejavu-mono || fail "the window's fonts"
 # for the false-alarm test: a screen without a monitor, FUSE for AppImages, and the libraries that
 # programs people download (Electron, Firefox, Qt) expect to find
 apt-get install -y --no-install-recommends xvfb xauth fuse3 libfuse2t64 libgtk-3-0t64 libnss3 libgbm1 libasound2t64 \

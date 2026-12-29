@@ -17,7 +17,7 @@ path = "src/main.rs"
 [features]
 default = ["gui"]
 # The window (egui). Build with --no-default-features for a plain, static CLI binary.
-gui = ["dep:eframe", "dep:image", "dep:egui_system_font_provider"]
+gui = ["dep:eframe", "dep:image", "dep:egui_system_font_provider", "dep:fontique", "dep:skrifa", "dep:winit"]
 
 [dependencies]
 anyhow = "1"
@@ -33,7 +33,25 @@ rustix = { version = "1", features = ["fs", "process"] }
 # dates and times, in the machine's own time zone (/etc/localtime, TZ and /usr/share/zoneinfo)
 jiff = { version = "1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "perf-inline"] }
 tempfile = "3"
-eframe = { version = "0.37", optional = true }
+# Without egui's built-in fonts: one of them (Ubuntu-Light) is under a licence Debian counts as
+# non-free. The window writes with the system's DejaVu fonts (src/gui/fonts.rs). Every other default
+# of eframe 0.37 is kept, except web_screen_reader, which only builds for the web (web-sys).
+eframe = { version = "0.37", optional = true, default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "links",
+    "system_fonts",
+    "wayland",
+    "wgpu",
+    "x11",
+] }
+# eframe's default "winit/default", which cannot be named through eframe: the same winit with its
+# default features
+winit = { version = "0.30.13", optional = true }
+# the search of the system's fonts when a DejaVu file is missing, and the check that a file is a
+# font (both already used by egui_system_font_provider, with the same features)
+fontique = { version = "0.11", optional = true, default-features = false, features = ["system", "fontconfig-dlopen"] }
+skrifa = { version = "0.44", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["png"] }
 # the symbol fonts the window falls back to (the same crate eframe uses), for offscreen pictures
 egui_system_font_provider = { version = "0.37", optional = true, default-features = false }
