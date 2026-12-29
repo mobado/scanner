@@ -2,6 +2,12 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.73
+Licences and Debian's requirements. No change in what the scanner finds.
+* **The window writes with Debian's DejaVu fonts**, read from the system (`fonts-dejavu-core`, `fonts-dejavu-mono`, both recommended), instead of egui's built-in fonts, one of which (Ubuntu-Light) is under a licence Debian counts as non-free. A missing file is replaced by another font of the system; with no font at all the window does not start and says to run `sudo apt install fonts-dejavu-core fonts-dejavu-mono` (`scanner --cli` works without). The text is a little wider. 🔑, 🧪, ⏵ and ⏷, which DejaVu lacks, are gone or replaced by ▸ and ▾. The screen reader support stays. `src/gui/fonts.rs`, `tests/checks/build_pins.rs`.
+* **`/usr/share/doc/scanner/copyright` lists every licence** of what the program links: 275 Rust libraries and 20 of Rust's standard library, each with its version, licence, copyright and text, in Debian's format. Made by `scripts/licences.py` from `Cargo.lock`; CI makes it again and fails if it differs. Libraries published without a licence file or a named holder are resolved with their source in `packaging/licences/overrides.toml`. `scripts/test_licences.py`.
+* **The package is checked with lintian** in CI, which fails on an error. Accepted, with its reason: `package-installs-apt-sources` (the project's own apt source). The upstream changelog is now `/usr/share/doc/scanner/changelog.gz`. Warnings left, since fixing them would change how the package works: `maintainer-script-calls-systemctl`, `command-with-path-in-maintainer-script` (postinst runs `/usr/bin/scanner` by its full path), `uses-dpkg-database-directly` (the scanner reads it to check packages) and `initial-upload-closes-no-bugs`.
+
 ## 0.40.72
 Holds everything of 0.40.71, which was tagged but not published: its CI stopped at a new advisory for a library of the window. Fixes only; no new rules and no new exceptions in the scanner.
 * **RUSTSEC-2026-0724 is ignored in `deny.toml`, and only it**: zbus 5.19.0 comes in only through the window's screen reader support (eframe → accesskit_unix, which requires zbus 5), where another local program can at most cut that link to D-Bus until the window is opened again. The nightly service, the administrator helper and the command line do not use it. The exception goes as soon as the window libraries use zbus 6.9.0 or later; the screen reader support stays.
