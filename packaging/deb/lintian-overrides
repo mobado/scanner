@@ -1,0 +1,5 @@
+# The package installs the project's own apt source on purpose: it is how the scanner reaches every
+# computer with its updates (docs/install.md), signed with the project's key, which the package
+# installs beside it. The source is a conffile, so a person's "Enabled: no" survives upgrades, and
+# it is set aside when the package is removed.
+scanner: package-installs-apt-sources [etc/apt/sources.list.d/scanner.sources]

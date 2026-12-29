@@ -206,6 +206,24 @@ jobs:
              systemctl disable scanner-diff.timer
              apt-get remove -y scanner && apt-get install -y /dist/*.deb && ! systemctl is-enabled --quiet scanner-diff.timer
              apt-get purge -y scanner && test ! -e $s && test ! -e $s.removed.disabled'
+      - name: Debian's own check of the package (lintian), on a plain Debian 13
+        # every tag is shown; an error fails the job. The one tag accepted is in the package
+        # (/usr/share/lintian/overrides/scanner, with its reason): the same package without that
+        # file must fail, or the override no longer does what it says.
+        run: |
+          image="$(sed -n 's/^FROM //p' packaging/builder/Dockerfile)"
+          docker run --rm -v "$PWD/dist:/dist:ro" "$image" sh -euc \
+            'apt-get update >/dev/null && apt-get install -y --no-install-recommends lintian >/dev/null
+             lintian --version
+             lintian -EvIL +pedantic --profile debian --fail-on error /dist/*.deb
+             mkdir /tmp/without && dpkg-deb -R /dist/*.deb /tmp/without
+             rm /tmp/without/usr/share/lintian/overrides/scanner
+             sed -i "\\| usr/share/lintian/overrides/scanner\$|d" /tmp/without/DEBIAN/md5sums
+             dpkg-deb --root-owner-group -b /tmp/without /tmp/without.deb >/dev/null
+             if lintian --profile debian --fail-on error /tmp/without.deb >/dev/null; then
+               echo "lintian passes without the override: remove it"; exit 1
+             fi
+             echo "without its override the package fails lintian, as it should"'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scanner-deb

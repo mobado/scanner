@@ -103,11 +103,16 @@ install -D -m 0644 docs/CHECKS.md                             "$PKG/usr/share/do
 for doc in docs/*.md; do
     [ "$doc" = docs/CHECKS.md ] || install -D -m 0644 "$doc" "$PKG/usr/share/doc/scanner/$doc"
 done
-install -D -m 0644 CHANGELOG.md                               "$PKG/usr/share/doc/scanner/CHANGELOG.md"
+# the upstream changelog under the name Debian gives it (policy 12.7), compressed as it says
+mkdir -p "$PKG/usr/share/doc/scanner"
+gzip -9n < CHANGELOG.md > "$PKG/usr/share/doc/scanner/changelog.gz"
+chmod 0644 "$PKG/usr/share/doc/scanner/changelog.gz"
 for older in docs/changelog/*.md; do
     install -D -m 0644 "$older" "$PKG/usr/share/doc/scanner/changelog/$(basename "$older")"
 done
 install -D -m 0644 packaging/deb/copyright                   "$PKG/usr/share/doc/scanner/copyright"
+# what lintian is told to accept, and why (the package's own apt source)
+install -D -m 0644 packaging/deb/lintian-overrides            "$PKG/usr/share/lintian/overrides/scanner"
 install -D -m 0755 scripts/sandbox-vm-test.sh                 "$PKG/usr/share/doc/scanner/examples/sandbox-vm-test.sh"
 install -D -m 0644 packaging/alert.example                    "$PKG/usr/share/doc/scanner/examples/alert"
 {

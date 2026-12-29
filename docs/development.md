@@ -14,6 +14,13 @@ builds a throwaway virtual machine and runs each sample in a fresh copy of it wi
 shared folders or access to your files. No virtual machine is a perfect wall: read its notes
 before using real malware.
 
+The code is checked with clippy (every warning an error) and the package with Debian's own tool,
+`lintian`, which CI runs on the built `.deb` in a plain Debian 13 and which fails the build on an
+error. The one tag the package tells lintian to accept, with its reason, is
+`package-installs-apt-sources` (`packaging/deb/lintian-overrides`): the package installs the
+project's own apt source on purpose. The warnings it still shows are listed in the release notes
+of 0.40.73.
+
 For a test against a real system, use a **disposable VM or container** with Debian 13:
 
 ```sh

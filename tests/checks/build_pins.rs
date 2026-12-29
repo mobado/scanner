@@ -170,3 +170,21 @@ fn the_licence_list_is_installed_whole_as_the_packages_copyright() {
     assert!(line.trim_end().ends_with("\"$PKG/usr/share/doc/scanner/copyright\""), "{line}");
     assert!(!build.contains("copyright.gz") && !build.contains("ln -s"), "the copyright is compressed or linked");
 }
+
+/// lintian checks the package in CI and fails on an error. The one tag accepted is the package's
+/// own apt source, written with its reason in the overrides the package installs; CI also checks
+/// that without that file the package fails. The upstream changelog has Debian's name.
+#[test]
+fn the_package_is_checked_by_lintian_with_one_override_for_its_own_apt_source() {
+    let overrides = read("packaging/deb/lintian-overrides");
+    let tags: Vec<&str> = overrides.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).collect();
+    assert_eq!(tags, ["scanner: package-installs-apt-sources [etc/apt/sources.list.d/scanner.sources]"]);
+    assert!(overrides.lines().any(|l| l.starts_with('#')), "the override says no reason");
+    let build = read("scripts/build-deb.sh");
+    assert!(build.contains("packaging/deb/lintian-overrides            \"$PKG/usr/share/lintian/overrides/scanner\""));
+    assert!(build.contains("> \"$PKG/usr/share/doc/scanner/changelog.gz\""));
+    assert!(!build.contains("usr/share/doc/scanner/CHANGELOG.md"));
+    let ci = read(".github/workflows/ci.yml");
+    assert!(ci.contains("lintian -EvIL +pedantic --profile debian --fail-on error /dist/*.deb"));
+    assert!(ci.contains("rm /tmp/without/usr/share/lintian/overrides/scanner"));
+}
