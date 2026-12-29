@@ -398,16 +398,12 @@ impl ScannerApp {
         });
     }
 
+    /// The bar at the bottom: the buttons and the report file on the right are laid out first, and
+    /// the status gets what is left of the row. A status that does not fit ends in … and is shown
+    /// whole when the pointer is on it, so it never runs under the buttons (down to 960×620).
     pub(super) fn bottom_bar(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if self.busy() {
-                ui.add(egui::Spinner::new());
-                let p = self.progress.lock().map(|p| p.clone()).unwrap_or_default();
-                ui.label(RichText::new(p).color(ACCENT));
-            } else {
-                ui.label(RichText::new(scanner::display::line(&self.status)).color(MUTED));
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let has = self.report.is_some();
                 if ui.add_enabled(has, egui::Button::new("Export text")).clicked() {
@@ -419,8 +415,20 @@ impl ScannerApp {
                 if ui.add_enabled(has, egui::Button::new("Export JSON")).clicked() {
                     self.export(true);
                 }
-                ui.add(egui::TextEdit::singleline(&mut self.export_path).desired_width(240.0));
+                // narrower in a small window, so that the status keeps room
+                let field = (ui.available_width() * 0.3).clamp(140.0, 240.0);
+                ui.add(egui::TextEdit::singleline(&mut self.export_path).desired_width(field));
                 ui.label(RichText::new("Report file:").color(MUTED));
+                ui.add_space(12.0);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    let status = if self.busy() {
+                        ui.add(egui::Spinner::new());
+                        RichText::new(self.progress.lock().map(|p| p.clone()).unwrap_or_default()).color(ACCENT)
+                    } else {
+                        RichText::new(scanner::display::line(&self.status)).color(MUTED)
+                    };
+                    ui.add(egui::Label::new(status).truncate());
+                });
             });
         });
         ui.add_space(4.0);
