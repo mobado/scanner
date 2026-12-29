@@ -73,6 +73,24 @@ polkit dialog inside the lab machine, never through the scanner. It then checks 
 comes back as root, that no process of the window runs as root, that `bo`, who is not an
 administrator, gets a plain no and a scan without root, and that the window says why.
 
+## The licence list
+
+`packaging/deb/copyright`, installed as `/usr/share/doc/scanner/copyright`, lists the licence and
+copyright of everything linked into the program: the scanner, each Rust library `cargo tree` says
+is linked (no build scripts, procedural macros or test-only libraries), and Rust's standard
+library with the libraries it links. It is made, never edited by hand:
+
+    rustup component add rust-src     # once: the standard library's sources
+    python3 -I scripts/licences.py    # after any change to Cargo.lock or to RUST_VERSION
+
+The script reads each library's licence files from cargo's copy of it. A library whose package
+has no licence file, holds several licences in one file or names no copyright holder stops the
+script, which names it; it is then given in `packaging/licences/overrides.toml`, with its texts
+in `packaging/licences/texts/` and the source they come from. CI makes the list again
+(`--check`) and fails if it differs from the one in the repository, so a library that Dependabot
+changes is noticed. The same `Cargo.lock` and Rust give the same file, byte for byte. The static
+CLI-only program also holds glibc (LGPL-2.1-or-later); it is not published, so it is not listed.
+
 ## Contributing and licence
 
 **This project does not accept code.** Pull requests are closed without being merged, however good

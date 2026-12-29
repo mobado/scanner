@@ -150,3 +150,23 @@ fn no_built_in_font_is_linked_and_the_dejavu_fonts_are_recommended_and_installed
         assert!(install.contains(package), "CI draws the window without {package}: {install}");
     }
 }
+
+/// The licence list (made by scripts/licences.py, which CI runs with --check) reaches the package
+/// as Debian wants it: /usr/share/doc/scanner/copyright, UTF-8, not compressed and no link, in
+/// the copyright-format, with the scanner's own licence first and Rust's standard library in it.
+#[test]
+fn the_licence_list_is_installed_whole_as_the_packages_copyright() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("packaging/deb/copyright");
+    assert!(std::fs::symlink_metadata(&path).expect("copyright").file_type().is_file(), "not a plain file");
+    let bytes = std::fs::read(&path).expect("copyright");
+    let text = String::from_utf8(bytes).expect("UTF-8");
+    assert!(text.starts_with("Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n"));
+    assert!(text.contains("\nFiles: *\nCopyright: 2026 mobado\nLicense: GPL-3.0-only\n"));
+    assert!(text.contains("\nFiles: rust-src/library/std/*\n"), "Rust's standard library is not listed");
+    assert!(text.contains("\nFiles: cargo-registry/eframe-0.37.0/*\n"), "the window's library is not listed");
+    let build = read("scripts/build-deb.sh");
+    let line = build.lines().find(|l| l.contains("packaging/deb/copyright")).expect("the copyright is installed");
+    assert!(line.starts_with("install -D -m 0644 packaging/deb/copyright"), "{line}");
+    assert!(line.trim_end().ends_with("\"$PKG/usr/share/doc/scanner/copyright\""), "{line}");
+    assert!(!build.contains("copyright.gz") && !build.contains("ln -s"), "the copyright is compressed or linked");
+}

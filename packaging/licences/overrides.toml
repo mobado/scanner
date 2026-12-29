@@ -1,0 +1,269 @@
+# The libraries scripts/licences.py cannot list from their published package alone: no licence
+# file in the package, a file that holds several licences, a licence the package does not name,
+# or no copyright holder named anywhere in it. Each entry says where its texts and copyright come
+# from; nothing here is guessed. An entry names one version: a new version stops the script until
+# its entry is looked at again. The texts are in packaging/licences/texts/, taken unchanged (or a
+# named range of lines) from the source the entry gives.
+#
+# Fields: name, version, source (required); files (the licence files, instead of the package's);
+# add_files (more licence files, besides the package's); licence (the licence, instead of the
+# one its Cargo.toml names); copyright (the holders, instead of those in the licence files);
+# rust (for the standard library: the Rust whose rust-src the entry was checked against).
+
+# ---------------------------------------------------------------- egui 0.37.0: no licence file in
+# the packages. The files of the repository at tag 0.37.0 (commit 3c6eb8261c32, which eframe and
+# egui_system_font_provider name as theirs; the commit the others name, 7c0b40402271, is not in
+# the repository, and its tag holds the same files).
+
+[[library]]
+name = "ecolor"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "eframe"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "egui"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "egui-wgpu"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "egui-winit"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "egui_system_font_provider"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "emath"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "epaint"
+version = "0.37.0"
+files = ["packaging/licences/texts/egui-0.37.0/LICENSE-MIT", "packaging/licences/texts/egui-0.37.0/LICENSE-APACHE"]
+source = "https://github.com/emilk/egui/tree/0.37.0 (LICENSE-MIT, LICENSE-APACHE)"
+
+# ------------------------------------------------------------------- AccessKit: no licence file in
+# the packages. The files of the repository at commit f3026222559c, which all five name as theirs.
+# Three of them hold code derived from Chromium (their source files say so: "Derived from
+# Chromium's accessibility abstraction", under the BSD-style licence of LICENSE.chromium), which
+# their Cargo.toml does not name: that licence and the Chromium copyright years of their files
+# are added.
+
+[[library]]
+name = "accesskit"
+version = "0.25.2"
+files = ["packaging/licences/texts/accesskit-f302622/LICENSE-MIT", "packaging/licences/texts/accesskit-f302622/LICENSE-APACHE", "packaging/licences/texts/accesskit-f302622/LICENSE.chromium"]
+licence = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+copyright = ["The AccessKit contributors (the authors its Cargo.toml names)", "2018 The Chromium Authors (in src/, derived from Chromium)"]
+source = "https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0 and the package's source files"
+
+[[library]]
+name = "accesskit_atspi_common"
+version = "0.21.1"
+files = ["packaging/licences/texts/accesskit-f302622/LICENSE-MIT", "packaging/licences/texts/accesskit-f302622/LICENSE-APACHE", "packaging/licences/texts/accesskit-f302622/LICENSE.chromium"]
+licence = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+copyright = ["The AccessKit contributors (the authors its Cargo.toml names)", "2017 The Chromium Authors (in src/, derived from Chromium)"]
+source = "https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0 and the package's source files"
+
+[[library]]
+name = "accesskit_consumer"
+version = "0.39.2"
+files = ["packaging/licences/texts/accesskit-f302622/LICENSE-MIT", "packaging/licences/texts/accesskit-f302622/LICENSE-APACHE", "packaging/licences/texts/accesskit-f302622/LICENSE.chromium"]
+licence = "(MIT OR Apache-2.0) AND BSD-3-Clause"
+copyright = ["The AccessKit contributors (the authors its Cargo.toml names)", "2018, 2021 The Chromium Authors (in src/, derived from Chromium)"]
+source = "https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0 and the package's source files"
+
+[[library]]
+name = "accesskit_unix"
+version = "0.24.1"
+files = ["packaging/licences/texts/accesskit-f302622/LICENSE-MIT", "packaging/licences/texts/accesskit-f302622/LICENSE-APACHE"]
+source = "https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0 (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "accesskit_winit"
+version = "0.34.2"
+files = ["packaging/licences/texts/accesskit-f302622/LICENSE-APACHE"]
+source = "https://github.com/AccessKit/accesskit/tree/f3026222559c7f5f46d8f25cb7404de68eb149f0 (LICENSE-APACHE)"
+
+# -------------------------------------------------- one library each: no licence file in the package
+
+[[library]]
+name = "profiling"
+version = "1.0.18"
+files = ["packaging/licences/texts/profiling-8271551/LICENSE-MIT", "packaging/licences/texts/profiling-8271551/LICENSE-APACHE"]
+source = "https://github.com/aclysma/profiling/tree/8271551172eb6fa4cba47369aedd93790c623df9, the commit the package names (LICENSE-MIT, LICENSE-APACHE)"
+
+[[library]]
+name = "spirv"
+version = "0.4.0+sdk-1.4.341.0"
+files = ["packaging/licences/texts/rspirv-8afc3d0/LICENSE"]
+source = "https://github.com/gfx-rs/rspirv/tree/8afc3d0ac8e158128cd1410bb2e4b4c26ab11bb4, the commit the package names (LICENSE)"
+
+# ------------------------------------------------- a licence file of several licences and notices
+
+[[library]]
+name = "libm"
+version = "0.2.16"
+files = ["packaging/licences/texts/libm-0.2.16/LICENSE-MIT"]
+copyright = ["2018 Jorge Aparicio", "2005-2020 Rich Felker, et al. (musl libc)", "1993, 2004 Sun Microsystems", "2003-2011 David Schultz", "2003-2009 Steven G. Kargl", "2003-2009 Bruce D. Evans", "2008 Stephen L. Moshier", "2017-2018 Arm Limited"]
+source = "its LICENSE.txt (the MIT licence it is under, lines 4-20, and the copyrights it lists)"
+
+# --------------------------------------------- no copyright holder named in the package: neither a
+# copyright line in its licence files nor authors in its Cargo.toml. Its holders are the
+# contributors of its repository, whose history records them.
+
+[[library]]
+name = "blocking"
+version = "1.7.0"
+copyright = ["The contributors of https://github.com/smol-rs/blocking"]
+source = "its repository (no holder is named in the package)"
+
+[[library]]
+name = "color"
+version = "0.3.3"
+copyright = ["The contributors of https://github.com/linebender/color"]
+source = "its repository (no holder is named in the package)"
+
+[[library]]
+name = "linebender_resource_handle"
+version = "0.1.1"
+copyright = ["The contributors of https://github.com/linebender/raw_resource_handle"]
+source = "its repository (no holder is named in the package)"
+
+[[library]]
+name = "pin-project-lite"
+version = "0.2.19"
+copyright = ["The contributors of https://github.com/taiki-e/pin-project-lite"]
+source = "its repository (no holder is named in the package)"
+
+[[library]]
+name = "serde_json"
+version = "1.0.157"
+copyright = ["The contributors of https://github.com/serde-rs/json"]
+source = "its repository (no holder is named in the package)"
+
+[[library]]
+name = "winnow"
+version = "1.0.5"
+copyright = ["The contributors of https://github.com/winnow-rs/winnow"]
+source = "its repository (no holder is named in the package)"
+
+# ------------------------------------------------ Rust's standard library: the libraries of the
+# rust-src component have no licence file of their own. Rust's, at the tag of the Rust that builds
+# the release (LICENSE-MIT names "The Rust Project Contributors"; LICENSE-APACHE is Apache-2.0).
+
+[[library]]
+name = "alloc"
+version = "0.0.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "core"
+version = "0.0.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "std"
+version = "0.0.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "panic_abort"
+version = "0.0.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "panic_unwind"
+version = "0.0.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "unwind"
+version = "0.0.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "std_detect"
+version = "0.1.5"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "rustc-std-workspace-alloc"
+version = "1.99.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+[[library]]
+name = "rustc-std-workspace-core"
+version = "1.99.0"
+rust = "1.100.0"
+files = ["packaging/licences/texts/rust-1.100.0/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE"]
+source = "https://github.com/rust-lang/rust/tree/1.100.0 (LICENSE-MIT, LICENSE-APACHE, COPYRIGHT)"
+
+# compiler_builtins: its licence file (library/compiler-builtins/LICENSE.txt) holds the MIT
+# licence (lines 18-34), the Apache-2.0 licence and the LLVM exception (lines 237-251), and the
+# copyrights of what it is derived from: LLVM's compiler-rt and the bundled libm.
+[[library]]
+name = "compiler_builtins"
+version = "0.1.160"
+rust = "1.100.0"
+files = ["packaging/licences/texts/compiler-builtins-0.1.160/LICENSE-MIT", "packaging/licences/texts/rust-1.100.0/LICENSE-APACHE", "packaging/licences/texts/compiler-builtins-0.1.160/LLVM-exception"]
+copyright = ["The Rust Project Contributors", "2009-2016 the contributors listed in compiler-rt's CREDITS.TXT (https://github.com/llvm/llvm-project/blob/main/compiler-rt/CREDITS.TXT)", "2018 Jorge Aparicio (libm)", "2005-2020 Rich Felker, et al. (musl libc, in libm)", "1993, 2004 Sun Microsystems", "2003-2011 David Schultz", "2003-2009 Steven G. Kargl", "2003-2009 Bruce D. Evans", "2008 Stephen L. Moshier", "2017-2018 Arm Limited"]
+source = "library/compiler-builtins/LICENSE.txt and library/compiler-builtins/libm/LICENSE.txt of the rust-src component of Rust 1.100.0"
+
+# ------------------------------------------------ a copyright line with years only ("Copyright (c)
+# 2015") and no authors in its Cargo.toml: the holders are the contributors of its repository.
+
+[[library]]
+name = "either"
+version = "1.19.0"
+copyright = ["2015 The contributors of https://github.com/rayon-rs/either"]
+source = "its LICENSE-MIT (the year) and its repository (no holder is named in the package)"
+
+[[library]]
+name = "equivalent"
+version = "1.0.3"
+copyright = ["2016-2023 The contributors of https://github.com/indexmap-rs/equivalent"]
+source = "its LICENSE-MIT (the years) and its repository (no holder is named in the package)"
+
+[[library]]
+name = "indexmap"
+version = "2.14.2"
+copyright = ["2016-2017 The contributors of https://github.com/indexmap-rs/indexmap"]
+source = "its LICENSE-MIT (the years) and its repository (no holder is named in the package)"
