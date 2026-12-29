@@ -71,6 +71,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         audit_place(ctx, col, p);
     }
     check_writable_programs(ctx, col, &writable);
+    audit_odd_places(ctx, col);
     audit_command_code(ctx, col, uptime);
     cut_command_lines(ctx, col);
     super::procwatch::check_tracing(ctx, col);
@@ -135,6 +136,116 @@ fn one_for_each_program(col: &mut Collector, from: usize) {
             pids.len(),
             others.join(", ")
         ));
+    }
+}
+
+/// Where a program of no package does not belong: (the place, in words). The system's settings,
+/// the kernel's devices, the run-time folder, a web server's folders, and a hidden folder or file
+/// outside the home folders. Temporary folders have their own rule (PROC-TMP-EXE); /opt and
+/// /usr/local are where programs installed by hand go.
+fn odd_place(exe: &str, cfg: &Config) -> Option<&'static str> {
+    if cfg.is_temp_path(exe) || ["/home/", "/root/", "/opt/", "/usr/local/"].iter().any(|d| exe.starts_with(d)) {
+        return None;
+    }
+    if exe.starts_with("/etc/") {
+        Some("the system's settings (/etc)")
+    } else if exe.starts_with("/dev/") {
+        Some("the folder of the kernel's devices (/dev)")
+    } else if exe.starts_with("/run/") {
+        Some("the run-time folder (/run)")
+    } else if ["/var/www/", "/srv/www/", "/srv/http/", "/usr/share/nginx/"].iter().any(|d| exe.starts_with(d)) {
+        Some("a web server's folder")
+    } else if exe.split('/').any(|part| part.starts_with('.') && part.len() > 1 && part != "..") {
+        Some("a hidden folder or file outside the home folders")
+    } else {
+        None
+    }
+}
+
+/// Can the account `uid` write the program or the folder it is in?
+fn account_can_write(ctx: &ScanCtx, uid: u32, exe: &str) -> bool {
+    let gid = ctx.accounts.iter().find(|a| a.uid == uid).map(|a| a.gid);
+    let writes = |path: &str| {
+        ctx.sys.metadata(path).is_ok_and(|m| {
+            use std::os::unix::fs::MetadataExt;
+            // an owner can always give itself the right to write
+            m.uid() == uid
+                || (Some(m.gid()) == gid && crate::perms::group_write(m.mode()))
+                || crate::perms::others_write(m.mode())
+        })
+    };
+    let folder = exe.rsplit_once('/').map_or("/", |(folder, _)| if folder.is_empty() { "/" } else { folder });
+    writes(exe) || writes(folder)
+}
+
+/// A program of no package that runs from a place where programs do not belong ([`odd_place`]), or
+/// that a system account (not root, below uid 1000) runs from a place it can write to itself: High
+/// when it is connected, or trying to connect, to the internet, Medium otherwise. A hacked web
+/// server looks like this: `/var/www/html/a`, run by www-data, talking to its owner on port 443.
+/// Processes in a mount namespace of their own (containers, Flatpak) are left out: their paths are
+/// not the host's.
+fn audit_odd_places(ctx: &ScanCtx, col: &mut Collector) {
+    let mut candidates: Vec<(&ProcInfo, &str, String)> = Vec::new();
+    for p in ctx.processes {
+        if p.is_kernel_thread() || p.state == 'Z' || p.mounts.is_some() || crate::procinfo::is_own_process(ctx.sys, p) {
+            continue;
+        }
+        let Some(exe) = p.exe_path().map(|e| e.trim_end_matches(" (deleted)")).filter(|e| e.starts_with('/')) else {
+            continue;
+        };
+        let place = match odd_place(exe, ctx.cfg) {
+            Some(place) => place.to_string(),
+            None if (1..1000).contains(&p.uid)
+                && !ctx.cfg.is_temp_path(exe)
+                && !["/home/", "/root/", "/snap/", "/nix/", "/var/lib/flatpak/"].iter().any(|d| exe.starts_with(d))
+                && account_can_write(ctx, p.uid, exe) =>
+            {
+                format!(
+                    "a place that its own account ({}) can write to",
+                    crate::procinfo::user_name(&ctx.accounts, p.uid)
+                )
+            }
+            None => continue,
+        };
+        candidates.push((p, exe, place));
+    }
+    if candidates.is_empty() {
+        return;
+    }
+    let paths: Vec<String> = candidates.iter().map(|(_, exe, _)| exe.to_string()).collect();
+    let unowned = super::correlate::unpackaged(ctx, &paths);
+    for (p, exe, place) in candidates {
+        if !unowned.contains(exe) {
+            continue;
+        }
+        let online: Vec<&super::net_proc::Connection> = col
+            .inventory
+            .connections
+            .iter()
+            .filter(|c| c.pid == Some(p.pid) && (c.state == "ESTABLISHED" || c.state == "SYN_SENT"))
+            .filter(|c| c.remote_addr.parse().is_ok_and(|ip| super::netwatch::is_public(&ip)))
+            .collect();
+        let (severity, net) = match online.first() {
+            Some(c) => (
+                Severity::High,
+                format!(
+                    "
+connected to the internet: {} port {}",
+                    c.remote_addr, c.remote_port
+                ),
+            ),
+            None => (Severity::Medium, String::new()),
+        };
+        col.push(
+            Finding::new(severity, MODULE, "PROC-ODD-PLACE", format!("A program of no package runs from {place}: {exe}"))
+                .pid(p.pid)
+                .evidence(format!("{}
+no package installed {exe}; it runs from {place}{net}", evidence(p)))
+                .about([p.subject(ctx)])
+                .description("Programs live in /usr, /opt and /usr/local, or in a person's home folder. This one belongs to no package and runs from where no program belongs: from the system's settings, a device folder, the run-time folder, a web server's folder, a hidden folder, or a place that the system account running it can change itself. A web server that has been broken into looks like this: a program dropped in its own folder that calls home.")
+                .verify_all(verify(p))
+                .verify(Verify::cmd("dpkg -S").arg(exe)),
+        );
     }
 }
 
