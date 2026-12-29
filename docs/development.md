@@ -90,6 +90,10 @@ library with the libraries it links. It is made, never edited by hand:
     rustup component add rust-src     # once: the standard library's sources
     python3 -I scripts/licences.py    # after any change to Cargo.lock or to RUST_VERSION
 
+`scripts/build-deb.sh` gives the same package with rust-src installed and without it: the standard
+library's sources are given the name the compiler's own build uses (`/rustc/<commit>`), and the
+script stops when the program still holds a folder of the computer that built it.
+
 The script reads each library's licence files from cargo's copy of it. A library whose package
 has no licence file, holds several licences in one file or names no copyright holder stops the
 script, which names it; it is then given in `packaging/licences/overrides.toml`, with its texts

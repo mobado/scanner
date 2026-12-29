@@ -66,7 +66,26 @@ FLAGS="--remap-path-prefix=$ROOT=/scanner"
 FLAGS="$FLAGS$SEP--remap-path-prefix=$CARGO_DIR=/cargo"
 FLAGS="$FLAGS$SEP--remap-path-prefix=$REAL_CARGO_DIR=/cargo"
 FLAGS="$FLAGS$SEP--remap-path-prefix=$TARGET=/target"
+# The standard library's sources, when rustup's rust-src is installed, are where the panics inside
+# it point: they get the name the compiler's own build gives them (/rustc/<commit>), so that a
+# package is the same with rust-src and without it.
+SYSROOT="$(rustc --print sysroot)"
+REAL_SYSROOT="$(cd "$SYSROOT" 2>/dev/null && pwd -P || echo "$SYSROOT")"
+RUSTC_COMMIT="$(rustc -vV | sed -n 's/^commit-hash: //p')"
+for dir in "$SYSROOT" "$REAL_SYSROOT"; do
+    FLAGS="$FLAGS$SEP--remap-path-prefix=$dir/lib/rustlib/src/rust=/rustc/$RUSTC_COMMIT"
+done
 env -u CARGO_BUILD_TARGET CARGO_ENCODED_RUSTFLAGS="$FLAGS" cargo build --release --locked --target-dir "$TARGET"
+
+# A folder of this computer in the program means another builder gets other bytes: stop. The home
+# folder itself only where it is no folder the program names on its own (/root).
+for dir in "$ROOT" "$TARGET" "$CARGO_DIR" "$REAL_CARGO_DIR" "$SYSROOT" "$REAL_SYSROOT" "${HOME:-/}"; do
+    case "$dir" in /|/root) continue ;; esac
+    if grep -a -F -q -e "$dir/" "$TARGET/release/scanner"; then
+        echo "The program holds the folder $dir of this computer: it would not be the same when built elsewhere." >&2
+        exit 1
+    fi
+done
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
