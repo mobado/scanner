@@ -713,7 +713,11 @@ fn unit_dirs(homes: &[(String, u32, String)]) -> Vec<(String, &'static str, bool
         ("/etc/systemd/system.control".into(), "system", true),
         ("/run/systemd/system.control".into(), "system", true),
         ("/etc/systemd/system".into(), "system", true),
+        // portable services' units (portablectl attach); the generators' folders in /run are not
+        // read: their units are made from files read where they are (/etc/init.d, /etc/fstab)
+        ("/etc/systemd/system.attached".into(), "system", true),
         ("/run/systemd/system".into(), "system", true),
+        ("/run/systemd/system.attached".into(), "system", true),
         ("/usr/local/lib/systemd/system".into(), "system", true),
         ("/usr/lib/systemd/system".into(), "system", false),
         ("/lib/systemd/system".into(), "system", false),

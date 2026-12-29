@@ -78,6 +78,7 @@ mod history_secrets_checks;
 mod hostile_files_checks;
 mod impostor_checks;
 mod incomplete_checks;
+mod init_script_checks;
 mod integration_test;
 mod keep_checks;
 mod kernel_module_names;

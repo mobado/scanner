@@ -294,7 +294,9 @@ pub fn newly_tracked(path: &str) -> bool {
 /// Kinds of files that later versions started to record, each with the first version that records
 /// it: in a baseline made before that version they are new to the baseline, not suspicious. In one
 /// made by that version or a later one, a new file of the kind is new on the computer.
-pub const NEWLY_TRACKED: [(&str, &str); 195] = [
+pub const NEWLY_TRACKED: [(&str, &str); 197] = [
+    ("/etc/init.d/", "0.40.74"),
+    ("/etc/systemd/system.attached/", "0.40.74"),
     ("/usr/local/lib/lib", "0.40.68"),
     ("/usr/local/lib/ld-", "0.40.68"),
     ("/usr/local/lib/glibc-hwcaps/", "0.40.68"),

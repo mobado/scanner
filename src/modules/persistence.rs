@@ -29,6 +29,7 @@ pub mod ssh;
 pub mod startup;
 mod sudo_rules;
 pub mod system;
+mod sysv;
 pub mod tmpfiles;
 mod tool_settings;
 pub mod udev_command;
@@ -91,6 +92,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     check_systemd(ctx, col, &homes);
     check_cron(ctx, col);
     check_rc_local(ctx, col);
+    sysv::check_init_scripts(ctx, col);
     check_ld_preload(ctx, col);
     check_ld_conf(ctx, col);
     check_local_libraries(ctx, col);
