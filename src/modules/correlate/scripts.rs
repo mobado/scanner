@@ -172,8 +172,12 @@ impl Reading<'_> {
         }
         if language == Language::Shell && step < STEPS {
             let defined = defined_functions(&text);
-            for line in
-                text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("alias "))
+            // what a here-document holds is the input of a command (`python3 - <<'PY'`), not lines
+            // the shell runs: a file it names is data
+            for line in outside_here_documents(&text)
+                .into_iter()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("alias "))
             {
                 for word in run_by(line) {
                     let next = written_out(&word, home, "").or_else(|| {
@@ -188,6 +192,42 @@ impl Reading<'_> {
         }
         chain.way.pop();
     }
+}
+
+/// The lines of a shell script that the shell runs: without the bodies of here-documents
+/// (`<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`; not the here-string `<<<`), which end at a line
+/// that is the word alone (with tabs before it after `<<-`).
+fn outside_here_documents(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut ends: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if let Some(end) = ends.first() {
+            if line.trim_start_matches('\t').trim_end() == end {
+                ends.remove(0);
+            }
+            continue;
+        }
+        out.push(line);
+        let mut rest = line;
+        while let Some(at) = rest.find("<<") {
+            let after = &rest[at + 2..];
+            rest = after;
+            if let Some(here_string) = after.strip_prefix('<') {
+                rest = here_string;
+                continue;
+            }
+            let word = after.strip_prefix('-').unwrap_or(after).trim_start();
+            let word: String = word
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !";&|<>()".contains(*c))
+                .filter(|c| !"'\"\\".contains(*c))
+                .collect();
+            if !word.is_empty() {
+                ends.push(word);
+            }
+        }
+    }
+    out
 }
 
 /// Raise the findings about each start whose script holds a serious line (or make one), as if
