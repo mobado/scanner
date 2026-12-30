@@ -547,6 +547,27 @@ SESSION = re.compile(rb"LAB: desktop session started after (\d{1,4}) s")
 UPGRADED = re.compile(rb"LAB: apt-get upgrade ended with (\d{1,3}) and installed (\d{1,5}) updates")
 
 
+# The lab's own unit, which runs the desktop test on a clean machine (lab-detonate.service, from
+# guest-scanner.sh). Its script makes SUID files and lets sudo keep LD_PRELOAD to test the scanner, so
+# the scanner rightly calls the unit Critical (PERS-SYSTEMD-LOCAL). Only in the desktop clean test,
+# only that finding, and only when it names nothing but that unit and that script, it is not judged.
+# Any other finding, of this rule too, is judged as always. The test of samples does not use this.
+LAB_UNIT = "/etc/systemd/system/lab-detonate.service"
+LAB_SCRIPT = "/usr/local/sbin/lab-detonate"
+LAB_SCRIPT_CONTENT = re.compile(re.escape(LAB_SCRIPT) + r" content [0-9a-f]{1,128}")
+
+
+def is_lab_unit(finding):
+    """Is this the scanner's finding about the lab's own unit, which starts the lab's own script?"""
+    if finding.get("rule") != "PERS-SYSTEMD-LOCAL" or finding.get("title") != "Locally created systemd unit: lab-detonate.service":
+        return False
+    subjects = finding.get("subjects")
+    if not isinstance(subjects, list) or not all(isinstance(s, str) for s in subjects):
+        return False
+    exact = {LAB_UNIT, f"{LAB_UNIT}: ExecStart={LAB_SCRIPT}"}
+    return exact <= set(subjects) and all(s in exact or LAB_SCRIPT_CONTENT.fullmatch(s) for s in subjects)
+
+
 def desktop_lines(folder, desktops):
     """{desktop: its lines}, and the closing line of the whole test."""
     runs = sorted(p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)) if (folder / "raw").is_dir() else []
@@ -570,9 +591,12 @@ def desktop_lines(folder, desktops):
                 out.append(f"  scan {words}: no report came back")
                 serious = True
                 continue
-            counts = counted(report["findings"])
+            lab_own = [f for f in report["findings"] if is_lab_unit(f)]
+            counts = counted([f for f in report["findings"] if not is_lab_unit(f)])
             extra = f"  (apt-get ended with {upgraded.group(1).decode()}, {upgraded.group(2).decode()} updates)" if when == "upgrade" and upgraded else ""
             out.append(f"  scan {words}: findings {len(report['findings'])}{extra}")
+            if lab_own:
+                out.append(f"    not judged: the lab's own unit lab-detonate.service (PERS-SYSTEMD-LOCAL) {len(lab_own)}")
             shown = False
             for severity in SEVERITIES[:3]:
                 for (level, rule), number in sorted(counts.items()):

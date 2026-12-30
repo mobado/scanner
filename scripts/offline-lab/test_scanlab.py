@@ -958,6 +958,39 @@ class Desktop(Scripts):
         self.assertIn("    high PERS-UNIT-NEW 1", gnome)
         self.assertIn("verdict: FALSE ALARM", gnome)
 
+    LAB_UNIT = {"rule": "PERS-SYSTEMD-LOCAL", "severity": "critical", "title": "Locally created systemd unit: lab-detonate.service",
+                "subjects": ["/etc/systemd/system/lab-detonate.service", "/etc/systemd/system/lab-detonate.service: ExecStart=/usr/local/sbin/lab-detonate",
+                             "/usr/local/sbin/lab-detonate content daf27673af9870b179901210306bf7a0"]}
+
+    def test_only_the_labs_own_unit_with_its_own_script_is_not_judged(self):
+        self.set_up()
+        self.desktop_fixture([self.LAB_UNIT, {"rule": "DESK-AUTOLOGIN", "severity": "medium", "title": "t"}])
+        done, _ = self.run_script("as-scanlab.sh", "clean", "--desktop", "kde", timeout=120)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.assertEqual(text.count("    not judged: the lab's own unit lab-detonate.service (PERS-SYSTEMD-LOCAL) 1"), 3, text)
+        self.assertNotIn("critical PERS-SYSTEMD-LOCAL", text)
+        self.assertIn("  scan right after login: findings 2", text)
+        self.assertTrue(text.endswith("desktop clean test: passed\n"), text)
+        other_unit = dict(self.LAB_UNIT, title="Locally created systemd unit: evil.service",
+                          subjects=["/etc/systemd/system/evil.service", "/etc/systemd/system/evil.service: ExecStart=/usr/local/sbin/lab-detonate"])
+        other_script = dict(self.LAB_UNIT, subjects=["/etc/systemd/system/lab-detonate.service",
+                                                     "/etc/systemd/system/lab-detonate.service: ExecStart=/tmp/x",
+                                                     "/tmp/x content daf27673af9870b179901210306bf7a0"])
+        also_other = dict(self.LAB_UNIT, subjects=self.LAB_UNIT["subjects"] + ["/etc/systemd/system/lab-detonate.service: ExecStartPre=/tmp/x"])
+        no_subjects = {k: v for k, v in self.LAB_UNIT.items() if k != "subjects"}
+        for bad in (other_unit, other_script, also_other, no_subjects, dict(self.LAB_UNIT, rule="PERS-SYSTEMD-ENVFILE")):
+            for path in self.results():
+                shutil.rmtree(path) if path.is_dir() else path.unlink()
+            self.desktop_fixture([self.LAB_UNIT, bad])
+            done, _ = self.run_script("as-scanlab.sh", "clean", "--desktop", "kde", timeout=120)
+            self.assertEqual(done.returncode, 1, bad)
+            (back,) = [p for p in self.results() if p.is_dir()]
+            text = (back / "summary.txt").read_text()
+            self.assertIn("verdict: FALSE ALARM", text)
+            self.assertTrue(text.endswith("desktop clean test: FAILED: kde\n"), text)
+
     def test_a_session_that_did_not_start_is_no_pass(self):
         self.set_up()
         self.desktop_fixture([], sessions=1)
