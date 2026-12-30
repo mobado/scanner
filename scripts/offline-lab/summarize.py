@@ -24,6 +24,7 @@ any desktop has a Critical or High finding. Each desktop also gets summary-<desk
 is the test of the scanner's pkexec helper: for each desktop and check, only "passed" or
 "failed". A check whose line is missing failed.
 """
+import hashlib
 import ipaddress
 import json
 import pathlib
@@ -549,23 +550,50 @@ UPGRADED = re.compile(rb"LAB: apt-get upgrade ended with (\d{1,3}) and installed
 
 # The lab's own unit, which runs the desktop test on a clean machine (lab-detonate.service, from
 # guest-scanner.sh). Its script makes SUID files and lets sudo keep LD_PRELOAD to test the scanner, so
-# the scanner rightly calls the unit Critical (PERS-SYSTEMD-LOCAL). Only in the desktop clean test,
-# only that finding, and only when it names nothing but that unit and that script, it is not judged.
-# Any other finding, of this rule too, is judged as always. The test of samples does not use this.
+# the scanner rightly calls the unit Critical (PERS-SYSTEMD-LOCAL), naming each file it follows by
+# its content: the lab's script, the comparison it runs (/run/lab/compare.py) and the settings it
+# reads in (/run/lab/options). Only in the desktop clean test, only that finding, and only when it
+# names nothing but that unit and those files, the scripts with the content of the lab's own files
+# and the settings as lab.py writes them for that desktop (every line one of its settings with a
+# valid value), it is not judged. Any other finding, of this rule too, is judged as always. The
+# test of samples does not use this.
 LAB_UNIT = "/etc/systemd/system/lab-detonate.service"
 LAB_SCRIPT = "/usr/local/sbin/lab-detonate"
-LAB_SCRIPT_CONTENT = re.compile(re.escape(LAB_SCRIPT) + r" content [0-9a-f]{1,128}")
+# the seconds lab.py lets a desktop settle (--settle, kept within 30 and 900)
+LAB_SETTLE = range(30, 901)
 
 
-def is_lab_unit(finding):
+def fingerprint(data):
+    """How the scanner names the content of a file it followed (the first 16 bytes of its SHA-256)."""
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def lab_fingerprint(name):
+    """The scanner's name for the content of the lab's own file."""
+    try:
+        return fingerprint((pathlib.Path(__file__).resolve().parent / name).read_bytes())
+    except OSError:
+        return None
+
+
+def lab_options(desktop):
+    """The scanner's names for every settings file lab.py writes for the desktop clean test of it."""
+    return {fingerprint(f"DESKTOP_CLEAN=1\nDESKTOP={desktop}\nWAIT={wait}\nRUN_AS=anna\nONLY=any\n".encode()) for wait in LAB_SETTLE}
+
+
+def is_lab_unit(finding, desktop):
     """Is this the scanner's finding about the lab's own unit, which starts the lab's own script?"""
     if finding.get("rule") != "PERS-SYSTEMD-LOCAL" or finding.get("title") != "Locally created systemd unit: lab-detonate.service":
         return False
     subjects = finding.get("subjects")
-    if not isinstance(subjects, list) or not all(isinstance(s, str) for s in subjects):
+    script, compare = lab_fingerprint("guest-detonate.sh"), lab_fingerprint("guest-compare.py")
+    if not isinstance(subjects, list) or not all(isinstance(s, str) for s in subjects) or not script or not compare:
         return False
-    exact = {LAB_UNIT, f"{LAB_UNIT}: ExecStart={LAB_SCRIPT}"}
-    return exact <= set(subjects) and all(s in exact or LAB_SCRIPT_CONTENT.fullmatch(s) for s in subjects)
+    needed = {LAB_UNIT, f"{LAB_UNIT}: ExecStart={LAB_SCRIPT}", f"{LAB_SCRIPT} content {script}"}
+    allowed = needed | {f"/run/lab/compare.py content {compare}"}
+    options = [s for s in set(subjects) - allowed if s.startswith("/run/lab/options content ")]
+    return (needed <= set(subjects) and set(subjects) <= allowed | set(options) and len(options) <= 1
+            and all(s.removeprefix("/run/lab/options content ") in lab_options(desktop) for s in options))
 
 
 def desktop_lines(folder, desktops):
@@ -591,8 +619,8 @@ def desktop_lines(folder, desktops):
                 out.append(f"  scan {words}: no report came back")
                 serious = True
                 continue
-            lab_own = [f for f in report["findings"] if is_lab_unit(f)]
-            counts = counted([f for f in report["findings"] if not is_lab_unit(f)])
+            lab_own = [f for f in report["findings"] if is_lab_unit(f, desktop)]
+            counts = counted([f for f in report["findings"] if not is_lab_unit(f, desktop)])
             extra = f"  (apt-get ended with {upgraded.group(1).decode()}, {upgraded.group(2).decode()} updates)" if when == "upgrade" and upgraded else ""
             out.append(f"  scan {words}: findings {len(report['findings'])}{extra}")
             if lab_own:
