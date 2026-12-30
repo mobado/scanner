@@ -1187,10 +1187,11 @@ class Nightly(Scripts):
     and after an upgrade from the version before this one with that version's baseline. The
     summary says only passed or failed per check, and notes in fixed words."""
 
-    CHECKS = ["first-ends", "first-mark-cleared", "first-report", "first-complete", "first-baseline",
-              "second-ends", "second-mark-cleared", "second-report", "second-complete", "second-compared",
+    CHECKS = ["approval-made", "first-ends", "first-mark-cleared", "first-report", "first-complete", "first-baseline",
+              "second-ends", "second-mark-cleared", "second-report", "second-complete", "second-compared", "approval-kept",
               "previous-installs", "old-ends", "old-baseline",
-              "upgrade-installs", "upgraded-ends", "upgraded-mark-cleared", "upgraded-report", "upgraded-complete", "upgraded-compared"]
+              "upgrade-installs", "upgraded-ends", "upgraded-mark-cleared", "upgraded-report", "upgraded-complete", "upgraded-compared",
+              "upgraded-approval-kept"]
 
     def nightly_fixture(self, failed=(), extra=b"", leave_out=()):
         folder = self.root / "nightly-fixture"
@@ -1243,6 +1244,53 @@ class Nightly(Scripts):
         self.assertIn("nightly upgraded-compared: failed", text)
         self.assertIn("nightly old-baseline: failed", text)
         self.assertTrue(text.endswith("nightly test: FAILED: old-baseline upgraded-compared\n"), text)
+
+    def approval_line(self, script=None, options=None, compare="-"):
+        fp = lambda data: hashlib.sha256(data).hexdigest()[:32]
+        script = script or fp((HERE / "guest-detonate.sh").read_bytes())
+        options = options or fp(b"NIGHTLY_TEST=1\nWAIT=0\nRUN_AS=anna\nONLY=any\n")
+        return f"LAB: nightly approval lab-unit {script} {options} {compare}\n".encode()
+
+    def test_the_approval_of_the_labs_own_unit_is_shown_and_checked_against_the_labs_files(self):
+        self.set_up()
+        self.with_previous()
+        critical = b"LAB: nightly critical PERS-SYSTEMD-LOCAL | Locally created systemd unit: lab-detonate.service\n"
+        self.nightly_fixture(extra=critical + self.approval_line())
+        done, _ = self.run_script("as-scanlab.sh", "nightly", timeout=180)
+        self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.assertIn("critical before the first run: PERS-SYSTEMD-LOCAL | Locally created systemd unit: lab-detonate.service", text)
+        self.assertIn("approved: the lab's own unit lab-detonate.service (PERS-SYSTEMD-LOCAL), one finding", text)
+        self.assertTrue(text.endswith("nightly test: passed\n"), text)
+        # another script, other settings, another comparison, or two approvals: failed
+        compare = hashlib.sha256((HERE / "guest-compare.py").read_bytes()).hexdigest()[:32]
+        for line in (self.approval_line(script="0" * 32), self.approval_line(options="1" * 32), self.approval_line(compare="2" * 32),
+                     self.approval_line() + self.approval_line(compare=compare)):
+            for path in self.results():
+                shutil.rmtree(path)
+            self.nightly_fixture(extra=critical + line)
+            done, _ = self.run_script("as-scanlab.sh", "nightly", timeout=180)
+            self.assertEqual(done.returncode, 1, line)
+            (back,) = [p for p in self.results() if p.is_dir()]
+            self.assertTrue((back / "summary.txt").read_text().endswith("nightly test: FAILED: approval-lab-files\n"), line)
+
+    def test_another_critical_finding_is_named_and_nothing_is_approved(self):
+        self.set_up()
+        self.with_previous()
+        self.nightly_fixture(failed=("approval-made", "first-ends"), extra=(
+            b"LAB: nightly critical PERS-SYSTEMD-LOCAL | Locally created systemd unit: lab-detonate.service\n"
+            b"LAB: nightly critical PERS-CRON-X | Cron job runs $(rm -rf /)\n"
+            b"LAB: nightly critical KERN-MODULE-FILE | A kernel module that no package installed: evil\n"
+            b"LAB: nightly approval none\n"))
+        done, _ = self.run_script("as-scanlab.sh", "nightly", timeout=180)
+        self.assertEqual(done.returncode, 1)
+        (back,) = [p for p in self.results() if p.is_dir()]
+        text = (back / "summary.txt").read_text()
+        self.assertIn("critical before the first run: KERN-MODULE-FILE | A kernel module that no package installed: evil", text)
+        self.assertNotIn("rm -rf", text)
+        self.assertIn("approved: nothing", text)
+        self.assertTrue(text.endswith("nightly test: FAILED: approval-made first-ends\n"), text)
 
     def test_without_the_version_before_this_one_nothing_runs(self):
         self.set_up()

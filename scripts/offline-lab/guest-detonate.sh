@@ -151,8 +151,88 @@ PY
         check "$1-mark-cleared" "$(holds test ! -e /var/lib/scanner/scan-running)"
     }
     version() { dpkg-query -W -f='${Version}' scanner 2>/dev/null; }
+    # The lab's own unit (lab-detonate.service) runs this script, which makes SUID files and lets
+    # sudo keep LD_PRELOAD for the other tests, so the scanner rightly calls the unit Critical; a
+    # person would hide that finding. Here, in this test's machine only, the Critical findings of a
+    # scan before the first run are named (rule and title), and when the lab's unit is the only one,
+    # and it names nothing but the unit, this script and the lab's settings as lab.py writes them
+    # (the comparison too, if it is there), it is approved as the window approves a finding: rule,
+    # title, severity and the fingerprints of its subjects, one entry. Otherwise nothing is.
+    approve_lab_unit() {
+        scan --output /root/nightly-before.json >/dev/null 2>&1
+        python3 -I - <<'PY'
+import hashlib, json, os, re
+
+UNIT = "/etc/systemd/system/lab-detonate.service"
+SCRIPT = "/usr/local/sbin/lab-detonate"
+TITLE = "Locally created systemd unit: lab-detonate.service"
+# what lab.py writes as this test's settings (nightly_test)
+OPTIONS = b"NIGHTLY_TEST=1\nWAIT=0\nRUN_AS=anna\nONLY=any\n"
+
+
+def fingerprint(data):
+    return hashlib.sha256(data).hexdigest()[:32]
+
+
+def content(path):
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+try:
+    findings = [f for f in json.load(open("/root/nightly-before.json"))["findings"] if isinstance(f, dict)]
+except Exception:
+    findings = None
+if findings is None:
+    print("LAB: nightly approval none no-report")
+    raise SystemExit
+critical = [f for f in findings if f.get("severity") == "Critical"]
+for f in critical:
+    rule, title = f.get("rule"), f.get("title")
+    rule = rule if isinstance(rule, str) and re.fullmatch(r"[A-Z0-9-]{1,40}", rule) else "odd"
+    title = title if isinstance(title, str) and re.fullmatch(r"[A-Za-z0-9 .,:_/()+-]{1,160}", title) else "odd characters"
+    print(f"LAB: nightly critical {rule} | {title}")
+script, options, compare = content(SCRIPT), content("/run/lab/options"), content("/run/lab/compare.py")
+needed = {UNIT, f"{UNIT}: ExecStart={SCRIPT}"} | ({f"{SCRIPT} content {fingerprint(script)}"} if script else set())
+optional = set()
+if options == OPTIONS:
+    optional.add(f"/run/lab/options content {fingerprint(options)}")
+if compare is not None:
+    optional.add(f"/run/lab/compare.py content {fingerprint(compare)}")
+whitelist = "/etc/scanner/whitelist.toml"
+approved_before = (content(whitelist) or b"").count(b"[[approved_findings]]")
+subjects = critical[0].get("subjects") if len(critical) == 1 else None
+if (len(critical) == 1 and critical[0].get("rule") == "PERS-SYSTEMD-LOCAL" and critical[0].get("title") == TITLE
+        and script and approved_before == 0 and isinstance(subjects, list) and all(isinstance(s, str) for s in subjects)
+        and needed <= set(subjects) <= needed | optional):
+    marks = ", ".join(f'"sha256:{fingerprint(s.encode())}"' for s in subjects)
+    with open(whitelist, "a") as f:
+        f.write(f'\n[[approved_findings]]\nrule = "PERS-SYSTEMD-LOCAL"\ntitle = "{TITLE}"\nseverity = "Critical"\nsubjects = [{marks}]\n')
+    named = lambda prefix, data: fingerprint(data) if any(s.startswith(prefix) for s in subjects) else "-"
+    print(f"LAB: nightly approval lab-unit {fingerprint(script)} {named('/run/lab/options ', options or b'')} {named('/run/lab/compare.py ', compare or b'')}")
+else:
+    print("LAB: nightly approval none")
+PY
+    }
+    # exactly one approval in the whitelist, and it is the lab's unit's
+    one_approval() {
+        python3 -I - <<'PY'
+import sys, tomllib
+try:
+    approved = tomllib.load(open("/etc/scanner/whitelist.toml", "rb")).get("approved_findings", [])
+    ok = len(approved) == 1 and approved[0].get("rule") == "PERS-SYSTEMD-LOCAL" and approved[0].get("severity") == "Critical"
+except Exception:
+    ok = False
+sys.exit(0 if ok else 1)
+PY
+    }
     systemctl stop scanner-diff.timer 2>/dev/null
     fresh
+    approve_lab_unit
+    check approval-made "$(holds one_approval)"
     nightly first
     check first-report "$(holds report_is any)"
     check first-complete "$(holds complete)"
@@ -161,6 +241,7 @@ PY
     check second-report "$(holds report_is any)"
     check second-complete "$(holds complete)"
     check second-compared "$(holds report_is compared)"
+    check approval-kept "$(holds one_approval)"
     # the upgrade: the version before this one, from a clean state, then this one over it
     fresh
     if apt-get install -y --allow-downgrades /run/lab/previous.deb >/dev/null 2>&1; then
@@ -183,6 +264,7 @@ PY
     check upgraded-report "$(holds report_is any)"
     check upgraded-complete "$(holds complete)"
     check upgraded-compared "$(holds report_is compared)"
+    check upgraded-approval-kept "$(holds one_approval)"
     echo "LAB: done"
     finish
     exit 0

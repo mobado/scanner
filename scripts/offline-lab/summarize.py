@@ -725,10 +725,17 @@ def lexer_lines(folder):
 
 
 # the checks of the nightly service test, in order (guest-detonate.sh, NIGHTLY_TEST)
-NIGHTLY_CHECKS = ["first-ends", "first-mark-cleared", "first-report", "first-complete", "first-baseline",
-                  "second-ends", "second-mark-cleared", "second-report", "second-complete", "second-compared",
+NIGHTLY_CHECKS = ["approval-made", "first-ends", "first-mark-cleared", "first-report", "first-complete", "first-baseline",
+                  "second-ends", "second-mark-cleared", "second-report", "second-complete", "second-compared", "approval-kept",
                   "previous-installs", "old-ends", "old-baseline",
-                  "upgrade-installs", "upgraded-ends", "upgraded-mark-cleared", "upgraded-report", "upgraded-complete", "upgraded-compared"]
+                  "upgrade-installs", "upgraded-ends", "upgraded-mark-cleared", "upgraded-report", "upgraded-complete", "upgraded-compared",
+                  "upgraded-approval-kept"]
+# the Critical findings of the scan before the first run (a rule and a title of plain characters),
+# and the one approval of the lab's own unit, with the fingerprints of the files it names
+NIGHTLY_CRITICAL = re.compile(rb"^LAB: nightly critical ([A-Z0-9-]{1,40}|odd) \| ([A-Za-z0-9 .,:_/()+-]{1,160}|odd characters)\r?$", re.M)
+NIGHTLY_APPROVAL = re.compile(rb"^LAB: nightly approval (?:lab-unit ([0-9a-f]{32}) ([0-9a-f]{32}|-) ([0-9a-f]{32}|-)|none(?: no-report)?)\r?$", re.M)
+# what lab.py writes as the nightly test's settings
+NIGHTLY_OPTIONS = b"NIGHTLY_TEST=1\nWAIT=0\nRUN_AS=anna\nONLY=any\n"
 NIGHTLY_LINE = re.compile(rb"^LAB: nightly check (" + b"|".join(c.encode() for c in NIGHTLY_CHECKS) + rb") (passed|failed)\r?$", re.M)
 # what it notes: each run's exit status, and the two versions (fixed words)
 NIGHTLY_NOTE = re.compile(rb"^LAB: nightly note ((?:first|second|old|upgraded)-status) ([0-9]{1,3}|none)\r?$|"
@@ -751,6 +758,22 @@ def nightly_lines(folder):
     for first, status, second, version in NIGHTLY_NOTE.findall(log):
         key, value = (first, status) if first else (second, version)
         out.append(f"note {key.decode()}: {value.decode()}")
+    for rule, title in NIGHTLY_CRITICAL.findall(log):
+        out.append(f"critical before the first run: {rule.decode()} | {title.decode()}")
+    # the approval names the lab's own files: this script, its settings and the comparison, with the
+    # content they have here, or the test fails
+    approvals = NIGHTLY_APPROVAL.findall(log)
+    made = [a for a in approvals if a[0]]
+    if made:
+        script, options, compare = (part.decode() for part in made[0])
+        right = (len(made) == 1 and script == lab_fingerprint("guest-detonate.sh")
+                 and options in ("-", fingerprint(NIGHTLY_OPTIONS)) and compare in ("-", lab_fingerprint("guest-compare.py")))
+        out.append("approved: the lab's own unit lab-detonate.service (PERS-SYSTEMD-LOCAL), one finding" if right
+                   else "approved: something that is not the lab's own files")
+        if not right:
+            failed.append("approval-lab-files")
+    elif approvals:
+        out.append("approved: nothing")
     return out, "nightly test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
 
 
