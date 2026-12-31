@@ -296,6 +296,35 @@ timeline shows the four in that order with the lost count, the kernel log and th
 records, nobody but root can write to the port, the run without it has no timeline, and the
 findings and the verdict are the same in both.
 
+### What the summary says of it
+
+Before its verdict, each sample gets up to 20 lines `timeline +X.X s …` (seconds since the lab
+started it): the programs its processes started (by kind of place and name shape, as everywhere
+in the summary), the connections they tried (a checked address and port), the ends with their
+code, the crashes with their signal, and the signals they sent. Equal lines after each other are
+told once with their number. Only the sample's own process tree counts: what the lab's `setsid`
+started and all that started, also processes that went on with process 1 as parent; the records
+of other processes are only a number. Then one line of counts (`timeline: N programs started, M
+connection attempts, K events lost`) and exactly one `course:` line, the first that applies:
+
+1. **unknown**: the timeline is missing, was capped before the end, or could not be read (or the
+   list of processes after the run is missing or cut);
+2. **could not start**: it never started, or a library is missing;
+3. **crashed**: the first process ended on a crash signal;
+4. **still running**: a process of the sample is in the list after the run;
+5. **ended after trying the network**: it looked up a name or tried a connection (not to
+   `127.0.0.0/8`, `::1` or a local socket; a lookup at `10.77.0.1`, also through the machine's
+   resolver, counts);
+6. **ended without trying the network**.
+
+The timeline shows what happened, not why: not what a program wrote or read, not the files it
+made (the lists of the console log do that), not the contents of a connection (there is no
+network: every attempt leads nowhere), and nothing of what happened in the kernel itself. A
+process killed by another's signal leaves no end of its own. A sample that gets root can write
+to the third serial port, stop the audit daemon or change its rules, so a timeline of a sample
+that may have had root can be forged: its `course:` line says so. The verdict is the same with
+or without the timeline; an old run without one says that it is missing.
+
 ## The test of the nightly service
 
 ```sh

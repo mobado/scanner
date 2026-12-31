@@ -705,7 +705,11 @@ def lines_for(folder, clean=None):
             family = families.get(sample, "not-known") if sample else "not-known"
             out.append(f"sample {sample or 'unknown'} family {family} ran as {who}  folder {run.name}")
         after_report, before_report = load(run / "report.json"), load(run / "before.json")
+        # what the sample's processes did, from the timeline (lab.py, guest-detonate.sh)
+        timeline = read_timeline(regular(run / "timeline.log")) if clean is None else None
         if after_report is None:
+            if timeline is not None:
+                out += timeline_lines(timeline) + [course(timeline, log)]
             out.append("  no report came back")
             if clean is not None:
                 failed.append(name)
@@ -727,6 +731,7 @@ def lines_for(folder, clean=None):
         out += behaviour(after_report, before_report or {}, log)
         out += file_lines(new)
         if clean is None:
+            out += timeline_lines(timeline) + [course(timeline, log)]
             out.append("  " + verdict(new, new_connections(after_report, before_report or {}),
                                       new_connections(after_report, before_report or {}, lookups=True), log))
         elif any(level in ("critical", "high") for level, _ in counts):
@@ -741,7 +746,90 @@ def lines_for(folder, clean=None):
     return out
 
 
-TIMELINE_CHECKS = ["recorded", "in-order", "lost-counted", "quiet-logs", "serial-closed", "without-timeline", "same-findings"]
+TIMELINE_SHOWN = 20
+ROOT_NOTE = " (the sample may have had root: this can be forged)"
+
+
+def timeline_words(kind, details, first):
+    """One event of the sample's processes in words of a fixed list, with checked numbers only."""
+    who = "the first process" if details[0] == first else "a process of the sample"
+    if kind == "started":
+        return f"{who} started a program ({described(details[1]) if details[1] else 'not a plain path'})"
+    if kind == "failed":
+        return f"{who} could not start a program ({ERRORS.get(details[1], f'error {details[1]}') if details[1] else 'an unknown error'})"
+    if kind == "exit":
+        return f"{who} ended with code {details[1]}" if details[1] is not None else f"{who} ended"
+    if kind == "crash":
+        return f"{who} crashed with signal {details[1]} ({SIGNALS.get(details[1], 'another signal')})"
+    if kind == "signal":
+        whom = {"own": "a process of the sample", "other": "another process", "every": "a group of processes or every process"}[details[2]]
+        return f"{who} sent signal {details[1]} ({SIGNALS.get(details[1], 'another signal')}) to {whom}"
+    where = details[1]
+    verb = "tried a connection to" if kind == "connect" else "sent a datagram to"
+    if where[0] == "unix":
+        return f"{who} asked the machine's resolver to look up a name" if tries_network(where) else f"{who} {verb} a local socket"
+    _, ip, number = where
+    shown, scope = address(ip)
+    if not tries_network(where):
+        return f"{who} {verb} this machine port {port(number)}"
+    lookup = ", a name lookup" if number == 53 else ""
+    return f"{who} {verb} {shown} port {port(number)} ({scope} address{lookup})"
+
+
+def timeline_lines(timeline):
+    """Up to 20 lines of what the sample's processes did, in order, equal ones after each other
+    told once with their number, and the line of counts."""
+    state = timeline["state"]
+    if state != "whole":
+        return ["  timeline: " + {"missing": "missing", "capped": "capped before the end", "unreadable": "could not be read"}[state]]
+    told = []
+    for when, kind, details in timeline["events"]:
+        words = timeline_words(kind, details, timeline["first"])
+        if told and told[-1][1] == words:
+            told[-1][2] += 1
+        else:
+            told.append([when, words, 1])
+    out = [f"  timeline +{when:.1f} s {words}" + (f" ({n} times)" if n > 1 else "") for when, words, n in told[:TIMELINE_SHOWN]]
+    left = len(told) - TIMELINE_SHOWN
+    if left > 0 or timeline["others"]:
+        out.append(f"  timeline: {max(left, 0)} more lines of the sample, {timeline['others']} records of other processes not shown")
+    programs = sum(1 for _, kind, _ in timeline["events"] if kind == "started")
+    attempts = sum(1 for _, kind, details in timeline["events"] if kind in ("connect", "sendto") and tries_network(details[1]))
+    lost = "unknown" if timeline["lost"] is None else timeline["lost"]
+    out.append(f"  timeline: {programs} programs started, {attempts} connection attempts, {lost} events lost")
+    return out
+
+
+def course(timeline, log):
+    """The one line of how the run went, the first of the list that applies."""
+    text = log.decode("utf-8", "replace").replace("\r", "")
+    note = ROOT_NOTE if sample_had_root(text) else ""
+    state = timeline["state"]
+    if state != "whole":
+        why = {"missing": "the timeline is missing", "capped": "the timeline was capped before the end", "unreadable": "the timeline could not be read"}[state]
+        return f"  course: unknown ({why}){note}"
+    first, events = timeline["first"], timeline["events"]
+    if first is None or not any(kind == "started" and details[0] == first for _, kind, details in events):
+        return f"  course: could not start (it never started){note}"
+    complaints = "\n".join(section(text, "what the program complained about") or [])
+    exits = [details[1] for _, kind, details in events if kind == "exit" and details[0] == first]
+    started = sum(1 for _, kind, _ in events if kind == "started")
+    if exits[:1] == [127] and started == 1 and "error while loading shared libraries" in complaints:
+        return f"  course: could not start (a library is missing){note}"
+    crashed = [details[1] for _, kind, details in events if kind == "crash" and details[0] == first]
+    if crashed:
+        return f"  course: crashed (signal {crashed[0]}, {SIGNALS.get(crashed[0], 'another signal')}){note}"
+    after = section(text, "all processes after")
+    if after is None or re.search(r"^LAB: cut: all processes ", text, re.M):
+        return f"  course: unknown (the processes after the run are not known){note}"
+    if (timeline["tree"] - timeline["ended"]) & {pid for _, pid, _ in triples(after)}:
+        return f"  course: still running{note}"
+    if any(kind in ("connect", "sendto") and tries_network(details[1]) for _, kind, details in events):
+        return f"  course: ended after trying the network{note}"
+    return f"  course: ended without trying the network{note}"
+
+
+TIMELINE_CHECKS = ["recorded", "in-order", "course", "lost-counted", "quiet-logs", "serial-closed", "without-timeline", "same-findings"]
 TIMELINE_NOTE_LOGS = re.compile(rb"^LAB: timeline note kernel-log (\d{1,9}) journal (\d{1,9})\r?$", re.M)
 TIMELINE_NOTE_SERIAL = re.compile(rb"^LAB: timeline note serial ([0-7]{3,4}):([a-z_][a-z0-9_-]{0,31}) anna-writes (yes|no)\r?$", re.M)
 TIMELINE_NOTE = re.compile(rb"^LAB: timeline (note (?:daemon (?:yes|no) stream (?:yes|no) rules \d{1,4}|daemon-failed|end-mark rc \d{1,3} in-log \d{1,6} sample-marks \d{1,6}|before-end stream (?:yes|no) log \d{1,12} records \d{1,12}|no-rule b(?:32|64) [a-z0-9_]{1,20})|recording|not recorded|stopped \(stream still running: (?:yes|no)\))\r?$", re.M)
@@ -774,6 +862,7 @@ def timeline_test_lines(folder):
         timeline = read_timeline(regular(runs[0] / "timeline.log"))
         passed["recorded"] = timeline["state"] == "whole"
         passed["in-order"] = passed["recorded"] and in_order(timeline)
+        passed["course"] = course(timeline, with_log).startswith("  course: ended after trying the network")
         passed["lost-counted"] = passed["recorded"] and timeline["lost"] is not None
         logs = TIMELINE_NOTE_LOGS.findall(with_log)
         passed["quiet-logs"] = logs == [(b"0", b"0")]
