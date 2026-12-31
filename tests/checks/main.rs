@@ -21,6 +21,7 @@ mod boot_option_checks;
 mod bridge_checks;
 mod btrfs_subvolume_checks;
 mod build_pins;
+mod builder_folders_checks;
 mod catstorm_checks;
 mod changelog_archive_checks;
 mod clean_program_checks;

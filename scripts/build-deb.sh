@@ -77,18 +77,9 @@ for dir in "$SYSROOT" "$REAL_SYSROOT"; do
 done
 env -u CARGO_BUILD_TARGET CARGO_ENCODED_RUSTFLAGS="$FLAGS" cargo build --release --locked --target-dir "$TARGET"
 
-# A folder of this computer in the program means another builder gets other bytes: stop. Each is
-# looked for with what lies in it (the sources, cargo's copies, the standard library), as a short
-# folder alone is part of the program's own text (/src is in /usr/src). The home folder itself
-# only where it is no folder the program names on its own (/root).
-for dir in "$ROOT/src" "$TARGET/release" "$CARGO_DIR/registry" "$REAL_CARGO_DIR/registry" \
-    "$SYSROOT/lib/rustlib" "$REAL_SYSROOT/lib/rustlib" "${HOME:-/}"; do
-    case "$dir" in /|/root) continue ;; esac
-    if grep -a -F -q -e "$dir/" "$TARGET/release/scanner"; then
-        echo "The program holds the folder $dir of this computer: it would not be the same when built elsewhere." >&2
-        exit 1
-    fi
-done
+# A folder of this computer in the program means another builder gets other bytes: stop.
+ROOT="$ROOT" TARGET="$TARGET" CARGO_DIR="$CARGO_DIR" REAL_CARGO_DIR="$REAL_CARGO_DIR" SYSROOT="$SYSROOT" \
+    REAL_SYSROOT="$REAL_SYSROOT" HOME="${HOME:-/}" sh scripts/builder-folders.sh "$TARGET/release/scanner"
 
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
