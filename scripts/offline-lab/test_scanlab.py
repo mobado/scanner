@@ -1255,6 +1255,24 @@ class Timeline(unittest.TestCase):
         for call in ["execve", "execveat", "exit_group", "connect", "sendto"]:
             self.assertIn(call, body)
         self.assertIn("lost=", guest[guest.index("timeline_end() {"):])
+        # found in the machine: nothing may wait in a buffer on the way out (the end mark came out
+        # only once all three were set), and the kernel filters on the first four arguments alone
+        for part in ["flush = DATA", "stdbuf -o0 tail", "mawk -W interactive", "stty -F /dev/ttyS2 115200 raw", "'uid!=0'"]:
+            self.assertIn(part, body)
+        self.assertNotIn("a4", body)
+        # the stream passes nothing from before the sample's mark, and stops at the end mark
+        self.assertIn('index($0, "lab-timeline sample ")', body)
+        self.assertIn('index($0, "lab-timeline end ")', body)
+
+    def test_a_mark_is_read_wherever_the_record_puts_its_text_but_only_from_root(self):
+        whole = timeline_of_the_test_program()
+        for shape in [b"msg=lab-timeline ", b'msg="lab-timeline ', b"text='lab-timeline "]:
+            changed = whole.replace(b"msg='lab-timeline ", shape)
+            self.assertEqual(summarize.read_timeline(changed)["state"], "whole", shape)
+            self.assertEqual(summarize.read_timeline(changed)["lost"], 0)
+        forged = whole.replace(b"pid=99 uid=0 auid=4294967295 ses=4294967295 subj=unconfined msg='lab-timeline end",
+                               b"pid=99 uid=1000 auid=4294967295 ses=4294967295 subj=unconfined msg='lab-timeline end")
+        self.assertEqual(summarize.read_timeline(forged)["state"], "unreadable")
 
     def test_the_audit_daemon_is_in_the_layer_switched_off_and_not_in_the_desktop_test_machines(self):
         system = (HERE / "guest-system.sh").read_text()
@@ -1277,7 +1295,8 @@ class TimelineTest(Scripts):
             (folder / "timeline.log").write_bytes(timeline)
 
     WITH = (f"LAB: timeline recording\nLAB: starting {HASH} as anna\nLAB: timeline stopped\n"
-            "LAB: timeline note kernel-log 0 journal 0\nLAB: timeline note serial 600:root anna-writes no\n").encode()
+            "LAB: timeline note kernel-log 0 journal 0\nLAB: timeline note serial 600:root anna-writes no\n"
+            "LAB: all processes after:\nroot 1 0\n").encode()
     WITHOUT = f"LAB: timeline not recorded\nLAB: starting {HASH} as anna\n".encode()
 
     def run_test(self):

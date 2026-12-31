@@ -84,7 +84,7 @@ timeline_start() {
         echo "LAB: timeline not recorded"
         return 0
     fi
-    chown root:root /dev/ttyS2 && chmod 0600 /dev/ttyS2 && stty -F /dev/ttyS2 raw -echo || {
+    chown root:root /dev/ttyS2 && chmod 0600 /dev/ttyS2 && stty -F /dev/ttyS2 115200 raw -echo || {
         echo "LAB: timeline not recorded"
         return 0
     }
@@ -95,7 +95,7 @@ write_logs = yes
 log_file = $timeline/audit.log
 log_group = root
 log_format = RAW
-flush = NONE
+flush = DATA
 freq = 0
 max_log_file = 40
 num_logs = 2
@@ -112,8 +112,9 @@ overflow_action = IGNORE
 plugin_dir = $timeline/plugins.d
 END
     chmod 0600 "$timeline/auditd.conf"
-    # only what the summary reads, at most 10 MB, then one line that says so; the end mark and the
-    # line after it pass in any case
+    # only what the summary reads, from the mark of the sample's start on (the scan before it is
+    # recorded, so that both scans are alike, but not sent), at most 10 MB, then one line that says
+    # so; the end mark and the line after it pass in any case
     cat >"$timeline/stream.awk" <<'END'
 BEGIN {
     most = 10485760
@@ -125,7 +126,10 @@ BEGIN {
     used = length(line) + 1
 }
 /^type=(SYSCALL|SOCKADDR|ANOM_[A-Z_]+|USER) / {
-    mark = index($0, "msg='lab-timeline ") > 0
+    mark = /^type=USER / && index($0, "lab-timeline ") > 0
+    if (!started && !(mark && index($0, "lab-timeline sample ") > 0))
+        next
+    started = 1
     if (!capped && used + length($0) + 1 > most) {
         capped = 1
         print "LAB-TIMELINE capped"
@@ -135,7 +139,7 @@ BEGIN {
         used += length($0) + 1
     }
     fflush()
-    if (index($0, "msg='lab-timeline end ") > 0) {
+    if (mark && index($0, "lab-timeline end ") > 0) {
         print "LAB-TIMELINE end"
         fflush()
         exit
@@ -145,6 +149,7 @@ END
     : >"$timeline/audit.log"
     chmod 0600 "$timeline/audit.log"
     if ! /usr/sbin/auditd -c "$timeline" >/dev/null 2>&1; then
+        echo "LAB: timeline note daemon-failed"
         echo "LAB: timeline not recorded"
         return 0
     fi
@@ -159,23 +164,32 @@ END
         auditctl --reset-lost
     } >/dev/null 2>&1
     mkfifo -m 0600 "$timeline/stream"
-    tail -n +1 -F "$timeline/audit.log" 2>/dev/null >"$timeline/stream" &
+    # unbuffered: the last records, the end mark among them, must not wait in tail for more
+    stdbuf -o0 tail -n +1 -F "$timeline/audit.log" 2>/dev/null >"$timeline/stream" &
     timeline_tail=$!
-    LC_ALL=C awk -f "$timeline/stream.awk" <"$timeline/stream" >/dev/ttyS2 2>/dev/null &
+    # mawk reads a pipe in large blocks unless it is told to read line by line
+    if command -v mawk >/dev/null 2>&1; then reader="mawk -W interactive"; else reader=awk; fi
+    # shellcheck disable=SC2086 # the program and its option, as separate words
+    LC_ALL=C $reader -f "$timeline/stream.awk" <"$timeline/stream" >/dev/ttyS2 2>/dev/null &
     timeline_awk=$!
     for arch in b64 b32; do
         for call in execve execveat clone clone3 fork vfork exit_group kill tkill tgkill connect; do
             auditctl -a always,exit -F arch=$arch -S $call >/dev/null 2>&1 || echo "LAB: timeline note no-rule $arch $call"
         done
-        # with an address only: a datagram to somewhere
-        auditctl -a always,exit -F arch=$arch -S sendto -F 'a4!=0' >/dev/null 2>&1 || echo "LAB: timeline note no-rule $arch sendto"
+        # datagrams of the machine's ordinary users only (the kernel filters on the first four
+        # arguments alone, not on the address): root's services would fill the timeline. A send
+        # without an address has no address record, and the summary leaves it out.
+        auditctl -a always,exit -F arch=$arch -S sendto -F 'uid!=0' >/dev/null 2>&1 || echo "LAB: timeline note no-rule $arch sendto"
     done
     # 32-bit programs of old may connect through socketcall (3 connect, 11 sendto)
-    for call in 3 11; do
-        auditctl -a always,exit -F arch=b32 -S socketcall -F a0=$call >/dev/null 2>&1 || echo "LAB: timeline note no-rule b32 socketcall"
-    done
+    auditctl -a always,exit -F arch=b32 -S socketcall -F a0=3 >/dev/null 2>&1 || echo "LAB: timeline note no-rule b32 socketcall"
+    auditctl -a always,exit -F arch=b32 -S socketcall -F a0=11 -F 'uid!=0' >/dev/null 2>&1 || echo "LAB: timeline note no-rule b32 socketcall"
     auditctl -e 1 >/dev/null 2>&1
     echo "LAB: timeline recording"
+    # what the lab's own test reads (summarize.py --timeline-test): numbers and fixed words only
+    if auditctl -s 2>/dev/null | grep -q '^pid [1-9]'; then daemon=yes; else daemon=no; fi
+    if kill -0 "$timeline_awk" 2>/dev/null; then stream=yes; else stream=no; fi
+    echo "LAB: timeline note daemon $daemon stream $stream rules $(auditctl -l 2>/dev/null | grep -c '^-a ')"
 }
 # the mark the timeline counts from: the lab shell that starts the sample, right before it does
 timeline_mark() {
@@ -187,13 +201,19 @@ timeline_mark() {
 timeline_end() {
     [ -n "${timeline_awk:-}" ] || return 0
     lost=$(auditctl -s 2>/dev/null | sed -n 's/^lost \([0-9]\{1,12\}\)$/\1/p')
+    if kill -0 "$timeline_awk" 2>/dev/null; then stream=yes; else stream=no; fi
+    echo "LAB: timeline note before-end stream $stream log $(wc -c <"$timeline/audit.log" 2>/dev/null || echo 0) records $(grep -c '^type=SYSCALL' "$timeline/audit.log" 2>/dev/null || echo 0)"
     auditctl -m "lab-timeline end lost=${lost:-unknown}" >/dev/null 2>&1
+    sent=$?
+    sleep 2
+    echo "LAB: timeline note end-mark rc $sent in-log $(grep -c "lab-timeline end" "$timeline/audit.log" 2>/dev/null || echo 0) sample-marks $(grep -c "lab-timeline sample" "$timeline/audit.log" 2>/dev/null || echo 0)"
     auditctl -D >/dev/null 2>&1
     auditctl -e 0 >/dev/null 2>&1
     i=0
     while [ $i -lt 120 ] && kill -0 "$timeline_awk" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    if kill -0 "$timeline_awk" 2>/dev/null; then stream=yes; else stream=no; fi
     kill "$timeline_awk" "$timeline_tail" 2>/dev/null
-    echo "LAB: timeline stopped"
+    echo "LAB: timeline stopped (stream still running: $stream)"
     # the records of the run in the kernel's log and the journal: there should be none
     echo "LAB: timeline note kernel-log $(dmesg 2>/dev/null | grep -c 'type=1300\|type=SYSCALL') journal $(journalctl -b -o cat 2>/dev/null | grep -c 'type=1300\|type=SYSCALL')"
     if runuser -u anna -- sh -c ': >>/dev/ttyS2' 2>/dev/null; then anna_writes=yes; else anna_writes=no; fi

@@ -464,7 +464,8 @@ TIMELINE_MOST = 11 * 1024 * 1024
 TIMELINE_START = re.compile(r"^LAB-TIMELINE start (\d{1,12})\.\d{1,9}$")
 AUDIT_RECORD = re.compile(r"^type=(SYSCALL|SOCKADDR|ANOM_ABEND|USER) msg=audit\((\d{1,12})\.(\d{3}):(\d{1,12})\): (.*)$")
 AUDIT_FIELD = re.compile(r"([a-z0-9_]{1,20})=(\"[^\"]{0,4096}\"|'[^']{0,4096}'|[^ ]{0,8192})")
-MARK = re.compile(r"^'lab-timeline (?:sample shell=(\d{1,9})|end lost=(\d{1,12}|unknown))[ ']")
+# the lab's marks (auditctl -m), wherever the record puts the text
+MARK = re.compile(r"\blab-timeline (?:sample shell=(\d{1,9})|end lost=(\d{1,12}|unknown))[ '\"]")
 LEFT_OUT_MIDDLE = "[... the middle of a very long log is left out ...]"
 X86_64, I386 = "c000003e", "40000003"
 CALLS = {X86_64: {59: "execve", 322: "execveat", 56: "clone", 435: "clone3", 57: "fork", 58: "vfork", 231: "exit_group",
@@ -562,7 +563,7 @@ def read_timeline(data):
         kind, seconds, millis, serial, rest = found.groups()
         when = int(seconds) + int(millis) / 1000
         if kind == "USER":
-            mark = MARK.search(audit_fields(rest).get("msg", "") + " ") if audit_fields(rest).get("uid") == "0" else None
+            mark = MARK.search(rest + " ") if audit_fields(rest).get("uid") == "0" else None
             if mark and mark.group(1) and shell is None:
                 shell, start = int(mark.group(1)), when
             elif mark and mark.group(2) and shell is not None:
@@ -743,6 +744,7 @@ def lines_for(folder, clean=None):
 TIMELINE_CHECKS = ["recorded", "in-order", "lost-counted", "quiet-logs", "serial-closed", "without-timeline", "same-findings"]
 TIMELINE_NOTE_LOGS = re.compile(rb"^LAB: timeline note kernel-log (\d{1,9}) journal (\d{1,9})\r?$", re.M)
 TIMELINE_NOTE_SERIAL = re.compile(rb"^LAB: timeline note serial ([0-7]{3,4}):([a-z_][a-z0-9_-]{0,31}) anna-writes (yes|no)\r?$", re.M)
+TIMELINE_NOTE = re.compile(rb"^LAB: timeline (note (?:daemon (?:yes|no) stream (?:yes|no) rules \d{1,4}|daemon-failed|end-mark rc \d{1,3} in-log \d{1,6} sample-marks \d{1,6}|before-end stream (?:yes|no) log \d{1,12} records \d{1,12}|no-rule b(?:32|64) [a-z0-9_]{1,20})|recording|not recorded|stopped \(stream still running: (?:yes|no)\))\r?$", re.M)
 SHELLS = ("/usr/bin/dash", "/usr/bin/bash", "/bin/dash", "/bin/bash", "/bin/sh", "/usr/bin/sh")
 
 
@@ -766,6 +768,7 @@ def timeline_test_lines(folder):
     runs = sorted((p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)),
                   key=lambda p: int(p.name.rsplit("-", 1)[1]) if p.name.rsplit("-", 1)[-1].isdigit() else 0) if (folder / "raw").is_dir() else []
     passed = dict.fromkeys(TIMELINE_CHECKS, False)
+    differs = []
     if len(runs) == 2:
         (with_log, without_log) = (regular(r / "console.log") or b"" for r in runs)
         timeline = read_timeline(regular(runs[0] / "timeline.log"))
@@ -787,7 +790,27 @@ def timeline_test_lines(folder):
                 news.append(counted(new))
                 verdicts.append(verdict(new, new_connections(after, before), new_connections(after, before, lookups=True), log))
             passed["same-findings"] = news[0] == news[1] and verdicts[0] == verdicts[1]
-    out = [f"timeline {check}: {'passed' if ok else 'failed'}" for check, ok in passed.items()]
+            for (level, rule) in sorted(set(news[0]) ^ set(news[1]) | {k for k in news[0] if news[0].get(k) != news[1].get(k)}):
+                differs.append(f"note differs: {level} {rule} with {news[0].get((level, rule), 0)} without {news[1].get((level, rule), 0)}")
+            if verdicts[0] != verdicts[1]:
+                differs.append("note differs: the verdict")
+    out = [f"timeline {check}: {'passed' if ok else 'failed'}" for check, ok in passed.items()] + differs
+    if runs:
+        # why, in checked numbers and fixed words: the machine's notes and the shape of the file
+        log = regular(runs[0] / "console.log") or b""
+        for note in TIMELINE_NOTE.findall(log):
+            out.append("note " + note.decode())
+        data = regular(runs[0] / "timeline.log")
+        lines = data.decode("utf-8", "replace").splitlines() if data else []
+        out.append(f"note timeline-file: {len(data) if data is not None else 'none'} bytes, {len(lines)} lines, "
+                   f"{sum(1 for x in lines if AUDIT_RECORD.fullmatch(x))} records, start line {'yes' if lines and TIMELINE_START.fullmatch(lines[0]) else 'no'}, "
+                   f"marks {sum(1 for x in lines if 'lab-timeline ' in x and x.startswith('type=USER '))}, end line {'yes' if 'LAB-TIMELINE end' in lines else 'no'}, "
+                   f"state {read_timeline(data)['state']}")
+        for x in lines:
+            if x.startswith("type=USER ") and "lab-timeline " in x:
+                shapes = [name for name, needle in [("msg-quote", "msg='lab-timeline "), ("msg-double", 'msg="lab-timeline '), ("msg-bare", "msg=lab-timeline "),
+                                                    ("uid-0", " uid=0 "), ("record", "AUDIT_RECORD")] if (needle in x if name != "record" else AUDIT_RECORD.fullmatch(x))]
+                out.append(f"note mark shape: {' '.join(shapes) or 'none'}, {len(x)} characters, field uid {audit_fields(x).get('uid', 'none') if re.fullmatch(r'[0-9]{1,10}', audit_fields(x).get('uid', '')) else 'odd'}")
     failed = [check for check, ok in passed.items() if not ok]
     return out, "timeline test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
 
