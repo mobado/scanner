@@ -33,6 +33,7 @@ mod substitution;
 pub mod tunnels;
 pub mod updates;
 pub mod wallet;
+pub mod webcode;
 
 use crate::finding::Finding;
 use serde::{Deserialize, Serialize};

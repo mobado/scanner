@@ -75,6 +75,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("KERN-THUNDERBOLT-OPEN", Severity::Medium),
     ("KERN-THUNDERBOLT", Severity::Medium),
     ("SVC-WEBSHELL", Severity::Critical),
+    ("SVC-PHP-SETTING", Severity::Critical),
     ("SVC-CONTAINER-SOCKET", Severity::Critical),
     ("SVC-PODMAN-API", Severity::High),
     ("SVC-DOCKER-API", Severity::High),
