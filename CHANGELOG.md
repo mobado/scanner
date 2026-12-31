@@ -2,6 +2,10 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.75
+Holds everything of 0.40.74, which was tagged but not published: its CI stopped at two advisories that came out after it was tested. Tested in the offline lab: the lexers, `clean`, `clean --desktop all`, `nightly` and `helper --desktop all`.
+* **zbus 5.19.2 and zvariant 5.15.2** (RUSTSEC-2026-0740, RUSTSEC-2026-0741), which come in only through the window's screen reader support. zbus 5.19.2 also fixes RUSTSEC-2026-0724, so `deny.toml` ignores no advisory any more. The licence list is made again.
+
 ## 0.40.74
 New places where a backdoor starts, and fixes. Tested in the offline lab: the lexers, `clean`, `clean --desktop all`, `nightly` and `helper --desktop all`.
 * **A shell that reads a pipe stays a shell after a redirection**: `curl … | sh >/dev/null 2>&1`, `| bash 2>&1`, `| sh &>/dev/null` are Critical, as without it. `2>&1` is one word, not a command that ends at `&`. `tests/checks/redirect_after_shell_checks.rs`.
