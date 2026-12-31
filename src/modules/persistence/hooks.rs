@@ -98,7 +98,7 @@ const GENERATOR_DIRS: [&str; 16] = [
 /// Settings of a service that change what it runs, or what it is given, without an `Exec` line:
 /// another root folder or image, files laid over others, extensions, another search path for its
 /// programs, another PAM service, and its input. (`StandardInput` counts only as `file:`.)
-const REPLACING_KEYS: [&str; 12] = [
+pub(super) const REPLACING_KEYS: [&str; 12] = [
     "RootDirectory",
     "RootImage",
     "MountImages",
@@ -115,11 +115,16 @@ const REPLACING_KEYS: [&str; 12] = [
 
 /// Places whose programs and rules the system's own services use: a file laid over one there
 /// takes its place.
-const SYSTEM_PLACES: [&str; 5] = ["/usr/", "/bin/", "/sbin/", "/lib", "/etc/"];
+pub(super) const SYSTEM_PLACES: [&str; 5] = ["/usr/", "/bin/", "/sbin/", "/lib", "/etc/"];
 
-/// What a replacing setting of a drop-in does: High when it lays a file over a system program or
+/// What a replacing setting of a drop-in or a unit file does: High when it lays a file over a system program or
 /// rule, or what it points to can be changed by others than root; Medium otherwise.
-fn replacing(ctx: &ScanCtx, people: &super::python::Accounts, key: &str, value: &str) -> Option<(Severity, String)> {
+pub(super) fn replacing(
+    ctx: &ScanCtx,
+    people: &super::python::Accounts,
+    key: &str,
+    value: &str,
+) -> Option<(Severity, String)> {
     let trusted: BTreeSet<u32> = super::python::copy_owner(ctx).into_iter().collect();
     let changeable =
         |path: &str| path.starts_with('/').then(|| super::python::writable_by(ctx, people, &trusted, path)).flatten();
@@ -161,6 +166,20 @@ fn replacing(ctx: &ScanCtx, people: &super::python::Accounts, key: &str, value: 
         _ => note(Severity::Medium, format!("{key} changes what the service runs or is given")),
     }
     worst
+}
+
+/// The text a setting feeds to a service's input, line by line, which a shell reads as commands
+/// (`StandardInputText=`, and `StandardInputData=` in base64); `None` for any other setting.
+pub(super) fn input_commands(key: &str, value: &str) -> Option<Vec<String>> {
+    match key {
+        "StandardInputText" => Some(vec![value.to_string()]),
+        "StandardInputData" => Some(
+            crate::modules::common::base64_decode(value)
+                .map(|bytes| String::from_utf8_lossy(&bytes).lines().map(str::to_string).collect())
+                .unwrap_or_default(),
+        ),
+        _ => None,
+    }
 }
 
 fn check_generators(ctx: &ScanCtx, col: &mut Collector, has_dpkg: bool) {
@@ -255,19 +274,12 @@ fn check_dropins(ctx: &ScanCtx, col: &mut Collector, homes: &Homes, has_dpkg: bo
         let host = super::hostname_of(ctx);
         for (key, value) in &lines {
             // the text fed to the service's input is read as commands (a shell reads it so)
-            let decoded;
-            let commands: Vec<&str> = match key.as_str() {
-                "StandardInputText" => vec![value.as_str()],
-                "StandardInputData" => {
-                    decoded = crate::modules::common::base64_decode(value)
-                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                        .unwrap_or_default();
-                    decoded.lines().collect()
-                }
-                k if REPLACING_KEYS.contains(&k) => continue,
-                _ => vec![value.trim_start_matches(['-', '@', ':', '+', '!', '|'])],
+            let commands: Vec<String> = match input_commands(key, value) {
+                Some(lines) => lines,
+                None if REPLACING_KEYS.contains(&key.as_str()) => continue,
+                None => vec![value.trim_start_matches(['-', '@', ':', '+', '!', '|']).to_string()],
             };
-            for command in commands {
+            for command in &commands {
                 // as the file says it, and as systemd runs it (escapes, quotes, %T)
                 let more = super::analyze_as_systemd_runs(command, own, ctx.cfg, &unit_of, &host, !own);
                 for i in more {

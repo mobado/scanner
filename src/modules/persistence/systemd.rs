@@ -884,21 +884,66 @@ struct UnitFacts<'a> {
     is_active: Option<bool>,
     real_local: bool,
     runtime_link: bool,
+    /// The settings that change what the service runs without an `Exec` line (see `hooks::replacing`).
+    replacing: &'a [(String, String)],
 }
 
-/// The findings of one unit: a suspicious command, or a local unit that is not allowed by name.
-fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
-    let UnitFacts { exec, envs, timer_info, text, read_from, is_enabled, is_active, real_local, runtime_link } = *f;
+/// What is suspicious in a unit's commands and environment, and in the text it feeds its service.
+fn unit_issues<'a>(
+    ctx: &ScanCtx,
+    u: &UnitRef,
+    lines: impl Iterator<Item = &'a String>,
+    replacing: &[(String, String)],
+    own: bool,
+) -> Vec<CmdIssue> {
     let mut issues = Vec::new();
-    // a user's own services naturally point into the home folder
-    let own = u.scope == "user" && ["/home/", "/root/", "/run/user/"].iter().any(|d| u.abs.starts_with(d));
     let host = hostname_of(ctx);
-    for line in exec.iter().chain(envs.iter()) {
+    for line in lines {
         let cmd =
             line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line);
         // as the file says it, and as systemd runs it (escapes, quotes, %T)
         merge_issues(&mut issues, analyze_as_systemd_runs(cmd, own, ctx.cfg, &u.name, &host, u.scope == "system"));
     }
+    // the text fed to the service's input is read as commands (a shell reads it so), as in a drop-in
+    for command in replacing.iter().filter_map(|(k, v)| hooks::input_commands(k, v)).flatten() {
+        merge_issues(&mut issues, analyze_as_systemd_runs(&command, own, ctx.cfg, &u.name, &host, u.scope == "system"));
+    }
+    issues
+}
+
+/// What a local unit lays over the system or feeds its service, judged as a drop-in's is (the
+/// worst of its settings, see `hooks::replacing`).
+fn replaced_by(ctx: &ScanCtx, replacing: &[(String, String)], local: bool) -> Option<(Severity, String)> {
+    if !local || replacing.is_empty() {
+        return None;
+    }
+    let people = super::python::accounts(ctx);
+    replacing.iter().filter_map(|(k, v)| hooks::replacing(ctx, &people, k, v)).max_by_key(|(s, _)| *s)
+}
+
+/// The findings of one unit: a suspicious command, or a local unit that is not allowed by name.
+fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
+    let UnitFacts {
+        exec,
+        envs,
+        timer_info,
+        text,
+        read_from,
+        is_enabled,
+        is_active,
+        real_local,
+        runtime_link,
+        replacing,
+    } = *f;
+    // a user's own services naturally point into the home folder
+    let own = u.scope == "user" && ["/home/", "/root/", "/run/user/"].iter().any(|d| u.abs.starts_with(d));
+    let mut issues = unit_issues(ctx, u, exec.iter().chain(envs.iter()), replacing, own);
+    let replaced = replaced_by(ctx, replacing, real_local || runtime_link);
+    let replaced_high = replaced.as_ref().is_some_and(|(s, _)| *s >= Severity::High);
+    let replaced_note = replaced
+        .as_ref()
+        .map(|(_, what)| format!("\nIt changes what the service runs without an Exec line: {what}"))
+        .unwrap_or_default();
     if !u.local {
         // units from packages (/usr/lib/systemd): debsums catches changes; report clear backdoors only
         issues.retain(|i| i.severity == Severity::Critical);
@@ -915,10 +960,17 @@ fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
     // what a path or socket unit waits for
     let triggers =
         if u.name.ends_with(".path") || u.name.ends_with(".socket") { hooks::trigger_lines(text) } else { Vec::new() };
-    let body: Vec<String> =
-        exec.iter().chain(envs.iter()).chain(timer_info.iter()).chain(triggers.iter()).cloned().collect();
+    let replacing_lines = replacing.iter().map(|(k, v)| format!("{k}={v}"));
+    let body: Vec<String> = exec
+        .iter()
+        .chain(envs.iter())
+        .chain(timer_info.iter())
+        .chain(triggers.iter())
+        .cloned()
+        .chain(replacing_lines)
+        .collect();
     let evidence = format!(
-        "{}{} ({}, {state})\n{}",
+        "{}{} ({}, {state})\n{}{replaced_note}",
         u.abs,
         if read_from != u.abs { format!(" -> {read_from}") } else { String::new() },
         u.scope,
@@ -945,14 +997,16 @@ fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
         if is_enabled && f.severity == Severity::High {
             f.severity = Severity::Critical;
         }
+        f.severity = f.severity.max(replaced.as_ref().map(|(s, _)| *s).unwrap_or(f.severity));
         col.push(
             f.about(&about)
                 .verify(unit_cat(&u.abs, &u.name))
                 .verify(unit_status(&u.abs, &u.name))
                 .verify(Verify::cmd("dpkg -S").arg(read_from)),
         );
-    } else if real_local && u.scope == "system" && !ctx.cfg.allowed_systemd_units.contains(&u.name) {
-        // timers and path triggers run things later; a socket lets the network start them
+    } else if real_local && u.scope == "system" && (replaced_high || !ctx.cfg.allowed_systemd_units.contains(&u.name)) {
+        // timers and path triggers run things later; a socket lets the network start them; a name
+        // that is allowed does not cover a unit that lays files over the system's
         let sev = if is_enabled
             && (kind == "timer" || kind == "path trigger" || kind == "socket" && hooks::listens_to_network(&triggers))
         {
@@ -960,6 +1014,7 @@ fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
         } else {
             Severity::Low
         };
+        let sev = sev.max(replaced.as_ref().map(|(s, _)| *s).unwrap_or(sev));
         col.push(
                 Finding::new(sev, MODULE, "PERS-SYSTEMD-LOCAL", format!("Locally created systemd {kind}: {}", u.name))
                     .evidence(evidence.clone())
@@ -972,7 +1027,7 @@ fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
     } else if (real_local || runtime_link)
         && u.scope == "user"
         && !u.abs.starts_with("/etc/")
-        && !ctx.cfg.allowed_systemd_units.contains(&u.name)
+        && (replaced_high || !ctx.cfg.allowed_systemd_units.contains(&u.name))
     {
         let place = if u.abs.starts_with("/run/user/") {
             "systemd user unit that lasts until logout"
@@ -982,7 +1037,7 @@ fn report_unit(ctx: &ScanCtx, col: &mut Collector, u: &UnitRef, f: &UnitFacts) {
             "Locally added systemd user unit"
         };
         col.push(
-                Finding::new(if is_enabled { Severity::Medium } else { Severity::Low }, MODULE, "PERS-SYSTEMD-USER", format!("{place}: {}", u.name))
+                Finding::new((if is_enabled { Severity::Medium } else { Severity::Low }).max(replaced.as_ref().map(|(s, _)| *s).unwrap_or(Severity::Low)), MODULE, "PERS-SYSTEMD-USER", format!("{place}: {}", u.name))
                     .evidence(evidence.clone())
                     .about(&about)
                     .description("User units start when the user logs in (or at boot with lingering) and need no root privileges – a common way to survive reboots.")
@@ -1020,6 +1075,11 @@ fn assess_unit(ctx: &ScanCtx, col: &mut Collector, u: UnitRef, rd: &mut Reading)
             .filter(|(_, k, _)| k == "Environment" || k == "EnvironmentFile")
             .map(|(_, k, v)| format!("{k}={v}"))
             .collect();
+        let replacing: Vec<(String, String)> = entries
+            .iter()
+            .filter(|(_, k, v)| !v.is_empty() && hooks::REPLACING_KEYS.contains(&k.as_str()))
+            .map(|(_, k, v)| (k.clone(), v.clone()))
+            .collect();
         let timer_info: Vec<String> =
             entries.iter().filter(|(s, _, _)| s == "Timer").map(|(_, k, v)| format!("{k}={v}")).collect();
         let is_enabled = enabled.contains(&u.name);
@@ -1048,6 +1108,7 @@ fn assess_unit(ctx: &ScanCtx, col: &mut Collector, u: UnitRef, rd: &mut Reading)
             is_active,
             real_local,
             runtime_link,
+            replacing: &replacing,
         };
         report_unit(ctx, col, &u, &facts);
 

@@ -223,6 +223,8 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("PERS-UDEV-UNOWNED", Severity::Medium),
     ("PERS-SYSTEMD-GENERATOR", Severity::Critical),
     ("PERS-SYSTEMD-DROPIN", Severity::Critical),
+    ("PERS-MOUNT-BIND", Severity::High),
+    ("PERS-MOUNT-FUSE", Severity::Critical),
     ("PERS-BINFMT", Severity::Critical),
     ("PERS-GIT-HOOK", Severity::Critical),
     ("PERS-PKG-CONFIG", Severity::High),

@@ -156,6 +156,7 @@ mod tool_command_checks;
 mod tool_trust_checks;
 mod tunnel_start_checks;
 mod unit_link_checks;
+mod unit_replace_and_mount_checks;
 mod unreadable_checks;
 mod upgrade_evidence_checks;
 mod url_credentials_checks;

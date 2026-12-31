@@ -19,6 +19,7 @@ pub mod history;
 pub mod hooks;
 pub mod keys;
 mod mail_log;
+pub mod mounts;
 pub mod packages;
 mod pam_eval;
 mod perl;
@@ -91,6 +92,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let homes = home_dirs(ctx, accounts);
 
     check_systemd(ctx, col, &homes);
+    mounts::check_fstab(ctx, col);
+    mounts::check_mount_units(ctx, col);
     check_cron(ctx, col);
     check_rc_local(ctx, col);
     sysv::check_init_scripts(ctx, col);
