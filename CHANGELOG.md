@@ -2,10 +2,6 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
-## 0.40.77
-Fixes of what a check missed.
-* **`PROC-ODD-PLACE` is High again when the program is on the internet.** Each module runs in a process of its own, so proc_audit never saw net_proc's connections and the finding stayed Medium; the linking step after the modules now raises it. A module that runs in the scanner's own process gets a collector of its own too, so no module can read what another one collected, whichever way they run. `tests/module_process_checks.rs`, `tests/checks/odd_place_program_checks.rs` (now in processes of their own and in one process).
-
 ## 0.40.76
 Holds everything of 0.40.75 and 0.40.74, which were tagged but not published. 0.40.75's CI stopped at the package build: the new check in `scripts/build-deb.sh` took `/src`, where CI keeps the sources, for a folder of the builder in the program, because `/src/` is part of the program's own text (`/usr/src/`); the sysroot of CI, `/usr/local`, would have stopped it next. The check is now `scripts/builder-folders.sh`, tried without a build in `tests/checks/builder_folders_checks.rs`, and it looks for each folder with what only the build has in it: `$ROOT/src/`, `$TARGET/`, cargo's `registry/` and `git/`, the standard library's `lib/rustlib/`, and the home folder unless it is `/` or `/root`. No change in the program or its libraries. Tested in the offline lab: the lexers and `nightly` on 0.40.76; 0.40.75, with the same program and libraries, passed the lexers, `clean`, `clean --desktop all`, `nightly` and `helper --desktop all`.
 

@@ -419,6 +419,12 @@ pub const PAM_ROOTOK_QUIET: [&str; 6] = ["su", "su-l", "runuser", "runuser-l", "
 /// let no one in), so the line weighs High there, not Critical.
 pub const PAM_ROOTOK_HIGH: [&str; 2] = ["sudo", "sudo-i"];
 
+/// Parts of a control group's path that mark a container or a sandbox: a process in a mount
+/// namespace of its own under one of them sees the container's files, not the host's, so its paths
+/// are not judged as the host's (proc_audit, PROC-ODD-PLACE).
+pub const CONTAINER_CGROUP_MARKS: [&str; 9] =
+    ["docker", "libpod", "containerd", "crio", "kubepods", "lxc", "machine.slice", "systemd-nspawn", "snap."];
+
 /// Files whose presence explains a layer (an overlay) over `/usr`, `/opt` or `/etc` without an
 /// extension in systemd's folders: a live system (live-boot keeps its medium in `/run/live`) and
 /// a container (Docker, Podman, and systemd's own mark of any container).

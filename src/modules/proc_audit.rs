@@ -184,14 +184,48 @@ fn account_can_write(ctx: &ScanCtx, uid: u32, exe: &str) -> bool {
 /// server looks like this: `/var/www/html/a`, run by www-data, talking to its owner on port 443.
 /// The connections are net_proc's, which runs in a process of its own: the linking step after the
 /// modules raises the finding ([`crate::modules::correlate::raise_online_odd_places`]).
-/// Processes in a mount namespace of their own (containers, Flatpak) are left out: their paths are
-/// not the host's.
+/// A process in a mount namespace of its own is judged when its paths are the host's
+/// ([`paths_are_the_hosts`]): a web server with `PrivateTmp=` is still the host's web server.
 pub(crate) const ODD_PLACE: &str = "PROC-ODD-PLACE";
+
+/// Is the path a process shows as its program the host's? Always outside a mount namespace of its
+/// own. Inside one: when the file that runs is the host's file at that path (the same device and
+/// inode, as [`crate::mounts::examine`] compares them), or, when that cannot be compared (the file
+/// was deleted, or is on another disk), when root made the namespace for a systemd service of the
+/// system (its control group is `/system.slice/<name>.service`), which sees the host's files apart
+/// from what it was given of its own (`PrivateTmp=`, `ProtectSystem=`). A namespace made in a user
+/// namespace (Flatpak, rootless containers) and the namespaces of containers and snaps
+/// ([`crate::exceptions::CONTAINER_CGROUP_MARKS`]) are left out: their paths are their own.
+fn paths_are_the_hosts(ctx: &ScanCtx, p: &ProcInfo) -> bool {
+    let Some(m) = &p.mounts else { return true };
+    if m.user_made || m.system_flatpak || m.own_flatpak {
+        return false;
+    }
+    if m.claimed.is_none() && m.installed_here {
+        return true;
+    }
+    p.read_file(ctx.sys, "cgroup").is_some_and(|text| system_service_group(&text))
+}
+
+/// Is this `/proc/<pid>/cgroup` the group of a service of the system's systemd, outside any
+/// container?
+fn system_service_group(text: &str) -> bool {
+    let mut paths = text.lines().filter_map(|line| line.splitn(3, ':').nth(2));
+    let Some(path) = paths.next().filter(|_| paths.next().is_none()) else { return false };
+    let mut parts = path.trim_start_matches('/').split('/');
+    parts.next() == Some("system.slice")
+        && parts.next().is_some_and(|unit| unit.ends_with(".service") && unit.len() > ".service".len())
+        && !crate::exceptions::CONTAINER_CGROUP_MARKS.iter().any(|mark| path.contains(mark))
+}
 
 fn audit_odd_places(ctx: &ScanCtx, col: &mut Collector) {
     let mut candidates: Vec<(&ProcInfo, &str, String)> = Vec::new();
     for p in ctx.processes {
-        if p.is_kernel_thread() || p.state == 'Z' || p.mounts.is_some() || crate::procinfo::is_own_process(ctx.sys, p) {
+        if p.is_kernel_thread()
+            || p.state == 'Z'
+            || !paths_are_the_hosts(ctx, p)
+            || crate::procinfo::is_own_process(ctx.sys, p)
+        {
             continue;
         }
         let Some(exe) = p.exe_path().map(|e| e.trim_end_matches(" (deleted)")).filter(|e| e.starts_with('/')) else {

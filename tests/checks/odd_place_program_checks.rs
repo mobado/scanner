@@ -155,3 +155,98 @@ fn ordinary_places_and_a_container_are_judged_as_before() {
     let found: Vec<_> = report.findings.iter().filter(|f| f.rule == RULE).map(|f| f.evidence.clone()).collect();
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// The host's own namespaces, as the scanner and process 1 see them.
+fn host_namespaces(root: &Path) {
+    for who in ["self", "1"] {
+        fs::create_dir_all(root.join(format!("proc/{who}/ns"))).expect("ns");
+        symlink("mnt:[4026531840]", root.join(format!("proc/{who}/ns/mnt"))).expect("ns");
+        symlink("user:[4026531837]", root.join(format!("proc/{who}/ns/user"))).expect("ns");
+    }
+}
+
+/// Process `pid` in a mount namespace of its own, in control group `cgroup`; made by root (the
+/// host's user namespace) unless `user_made`.
+fn in_namespace(root: &Path, pid: u32, cgroup: &str, user_made: bool) {
+    fs::create_dir_all(root.join(format!("proc/{pid}/ns"))).expect("ns");
+    symlink(format!("mnt:[{}]", 4026532000 + pid), root.join(format!("proc/{pid}/ns/mnt"))).expect("ns");
+    let user = if user_made { format!("user:[{}]", 4026533000 + pid) } else { "user:[4026531837]".to_string() };
+    symlink(user, root.join(format!("proc/{pid}/ns/user"))).expect("ns");
+    write(root, &format!("/proc/{pid}/mountinfo"), "30 1 8:1 / / rw - ext4 /dev/sda1 rw\n");
+    write(root, &format!("/proc/{pid}/cgroup"), format!("0::{cgroup}\n"));
+}
+
+/// A process whose program file is not on the host at the path it shows (a deleted file, or a
+/// container's own file): `/proc/<pid>/exe` leads nowhere here.
+fn process_not_on_host(root: &Path, pid: u32, uid: u32, exe: &str) {
+    process(root, pid, uid, exe);
+    fs::remove_file(root.join(exe.trim_start_matches('/'))).expect("rm");
+}
+
+#[test]
+fn a_hacked_web_server_with_its_own_private_tmp_is_judged_by_the_host_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    machine(&root);
+    host_namespaces(&root);
+    // Apache with PrivateTmp=yes: a mount namespace of its own, made by root for the service; the
+    // file that runs is the host's /var/www/html/a
+    process(&root, 700, 33, "/var/www/html/a");
+    in_namespace(&root, 700, "/system.slice/apache2.service", false);
+    online(&root, &[(700, 33)]);
+    assert_eq!(level(&scan(&root), "/var/www/html/a"), Some(Severity::High));
+    // without the network: Medium, as outside a namespace
+    fs::remove_file(root.join("proc/net/tcp")).expect("rm");
+    assert_eq!(level(&scan(&root), "/var/www/html/a"), Some(Severity::Medium));
+}
+
+#[test]
+fn a_deleted_program_of_a_service_is_judged_by_the_path_it_ran_from() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    machine(&root);
+    host_namespaces(&root);
+    // the file is gone, so it cannot be compared: the service's namespace is root's, so it counts
+    process_not_on_host(&root, 700, 33, "/var/www/html/a (deleted)");
+    in_namespace(&root, 700, "/system.slice/apache2.service", false);
+    online(&root, &[(700, 33)]);
+    assert_eq!(level(&scan(&root), "/var/www/html/a"), Some(Severity::High));
+}
+
+#[test]
+fn containers_flatpaks_snaps_and_packaged_servers_in_namespaces_stay_quiet() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    machine(&root);
+    host_namespaces(&root);
+    write(&root, "/var/lib/dpkg/info/nginx.list", "/usr/sbin/nginx\n");
+    write(&root, "/var/lib/dpkg/info/php8.4-fpm.list", "/usr/sbin/php-fpm8.4\n");
+    // a container's program: not on the host, and the group is the container engine's
+    process_not_on_host(&root, 701, 0, "/etc/.x/a");
+    in_namespace(&root, 701, "/system.slice/docker-0123456789abcdef.scope", false);
+    // the same in a podman container, in a container of systemd-nspawn, and in Kubernetes
+    process_not_on_host(&root, 702, 0, "/run/b");
+    in_namespace(&root, 702, "/machine.slice/libpod-0123.scope/container", false);
+    process_not_on_host(&root, 703, 0, "/dev/c");
+    in_namespace(&root, 703, "/machine.slice/systemd-nspawn@box.service/payload", false);
+    process_not_on_host(&root, 704, 0, "/var/www/d");
+    in_namespace(&root, 704, "/kubepods.slice/kubepods-pod1.slice/cri-containerd-1.scope", false);
+    // a Flatpak, made in a user namespace, even with the host's file
+    process(&root, 705, 1000, "/var/www/html/e");
+    in_namespace(&root, 705, "/user.slice/user-1000.slice/user@1000.service/app.slice/app-flatpak-x.scope", true);
+    // a snap's service
+    process_not_on_host(&root, 706, 0, "/etc/.f/f");
+    in_namespace(&root, 706, "/system.slice/snap.thing.daemon.service", false);
+    // a person's own service, whose group they name themselves
+    process_not_on_host(&root, 707, 1000, "/run/g");
+    in_namespace(&root, 707, "/user.slice/user-1000.slice/user@1000.service/app.slice/docker-x.service", false);
+    // packaged web servers in a service's namespace
+    process(&root, 708, 33, "/usr/sbin/nginx");
+    in_namespace(&root, 708, "/system.slice/nginx.service", false);
+    process(&root, 709, 33, "/usr/sbin/php-fpm8.4");
+    in_namespace(&root, 709, "/system.slice/php8.4-fpm.service", false);
+    online(&root, &[(701, 0), (702, 0), (703, 0), (704, 0), (705, 1000), (706, 0), (707, 1000), (708, 33), (709, 33)]);
+    let report = scan(&root);
+    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == RULE).map(|f| f.evidence.clone()).collect();
+    assert!(found.is_empty(), "{found:?}");
+}
