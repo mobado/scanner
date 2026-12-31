@@ -132,6 +132,7 @@ mod root_malware_checks;
 mod root_starter_checks;
 mod rules_checks;
 mod running_code_checks;
+mod saved_download_checks;
 mod saving_checks;
 mod scan_state_checks;
 mod scanner_dialogs_checks;

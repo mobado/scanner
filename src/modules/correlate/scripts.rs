@@ -92,6 +92,12 @@ fn judge(ctx: &ScanCtx, path: &str, text: &str, language: Language, in_home: boo
                     out.push((issue.severity, issue.reason, line.to_string()));
                 }
             }
+            // a file downloaded on one line and run on another
+            let lines = outside_here_documents(text);
+            let code: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.starts_with('#')).collect();
+            if let Some((severity, reason)) = crate::modules::common::runs_saved_download(&code.join("\n")) {
+                out.push((severity, reason, format!("(in {path})")));
+            }
             out
         }
         Language::Python => python_issues(text),

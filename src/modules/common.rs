@@ -652,6 +652,26 @@ fn is_variable_name(name: &str) -> bool {
 /// The program of a command and its arguments, past what only starts it: the shell's keywords
 /// (`if`, `then`, `do`, `{`, `!` …), `NAME=value` settings, and the programs of [`WRAPPERS`] with
 /// their options (each its own: `sudo -n` takes no value, `nice -n 10` does) and their own words.
+/// What a line does with what it downloads: runs it at once, pipes something into a shell, runs
+/// the file it saved, or only downloads.
+fn download_issue(cmd: &str, downloads: bool, pipes_to_shell: bool) -> Option<(Severity, String)> {
+    if downloads && pipes_to_shell || super::substitution::runs_downloaded(cmd) {
+        Some((Severity::Critical, "downloads and runs code directly (curl/wget | sh)".into()))
+    } else if pipes_to_shell {
+        Some((Severity::High, "pipes data straight into a shell".into()))
+    } else if downloads {
+        super::substitution::runs_saved_download(cmd)
+            .or_else(|| Some((Severity::Medium, "downloads files (curl/wget)".into())))
+    } else {
+        None
+    }
+}
+
+/// See [`super::substitution::runs_saved_download`].
+pub(crate) fn runs_saved_download(text: &str) -> Option<(Severity, String)> {
+    super::substitution::runs_saved_download(text)
+}
+
 pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
     let mut i = 0;
     while i < words.len() {
@@ -2247,12 +2267,8 @@ fn analyze_line(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     // a pipe into a shell or an interpreter that runs what comes in; a filter (`| python3 -m json.tool`,
     // `| perl -pe '...'`, `| sh script.sh`) takes it as data
     let pipes_to_shell = pipes_into_code(&segmented);
-    if downloads && pipes_to_shell || super::substitution::runs_downloaded(cmd) {
-        add(Severity::Critical, "downloads and runs code directly (curl/wget | sh)");
-    } else if pipes_to_shell {
-        add(Severity::High, "pipes data straight into a shell");
-    } else if downloads {
-        add(Severity::Medium, "downloads files (curl/wget)");
+    if let Some((severity, reason)) = download_issue(cmd, downloads, pipes_to_shell) {
+        add(severity, &reason);
     }
     let tunnel = segmented.iter().find_map(|s| tunnel_of(&s.words, cfg)).map(|reason| (Severity::Medium, reason));
     for (severity, reason) in inline_code(cmd, &lower).into_iter().chain(tunnel) {

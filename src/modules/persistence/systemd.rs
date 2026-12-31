@@ -898,11 +898,23 @@ fn unit_issues<'a>(
 ) -> Vec<CmdIssue> {
     let mut issues = Vec::new();
     let host = hostname_of(ctx);
-    for line in lines {
+    let lines: Vec<&String> = lines.collect();
+    for line in &lines {
         let cmd =
             line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line);
         // as the file says it, and as systemd runs it (escapes, quotes, %T)
         merge_issues(&mut issues, analyze_as_systemd_runs(cmd, own, ctx.cfg, &u.name, &host, u.scope == "system"));
+    }
+    // a file one command line of the unit downloads and a later one runs (`ExecStartPre=wget -O
+    // /opt/a …`, `ExecStart=/opt/a`)
+    let commands: Vec<&str> = lines
+        .iter()
+        .map(|line| {
+            line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line)
+        })
+        .collect();
+    if let Some((severity, reason)) = crate::modules::common::runs_saved_download(&commands.join("\n")) {
+        merge_issues(&mut issues, vec![CmdIssue { severity, reason }]);
     }
     // the text fed to the service's input is read as commands (a shell reads it so), as in a drop-in
     for command in replacing.iter().filter_map(|(k, v)| hooks::input_commands(k, v)).flatten() {

@@ -340,3 +340,168 @@ fn commands(line: &str) -> Vec<Cmd> {
     s.end_command(false);
     s.out
 }
+
+/// Programs that check a file against a checksum or a signature: a download that was checked
+/// before it is run is how installers are meant to be used.
+const CHECKERS: [&str; 11] = [
+    "sha256sum",
+    "sha512sum",
+    "sha384sum",
+    "sha224sum",
+    "sha1sum",
+    "md5sum",
+    "b2sum",
+    "gpg",
+    "gpgv",
+    "minisign",
+    "cosign",
+];
+
+/// A file a download was saved as, and whether it came from a bare address (no name).
+struct Saved {
+    path: String,
+    bare_address: bool,
+}
+
+/// Whether the server in a web address is a bare IPv4 or IPv6 address.
+fn bare_address(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let server = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let server = server.rsplit_once('@').map_or(server, |(_, s)| s);
+    if server.starts_with('[') {
+        return true;
+    }
+    let host = server.split(':').next().unwrap_or("");
+    host.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+/// The last part of a web address's path: the name `wget URL` and `curl -O URL` save it as.
+fn url_name(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    let (_, name) = path.split_once('/')?;
+    let name = name.rsplit('/').next().unwrap_or("");
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+/// The files a curl or wget command saves what it downloads as, and its web address.
+fn download_targets(program: &str, args: &[String]) -> (Vec<String>, Option<String>) {
+    let curl = program == "curl";
+    let (long, short) = if curl { ("--output", 'o') } else { ("--output-document", 'O') };
+    // the short options that take a value, in the rest of the word or the next one
+    let valued = if curl { "AbcCdDeEFHKmorTuUwxXyYzPQt" } else { "OoaPtTweiBUQlARDIX" };
+    let (mut files, mut url, mut by_name) = (Vec::new(), None, !curl);
+    let mut words = args.iter().peekable();
+    while let Some(a) = words.next() {
+        if a == ">" || a == ">>" {
+            files.extend(words.next().cloned());
+        } else if let Some(file) = a.strip_prefix(">>").or_else(|| a.strip_prefix('>')).filter(|f| !f.is_empty()) {
+            files.push(file.to_string());
+        } else if a == long {
+            files.extend(words.next().cloned());
+            by_name = false;
+        } else if let Some(file) = a.strip_prefix(&format!("{long}=")) {
+            files.push(file.to_string());
+            by_name = false;
+        } else if curl && a == "--remote-name" {
+            by_name = true;
+        } else if let Some(cluster) = a.strip_prefix('-').filter(|c| !c.starts_with('-') && !c.is_empty()) {
+            for (at, c) in cluster.char_indices() {
+                if curl && c == 'O' {
+                    by_name = true;
+                }
+                if !valued.contains(c) {
+                    continue;
+                }
+                let rest = &cluster[at + c.len_utf8()..];
+                let value = if rest.is_empty() { words.next().cloned() } else { Some(rest.to_string()) };
+                if c == short {
+                    files.extend(value);
+                    by_name = false;
+                }
+                break;
+            }
+        } else if a.starts_with("--") {
+            // a long option with its value in the next word is not known here; its value is no address
+        } else if url.is_none() {
+            url = Some(a.clone());
+        }
+    }
+    files.retain(|f| f != "-" && f != "/dev/null" && !f.starts_with("/dev/std"));
+    if by_name && files.is_empty() {
+        files.extend(url.as_deref().and_then(url_name));
+    }
+    (files, url)
+}
+
+/// Whether `word`, as a command or a script, names the saved file `saved`.
+fn names_file(word: &str, saved: &str) -> bool {
+    let word = word.strip_prefix("./").unwrap_or(word);
+    let saved = saved.strip_prefix("./").unwrap_or(saved);
+    !word.is_empty() && word == saved
+}
+
+/// Does a command line or a script run a file that it downloaded before (`curl -o /opt/.x URL; sh
+/// /opt/.x`, `wget -O a URL && chmod +x a && ./a`), also after moving or copying it? The level:
+/// High, Critical when it came from a bare address. A file whose checksum or signature is checked
+/// first is not counted, nor one that is only unpacked.
+pub(super) fn runs_saved_download(text: &str) -> Option<(crate::finding::Severity, String)> {
+    saved_download_run(text, 0)
+}
+
+fn saved_download_run(text: &str, depth: usize) -> Option<(crate::finding::Severity, String)> {
+    use crate::finding::Severity;
+    if depth > DEPTH {
+        return None;
+    }
+    let mut saved: Vec<Saved> = Vec::new();
+    for cmd in commands(text) {
+        if crate::deadline::passed() {
+            return None;
+        }
+        // what a substitution runs: `x=$(curl -o a …; sh a)`
+        for body in cmd.words.iter().chain(&cmd.input).flat_map(|w| &w.subs) {
+            if let Some(found) = saved_download_run(body, depth + 1) {
+                return Some(found);
+            }
+        }
+        let texts: Vec<String> = cmd.words.iter().map(|w| w.text.clone()).collect();
+        let Some((program, args)) = program_and_arguments(&texts) else { continue };
+        let at = texts.len() - args.len() - 1;
+        let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        // what is run: the program itself, the script of a shell or interpreter, or what is sourced
+        let script = if SHELLS.contains(&base) || INTERPRETERS.contains(&base) || matches!(program, "source" | ".") {
+            args.iter().find(|a| !a.starts_with('-'))
+        } else {
+            None
+        };
+        let run =
+            saved.iter().find(|s| names_file(&texts[at], &s.path) || script.is_some_and(|w| names_file(w, &s.path)));
+        if let Some(s) = run {
+            let severity = if s.bare_address { Severity::Critical } else { Severity::High };
+            let from = if s.bare_address { " from a bare address" } else { "" };
+            return Some((severity, format!("runs a file it downloaded{from} ({})", s.path)));
+        }
+        if DOWNLOADERS[..2].contains(&program) {
+            let (files, url) = download_targets(program, args);
+            let bare = url.as_deref().is_some_and(bare_address);
+            saved.extend(files.into_iter().map(|path| Saved { path, bare_address: bare }));
+        } else if matches!(program, "mv" | "cp" | "install") {
+            let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+            if let Some((target, sources)) = plain.split_last() {
+                for src in sources {
+                    let Some(bare) = saved.iter().find(|s| names_file(src, &s.path)).map(|s| s.bare_address) else {
+                        continue;
+                    };
+                    let name = src.rsplit('/').next().unwrap_or(src);
+                    let to = if target.ends_with('/') { format!("{target}{name}") } else { target.to_string() };
+                    saved.push(Saved { path: to, bare_address: bare });
+                }
+            }
+        } else if CHECKERS.contains(&program) {
+            // what was downloaded so far has been checked
+            saved.clear();
+        }
+    }
+    None
+}
