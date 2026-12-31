@@ -887,6 +887,29 @@ fn same_program(
     (finding, belongs)
 }
 
+/// A program of no package in an odd place (proc_audit, PROC-ODD-PLACE) that is connected, or
+/// trying to connect, to an address of the internet (net_proc's connections, collected in another
+/// process): High, with the connection in the evidence.
+pub fn raise_online_odd_places(col: &mut Collector) {
+    let Collector { findings, inventory, .. } = col;
+    for finding in findings.iter_mut().filter(|f| f.rule == crate::modules::proc_audit::ODD_PLACE) {
+        let Some(pid) = finding.pid else { continue };
+        let online = inventory
+            .connections
+            .iter()
+            .filter(|c| c.pid == Some(pid) && (c.state == "ESTABLISHED" || c.state == "SYN_SENT"))
+            .find(|c| c.remote_addr.parse().is_ok_and(|ip| crate::modules::netwatch::is_public(&ip)));
+        if let Some(c) = online {
+            if finding.severity < Severity::High {
+                finding.severity = Severity::High;
+            }
+            finding
+                .evidence
+                .push_str(&format!("\nconnected to the internet: {} port {}", c.remote_addr, c.remote_port));
+        }
+    }
+}
+
 /// A Critical finding for each program of no package that shows one of these sets of signs:
 ///
 /// * it starts automatically, is on the network, and deleted its own file, is linked to a program

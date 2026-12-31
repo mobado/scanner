@@ -179,11 +179,15 @@ fn account_can_write(ctx: &ScanCtx, uid: u32, exe: &str) -> bool {
 }
 
 /// A program of no package that runs from a place where programs do not belong ([`odd_place`]), or
-/// that a system account (not root, below uid 1000) runs from a place it can write to itself: High
-/// when it is connected, or trying to connect, to the internet, Medium otherwise. A hacked web
+/// that a system account (not root, below uid 1000) runs from a place it can write to itself:
+/// Medium here, and High when it is connected, or trying to connect, to the internet. A hacked web
 /// server looks like this: `/var/www/html/a`, run by www-data, talking to its owner on port 443.
+/// The connections are net_proc's, which runs in a process of its own: the linking step after the
+/// modules raises the finding ([`crate::modules::correlate::raise_online_odd_places`]).
 /// Processes in a mount namespace of their own (containers, Flatpak) are left out: their paths are
 /// not the host's.
+pub(crate) const ODD_PLACE: &str = "PROC-ODD-PLACE";
+
 fn audit_odd_places(ctx: &ScanCtx, col: &mut Collector) {
     let mut candidates: Vec<(&ProcInfo, &str, String)> = Vec::new();
     for p in ctx.processes {
@@ -218,29 +222,11 @@ fn audit_odd_places(ctx: &ScanCtx, col: &mut Collector) {
         if !unowned.contains(exe) {
             continue;
         }
-        let online: Vec<&super::net_proc::Connection> = col
-            .inventory
-            .connections
-            .iter()
-            .filter(|c| c.pid == Some(p.pid) && (c.state == "ESTABLISHED" || c.state == "SYN_SENT"))
-            .filter(|c| c.remote_addr.parse().is_ok_and(|ip| super::netwatch::is_public(&ip)))
-            .collect();
-        let (severity, net) = match online.first() {
-            Some(c) => (
-                Severity::High,
-                format!(
-                    "
-connected to the internet: {} port {}",
-                    c.remote_addr, c.remote_port
-                ),
-            ),
-            None => (Severity::Medium, String::new()),
-        };
         col.push(
-            Finding::new(severity, MODULE, "PROC-ODD-PLACE", format!("A program of no package runs from {place}: {exe}"))
+            Finding::new(Severity::Medium, MODULE, ODD_PLACE, format!("A program of no package runs from {place}: {exe}"))
                 .pid(p.pid)
                 .evidence(format!("{}
-no package installed {exe}; it runs from {place}{net}", evidence(p)))
+no package installed {exe}; it runs from {place}", evidence(p)))
                 .about([p.subject(ctx)])
                 .description("Programs live in /usr, /opt and /usr/local, or in a person's home folder. This one belongs to no package and runs from where no program belongs: from the system's settings, a device folder, the run-time folder, a web server's folder, a hidden folder, or a place that the system account running it can change itself. A web server that has been broken into looks like this: a program dropped in its own folder that calls home.")
                 .verify_all(verify(p))

@@ -455,7 +455,11 @@ fn run_module_apart(
         }
     }
     crate::deadline::set(Some(until));
-    let status = run_module(m, ctx, col, reads, stall);
+    // a collector of its own, as in a process of its own: no module can read what another one
+    // collected (that is the linking step's, after all modules), whichever way the modules run
+    let mut own = Collector::default();
+    let status = run_module(m, ctx, &mut own, reads, stall);
+    worker::merge_collector(col, own);
     let cut = crate::deadline::reached() || Instant::now() >= until;
     crate::deadline::set(None);
     (status, cut)
@@ -516,6 +520,7 @@ fn steps_after_modules(
     progress("Linking the findings …");
     timed(Step::Linking, col, &mut failed_steps, &mut |col| {
         correlate::raise_unpackaged_starts(ctx, col);
+        correlate::raise_online_odd_places(col);
         if let Some(made) = baseline_made {
             correlate::raise_new_reboot_jobs(ctx, col, made);
         }

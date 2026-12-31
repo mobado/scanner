@@ -56,9 +56,22 @@ fn online(root: &Path, pids: &[(u32, u32)]) {
     write(root, "/proc/net/tcp", text);
 }
 
+/// The scan, with each module in a process of its own as a real scan runs them, and in this process:
+/// both must say the same (proc_audit cannot see net_proc's connections; the linking step can).
 fn scan(root: &Path) -> Report {
-    let opts = ScanOptions { modules: vec![ModuleId::NetProc, ModuleId::ProcAudit], ..ScanOptions::default() };
-    run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {})
+    let apart = ScanOptions {
+        modules: vec![ModuleId::NetProc, ModuleId::ProcAudit],
+        module_program: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_scanner"))),
+        ..ScanOptions::default()
+    };
+    let together = ScanOptions { module_program: None, ..apart.clone() };
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &apart, &|_| {});
+    let here = run_scan(&SysRoot::new(root), &Config::default(), &together, &|_| {});
+    let odd = |r: &Report| -> Vec<(Severity, String)> {
+        r.findings.iter().filter(|f| f.rule == RULE).map(|f| (f.severity, f.evidence.clone())).collect()
+    };
+    assert_eq!(odd(&report), odd(&here), "in processes of their own and in one process");
+    report
 }
 
 fn level(report: &Report, exe: &str) -> Option<Severity> {

@@ -366,6 +366,18 @@ fn absorb(
     (status, cut)
 }
 
+/// Put what a module collected with a collector of its own in this process into the scan's, as
+/// [`absorb`] does with what a module's process sent back.
+pub(crate) fn merge_collector(col: &mut Collector, own: Collector) {
+    let Collector { findings, notes, gaps, outside_baseline, inventory, linked } = own;
+    col.findings.extend(findings);
+    col.notes.extend(notes);
+    col.gaps.extend(gaps);
+    col.outside_baseline.extend(outside_baseline);
+    col.linked.extend(linked);
+    merge(&mut col.inventory, inventory);
+}
+
 /// Add the inventory of one module to the scan's. Each module owns the fields it fills, so a field
 /// the module filled takes what it found; lists and tables that two modules fill get both.
 fn merge(into: &mut Inventory, from: Inventory) {

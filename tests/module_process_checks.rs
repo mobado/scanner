@@ -63,6 +63,39 @@ fn comparable(report: &Report) -> serde_json::Value {
     value
 }
 
+/// A hacked web server's program (www-data, /var/www/html/a, of no package) connected to the
+/// internet: proc_audit finds the program, net_proc the connection, each in a process of its own.
+/// Together they are High.
+#[test]
+fn a_finding_that_needs_two_modules_data_is_judged_with_both_in_processes_of_their_own() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let write = |abs: &str, content: &[u8]| {
+        let p = root.join(abs.trim_start_matches('/'));
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, content).expect("write");
+    };
+    write("/etc/passwd", b"root:x:0:0:root:/root:/bin/bash\nwww-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n");
+    write("/var/lib/dpkg/info/coreutils.list", b"/usr/bin/ls\n");
+    write("/var/www/html/a", b"\x7fELF a program");
+    write("/proc/700/stat", b"700 (a) S 1 700 700 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 100 0 0\n");
+    write("/proc/700/status", b"Name:\ta\nPPid:\t1\nUid:\t33 33 33 33\n");
+    write("/proc/700/cmdline", b"/var/www/html/a\0");
+    std::fs::create_dir_all(root.join("proc/700/fd")).expect("fd");
+    std::os::unix::fs::symlink("/var/www/html/a", root.join("proc/700/exe")).expect("exe");
+    std::os::unix::fs::symlink("socket:[1600]", root.join("proc/700/fd/3")).expect("socket");
+    write(
+        "/proc/net/tcp",
+        b"header\n   0: 0F02000A:9C40 335A0E6A:01BB 01 00000000:00000000 00:00000000 00000000    33        0 1600 2 0 0\n",
+    );
+    let opts = ScanOptions { modules: vec![ModuleId::NetProc, ModuleId::ProcAudit], ..in_processes() };
+    let report = scan(root, &opts);
+    let found: Vec<_> = report.findings.iter().filter(|f| f.rule == "PROC-ODD-PLACE").collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, scanner::Severity::High);
+    assert!(found[0].evidence.contains("connected to the internet: 106.14.90.51 port 443"), "{}", found[0].evidence);
+}
+
 #[test]
 fn a_scan_in_a_process_per_module_reports_what_a_scan_in_one_process_does() {
     let dir = fixture();
