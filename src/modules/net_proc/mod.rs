@@ -66,6 +66,9 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     let mut cmdlines = sockets::Cmdlines::default();
     // listeners without an owner: confirmed after the loop, with their place in `connections`
     let mut orphans: Vec<(usize, &SocketEntry)> = Vec::new();
+    // connections to the internet without an owner: confirmed after the loop as well
+    let mut outgoing: Vec<(usize, &SocketEntry)> = Vec::new();
+    let kernel_clients = kernel_client_ports(ctx);
     for (done, s) in sockets.iter().enumerate() {
         // the module's time is up: the sockets that are left are not looked at (see `deadline`)
         if crate::deadline::passed() {
@@ -96,6 +99,8 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if pids.is_empty() {
             if orphan_candidate(ctx, s) {
                 orphans.push((connections.len() - 1, s));
+            } else if outgoing_candidate(ctx, s, &kernel_clients) {
+                outgoing.push((connections.len() - 1, s));
             }
             continue;
         }
@@ -110,6 +115,7 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
     }
     let mut judged = Judged { reported: &mut reported, of_no_package: &of_no_package, cmdlines: &mut cmdlines };
     judge_orphans(ctx, col, &orphans, &mut connections, &mut judged);
+    judge_outgoing(ctx, col, &outgoing, &mut connections, &mut judged);
     col.inventory.connections = connections;
     show_all_sockets(&mut col.findings[first_finding..], &sockets, &by_pid);
     super::net_group::group_listener_findings(col, first_finding);
@@ -693,6 +699,112 @@ fn judge_orphans(
     }
 }
 
+/// A connection of the scan's own reading without an owner, as it is looked at again: by its
+/// protocol and its two addresses.
+fn connection_key(s: &SocketEntry) -> (&'static str, std::net::SocketAddr, std::net::SocketAddr) {
+    (s.proto.name(), s.local, s.remote)
+}
+
+/// The ports of the servers that the kernel's own clients talk to when such a file system is
+/// mounted: NFS (2049, and the port mapper, 111) and CIFS/SMB (445, 139). Their connections have
+/// no process.
+fn kernel_client_ports(ctx: &ScanCtx) -> BTreeSet<u16> {
+    let mut ports = BTreeSet::new();
+    for m in crate::mounttable::read(ctx.sys) {
+        if m.kind.starts_with("nfs") {
+            ports.extend([2049, 111]);
+        } else if ["cifs", "smb3", "smbfs"].contains(&m.kind.as_str()) {
+            ports.extend([445, 139]);
+        }
+    }
+    ports
+}
+
+/// Is this socket one [`check_orphan_connection`] would judge: an established TCP connection with
+/// an inode (the kernel's own sockets have none) to an address of the internet, seen as root
+/// (without root most processes' sockets cannot be seen, so a missing owner says nothing), and
+/// not to a server of a file system the kernel has mounted? Closing connections (FIN_WAIT,
+/// TIME_WAIT, CLOSE_WAIT …) are not established. WireGuard is UDP.
+fn outgoing_candidate(ctx: &ScanCtx, s: &SocketEntry, kernel_clients: &BTreeSet<u16>) -> bool {
+    ctx.privileged
+        && s.proto.is_tcp()
+        && s.is_established()
+        && s.inode != 0
+        && super::netwatch::is_public(&s.remote.ip())
+        && !kernel_clients.contains(&s.remote.port())
+}
+
+/// The connections without an owner: on the running system confirmed first ([`orphans`]), then
+/// reported, or judged with the owner that turned up; on another root reported at once.
+fn judge_outgoing(
+    ctx: &ScanCtx,
+    col: &mut Collector,
+    found: &[(usize, &SocketEntry)],
+    connections: &mut [Connection],
+    judged: &mut Judged,
+) {
+    if found.is_empty() {
+        return;
+    }
+    if !ctx.sys.is_live() {
+        for (_, s) in found {
+            check_orphan_connection(s, col);
+        }
+        return;
+    }
+    let keys: Vec<_> = found.iter().map(|(_, s)| connection_key(s)).collect::<BTreeSet<_>>().into_iter().collect();
+    let confirmed = orphans::confirm(keys, orphans::PAUSE, || {
+        let sockets = hidden::sockets_now(ctx).ok()?;
+        let owners = crate::procinfo::socket_owners(ctx.sys)?;
+        Some(orphans::by_identity(
+            sockets.iter().filter(|s| s.is_established()).map(|s| (connection_key(s), owners.get(&s.inode).copied())),
+        ))
+    });
+    for (at, s) in found {
+        let key = connection_key(s);
+        if confirmed.unowned.contains(&key) {
+            check_orphan_connection(s, col);
+        } else if let Some((_, pid)) = confirmed.owned.iter().find(|(k, _)| *k == key) {
+            let Some(p) = ctx
+                .processes
+                .iter()
+                .find(|p| p.pid == *pid)
+                .cloned()
+                .or_else(|| crate::procinfo::read_proc(ctx.sys, *pid))
+            else {
+                continue;
+            };
+            let c = &mut connections[*at];
+            (c.pid, c.process, c.cmdline, c.exe) =
+                (Some(p.pid), Some(p.display_name()), Some(judged.cmdlines.of(&p)), p.exe.clone());
+            check_socket_owner(ctx, s, &p, col, judged.reported, judged.of_no_package);
+        }
+    }
+    if confirmed.gone > 0 {
+        col.note(format!(
+            "{} connection(s) to the internet had no owner process only for a moment (opened or closed while the scan read the processes) \u{2013} not reported",
+            confirmed.gone
+        ));
+    }
+}
+
+fn check_orphan_connection(s: &SocketEntry, col: &mut Collector) {
+    col.push(
+        Finding::new(
+            Severity::High,
+            MODULE,
+            "NET-ORPHAN-CONN",
+            format!("Connection to the internet without a visible owner process: {}", s.remote),
+        )
+        .facts(crate::finding::Facts { port: Some(format!("tcp/{}", s.remote.port())), ..Default::default() })
+        .about([format!("uid {}: a connection to {} without an owner process {}", s.uid, s.remote, crate::finding::UNKNOWN)])
+        .evidence(format!("{} uid {} inode {}", sock_desc(s), s.uid, s.inode))
+        .description("No visible process holds this established connection to an address of the internet, although the scan runs as root and can see every process's open files. A process hidden by a rootkit looks like this: it talks to its owner while no process list shows it. The kernel's own file system clients (NFS, CIFS) are left out.")
+        .verify(Verify::cmd("ss -tnpe").pipe(Verify::cmd("grep").arg(s.remote.to_string())))
+        .verify(Verify::cmd("find /proc/[0-9]*/fd -lname").arg(format!("socket:\\[{}\\]", s.inode)).fixed("2>/dev/null")),
+    );
+}
+
 /// Is this socket one [`check_orphan`] would judge: a listener with an inode, seen as root, on a
 /// port no setting allows? The built-in ports of applications hold only for packaged programs, and
 /// a listener without an owner is no packaged program: a hidden process on tcp/22 is reported. A
@@ -766,4 +878,35 @@ fn check_orphan(ctx: &ScanCtx, s: &SocketEntry, col: &mut Collector) {
             Verify::cmd("find /proc/[0-9]*/fd -lname").arg(format!("socket:\\[{}\\]", s.inode)).fixed("2>/dev/null"),
         ),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Without root most processes' open files cannot be read, so a connection without an owner says
+    /// nothing: only a scan as root reports one.
+    #[test]
+    fn a_connection_without_an_owner_counts_only_as_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sys = crate::sys::SysRoot::new(dir.path());
+        let cfg = crate::config::Config::default();
+        let line =
+            "   0: 0F02000A:9C40 FAB6EDB9:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 9100 2 0 0\n";
+        let (sockets, _) = sockets::parse_proc_net(&format!("header\n{line}"), sockets::Proto::Tcp);
+        let s = &sockets[0];
+        for (privileged, counts) in [(true, true), (false, false)] {
+            let ctx = ScanCtx {
+                sys: &sys,
+                cfg: &cfg,
+                deep_pid_scan: false,
+                wallet_watch_secs: 0,
+                privileged,
+                processes: &[],
+                accounts: Vec::new(),
+            };
+            assert_eq!(outgoing_candidate(&ctx, s, &BTreeSet::new()), counts, "privileged {privileged}");
+            assert!(!outgoing_candidate(&ctx, s, &BTreeSet::from([443])), "a kernel client's server port");
+        }
+    }
 }

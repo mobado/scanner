@@ -106,6 +106,7 @@ mod night_flow_checks;
 mod nightly_checks;
 mod nightly_single_read;
 mod odd_place_program_checks;
+mod orphan_connection_checks;
 mod orphan_socket_checks;
 mod output_cap_checks;
 mod own_source_checks;
