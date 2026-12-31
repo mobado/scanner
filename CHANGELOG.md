@@ -2,6 +2,9 @@
 
 The current series. Older minor versions are kept in [docs/changelog/](docs/changelog/), one file each (`docs/changelog/0.39.md`, ...).
 
+## 0.40.76
+Holds everything of 0.40.75 and 0.40.74, which were tagged but not published. 0.40.75's CI stopped at the package build: the new check in `scripts/build-deb.sh` took `/src`, where CI keeps the sources, for a folder of the builder in the program, because `/src/` is part of the program's own text (`/usr/src/`). It now looks for each folder with what lies in it (the sources, the build, cargo's copies, the standard library). No change in what the scanner finds. Tested in the offline lab: the lexers, `clean`, `clean --desktop all`, `nightly` and `helper --desktop all`.
+
 ## 0.40.75
 Holds everything of 0.40.74, which was tagged but not published: its CI stopped at two advisories that came out after it was tested. Tested in the offline lab: the lexers, `clean`, `clean --desktop all`, `nightly` and `helper --desktop all`.
 * **zbus 5.19.2 and zvariant 5.15.2** (RUSTSEC-2026-0740, RUSTSEC-2026-0741), which come in only through the window's screen reader support. zbus 5.19.2 also fixes RUSTSEC-2026-0724, so `deny.toml` ignores no advisory any more. The licence list is made again.
