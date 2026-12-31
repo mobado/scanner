@@ -64,6 +64,16 @@ TESTED_DESKTOPS = ["kde", "gnome", "xfce", "cinnamon", "mate", "lxqt"]
 HELPER_DESKTOPS = ["kde", "gnome", "xfce"]
 MOST_REPORT = 40 * 1024 * 1024
 MOST_LOG = 20 * 1024 * 1024
+# the timeline of a sample run (guest-detonate.sh, timeline_start) stops itself at 10 MB
+MOST_TIMELINE = 11 * 1024 * 1024
+# The lab's own harmless program for the test of the timeline (timeline-test): a shell, a
+# connection attempt that leads nowhere (the machine has no network card), and the end with code 3
+TIMELINE_PROGRAM = b"""#!/bin/sh
+# the offline lab's own test program (lab.py timeline-test): it does nothing else
+/bin/sh -c 'exit 0'
+nc -z -w 2 10.77.0.1 9 </dev/null >/dev/null 2>&1
+exit 3
+"""
 # no file the machine with the sample writes grows past this: the run stops instead
 LARGEST_FILE = 12 * 1024 ** 3
 # members of these may become root
@@ -887,7 +897,7 @@ def clean(work, listing, seconds, only=()):
         detonate(work, files[name], False, seconds, program=name)
 
 
-def detonate(work, sample, as_root, seconds, only="any", program=None):
+def detonate(work, sample, as_root, seconds, only="any", program=None, audit=True):
     images = images_of(work)
     if not (images / "golden.qcow2").exists():
         stop("prepare the lab first")
@@ -902,7 +912,7 @@ def detonate(work, sample, as_root, seconds, only="any", program=None):
     try:
         options = run / "options"
         options.write_text(f"RUN_AS={'root' if as_root else 'anna'}\nWAIT={seconds}\nDESKTOP={desktop}\nONLY={only}\n"
-                           + (f"CLEAN={program}\n" if program else ""))
+                           + (f"CLEAN={program}\n" if program else "") + ("" if audit else "AUDIT=no\n"))
         # the sample is copied onto a disc image; it is never opened or run on this computer
         on_disc = [("options", options)] + ([(f"sample/{sample.name.replace('=', '_')}", sample.resolve())] if sample else [])
         iso(run / "sample.iso", "SAMPLE", on_disc)
@@ -915,13 +925,17 @@ def detonate(work, sample, as_root, seconds, only="any", program=None):
                         *box, *MACHINE, *screen(desktop), "-nic", "none",
                         "-drive", "file=/run-dir/disk.qcow2,if=virtio,format=qcow2",
                         "-drive", "file=/run-dir/sample.iso,if=virtio,format=raw,readonly=on",
-                        "-serial", "file:/run-dir/console.log", "-serial", "file:/run-dir/report.b64"], check=False)
+                        "-serial", "file:/run-dir/console.log", "-serial", "file:/run-dir/report.b64",
+                        "-serial", "file:/run-dir/timeline.log"], check=False)
         if any(f.stat().st_size >= LARGEST_FILE for f in run.iterdir() if f.is_file()):
             print(f"WARNING: the machine wrote a file up to the limit of {LARGEST_FILE // 1024 ** 3} GB and was stopped.")
         report = read_report(run / "report.b64")
         before = read_report(run / "report.b64", "BEFORE")
         if (run / "console.log").exists():
             log = clean_log(run / "console.log", result / "console.log")
+        # the timeline as the console log: text the sample may have written, never shown here
+        if (run / "timeline.log").is_file():
+            clean_log(run / "timeline.log", result / "timeline.log", MOST_TIMELINE)
     finally:
         # the infected disk and the disc with the sample are thrown away
         shutil.rmtree(run, ignore_errors=True)
@@ -947,6 +961,21 @@ def detonate(work, sample, as_root, seconds, only="any", program=None):
             under = "  (under a Critical finding)" if finding.get("part_of") else ""
             print(f"  {plain(finding.get('severity')):8} {plain(finding.get('rule')):24} {plain(finding.get('title'))[:110]}{under}{old}")
     return outcome
+
+
+def timeline_test(work, seconds):
+    """The test of the timeline: the lab's own harmless program (TIMELINE_PROGRAM) run as a real
+    sample twice, in a fresh machine each time, first with the timeline and then without it.
+    summarize.py --timeline-test checks that the timeline shows what it did in order, and that the
+    findings and the verdict are the same without the timeline."""
+    program = work / "timeline-test.sh"
+    program.write_bytes(TIMELINE_PROGRAM)
+    try:
+        for audit in (True, False):
+            print(f"\n=== the lab's test program, {'with' if audit else 'without'} the timeline")
+            detonate(work, program, False, seconds, audit=audit)
+    finally:
+        program.unlink(missing_ok=True)
 
 
 def desktop_clean(work, desktops, settle):
@@ -1168,10 +1197,12 @@ def main():
     helped.add_argument("--settle", type=int, default=60, help="seconds to wait once the session is up")
     lexed = commands.add_parser("lexer-test", help="how sudo reads its rules (sudo -l -U), in a machine without a network")
     lexed.add_argument("--desktop", choices=HELPER_DESKTOPS, default="xfce", help="the machine to use (it has sudo and an administrator)")
+    timed = commands.add_parser("timeline-test", help="the lab's own harmless program, with and without the timeline")
+    timed.add_argument("--seconds", type=int, default=30)
     nightly = commands.add_parser("nightly-test", help="the nightly service, twice and after an upgrade, in a machine without a network")
     nightly.add_argument("--deb", type=pathlib.Path, required=True, help="the scanner of the main machine")
     nightly.add_argument("--previous", type=pathlib.Path, required=True, help="the version before it")
-    for command in (go, many, honest, screens, helped, lexed, nightly):
+    for command in (go, many, honest, screens, helped, lexed, nightly, timed):
         command.add_argument("--own-account", action="store_true", help="run the lab although this account can become root")
     for command in (save, listing, get, many):
         command.add_argument("--key-file", type=pathlib.Path, default=pathlib.Path.home() / ".config/malwarebazaar.key")
@@ -1184,7 +1215,7 @@ def main():
         if not RUN_NAME.fullmatch(args.run_name):
             parser.error("--run-name takes letters, digits and - (at most 40)")
         RUN["name"] = args.run_name
-    if args.command in ("run", "series", "clean", "desktop-clean", "helper-test", "lexer-test", "nightly-test"):
+    if args.command in ("run", "series", "clean", "desktop-clean", "helper-test", "lexer-test", "nightly-test", "timeline-test"):
         # before anything is downloaded or touched
         check_account(args.own_account)
     args.work.mkdir(parents=True, exist_ok=True)
@@ -1214,6 +1245,9 @@ def main():
     elif args.command == "clean":
         check_host()
         clean(work, args.list, max(30, min(args.seconds, 1800)), args.only)
+    elif args.command == "timeline-test":
+        check_host()
+        timeline_test(work, max(30, min(args.seconds, 300)))
     elif args.command == "series":
         check_host()
         users = {"both": [False, True], "normal": [False], "root": [True]}[args.users]

@@ -383,6 +383,83 @@ class Closing(unittest.TestCase):
         self.assertNotIn("\x07", saved)
         self.assertIn("LAB: starting\n", saved)
 
+    def detonate_with_timeline(self, timeline, audit=True):
+        """detonate() with a machine that writes `timeline` (bytes, or None for no file) on its
+        third serial port: (the outcome, the machine's command, the options on the sample disc)."""
+        images = self.work / "images"
+        images.mkdir(exist_ok=True)
+        (images / "golden.qcow2").touch()
+        (images / "desktop").write_text("none")
+        sample = self.work / "x.zip"
+        sample.touch()
+        ran, options = [], []
+
+        def run(command, **kwargs):
+            ran.append(command)
+            if command[0] == "prlimit":
+                folder = pathlib.Path(command[command.index("/run-dir") - 1])
+                (folder / "console.log").write_bytes(b"LAB: starting\n")
+                if timeline is not None:
+                    (folder / "timeline.log").write_bytes(timeline)
+
+        def iso(path, label, files):
+            options.append(dict(files)["options"].read_text())
+
+        self.pretend(lab.subprocess, "run", run)
+        self.pretend(lab, "iso", iso)
+        self.pretend(lab, "check_host", lambda *args: None)
+        self.pretend(lab, "check_isolation", lambda box: None)
+        self.runs = getattr(self, "runs", 0) + 1
+        self.pretend(lab, "next_result_folder", lambda work: work / "results" / f"run-{self.runs}")
+        outcome, _ = self.quietly(lambda: lab.detonate(self.work, sample, False, 1, audit=audit))
+        return outcome, ran[-1], options[-1]
+
+    def test_the_timeline_comes_out_on_a_third_serial_port_and_is_kept_like_the_console_log(self):
+        outcome, machine, options = self.detonate_with_timeline(b"LAB-TIMELINE start 1.5\r\n\x1b]52;c;ZXZpbA==\x07type=USER x\n")
+        self.assertEqual(machine[machine.index("-nic") + 1], "none")
+        self.assertEqual([machine[i + 1] for i, word in enumerate(machine) if word == "-serial"],
+                         ["file:/run-dir/console.log", "file:/run-dir/report.b64", "file:/run-dir/timeline.log"])
+        self.assertNotIn("AUDIT=", options)
+        saved = (outcome["result"] / "timeline.log").read_text()
+        self.assertNotIn("\x1b", saved)
+        self.assertNotIn("\x07", saved)
+        self.assertTrue(saved.startswith("LAB-TIMELINE start 1.5\n"))
+
+    def test_a_timeline_that_is_too_big_empty_broken_or_missing_does_not_stop_the_run(self):
+        big = b"LAB-TIMELINE start 1.5\n" + b"type=SYSCALL x\n" * (lab.MOST_TIMELINE // 10)
+        outcome, _, _ = self.detonate_with_timeline(big)
+        saved = (outcome["result"] / "timeline.log").read_bytes()
+        self.assertLess(len(saved), lab.MOST_TIMELINE + 200)
+        self.assertIn(b"[... the middle of a very long log is left out ...]", saved)
+        for data in [b"", b"\xff\xfe\x00broken\x00\n"]:
+            outcome, _, _ = self.detonate_with_timeline(data)
+            self.assertTrue((outcome["result"] / "console.log").exists())
+            self.assertNotIn("\x00", (outcome["result"] / "timeline.log").read_text())
+        outcome, _, _ = self.detonate_with_timeline(None)
+        self.assertFalse((outcome["result"] / "timeline.log").exists())
+        self.assertTrue((outcome["result"] / "console.log").exists())
+
+    def test_a_run_without_the_timeline_says_so_in_its_options(self):
+        _, machine, options = self.detonate_with_timeline(None, audit=False)
+        self.assertIn("AUDIT=no\n", options)
+        self.assertEqual(machine[machine.index("-nic") + 1], "none")
+
+    def test_the_timeline_test_runs_the_labs_own_program_with_and_without_the_timeline(self):
+        calls = []
+
+        def detonate(work, sample, as_root, seconds, audit=True, **kwargs):
+            calls.append((sample.read_bytes(), as_root, seconds, audit))
+            return {"reported": True}
+
+        self.pretend(lab, "detonate", detonate)
+        self.quietly(lab.timeline_test, self.work, 30)
+        self.assertEqual(calls, [(lab.TIMELINE_PROGRAM, False, 30, True), (lab.TIMELINE_PROGRAM, False, 30, False)])
+        self.assertFalse((self.work / "timeline-test.sh").exists())
+        # a shell, a connection attempt that leads nowhere, and exit 3: nothing else
+        self.assertTrue(lab.TIMELINE_PROGRAM.startswith(b"#!/bin/sh\n"))
+        self.assertIn(b"nc -z -w 2 10.77.0.1 9", lab.TIMELINE_PROGRAM)
+        self.assertTrue(lab.TIMELINE_PROGRAM.endswith(b"exit 3\n"))
+
     def test_the_nightly_test_runs_both_versions_without_a_network_on_the_checked_machine(self):
         images = self.work / "images"
         images.mkdir()

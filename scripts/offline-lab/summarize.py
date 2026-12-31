@@ -456,6 +456,205 @@ def file_lines(findings):
     return [f"  program file: {where}, {kind}, {size} bytes" for where, kind, size in program_files(findings)]
 
 
+# ---- the timeline of a sample run (guest-detonate.sh, timeline_start) ----
+# The kernel's audit records, as the machine sent them on its third serial port. Every field in
+# them is data a sample may shape (a program's name, a path it chose, an address it tried): only
+# numbers that are checked and classes of a fixed list are ever printed, as everywhere here.
+TIMELINE_MOST = 11 * 1024 * 1024
+TIMELINE_START = re.compile(r"^LAB-TIMELINE start (\d{1,12})\.\d{1,9}$")
+AUDIT_RECORD = re.compile(r"^type=(SYSCALL|SOCKADDR|ANOM_ABEND|USER) msg=audit\((\d{1,12})\.(\d{3}):(\d{1,12})\): (.*)$")
+AUDIT_FIELD = re.compile(r"([a-z0-9_]{1,20})=(\"[^\"]{0,4096}\"|'[^']{0,4096}'|[^ ]{0,8192})")
+MARK = re.compile(r"^'lab-timeline (?:sample shell=(\d{1,9})|end lost=(\d{1,12}|unknown))[ ']")
+LEFT_OUT_MIDDLE = "[... the middle of a very long log is left out ...]"
+X86_64, I386 = "c000003e", "40000003"
+CALLS = {X86_64: {59: "execve", 322: "execveat", 56: "clone", 435: "clone3", 57: "fork", 58: "vfork", 231: "exit_group",
+                  62: "kill", 200: "tkill", 234: "tgkill", 42: "connect", 44: "sendto"},
+         I386: {11: "execve", 358: "execveat", 120: "clone", 435: "clone3", 2: "fork", 190: "vfork", 252: "exit_group",
+                37: "kill", 238: "tkill", 270: "tgkill", 362: "connect", 369: "sendto", 102: "socketcall"}}
+SOCKETCALLS = {3: "connect", 11: "sendto"}
+STARTS = ("clone", "clone3", "fork", "vfork")
+LAUNCHER = ("/usr/bin/setsid", "/bin/setsid")
+RESOLVER_SOCKET = "/run/systemd/resolve/io.systemd.Resolve"
+RESOLVER_STUBS = ("127.0.0.53", "127.0.0.54")
+ERRORS = {1: "not permitted", 2: "a file is missing", 8: "wrong kind of program", 12: "out of memory", 13: "permission denied",
+          20: "a folder is missing", 26: "the file is busy"}
+SIGNALS = {1: "hangup", 2: "interrupt", 3: "quit", 4: "illegal instruction", 5: "trap", 6: "aborted", 7: "bus error",
+           8: "arithmetic error", 9: "killed", 11: "segmentation fault", 13: "broken pipe", 15: "terminated", 24: "CPU time limit",
+           25: "file size limit", 31: "bad system call"}
+
+
+def audit_fields(text):
+    return {key: value for key, value in AUDIT_FIELD.findall(text)}
+
+
+def audit_number(value, base=10):
+    """A number of an audit field (hexadecimal ones with base 16), or None."""
+    try:
+        return int(value, base) if isinstance(value, str) and 0 < len(value) <= 20 else None
+    except ValueError:
+        return None
+
+
+def audit_path(value):
+    """A path field as the kernel writes it: quoted, or in hexadecimal when it holds odd characters."""
+    if not isinstance(value, str):
+        return None
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return value[1:-1]
+    if value and len(value) % 2 == 0 and re.fullmatch(r"[0-9A-F]{2,8192}", value):
+        return bytes.fromhex(value).decode("utf-8", "replace")
+    return None
+
+
+def socket_address(saddr):
+    """("inet", ip, port), ("unix", path) or None, from the hexadecimal sockaddr of a SOCKADDR record."""
+    if not isinstance(saddr, str) or not re.fullmatch(r"(?:[0-9A-Fa-f]{2}){2,128}", saddr):
+        return None
+    raw = bytes.fromhex(saddr)
+    family = int.from_bytes(raw[:2], "little")
+    if family == 2 and len(raw) >= 8:
+        return ("inet", str(ipaddress.IPv4Address(raw[4:8])), int.from_bytes(raw[2:4], "big"))
+    if family == 10 and len(raw) >= 24:
+        ip = ipaddress.IPv6Address(raw[8:24])
+        return ("inet", str(ip.ipv4_mapped or ip), int.from_bytes(raw[2:4], "big"))
+    if family == 1:
+        path = raw[2:].split(b"\0", 1)[0] if raw[2:3] != b"\0" else b""
+        return ("unix", path.decode("utf-8", "replace"))
+    return None
+
+
+def tries_network(where):
+    """Is this address one of the network (a lookup through the machine's resolver counts)?"""
+    if where[0] == "unix":
+        return where[1].startswith(RESOLVER_SOCKET)
+    _, ip, number = where
+    if ip in RESOLVER_STUBS and number == 53:
+        return True
+    parsed = ipaddress.ip_address(ip)
+    return not (parsed.is_loopback or parsed.is_unspecified)
+
+
+def read_timeline(data):
+    """What the timeline says of the sample's processes: a dict with "state" (missing, capped,
+    unreadable or whole), "events" [(seconds since the start, kind, details)] of the sample's
+    process tree only (the processes the lab shell's setsid started, all they started, also those
+    that went on with process 1 as parent), "others" (records of other processes after the
+    start), "lost" (the kernel's count, or None), "first" (the first process) and "ended" (the
+    processes seen to end)."""
+    out = {"state": "missing", "events": [], "others": 0, "lost": None, "first": None, "ended": set(), "tree": set()}
+    if data is None or not data.strip():
+        return out
+    lines = data.decode("utf-8", "replace").splitlines()
+    if not lines or not TIMELINE_START.fullmatch(lines[0]) or any(line == LEFT_OUT_MIDDLE for line in lines):
+        out["state"] = "unreadable"
+        return out
+    records, shell, start, ended, capped = {}, None, None, False, False
+    order = []
+    for line in lines[1:]:
+        if line == "LAB-TIMELINE capped":
+            capped = capped or not ended
+            continue
+        if line == "LAB-TIMELINE end":
+            break
+        found = AUDIT_RECORD.fullmatch(line)
+        if not found:
+            continue  # a line cut short, or not a record
+        kind, seconds, millis, serial, rest = found.groups()
+        when = int(seconds) + int(millis) / 1000
+        if kind == "USER":
+            mark = MARK.search(audit_fields(rest).get("msg", "") + " ") if audit_fields(rest).get("uid") == "0" else None
+            if mark and mark.group(1) and shell is None:
+                shell, start = int(mark.group(1)), when
+            elif mark and mark.group(2) and shell is not None:
+                out["lost"] = None if mark.group(2) == "unknown" else int(mark.group(2))
+                ended = True
+            continue
+        if shell is None or ended:
+            continue
+        key = int(serial)
+        if key not in records:
+            records[key] = {"when": when}
+            order.append(key)
+        records[key][kind] = audit_fields(rest)
+    if capped:
+        out["state"] = "capped"
+        return out
+    if shell is None or not ended:
+        out["state"] = "unreadable"
+        return out
+    out["state"] = "whole"
+    lab, tree, roots, exe_of = {shell}, set(), [], {}
+    for key in order:
+        record = records[key]
+        when = round(record["when"] - start, 1)
+        crash = record.get("ANOM_ABEND")
+        if crash is not None:
+            pid, signal = audit_number(crash.get("pid")), audit_number(crash.get("sig"))
+            if pid in tree and signal is not None:
+                out["events"].append((when, "crash", (pid, signal)))
+                out["ended"].add(pid)
+            else:
+                out["others"] += 1
+            continue
+        call = record.get("SYSCALL")
+        if call is None:
+            continue
+        pid, ppid = audit_number(call.get("pid")), audit_number(call.get("ppid"))
+        number = audit_number(call.get("syscall"))
+        name = CALLS.get(call.get("arch"), {}).get(number)
+        if name == "socketcall":
+            name = SOCKETCALLS.get(audit_number(call.get("a0"), 16))
+        if pid is None or name is None:
+            out["others"] += 1
+            continue
+        exe = audit_path(call.get("exe"))
+        if pid not in tree and pid not in lab:
+            if ppid in tree:
+                tree.add(pid)
+            elif ppid in lab and exe_of.get(ppid) in LAUNCHER:
+                tree.add(pid)
+                roots.append(pid)
+            elif ppid in lab:
+                lab.add(pid)
+        if exe is not None:
+            exe_of[pid] = exe
+        result = audit_number(call.get("exit"))
+        if name in STARTS and call.get("success") == "yes" and result and result > 0:
+            if pid in tree:
+                tree.add(result)
+            elif pid in lab and exe in LAUNCHER:
+                tree.add(result)
+                roots.append(result)
+            elif pid in lab:
+                lab.add(result)
+            continue
+        if pid not in tree:
+            out["others"] += 1
+            continue
+        if name in ("execve", "execveat"):
+            if call.get("success") == "yes":
+                out["events"].append((when, "started", (pid, exe)))
+            else:
+                out["events"].append((when, "failed", (pid, -result if result is not None and result < 0 else None)))
+        elif name in ("connect", "sendto"):
+            where = socket_address(record.get("SOCKADDR", {}).get("saddr"))
+            if where is not None:
+                out["events"].append((when, name, (pid, where)))
+        elif name == "exit_group":
+            code = audit_number(call.get("a0"), 16)
+            out["events"].append((when, "exit", (pid, None if code is None else code & 0xFF)))
+            out["ended"].add(pid)
+        elif name in ("kill", "tkill", "tgkill"):
+            target, signal = (call.get("a1"), call.get("a2")) if name == "tgkill" else (call.get("a0"), call.get("a1"))
+            target, signal = audit_number(target, 16), audit_number(signal, 16)
+            if signal:
+                whom = "every" if target is not None and target >= 0x80000000 else "own" if target in tree else "other"
+                out["events"].append((when, "signal", (pid, signal, whom)))
+    out["first"] = roots[0] if roots else None
+    out["tree"] = tree
+    return out
+
+
 CLEAN_NAME = re.compile(r"[a-z0-9-]{1,30}")
 
 
@@ -539,6 +738,58 @@ def lines_for(folder, clean=None):
         out.append("clean test: " + ("passed" if not failed and not missing and runs else
                                      "FAILED: " + " ".join(failed + [f"{n}-did-not-run" for n in missing])))
     return out
+
+
+TIMELINE_CHECKS = ["recorded", "in-order", "lost-counted", "quiet-logs", "serial-closed", "without-timeline", "same-findings"]
+TIMELINE_NOTE_LOGS = re.compile(rb"^LAB: timeline note kernel-log (\d{1,9}) journal (\d{1,9})\r?$", re.M)
+TIMELINE_NOTE_SERIAL = re.compile(rb"^LAB: timeline note serial ([0-7]{3,4}):([a-z_][a-z0-9_-]{0,31}) anna-writes (yes|no)\r?$", re.M)
+SHELLS = ("/usr/bin/dash", "/usr/bin/bash", "/bin/dash", "/bin/bash", "/bin/sh", "/usr/bin/sh")
+
+
+def in_order(timeline):
+    """Did the lab's test program (lab.py, TIMELINE_PROGRAM) show, in this order: its start, a
+    shell it started, its connection attempt to 10.77.0.1 port 9, and its own end with code 3?"""
+    first = timeline["first"]
+    wanted = [lambda kind, d: kind == "started" and d[0] == first,
+              lambda kind, d: kind == "started" and d[0] != first and d[1] in SHELLS,
+              lambda kind, d: kind == "connect" and d[1] == ("inet", "10.77.0.1", 9),
+              lambda kind, d: kind == "exit" and d == (first, 3)]
+    for _, kind, details in timeline["events"]:
+        if wanted and wanted[0](kind, details):
+            wanted.pop(0)
+    return first is not None and not wanted
+
+
+def timeline_test_lines(folder):
+    """The test of the timeline (lab.py timeline-test): the lab's own program with the timeline
+    (the first run) and without it (the second). One line per check, and the closing line."""
+    runs = sorted((p for p in (folder / "raw").iterdir() if p.is_dir() and not p.is_symlink() and RUN.fullmatch(p.name)),
+                  key=lambda p: int(p.name.rsplit("-", 1)[1]) if p.name.rsplit("-", 1)[-1].isdigit() else 0) if (folder / "raw").is_dir() else []
+    passed = dict.fromkeys(TIMELINE_CHECKS, False)
+    if len(runs) == 2:
+        (with_log, without_log) = (regular(r / "console.log") or b"" for r in runs)
+        timeline = read_timeline(regular(runs[0] / "timeline.log"))
+        passed["recorded"] = timeline["state"] == "whole"
+        passed["in-order"] = passed["recorded"] and in_order(timeline)
+        passed["lost-counted"] = passed["recorded"] and timeline["lost"] is not None
+        logs = TIMELINE_NOTE_LOGS.findall(with_log)
+        passed["quiet-logs"] = logs == [(b"0", b"0")]
+        serial = TIMELINE_NOTE_SERIAL.findall(with_log)
+        passed["serial-closed"] = serial == [(b"600", b"root", b"no")]
+        passed["without-timeline"] = (b"LAB: timeline not recorded" in without_log and b"LAB: timeline recording" not in without_log
+                                      and read_timeline(regular(runs[1] / "timeline.log"))["state"] == "missing")
+        reports = [(load(r / "report.json"), load(r / "before.json")) for r in runs]
+        if all(after is not None and before is not None for after, before in reports):
+            news, verdicts = [], []
+            for (after, before), log in zip(reports, (with_log, without_log)):
+                seen = {identity(f) for f in before["findings"]}
+                new = [f for f in after["findings"] if identity(f) not in seen]
+                news.append(counted(new))
+                verdicts.append(verdict(new, new_connections(after, before), new_connections(after, before, lookups=True), log))
+            passed["same-findings"] = news[0] == news[1] and verdicts[0] == verdicts[1]
+    out = [f"timeline {check}: {'passed' if ok else 'failed'}" for check, ok in passed.items()]
+    failed = [check for check, ok in passed.items() if not ok]
+    return out, "timeline test: " + ("passed" if not failed else "FAILED: " + " ".join(failed))
 
 
 DESKTOP_NAMES = ["kde", "gnome", "xfce", "cinnamon", "mate", "lxqt"]
@@ -789,6 +1040,11 @@ def main():
     if args[:1] == ["--nightly"]:
         folder = pathlib.Path(args[1])
         lines, closing = nightly_lines(folder)
+        (folder / "summary.txt").write_text("\n".join(header + lines + [closing]) + "\n")
+        return 0 if closing.endswith("passed") else 1
+    if args[:1] == ["--timeline-test"]:
+        folder = pathlib.Path(args[1])
+        lines, closing = timeline_test_lines(folder)
         (folder / "summary.txt").write_text("\n".join(header + lines + [closing]) + "\n")
         return 0 if closing.endswith("passed") else 1
     if args[:1] == ["--helper"]:

@@ -33,6 +33,17 @@ apt-get install -y --no-install-recommends xvfb xauth fuse3 libfuse2t64 libgtk-3
     libxcb-xinerama0 libxcb-xkb1 libdbus-1-3 libpci3 libopengl0 libglx0 || fail "libraries for the false-alarm test"
 # AppImages call "fusermount", which FUSE 3 names fusermount3
 [ -e /usr/bin/fusermount ] || ln -s fusermount3 /usr/bin/fusermount
+# The timeline of a sample run (guest-detonate.sh, timeline_start): the audit daemon, switched off.
+# Only a run of a real sample starts it, with its own settings under /run; the false-alarm,
+# nightly, helper and lexer runs never do. Not in the machines of the desktop false-alarm test
+# ("hold"), which must stay as a person's desktop is.
+if [ "$hold" != hold ]; then
+    apt-get install -y --no-install-recommends auditd || fail "the audit daemon"
+    systemctl disable --now auditd.service || fail "switching the audit daemon off"
+    if [ -e /usr/lib/systemd/system/audit-rules.service ]; then
+        systemctl disable audit-rules.service || fail "switching the audit rules off"
+    fi
+fi
 if [ "$desktop" != none ]; then
     apt-get install -y "task-$desktop-desktop" task-desktop || fail "desktop"
     # For the test of the scanner's pkexec helper: anna is an administrator (group sudo, as the

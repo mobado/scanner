@@ -70,6 +70,136 @@ send() {
     } >/dev/ttyS1
 }
 
+# The timeline of a real sample's run (summarize.py, timeline lines and "course:"): the kernel's
+# audit records of the programs started, the connections tried, the ends and the crashes, from
+# before the first scan until the wait is over, streamed out on the third serial port
+# (timeline.log). The audit daemon of the desktop layer (guest-system.sh) runs with settings of its
+# own under /run: its log is there, nothing goes to the console, the kernel log or the journal,
+# and a full queue loses records (counted) instead of slowing a program down. No program is put
+# around the sample: it starts as before. Only root can write to the port; a sample that gets root
+# can write to it too, and the summary says so.
+timeline=/run/lab-audit
+timeline_start() {
+    if [ "${AUDIT:-yes}" != yes ] || [ ! -x /usr/sbin/auditd ] || [ ! -c /dev/ttyS2 ]; then
+        echo "LAB: timeline not recorded"
+        return 0
+    fi
+    chown root:root /dev/ttyS2 && chmod 0600 /dev/ttyS2 && stty -F /dev/ttyS2 raw -echo || {
+        echo "LAB: timeline not recorded"
+        return 0
+    }
+    mkdir -p -m 0700 "$timeline" "$timeline/plugins.d"
+    cat >"$timeline/auditd.conf" <<END
+local_events = yes
+write_logs = yes
+log_file = $timeline/audit.log
+log_group = root
+log_format = RAW
+flush = NONE
+freq = 0
+max_log_file = 40
+num_logs = 2
+max_log_file_action = ROTATE
+space_left = 2
+space_left_action = IGNORE
+admin_space_left = 1
+admin_space_left_action = IGNORE
+disk_full_action = IGNORE
+disk_error_action = IGNORE
+name_format = NONE
+q_depth = 2000
+overflow_action = IGNORE
+plugin_dir = $timeline/plugins.d
+END
+    chmod 0600 "$timeline/auditd.conf"
+    # only what the summary reads, at most 10 MB, then one line that says so; the end mark and the
+    # line after it pass in any case
+    cat >"$timeline/stream.awk" <<'END'
+BEGIN {
+    most = 10485760
+    "date +%s.%N" | getline now
+    close("date +%s.%N")
+    line = "LAB-TIMELINE start " now
+    print line
+    fflush()
+    used = length(line) + 1
+}
+/^type=(SYSCALL|SOCKADDR|ANOM_[A-Z_]+|USER) / {
+    mark = index($0, "msg='lab-timeline ") > 0
+    if (!capped && used + length($0) + 1 > most) {
+        capped = 1
+        print "LAB-TIMELINE capped"
+    }
+    if (!capped || mark) {
+        print
+        used += length($0) + 1
+    }
+    fflush()
+    if (index($0, "msg='lab-timeline end ") > 0) {
+        print "LAB-TIMELINE end"
+        fflush()
+        exit
+    }
+}
+END
+    : >"$timeline/audit.log"
+    chmod 0600 "$timeline/audit.log"
+    if ! /usr/sbin/auditd -c "$timeline" >/dev/null 2>&1; then
+        echo "LAB: timeline not recorded"
+        return 0
+    fi
+    i=0
+    while [ $i -lt 20 ] && ! auditctl -s 2>/dev/null | grep -q '^pid [1-9]'; do sleep 0.5; i=$((i + 1)); done
+    {
+        auditctl -D
+        auditctl -b 16384
+        auditctl --backlog_wait_time 0
+        auditctl -f 0
+        auditctl -r 0
+        auditctl --reset-lost
+    } >/dev/null 2>&1
+    mkfifo -m 0600 "$timeline/stream"
+    tail -n +1 -F "$timeline/audit.log" 2>/dev/null >"$timeline/stream" &
+    timeline_tail=$!
+    LC_ALL=C awk -f "$timeline/stream.awk" <"$timeline/stream" >/dev/ttyS2 2>/dev/null &
+    timeline_awk=$!
+    for arch in b64 b32; do
+        for call in execve execveat clone clone3 fork vfork exit_group kill tkill tgkill connect; do
+            auditctl -a always,exit -F arch=$arch -S $call >/dev/null 2>&1 || echo "LAB: timeline note no-rule $arch $call"
+        done
+        # with an address only: a datagram to somewhere
+        auditctl -a always,exit -F arch=$arch -S sendto -F 'a4!=0' >/dev/null 2>&1 || echo "LAB: timeline note no-rule $arch sendto"
+    done
+    # 32-bit programs of old may connect through socketcall (3 connect, 11 sendto)
+    for call in 3 11; do
+        auditctl -a always,exit -F arch=b32 -S socketcall -F a0=$call >/dev/null 2>&1 || echo "LAB: timeline note no-rule b32 socketcall"
+    done
+    auditctl -e 1 >/dev/null 2>&1
+    echo "LAB: timeline recording"
+}
+# the mark the timeline counts from: the lab shell that starts the sample, right before it does
+timeline_mark() {
+    [ -n "${timeline_awk:-}" ] && auditctl -m "lab-timeline sample shell=$$" >/dev/null 2>&1
+    return 0
+}
+# the end: the number of records the kernel lost, the rules removed and auditing off, and the
+# stream given a while to send what it has
+timeline_end() {
+    [ -n "${timeline_awk:-}" ] || return 0
+    lost=$(auditctl -s 2>/dev/null | sed -n 's/^lost \([0-9]\{1,12\}\)$/\1/p')
+    auditctl -m "lab-timeline end lost=${lost:-unknown}" >/dev/null 2>&1
+    auditctl -D >/dev/null 2>&1
+    auditctl -e 0 >/dev/null 2>&1
+    i=0
+    while [ $i -lt 120 ] && kill -0 "$timeline_awk" 2>/dev/null; do sleep 1; i=$((i + 1)); done
+    kill "$timeline_awk" "$timeline_tail" 2>/dev/null
+    echo "LAB: timeline stopped"
+    # the records of the run in the kernel's log and the journal: there should be none
+    echo "LAB: timeline note kernel-log $(dmesg 2>/dev/null | grep -c 'type=1300\|type=SYSCALL') journal $(journalctl -b -o cat 2>/dev/null | grep -c 'type=1300\|type=SYSCALL')"
+    if runuser -u anna -- sh -c ': >>/dev/ttyS2' 2>/dev/null; then anna_writes=yes; else anna_writes=no; fi
+    echo "LAB: timeline note serial $(stat -c %a:%U /dev/ttyS2 2>/dev/null) anna-writes $anna_writes"
+}
+
 # The desktop false-alarm test (DESKTOP_CLEAN in the options): no program is started. anna logs
 # in to the desktop by herself; once the session has fully started the machine is scanned, then
 # again after a restart, and again after apt-get upgrade has installed the updates that were
@@ -666,6 +796,8 @@ if [ -n "${CLEAN:-}" ]; then
     sleep 3
 fi
 
+# a real sample's timeline starts before the first scan, so that the scans are the same with it
+[ -n "${CLEAN:-}" ] || timeline_start
 scan --output /root/before-report.json --baseline-save /root/before.json
 echo "LAB: scan before the sample ended with $?"
 
@@ -740,6 +872,7 @@ else
     echo "LAB: lab shell $$"
     echo "LAB: processes before:"
     ps -eo user=,pid=,ppid=
+    timeline_mark
     for file in "$downloads"/*; do
         [ -f "$file" ] && wanted "$file" || continue
         echo "LAB: starting $(sha256sum "$file" | cut -c1-64) as $RUN_AS"
@@ -748,6 +881,7 @@ else
     cd /
 fi
 sleep "$WAIT"
+timeline_end
 # what the sample did, for the one who reads the log: also what the scanner may not mention
 echo "LAB: what the program complained about:"
 head -c 2000 /root/lab-errors | tr -c '[:print:]\n' '?'
