@@ -1391,10 +1391,10 @@ Copyright: 2020-2024 Unicode, Inc
 License: Unicode-3.0
 Comment: yoke 0.8.4, linked into /usr/bin/scanner; copyright from its licence files.
 
-Files: cargo-registry/zbus-5.19.0/*
+Files: cargo-registry/zbus-5.19.2/*
 Copyright: 2024 Zeeshan Ali Khan & zbus contributors
 License: MIT
-Comment: zbus 5.19.0, linked into /usr/bin/scanner; copyright from its licence files.
+Comment: zbus 5.19.2, linked into /usr/bin/scanner; copyright from its licence files.
 
 Files: cargo-registry/zbus-lockstep-0.5.2/*
 Copyright: the authors named in its Cargo.toml: Luuk van der Duim <luukvanderduim@gmail.com>, Tait Hoyem<tait@tait.tech>
@@ -1442,15 +1442,15 @@ Copyright: the authors named in its Cargo.toml: David Tolnay <dtolnay@gmail.com>
 License: MIT
 Comment: zmij 1.0.23, linked into /usr/bin/scanner; no copyright line in its licence files: credited to the authors its Cargo.toml names.
 
-Files: cargo-registry/zvariant-5.15.1/*
+Files: cargo-registry/zvariant-5.15.2/*
 Copyright: 2024 Zeeshan Ali Khan & zbus contributors
 License: MIT
-Comment: zvariant 5.15.1, linked into /usr/bin/scanner; copyright from its licence files.
+Comment: zvariant 5.15.2, linked into /usr/bin/scanner; copyright from its licence files.
 
-Files: cargo-registry/zvariant_utils-4.2.0/*
+Files: cargo-registry/zvariant_utils-4.2.1/*
 Copyright: the authors named in its Cargo.toml: Zeeshan Ali Khan <zeeshanak@gnome.org>, turbocooler <turbocooler@cocaine.ninja>
 License: MIT
-Comment: zvariant_utils 4.2.0, linked into /usr/bin/scanner; no copyright line in its licence files: credited to the authors its Cargo.toml names.
+Comment: zvariant_utils 4.2.1, linked into /usr/bin/scanner; no copyright line in its licence files: credited to the authors its Cargo.toml names.
 
 Files: rust-src/library/vendor/addr2line-0.27.1/*
 Copyright: 2016-2018 The gimli Developers
