@@ -93,6 +93,7 @@ mod login_rules_checks;
 mod logrotate_checks;
 mod long_line_checks;
 mod mail_log_program_checks;
+mod main_thread_gone_checks;
 mod malware_checks;
 mod mirai_checks;
 mod module_file_checks;

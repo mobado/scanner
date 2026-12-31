@@ -29,7 +29,7 @@ pub(super) fn check_masquerade(ctx: &ScanCtx, col: &mut Collector) {
         if crate::deadline::passed() {
             break;
         }
-        if p.state == 'Z' || crate::procinfo::is_own_process(ctx.sys, p) {
+        if p.is_dead() || crate::procinfo::is_own_process(ctx.sys, p) {
             continue;
         }
         let kthread_like = |n: &str| cfg.kernel_thread_prefixes.iter().any(|k| n.starts_with(k.as_str()));

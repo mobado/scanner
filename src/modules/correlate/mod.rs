@@ -560,7 +560,7 @@ fn pretenders<'a>(ctx: &ScanCtx<'a>) -> BTreeMap<String, (String, Vec<&'a ProcIn
                 // proc-unchecked: only names the file whose hash is taken; the hash is then compared with the program's own
                 format!("/proc/{}/root{exe}", posing.processes[0].pid)
             };
-            let processes: Vec<&ProcInfo> = posing.processes.into_iter().filter(|p| p.state != 'Z').collect();
+            let processes: Vec<&ProcInfo> = posing.processes.into_iter().filter(|p| !p.is_dead()).collect();
             (!processes.is_empty()).then(|| (real, (posing.claimed.to_string(), processes)))
         })
         .collect()
@@ -575,7 +575,7 @@ struct Running<'a> {
 
 fn running_programs<'a>(ctx: &ScanCtx<'a>) -> Running<'a> {
     let mut processes: BTreeMap<String, Vec<&ProcInfo>> = BTreeMap::new();
-    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.state != 'Z' && !p.forged()) {
+    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && !p.is_dead() && !p.forged()) {
         if let Some(exe) = p.exe_path().filter(|_| !crate::procinfo::is_own_process(ctx.sys, p)) {
             processes.entry(exe.to_string()).or_default().push(p);
         }

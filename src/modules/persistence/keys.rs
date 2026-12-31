@@ -245,7 +245,7 @@ pub(crate) const KEY_PROGRAMS: [&str; 14] = [
 
 pub(crate) fn check_loaded(ctx: &ScanCtx, col: &mut Collector) {
     let mut unread = Vec::new();
-    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && p.state != 'Z') {
+    for p in ctx.processes.iter().filter(|p| !p.is_kernel_thread() && !p.is_dead()) {
         if crate::deadline::passed() {
             break;
         }

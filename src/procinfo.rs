@@ -65,6 +65,11 @@ pub struct ProcInfo {
     /// [`ProcInfo::spaced_secrets`]); never written anywhere.
     #[serde(skip)]
     pub spaced_cut: Vec<(String, String)>,
+    /// A thread that still runs, when the main thread has ended (`pthread_exit` in `main`) and the
+    /// kernel shows the process as a zombie: its program, command line, open files and memory map
+    /// are read through `/proc/<pid>/task/<tid>/` (see [`ProcInfo::dir`]).
+    #[serde(default)]
+    pub live_thread: Option<u32>,
 }
 
 /// What a command line that was cut held in all.
@@ -183,6 +188,20 @@ impl ProcInfo {
         }
     }
 
+    /// The folder in `/proc` to read the process's program, files and memory from: its own, or that
+    /// of a thread that still runs when the main thread has ended ([`ProcInfo::live_thread`]).
+    pub fn dir(&self) -> String {
+        match self.live_thread {
+            Some(tid) => format!("/proc/{}/task/{tid}", self.pid),
+            None => format!("/proc/{}", self.pid),
+        }
+    }
+
+    /// A real zombie: it has ended, and no thread of it runs on.
+    pub fn is_dead(&self) -> bool {
+        self.state == 'Z' && self.live_thread.is_none()
+    }
+
     pub fn cmdline_str(&self) -> String {
         if self.cmdline.is_empty() {
             format!("[{}]", self.comm)
@@ -195,7 +214,7 @@ impl ProcInfo {
     /// cannot tell what it is? (An exiting process has no program file any more.)
     pub fn name_erased(&self) -> bool {
         let blank = |text: &str| text.chars().all(|c| c.is_whitespace() || c.is_control());
-        self.state != 'Z'
+        !self.is_dead()
             && !self.is_kernel_thread()
             && self.exe.is_some()
             && blank(&self.comm)
@@ -222,26 +241,26 @@ impl ProcInfo {
         let same_start = sys.read_string(format!("/proc/{}/stat", self.pid)).ok().as_deref().and_then(start_ticks_of)
             == Some(started);
         // ... and the same program file: execve() keeps the start time
-        same_start && self.exe_id.is_none_or(|id| program_file(sys, self.pid) == Some(id))
+        same_start && self.exe_id.is_none_or(|id| program_file_at(sys, &self.dir()) == Some(id))
     }
 
     /// The text of `/proc/<pid>/<name>` (`status`, `cgroup`...), only if the process is still this
     /// one after it was read (see [`Self::is_still_there`]).
     pub fn read_file(&self, sys: &SysRoot, name: &str) -> Option<String> {
-        let text = sys.read_string(format!("/proc/{}/{name}", self.pid)).ok()?;
+        let text = sys.read_string(format!("{}/{name}", self.dir())).ok()?;
         self.is_still_there(sys).then_some(text)
     }
 
     /// The bytes of `/proc/<pid>/<name>` (`environ`), checked as [`Self::read_file`] is.
     pub fn read_file_bytes(&self, sys: &SysRoot, name: &str) -> Option<Vec<u8>> {
-        let bytes = sys.read_bytes(format!("/proc/{}/{name}", self.pid)).ok()?;
+        let bytes = sys.read_bytes(format!("{}/{name}", self.dir())).ok()?;
         self.is_still_there(sys).then_some(bytes)
     }
 
     /// The whole of `/proc/<pid>/<name>` (`maps`) up to `limit` bytes, or nothing if it is longer or
     /// the process is not the same any more.
     pub fn read_file_whole(&self, sys: &SysRoot, name: &str, limit: u64) -> Option<Vec<u8>> {
-        let bytes = sys.read_whole(format!("/proc/{}/{name}", self.pid), limit).ok()?;
+        let bytes = sys.read_whole(format!("{}/{name}", self.dir()), limit).ok()?;
         self.is_still_there(sys).then_some(bytes)
     }
 
@@ -554,7 +573,44 @@ pub fn status_field<'a>(status: &'a str, key: &str) -> Option<&'a str> {
 /// parentheses may contain spaces, so the fields are counted from its end.
 /// The device and inode of the file a process runs, as the kernel names them.
 fn program_file(sys: &SysRoot, pid: u32) -> Option<(u64, u64)> {
-    crate::mounts::FileId::of(sys, &format!("/proc/{pid}/exe")).map(|id| (id.dev, id.ino))
+    program_file_at(sys, &format!("/proc/{pid}"))
+}
+
+/// The device and inode of the program file of the process or thread whose `/proc` folder is `dir`.
+fn program_file_at(sys: &SysRoot, dir: &str) -> Option<(u64, u64)> {
+    crate::mounts::FileId::of(sys, &format!("{dir}/exe")).map(|id| (id.dev, id.ino))
+}
+
+/// The most threads of a zombie process that are looked at for one that still runs.
+const THREADS_LOOKED_AT: usize = 4096;
+
+/// A thread of process `pid` that still runs, its main thread being a zombie: the lowest thread
+/// id that is not the process's own, whose state is not Z or X and whose program file can be read.
+/// `None` for a real zombie (one thread, or none left).
+fn live_thread(sys: &SysRoot, pid: u32, status: Option<&str>) -> Option<u32> {
+    let threads: u32 =
+        status.and_then(|st| status_field(st, "Threads")).and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    if threads < 2 {
+        return None;
+    }
+    let mut tids: Vec<u32> = sys
+        .dir_names(format!("/proc/{pid}/task"))
+        .into_iter()
+        .take(THREADS_LOOKED_AT)
+        .filter_map(|name| name.parse().ok())
+        .filter(|tid| *tid != pid)
+        .collect();
+    tids.sort_unstable();
+    tids.into_iter().find(|tid| {
+        let dir = format!("/proc/{pid}/task/{tid}");
+        let running = sys
+            .read_string(format!("{dir}/stat"))
+            .ok()
+            .as_deref()
+            .and_then(parse_stat)
+            .is_some_and(|(_, state, _, _)| state != 'Z' && state != 'X');
+        running && sys.read_link(format!("{dir}/exe")).is_some()
+    })
 }
 
 pub(crate) fn start_ticks_of(stat: &str) -> Option<u64> {
@@ -690,6 +746,15 @@ fn read_once(sys: &SysRoot, pid: u32, between: &mut dyn FnMut()) -> Reading {
     if info.comm.is_empty() {
         info.comm = sys.read_string(format!("{base}/comm")).map(|s| s.trim().to_string()).unwrap_or_default();
     }
+    // a main thread that has ended while other threads run on: what belongs to the program is read
+    // through one of them
+    if info.state == 'Z' {
+        info.live_thread = live_thread(sys, pid, status.as_deref());
+        if info.live_thread.is_some() {
+            info.exe_id = program_file_at(sys, &info.dir());
+        }
+    }
+    let base = info.dir();
 
     if let Ok(raw) = sys.read_bytes(format!("{base}/cmdline")) {
         info.cmdline =
@@ -697,7 +762,7 @@ fn read_once(sys: &SysRoot, pid: u32, between: &mut dyn FnMut()) -> Reading {
         limit_cmdline(&mut info, CMDLINE_BYTES, CMDLINE_ARGS);
     }
     info.exe = sys.read_link(format!("{base}/exe"));
-    info.mounts = info.exe.as_deref().and_then(|exe| mounts::examine(sys, pid, exe));
+    info.mounts = info.exe.as_deref().and_then(|exe| mounts::examine_at(sys, pid, &base, exe));
     // a forged path that looks installed is shown as reachable from here, so that no check mistakes
     // it for the installed file; a path in a place the user's programs can write to stays as it is,
     // and gets a closer look
@@ -727,11 +792,11 @@ fn read_once(sys: &SysRoot, pid: u32, between: &mut dyn FnMut()) -> Reading {
     // the same process still: a process that has gone, or one that took its id, is not this one
     match info.start_ticks {
         Some(started) => {
-            let now = sys.read_string(format!("{base}/stat")).ok().as_deref().and_then(start_ticks_of);
+            let now = sys.read_string(format!("/proc/{pid}/stat")).ok().as_deref().and_then(start_ticks_of);
             if now != Some(started) {
                 return Reading::Gone;
             }
-            if info.exe_id.is_some_and(|id| program_file(sys, pid) != Some(id)) {
+            if info.exe_id.is_some_and(|id| program_file_at(sys, &base) != Some(id)) {
                 return Reading::OtherProgram;
             }
         }

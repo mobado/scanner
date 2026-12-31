@@ -56,8 +56,11 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
         if crate::deadline::passed() {
             break;
         }
-        if p.is_kernel_thread() || p.state == 'Z' || crate::procinfo::is_own_process(ctx.sys, p) {
+        if p.is_kernel_thread() || p.is_dead() || crate::procinfo::is_own_process(ctx.sys, p) {
             continue;
+        }
+        if p.live_thread.is_some() {
+            col.push(main_thread_gone(ctx, p));
         }
         if p.program_changing {
             col.push(program_changing(ctx, p));
@@ -222,7 +225,7 @@ fn audit_odd_places(ctx: &ScanCtx, col: &mut Collector) {
     let mut candidates: Vec<(&ProcInfo, &str, String)> = Vec::new();
     for p in ctx.processes {
         if p.is_kernel_thread()
-            || p.state == 'Z'
+            || p.is_dead()
             || !paths_are_the_hosts(ctx, p)
             || crate::procinfo::is_own_process(ctx.sys, p)
         {
@@ -287,7 +290,7 @@ fn audit_command_code(ctx: &ScanCtx, col: &mut Collector, uptime: Option<f64>) {
     };
     let mut candidates = Vec::new();
     for p in ctx.processes {
-        if p.is_kernel_thread() || p.state == 'Z' || p.forged() || p.cmdline_cut.is_some() {
+        if p.is_kernel_thread() || p.is_dead() || p.forged() || p.cmdline_cut.is_some() {
             continue;
         }
         let Some(exe) = p.exe_path().filter(|e| !p.exe_deleted() && e.starts_with('/')) else { continue };
@@ -399,6 +402,34 @@ fn cut_command_lines(ctx: &ScanCtx, col: &mut Collector) {
 }
 
 /// A process that ran another program at every reading (see `ProcInfo::program_changing`).
+/// A process whose main thread has ended while other threads run on: a process list shows it as a
+/// zombie, with no program, command line or open files, while it keeps running.
+fn main_thread_gone(ctx: &ScanCtx, p: &ProcInfo) -> Finding {
+    let user = crate::procinfo::user_name(&ctx.accounts, p.uid);
+    let tid = p.live_thread.unwrap_or(p.pid);
+    let program = p.exe.as_deref().unwrap_or("?");
+    Finding::new(
+        Severity::Medium,
+        MODULE,
+        "PROC-MAIN-THREAD-GONE",
+        format!("A process of {user} looks dead but runs on in another thread: {}", p.display_name()),
+    )
+    .pid(p.pid)
+    .evidence(format!(
+        // proc-unchecked: text for the person, not a read
+        "PID {} (user {user}, parent PID {}) is a zombie (state Z), and its thread {tid} still runs\nexe={program} (read through /proc/{}/task/{tid})\ncmdline=\"{}\"",
+        p.pid,
+        p.ppid,
+        p.pid,
+        clip(&p.cmdline_str(), 300)
+    ))
+    .about([p.subject(ctx)])
+    .description("The process's main thread has ended while its other threads run on. A process list then shows it as a zombie, a process that has ended, without its program, command line or open files, while it still runs and holds them. Programs very rarely end their main thread this way; malware can, to look dead. Its program and connections are checked through the thread that runs.")
+    .verify(Verify::cmd("ls").arg(format!("/proc/{}/task", p.pid)))
+    .verify(Verify::cmd("ls -l").arg(format!("/proc/{}/task/{tid}/exe", p.pid)))
+    .verify(Verify::cmd("cat").arg(format!("/proc/{}/task/{tid}/cmdline", p.pid)))
+}
+
 fn program_changing(ctx: &ScanCtx, p: &ProcInfo) -> Finding {
     let user = crate::procinfo::user_name(&ctx.accounts, p.uid);
     let parent = ctx.processes.iter().find(|q| q.pid == p.ppid).map(|q| q.display_name()).unwrap_or_else(|| "?".into());

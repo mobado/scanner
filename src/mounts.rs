@@ -149,21 +149,30 @@ pub fn executable_mappings(maps: &str) -> impl Iterator<Item = Mapping<'_>> {
 /// Compare what process `pid` shows as its program (`exe`) with the real files. `None` when it
 /// sees the same files as the host, which is true for nearly every process.
 pub fn examine(sys: &SysRoot, pid: u32, exe: &str) -> Option<Mounts> {
+    // proc-unchecked: the callers check the process after the whole examination
+    examine_at(sys, pid, &format!("/proc/{pid}"), exe)
+}
+
+/// [`examine`], with the process's namespaces, mount table and program read from `dir`: its own
+/// `/proc` folder, or that of a thread that still runs when the main thread has ended.
+pub fn examine_at(sys: &SysRoot, pid: u32, dir: &str, exe: &str) -> Option<Mounts> {
     // proc-unchecked: pid 1, or the scanner itself
     let link = |who: &str, kind: &str| sys.read_link(format!("/proc/{who}/ns/{kind}"));
+    // proc-unchecked: called from read_proc, whose final check covers it
+    let its = |kind: &str| sys.read_link(format!("{dir}/ns/{kind}"));
     // without a namespace of our own to compare with (a test folder, a mounted disk) there is
     // nothing to compare
     let own = link("self", "mnt")?;
-    let namespace = link(&pid.to_string(), "mnt").unwrap_or_default();
+    let namespace = its("mnt").unwrap_or_default();
     // the scanner itself may run in a systemd sandbox, so PID 1's namespace also counts as the host's
     if namespace == own || link("1", "mnt").is_some_and(|host| host == namespace) {
         return None;
     }
     // a namespace that cannot be read counts as made by the user
-    let user_made = link(&pid.to_string(), "user") != link("1", "user").or_else(|| link("self", "user"));
+    let user_made = its("user") != link("1", "user").or_else(|| link("self", "user"));
     let (table, state) = crate::sys::read_mount_table(
         // proc-unchecked: called from read_proc, whose final check covers it
-        sys.find(format!("/proc/{pid}/mountinfo")).and_then(|found| crate::sys::read_found(&found)),
+        sys.find(format!("{dir}/mountinfo")).and_then(|found| crate::sys::read_found(&found)),
     );
     let table_unknown = state != crate::sys::TableState::Known;
     if table_unknown {
@@ -171,7 +180,7 @@ pub fn examine(sys: &SysRoot, pid: u32, exe: &str) -> Option<Mounts> {
     }
     let fuse = crate::sys::user_fuse_mounts(&table).into_iter().map(|(point, _)| point).collect();
     let mut mounts = Mounts { namespace, user_made, fuse, table_unknown, ..Default::default() };
-    judge_program(sys, pid, exe, &mut mounts);
+    judge_program_at(sys, pid, dir, exe, &mut mounts);
     Some(mounts)
 }
 
@@ -198,13 +207,18 @@ pub fn app_is_from_flatpak(sys: &SysRoot, pid: u32) -> bool {
 
 /// Work out what the program file of a process with its own mount namespace really is.
 pub fn judge_program(sys: &SysRoot, pid: u32, exe: &str, mounts: &mut Mounts) {
+    // proc-unchecked: the callers check the process after the whole examination
+    judge_program_at(sys, pid, &format!("/proc/{pid}"), exe, mounts)
+}
+
+fn judge_program_at(sys: &SysRoot, pid: u32, dir: &str, exe: &str, mounts: &mut Mounts) {
     let (path, deleted) = match exe.strip_suffix(" (deleted)") {
         Some(path) => (path, true),
         None => (exe, false),
     };
     // a file in a user's FUSE file system is not queried, so nothing is known about it
     // proc-unchecked: called from read_proc, whose final check covers it
-    let real = (!mounts.in_fuse(path)).then(|| FileId::of(sys, &format!("/proc/{pid}/exe"))).flatten();
+    let real = (!mounts.in_fuse(path)).then(|| FileId::of(sys, &format!("{dir}/exe"))).flatten();
     let here = here_at(sys, path);
     mounts.installed_here = here.is_some();
     if real.zip(here).is_some_and(|(a, b)| a.same(b)) {
