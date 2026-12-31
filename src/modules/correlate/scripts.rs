@@ -204,34 +204,91 @@ impl Reading<'_> {
 /// (`<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`; not the here-string `<<<`), which end at a line
 /// that is the word alone (with tabs before it after `<<-`).
 fn outside_here_documents(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
-    let mut ends: Vec<String> = Vec::new();
-    for line in text.lines() {
-        if let Some(end) = ends.first() {
-            if line.trim_start_matches('\t').trim_end() == end {
-                ends.remove(0);
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at];
+        out.push(line);
+        at += 1;
+        // each here-document of the line in turn; one without its end word is none (the shell
+        // would read to the end of the file as its body, so its lines are read as they stand)
+        for (word, tabs) in here_documents_opened(line) {
+            let ends = |l: &&str| if tabs { l.trim_start_matches('\t') } else { l }.trim_end() == word;
+            if let Some(n) = lines[at..].iter().position(ends) {
+                at += n + 1;
             }
+        }
+    }
+    out
+}
+
+/// The here-documents a line opens, in order: (the end word without its quotes, whether tabs may
+/// stand before it, `<<-`). A `<<` in quotes, in a comment or in arithmetic (`$((1<<2))`,
+/// `((x<<=1))`) opens none, nor does the here-string `<<<`.
+fn here_documents_opened(line: &str) -> Vec<(String, bool)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let (mut i, mut quote, mut arithmetic) = (0, None::<char>, 0usize);
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(q) = quote {
+            if c == '\\' && q == '"' {
+                i += 1;
+            } else if c == q {
+                quote = None;
+            }
+            i += 1;
             continue;
         }
-        out.push(line);
-        let mut rest = line;
-        while let Some(at) = rest.find("<<") {
-            let after = &rest[at + 2..];
-            rest = after;
-            if let Some(here_string) = after.strip_prefix('<') {
-                rest = here_string;
+        if arithmetic > 0 {
+            match c {
+                '(' => arithmetic += 1,
+                ')' => arithmetic -= 1,
+                _ => {}
+            }
+            i += 1;
+            continue;
+        }
+        let word_start = i == 0 || chars[i - 1].is_whitespace() || ";&|(".contains(chars[i - 1]);
+        match c {
+            '\\' => i += 1,
+            '\'' | '"' => quote = Some(c),
+            '#' if word_start => break,
+            '(' if chars.get(i + 1) == Some(&'(') => {
+                arithmetic = 2;
+                i += 1;
+            }
+            '<' if chars.get(i + 1) == Some(&'<') => {
+                if chars.get(i + 2) == Some(&'<') {
+                    i += 3;
+                    continue;
+                }
+                let mut k = i + 2;
+                let tabs = chars.get(k) == Some(&'-');
+                k += usize::from(tabs);
+                while chars.get(k).is_some_and(|c| *c == ' ' || *c == '\t') {
+                    k += 1;
+                }
+                let mut word = String::new();
+                while let Some(&w) = chars.get(k) {
+                    if w.is_whitespace() || ";&|<>()".contains(w) {
+                        break;
+                    }
+                    if !"'\"\\".contains(w) {
+                        word.push(w);
+                    }
+                    k += 1;
+                }
+                if !word.is_empty() {
+                    out.push((word, tabs));
+                }
+                i = k;
                 continue;
             }
-            let word = after.strip_prefix('-').unwrap_or(after).trim_start();
-            let word: String = word
-                .chars()
-                .take_while(|c| !c.is_whitespace() && !";&|<>()".contains(*c))
-                .filter(|c| !"'\"\\".contains(*c))
-                .collect();
-            if !word.is_empty() {
-                ends.push(word);
-            }
+            _ => {}
         }
+        i += 1;
     }
     out
 }
@@ -300,5 +357,34 @@ pub(super) fn raise_started_scripts(ctx: &ScanCtx, col: &mut Collector, starts: 
             shown.join(", "),
             if reading.unreadable.len() > shown.len() { ", …" } else { "" }
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn here_documents_are_left_out_and_shifts_quotes_and_comments_are_not_ones() {
+        let outside = |text: &str| outside_here_documents(text).join("\n");
+        // no here-document: every line is read
+        for text in [
+            "a=$((1<<2))\nrun /opt/x\nEOF",
+            "((x <<= 1))\nrun /opt/x\n2",
+            "# see <<x\nrun /opt/x\nx",
+            "echo \"a << b\"\nrun /opt/x\nb",
+            "echo 'a <<b'\nrun /opt/x\nb",
+            "cat <<<\"$v\"\nrun /opt/x\n\"$v\"",
+            // without its end word
+            "cat <<END\nrun /opt/x\n",
+            "cat <<END\nrun /opt/x\n  END",
+        ] {
+            assert_eq!(outside(text), text.trim_end_matches('\n'), "{text}");
+        }
+        assert_eq!(outside("cat <<'PY'\nopen('/x')\nPY\nrun /opt/x"), "cat <<'PY'\nrun /opt/x");
+        assert_eq!(outside("cat <<A <<\"B\"\na\nA\nb\nB\nrun"), "cat <<A <<\"B\"\nrun");
+        assert_eq!(outside("\tcat <<-E\n\tbody\n\tE\nrun"), "\tcat <<-E\nrun");
+        assert_eq!(outside("x=$(cat <<\\E\nbody\nE\n)\nrun"), "x=$(cat <<\\E\n)\nrun");
+        assert_eq!(outside("echo a # <<x\ncat <<y\nbody\ny\nrun"), "echo a # <<x\ncat <<y\nrun");
     }
 }
