@@ -108,6 +108,7 @@ mod nightly_single_read;
 mod odd_place_program_checks;
 mod orphan_connection_checks;
 mod orphan_socket_checks;
+mod other_namespace_checks;
 mod output_cap_checks;
 mod own_source_checks;
 mod ownership_checks;

@@ -21,6 +21,8 @@ use std::time::Duration;
 mod sockets;
 pub use sockets::*;
 
+pub mod namespaces;
+
 mod masquerade;
 pub(crate) use masquerade::*;
 
@@ -113,6 +115,21 @@ pub fn run(ctx: &ScanCtx, col: &mut Collector) {
             }
         }
     }
+    let elsewhere = namespaces::read_elsewhere(ctx, col);
+    for (s, space) in &elsewhere.sockets {
+        if crate::deadline::passed() {
+            break;
+        }
+        let mut pids = owners.get(&s.inode).cloned().unwrap_or_default();
+        pids.sort_by_key(|p| *p == 1);
+        for pid in pids {
+            if let Some(p) = by_pid.get(&pid) {
+                check_socket_owner_elsewhere(ctx, s, space, p, col, &mut reported, &of_no_package);
+            }
+        }
+    }
+    let known: HashSet<u64> = sockets.iter().chain(elsewhere.sockets.iter().map(|(s, _)| s)).map(|s| s.inode).collect();
+    namespaces::check_shells_on_unknown_sockets(ctx, &known, &elsewhere, &reported, col);
     let mut judged = Judged { reported: &mut reported, of_no_package: &of_no_package, cmdlines: &mut cmdlines };
     judge_orphans(ctx, col, &orphans, &mut connections, &mut judged);
     judge_outgoing(ctx, col, &outgoing, &mut connections, &mut judged);
@@ -198,10 +215,22 @@ struct SocketOwner<'a> {
     remote_loop: bool,
     /// A listening socket is reported once, even if several processes share it.
     first_owner_of_listener: bool,
+    /// The other network namespace the socket is in, if it is not in this computer's.
+    namespace: Option<&'a str>,
     about: std::cell::OnceCell<String>,
 }
 
 impl SocketOwner<'_> {
+    /// What the finding says of the process and the socket, and of the namespace it is in.
+    fn evidence(&self) -> String {
+        match self.namespace {
+            Some(space) => {
+                format!("{}\nin the network namespace {space}, not this computer's", proc_evidence(self.p, self.s))
+            }
+            None => proc_evidence(self.p, self.s),
+        }
+    }
+
     /// What this socket is: where it connects, or the port it listens on and who can reach it
     /// (computed only when a finding needs it, since it may read a script).
     fn about(&self) -> &str {
@@ -239,26 +268,33 @@ impl SocketOwner<'_> {
         }
     }
 
+    /// An established connection of a shell, or of an interpreter whose standard input or output
+    /// is the socket: a reverse shell.
+    fn reverse_shell(&self, reported: &mut HashSet<(String, u32)>, col: &mut Collector) {
+        let Self { p, on_stdio, remote_loop, .. } = *self;
+        let sev = if remote_loop && !on_stdio { Severity::High } else { Severity::Critical };
+        self.once(
+        reported,
+        "NET-REVSHELL",
+        Finding::new(sev, MODULE, "NET-REVSHELL", format!("Possible reverse shell: {} has an open network connection", p.display_name()))
+            .evidence(format!(
+                "{}{}",
+                self.evidence(),
+                if on_stdio { "\nstandard input/output (fd 0-2) is connected directly to the socket" } else { "" }
+        ))
+            .description("A shell or network tool (bash, sh, nc, socat …) with an established connection is the classic sign of a reverse shell. If fd 0–2 point to a socket, the shell is controlled over the network.")
+            .verify_all(proc_verify(p)),
+        col,
+        );
+    }
+
     /// A connection that is up: a reverse shell, an interpreter that calls out, a port backdoors use.
     fn established(&self, reported: &mut HashSet<(String, u32)>, col: &mut Collector) {
         let Self { ctx, s, p, is_shell, is_interp, on_stdio, remote_loop, .. } = *self;
         let cfg = ctx.cfg;
         if s.is_established() {
             if is_shell || (is_interp && on_stdio) {
-                let sev = if remote_loop && !on_stdio { Severity::High } else { Severity::Critical };
-                self.once(
-                reported,
-                "NET-REVSHELL",
-                Finding::new(sev, MODULE, "NET-REVSHELL", format!("Possible reverse shell: {} has an open network connection", p.display_name()))
-                    .evidence(format!(
-                        "{}{}",
-                        proc_evidence(p, s),
-                        if on_stdio { "\nstandard input/output (fd 0-2) is connected directly to the socket" } else { "" }
-                    ))
-                    .description("A shell or network tool (bash, sh, nc, socat …) with an established connection is the classic sign of a reverse shell. If fd 0–2 point to a socket, the shell is controlled over the network.")
-                    .verify_all(proc_verify(p)),
-                col,
-            );
+                self.reverse_shell(reported, col);
             } else if is_interp && !remote_loop {
                 let sev = if p.uid == 0 { Severity::Medium } else { Severity::Low };
                 self.once(
@@ -292,6 +328,28 @@ impl SocketOwner<'_> {
                 );
             }
         }
+    }
+
+    /// A shell or a script interpreter that waits for connections: a bind shell.
+    fn bind_shell(&self, reported: &mut HashSet<(String, u32)>, col: &mut Collector) {
+        let Self { s, p, is_shell, .. } = *self;
+        let sev = if is_shell {
+            Severity::Critical
+        } else if p.uid == 0 {
+            Severity::High
+        } else {
+            Severity::Medium
+        };
+        self.once(
+                reported,
+                "NET-BINDSHELL",
+                Finding::new(sev, MODULE, "NET-BINDSHELL", format!("Possible bind shell: {} listens on port {}", p.display_name(), s.local.port()))
+                    .pid(p.pid)
+.evidence(self.evidence())
+                    .description("A shell, nc/socat or a script interpreter that listens on a port can receive commands from outside (bind shell).")
+                    .verify_all(proc_verify(p)),
+                col,
+            );
     }
 
     /// A socket that waits for connections: a service that is open to the network, a bind shell, or a
@@ -336,23 +394,7 @@ impl SocketOwner<'_> {
                 );
                 }
             } else if is_shell || is_interp {
-                let sev = if is_shell {
-                    Severity::Critical
-                } else if p.uid == 0 {
-                    Severity::High
-                } else {
-                    Severity::Medium
-                };
-                self.once(
-                reported,
-                "NET-BINDSHELL",
-                Finding::new(sev, MODULE, "NET-BINDSHELL", format!("Possible bind shell: {} listens on port {}", p.display_name(), s.local.port()))
-                    .pid(p.pid)
-.evidence(proc_evidence(p, s))
-                    .description("A shell, nc/socat or a script interpreter that listens on a port can receive commands from outside (bind shell).")
-                    .verify_all(proc_verify(p)),
-                col,
-            );
+                self.bind_shell(reported, col);
             } else if self.first_owner_of_listener && self.is_unexpected_listener() {
                 self.report_unknown_listener(col);
             }
@@ -479,16 +521,17 @@ impl SocketOwner<'_> {
     }
 }
 
-fn check_socket_owner(
-    ctx: &ScanCtx,
-    s: &SocketEntry,
-    p: &ProcInfo,
-    col: &mut Collector,
+/// What [`check_socket_owner`] judges a socket and its process by.
+fn socket_owner<'a>(
+    ctx: &'a ScanCtx,
+    s: &'a SocketEntry,
+    p: &'a ProcInfo,
     reported: &mut HashSet<(String, u32)>,
-    of_no_package: &BTreeSet<String>,
-) {
+    of_no_package: &'a BTreeSet<String>,
+    namespace: Option<&'a str>,
+) -> SocketOwner<'a> {
     let names = p.candidate_names();
-    let owner = SocketOwner {
+    SocketOwner {
         ctx,
         s,
         p,
@@ -498,9 +541,40 @@ fn check_socket_owner(
         on_stdio: p.socket_fds.iter().any(|(fd, ino)| *fd <= 2 && *ino == s.inode),
         remote_loop: ip_is_loopback(&s.remote.ip()),
         first_owner_of_listener: s.is_listening() && reported.insert((format!("LISTEN:{}", s.inode), 0)),
+        namespace,
         names,
         about: std::cell::OnceCell::new(),
-    };
+    }
+}
+
+/// A socket of another network namespace (see [`namespaces`]): only the shell rules, since a
+/// container's or a service's own servers and clients are not this computer's network.
+fn check_socket_owner_elsewhere(
+    ctx: &ScanCtx,
+    s: &SocketEntry,
+    space: &str,
+    p: &ProcInfo,
+    col: &mut Collector,
+    reported: &mut HashSet<(String, u32)>,
+    of_no_package: &BTreeSet<String>,
+) {
+    let owner = socket_owner(ctx, s, p, reported, of_no_package, Some(space));
+    if s.is_established() && (owner.is_shell || (owner.is_interp && owner.on_stdio)) {
+        owner.reverse_shell(reported, col);
+    } else if s.is_listening() && owner.is_shell {
+        owner.bind_shell(reported, col);
+    }
+}
+
+fn check_socket_owner(
+    ctx: &ScanCtx,
+    s: &SocketEntry,
+    p: &ProcInfo,
+    col: &mut Collector,
+    reported: &mut HashSet<(String, u32)>,
+    of_no_package: &BTreeSet<String>,
+) {
+    let owner = socket_owner(ctx, s, p, reported, of_no_package, None);
     // asked before `once` borrows the set: has this process's deleted program been reported already?
     let deleted_seen = p.exe_deleted() && reported.contains(&("NET-DELETED-SOCKET".to_string(), p.pid));
     owner.established(reported, col);

@@ -306,8 +306,8 @@ is hidden.
 
 | Rule | Usual level | Meaning |
 |------|-------------|---------|
-| `NET-REVSHELL` | Critical | A shell or `nc`/`socat` with an established connection, or stdin/stdout tied to a socket |
-| `NET-BINDSHELL` | Critical–Medium | A shell/interpreter that listens on a port |
+| `NET-REVSHELL` | Critical/High | A shell or `nc`/`socat` with an established connection, or stdin/stdout tied to a socket; also in another network namespace (its tables are read through one of its processes), and High when fd 0–2 are sockets in no table that could be read |
+| `NET-BINDSHELL` | Critical–Medium | A shell/interpreter that listens on a port; a shell also in another network namespace |
 | `NET-INTERP-CONN` | Medium/Low | A script interpreter with an outgoing connection |
 | `NET-SUSP-PORT` | High | A connection to a typical backdoor port (4444, 1337, 31337 …) |
 | `NET-TMP-SOCKET` | Critical | A program from `/tmp`, `/var/tmp`, `/dev/shm` or `/run` holds a network socket |
