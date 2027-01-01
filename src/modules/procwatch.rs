@@ -105,7 +105,9 @@ const BROWSERS: [&str; 9] =
     ["firefox", "firefox-esr", "chromium", "chrome", "brave", "thunderbird", "msedge", "vivaldi-bin", "opera"];
 const VIEWERS: [&str; 9] =
     ["soffice.bin", "evince", "okular", "atril", "xreader", "zathura", "mupdf", "eog", "gwenview"];
-const FETCHERS: [&str; 8] = ["curl", "wget", "nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat"];
+/// Programs that fetch or send whatever they are told to.
+pub(crate) const FETCHERS: [&str; 8] =
+    ["curl", "wget", "nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat"];
 const SCRIPTING: [&str; 7] = ["sh", "bash", "dash", "zsh", "python3", "perl", "ruby"];
 
 /// How worrying it is that `tool` was started below the application `app`.

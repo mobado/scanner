@@ -32,6 +32,8 @@ pub use hidden::*;
 
 pub mod orphans;
 
+mod chat;
+
 pub const MODULE: &str = "net_proc";
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
@@ -308,7 +310,9 @@ impl SocketOwner<'_> {
                 col,
             );
             }
-            if cfg.suspicious_remote_ports.contains(&s.remote.port()) {
+            if cfg.suspicious_remote_ports.contains(&s.remote.port())
+                && !chat::installed_chat_client(ctx, p, s.remote.port())
+            {
                 self.once(
                     reported,
                     "NET-SUSP-PORT",

@@ -30,6 +30,7 @@ pub mod rules;
 pub mod ssh;
 pub mod startup;
 mod sudo_rules;
+pub(crate) use sudo_rules::SUDO_CODE_VARIABLES;
 pub mod system;
 mod sysv;
 pub mod tmpfiles;

@@ -13,7 +13,7 @@ use std::collections::{BTreeSet, HashMap};
 pub(super) type Said = (&'static str, Severity, String);
 
 /// Variables that make a program run as root load code of the caller's choice.
-pub(super) const SUDO_CODE_VARIABLES: [&str; 8] =
+pub(crate) const SUDO_CODE_VARIABLES: [&str; 8] =
     ["LD_", "BASH_ENV", "PYTHON", "PERL", "RUBY", "NODE_OPTIONS", "IFS", "ENV"];
 
 /// The tags of a command (`NOPASSWD:` …), which hold for the commands after them in the same list.

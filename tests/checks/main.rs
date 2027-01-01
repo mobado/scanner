@@ -24,6 +24,7 @@ mod build_pins;
 mod builder_folders_checks;
 mod catstorm_checks;
 mod changelog_archive_checks;
+mod chat_port_checks;
 mod clean_program_checks;
 mod cmdline_cut_checks;
 mod command_analysis_checks;

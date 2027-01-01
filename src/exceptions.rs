@@ -111,6 +111,14 @@ pub const ORDINARY_RULES: [&str; 18] = [
 pub const ORDINARY_WHEN_PACKAGED: [&str; 5] =
     ["NET-OUTBOUND-UNUSUAL", "NET-LISTEN-UNKNOWN", "PROC-DELETED", "PROC-ROOT-ODD-PATH", "PROC-IO-URING"];
 
+/// The ports of IRC (6660-6669 and 7000), which chat programs use as much as IRC botnets do: a
+/// connection there is no NET-SUSP-PORT finding when the program file, and the script an
+/// interpreter runs, is a package's and unchanged (see `net_proc::chat`). Never for shells,
+/// interpreters running code of their own, or general network tools.
+pub fn is_chat_port(port: u16) -> bool {
+    (6660..=6669).contains(&port) || port == 7000
+}
+
 /// Folders in a home where installed programs live: the Steam client and Rust's toolchains.
 pub const OWN_INSTALLATIONS: [&str; 3] = ["/.local/share/Steam/", "/.steam/", "/.rustup/toolchains/"];
 

@@ -9,6 +9,9 @@ use crate::procinfo::ProcInfo;
 use crate::verify::Verify;
 
 /// Interfaces the kernel creates by itself.
+/// The SSH clients, which carry whatever they are told to over their connection.
+pub(crate) const SSH_CLIENTS: [&str; 2] = ["ssh", "autossh"];
+
 const KERNEL_DEFAULT: [&str; 9] =
     ["tunl0", "gre0", "gretap0", "erspan0", "sit0", "ip6tnl0", "ip6gre0", "ip_vti0", "ip6_vti0"];
 
@@ -175,7 +178,7 @@ fn check_programs(ctx: &ScanCtx, col: &mut Collector) {
                     .verify(Verify::cmd("ss -tunap").pipe(Verify::cmd("grep").arg(format!("pid={},", p.pid)))),
             );
         }
-        let ssh = ["ssh", "autossh"].contains(&p.display_name().as_str()) || p.comm == "autossh";
+        let ssh = SSH_CLIENTS.contains(&p.display_name().as_str()) || p.comm == "autossh";
         if ssh && is_reverse_ssh(&p.cmdline) {
             col.push(
                 Finding::new(if p.uid == 0 { Severity::High } else { Severity::Medium }, MODULE, "NET-SSH-REVERSE", "Reverse SSH tunnel is open")
