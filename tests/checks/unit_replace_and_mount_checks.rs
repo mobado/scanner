@@ -184,7 +184,11 @@ fn a_normal_fstab_is_quiet_and_kept_in_the_baseline() {
          /usr /usr none bind,ro 0 0\n\
          /srv/www /var/www none bind 0 0\n\
          tmpfs /tmp tmpfs defaults,noatime 0 0\n\
-         /dev/sr0 /media/cdrom0 udf,iso9660 user,noauto 0 0\n",
+         /dev/sr0 /media/cdrom0 udf,iso9660 user,noauto 0 0\n\
+         UUID=5555 /var/spool/cron ext4 defaults 0 2\n\
+         UUID=1111-2222 /root btrfs defaults,subvol=@root 0 0\n\
+         UUID=6666 /boot ext4 defaults 0 2\n\
+         UUID=1111-2222 /var/lib/dpkg btrfs subvol=@dpkg 0 0\n",
     );
     let report = scan(root);
     let mounts = rules(&report, "PERS-MOUNT-");
@@ -216,4 +220,90 @@ fn a_mount_unit_of_a_package_is_not_judged() {
     write(root, path, "[Mount]\nWhat=/opt/x\nWhere=/usr/sbin\nOptions=bind\n");
     write(root, "/var/lib/dpkg/info/base.list", &format!("/usr/bin/sshfs\n{path}\n"));
     assert!(rules(&scan(root), "PERS-MOUNT-").is_empty());
+}
+
+/// A `.mount` unit that makes the same mount as this fstab line.
+fn as_unit(line: &str) -> (String, String) {
+    let f: Vec<&str> = line.split_whitespace().collect();
+    let name = format!("/etc/systemd/system/{}.mount", f[1].trim_start_matches('/').replace('/', "-"));
+    (name, format!("[Mount]\nWhat={}\nWhere={}\nType={}\nOptions={}\n", f[0], f[1], f[2], f[3]))
+}
+
+/// The findings of a computer with dpkg whose fstab has this line, and of one with the same mount
+/// as a `.mount` unit; `extra` makes more files.
+fn both_ways(line: &str, extra: &dyn Fn(&Path)) -> [Report; 2] {
+    let run = |unit: bool| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        computer(root);
+        extra(root);
+        if unit {
+            let (path, text) = as_unit(line);
+            write(root, &path, &text);
+        } else {
+            write(root, "/etc/fstab", &format!("{line}\n"));
+        }
+        scan(root)
+    };
+    [run(false), run(true)]
+}
+
+#[test]
+fn the_program_of_a_fuse_mount_is_judged_against_the_packages() {
+    let opt = |root: &Path| write(root, "/opt/x", "\x7fELF");
+    let local = |root: &Path| write(root, "/usr/local/bin/evil", "\x7fELF");
+    for (line, extra) in
+        [("/opt/x# /mnt/x fuse defaults 0 0", &opt as &dyn Fn(&Path)), ("x /mnt/x fuse.evil defaults 0 0", &local)]
+    {
+        for report in both_ways(line, extra) {
+            assert_eq!(
+                level(&report, "PERS-MOUNT-FUSE"),
+                Some(Severity::Medium),
+                "{line}: {:?}",
+                rules(&report, "PERS-")
+            );
+        }
+    }
+    // a program that others than root can change is High
+    let open = |root: &Path| {
+        write(root, "/usr/local/bin/evil", "\x7fELF");
+        fs::set_permissions(root.join("usr/local/bin/evil"), fs::Permissions::from_mode(0o777)).expect("chmod");
+    };
+    for report in both_ways("x /mnt/x fuse.evil defaults 0 0", &open) {
+        assert_eq!(level(&report, "PERS-MOUNT-FUSE"), Some(Severity::High), "{:?}", rules(&report, "PERS-"));
+    }
+    // a packaged program is quiet, found by its name as mount.fuse finds it
+    for report in both_ways("u@nas:/ /mnt/n fuse.sshfs defaults,_netdev 0 0", &|_| {}) {
+        assert!(rules(&report, "PERS-MOUNT-").is_empty(), "{:?}", rules(&report, "PERS-MOUNT-"));
+    }
+}
+
+#[test]
+fn an_image_or_a_bind_over_roots_and_crons_folders_is_high() {
+    for line in [
+        "/opt/x.img /etc/cron.d ext4 loop 0 0",
+        "/opt/c /var/spool/cron none bind 0 0",
+        "/opt/c /root/.ssh none bind 0 0",
+        "/opt/a /var/spool/at none bind 0 0",
+        "/opt/d /var/lib/dpkg none bind 0 0",
+        "/opt/b /boot none bind 0 0",
+    ] {
+        for report in both_ways(line, &|root: &Path| write(root, "/opt/x.img", "image")) {
+            assert_eq!(
+                level(&report, "PERS-MOUNT-BIND"),
+                Some(Severity::High),
+                "{line}: {:?}",
+                rules(&report, "PERS-")
+            );
+        }
+    }
+    // an image file given without the loop option is an image all the same
+    for report in both_ways("/opt/x.img /usr/lib ext4 defaults 0 0", &|root: &Path| write(root, "/opt/x.img", "image"))
+    {
+        assert_eq!(level(&report, "PERS-MOUNT-BIND"), Some(Severity::High), "{:?}", rules(&report, "PERS-"));
+    }
+    // an image elsewhere is not
+    for report in both_ways("/opt/x.img /mnt/image ext4 loop 0 0", &|root: &Path| write(root, "/opt/x.img", "image")) {
+        assert!(rules(&report, "PERS-MOUNT-").is_empty(), "{:?}", rules(&report, "PERS-MOUNT-"));
+    }
 }
