@@ -304,57 +304,11 @@ fn is_punct(t: Option<&T>, c: char) -> bool {
     matches!(t.map(|t| &t.tok), Some(Tok::Punct(p)) if *p == c)
 }
 
-/// The index of the bracket that closes the one at `open`, or the last token.
-fn group_end(toks: &[T], open: usize) -> usize {
-    let mut depth = 0i32;
-    for (k, t) in toks.iter().enumerate().skip(open) {
-        match t.tok {
-            Tok::Punct('(' | '[' | '{') => depth += 1,
-            Tok::Punct(')' | ']' | '}') => {
-                depth -= 1;
-                if depth <= 0 {
-                    return k;
-                }
-            }
-            _ => {}
-        }
-    }
-    toks.len().saturating_sub(1)
-}
+/// No token: the top level has no enclosing bracket, an unclosed bracket no closing one.
+const NONE: usize = usize::MAX;
 
-/// Where an expression that starts at `from` ends (exclusive): at a `;` or `,` at its own depth,
-/// or a bracket that closes one it is in.
-fn expression_end(toks: &[T], from: usize) -> usize {
-    let mut depth = 0i32;
-    for (k, t) in toks.iter().enumerate().skip(from) {
-        match t.tok {
-            Tok::Punct('(' | '[' | '{') => depth += 1,
-            Tok::Punct(')' | ']' | '}') => {
-                if depth == 0 {
-                    return k;
-                }
-                depth -= 1;
-            }
-            Tok::Punct(';') if depth == 0 => return k,
-            Tok::Punct(',') if depth == 0 => return k,
-            _ => {}
-        }
-    }
-    toks.len()
-}
-
-/// The arguments of a call whose `(` is at `open`: (start, end) of each, exclusive.
-fn arguments(toks: &[T], open: usize) -> Vec<(usize, usize)> {
-    let close = group_end(toks, open);
-    let mut out = Vec::new();
-    let mut start = open + 1;
-    while start < close {
-        let end = expression_end(toks, start).min(close);
-        out.push((start, end));
-        start = end + 1;
-    }
-    out
-}
+/// How often the time is looked at, in steps of the analysis.
+const STEPS_BETWEEN_LOOKS: u32 = 4096;
 
 /// A call of a method or a function's definition, not of the function of that name.
 fn not_a_call_of_the_function(toks: &[T], at: usize) -> bool {
@@ -364,58 +318,259 @@ fn not_a_call_of_the_function(toks: &[T], at: usize) -> bool {
         || matches!(before(1).map(|t| &t.tok), Some(Tok::Ident(n)) if n == "function" || n == "new")
 }
 
+fn is_open(t: &T) -> bool {
+    matches!(t.tok, Tok::Punct('(' | '[' | '{'))
+}
+
+fn is_close(t: &T) -> bool {
+    matches!(t.tok, Tok::Punct(')' | ']' | '}'))
+}
+
+/// The brackets of a file, worked out once, so that each question about them takes one step: a
+/// file of a megabyte must not take minutes because every call looks for its end from its start.
+struct Brackets {
+    /// For each opening bracket, the one that closes it (`NONE` when none does).
+    close: Vec<usize>,
+    /// For each token, the opening bracket it stands in (`NONE` at the top level).
+    parent: Vec<usize>,
+    /// For each token, the next `;` or `,` at its own level (`NONE` when there is none); a closing
+    /// bracket that closes nothing ends the top level's expressions as well.
+    next_end: Vec<usize>,
+}
+
+impl Brackets {
+    fn of(toks: &[T]) -> Self {
+        let n = toks.len();
+        let (mut close, mut parent) = (vec![NONE; n], vec![NONE; n]);
+        let mut stray = vec![false; n];
+        let mut stack: Vec<usize> = Vec::new();
+        for (k, t) in toks.iter().enumerate() {
+            if is_close(t) {
+                match stack.pop() {
+                    Some(open) => close[open] = k,
+                    None => stray[k] = true,
+                }
+            }
+            parent[k] = stack.last().copied().unwrap_or(NONE);
+            if is_open(t) {
+                stack.push(k);
+            }
+        }
+        let mut next_end = vec![NONE; n];
+        // the last end seen at each level, by the level's opening bracket + 1 (0 for the top)
+        let mut last = vec![NONE; n + 1];
+        for k in (0..n).rev() {
+            let level = parent[k].wrapping_add(1);
+            if matches!(toks[k].tok, Tok::Punct(';' | ',')) || stray[k] {
+                last[level] = k;
+            }
+            next_end[k] = last[level];
+        }
+        Brackets { close, parent, next_end }
+    }
+}
+
 struct Code {
     toks: Vec<T>,
+    br: Brackets,
     /// The function each token is in (its `function` token's index + 1), 0 outside any.
     scope: Vec<usize>,
     /// The file's functions: name -> (scope, parameters).
     functions: std::collections::HashMap<String, (usize, Vec<String>)>,
+    /// For the brackets of `foreach (… as …)`: the `as`, and the variables after it.
+    foreach_vars: std::collections::HashMap<usize, (usize, Vec<String>)>,
     /// The variables that hold what the visitor sent: (scope, name).
     tainted: std::collections::HashSet<(usize, String)>,
+    /// What an expression that starts at a token carries, once worked out in this pass (0 not yet,
+    /// 1 nothing, 2 through a variable, 3 directly): a later question about an expression that holds
+    /// it takes the answer instead of reading it again.
+    memo: std::cell::RefCell<Vec<u8>>,
+    /// When the analysis of this file must give up.
+    limit: std::time::Instant,
+    steps: std::cell::Cell<u32>,
+    late: std::cell::Cell<bool>,
 }
 
 impl Code {
-    fn new(code: &str) -> Self {
+    fn new(code: &str, limit: std::time::Instant) -> Self {
         let toks = lex(code);
-        let mut scope = vec![0; toks.len()];
-        let mut functions = std::collections::HashMap::new();
+        let br = Brackets::of(&toks);
+        let n = toks.len();
+        let mut code = Code {
+            toks,
+            br,
+            scope: vec![0; n],
+            functions: Default::default(),
+            foreach_vars: Default::default(),
+            tainted: Default::default(),
+            memo: std::cell::RefCell::new(vec![0; n]),
+            limit,
+            steps: std::cell::Cell::new(0),
+            late: std::cell::Cell::new(false),
+        };
+        code.functions_and_scopes();
+        code.foreach_variables();
+        code.spread();
+        code
+    }
+
+    /// Whether the time for this file is up (looked at every few thousand steps).
+    fn out_of_time(&self) -> bool {
+        let steps = self.steps.get().wrapping_add(1);
+        self.steps.set(steps);
+        if steps.is_multiple_of(STEPS_BETWEEN_LOOKS)
+            && (std::time::Instant::now() >= self.limit || crate::deadline::passed())
+        {
+            self.late.set(true);
+        }
+        self.late.get()
+    }
+
+    /// The index of the bracket that closes the one at `open`, or the last token.
+    fn group_end(&self, open: usize) -> usize {
+        match self.br.close.get(open) {
+            Some(&close) if close != NONE => close,
+            Some(_) if self.toks.get(open).is_some_and(is_open) => self.toks.len().saturating_sub(1),
+            _ => open,
+        }
+    }
+
+    /// Where an expression that starts at `from` ends (exclusive): at a `;` or `,` at its own
+    /// level, or the bracket that closes the one it is in.
+    fn expression_end(&self, from: usize) -> usize {
+        let n = self.toks.len();
+        if from >= n || is_close(&self.toks[from]) {
+            return from.min(n);
+        }
+        let end = |k: usize| if k == NONE { n } else { k };
+        let parent = self.br.parent[from];
+        let closing = if parent == NONE { n } else { end(self.br.close[parent]) };
+        end(self.br.next_end[from]).min(closing)
+    }
+
+    /// The arguments of a call whose `(` is at `open`: (start, end) of each, exclusive.
+    fn arguments(&self, open: usize) -> Vec<(usize, usize)> {
+        let close = self.group_end(open);
+        let mut out = Vec::new();
+        let mut start = open + 1;
+        while start < close {
+            let end = self.expression_end(start).min(close);
+            out.push((start, end));
+            start = end + 1;
+        }
+        out
+    }
+
+    /// The functions of the file, their parameters, and the function each token is in.
+    fn functions_and_scopes(&mut self) {
+        let toks = &self.toks;
+        // (parameters' bracket, end of the body, the function's number)
+        let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
+        let mut names: std::collections::HashMap<usize, String> = Default::default();
         for f in 0..toks.len() {
             if !matches!(&toks[f].tok, Tok::Ident(n) if n == "function") {
                 continue;
             }
-            let name = match toks.get(f + 1).map(|t| &t.tok) {
-                Some(Tok::Ident(n)) => Some(n.clone()),
-                _ => None,
-            };
             let Some(open) = (f + 1..toks.len().min(f + 3)).find(|k| is_punct(toks.get(*k), '(')) else { continue };
-            let close = group_end(&toks, open);
-            let params: Vec<String> = toks[open..close]
-                .iter()
-                .filter_map(|t| if let Tok::Var(v) = &t.tok { Some(v.clone()) } else { None })
-                .collect();
-            // the body: the first `{` before a `;` (an abstract function has none)
-            let body =
-                (close..toks.len()).take_while(|k| !is_punct(toks.get(*k), ';')).find(|k| is_punct(toks.get(*k), '{'));
-            let end = body.map(|b| group_end(&toks, b)).unwrap_or(close);
-            for s in &mut scope[open..=end.min(toks.len() - 1)] {
-                *s = f + 1;
+            if let Some(Tok::Ident(n)) = toks.get(f + 1).map(|t| &t.tok) {
+                names.insert(open, n.clone());
             }
-            if let Some(name) = name {
-                functions.entry(name).or_insert((f + 1, params));
+            let close = self.group_end(open);
+            // the body: a `{` soon after, past `use (…)` and a return type (an abstract function has none)
+            let mut k = close + 1;
+            let mut body = None;
+            for _ in 0..32 {
+                match toks.get(k) {
+                    Some(t) if is_punct(Some(t), '{') => {
+                        body = Some(k);
+                        break;
+                    }
+                    Some(t) if is_punct(Some(t), ';') => break,
+                    Some(t) if is_punct(Some(t), '(') => k = self.group_end(k) + 1,
+                    Some(_) => k += 1,
+                    None => break,
+                }
+            }
+            let end = body.map(|b| self.group_end(b)).unwrap_or(close);
+            ranges.push((open, end, f + 1));
+        }
+        // each token's innermost function, in one sweep
+        let mut stack: Vec<(usize, usize)> = Vec::new();
+        let mut next = 0;
+        for (i, scope) in self.scope.iter_mut().enumerate() {
+            while next < ranges.len() && ranges[next].0 == i {
+                stack.push((ranges[next].1, ranges[next].2));
+                next += 1;
+            }
+            while stack.last().is_some_and(|(end, _)| *end < i) {
+                stack.pop();
+            }
+            *scope = stack.last().map_or(0, |(_, id)| *id);
+        }
+        // the parameters: the variables right inside the brackets
+        let opens: std::collections::HashMap<usize, usize> = ranges.iter().map(|(open, _, id)| (*open, *id)).collect();
+        let mut params: std::collections::HashMap<usize, Vec<String>> = Default::default();
+        for (k, t) in toks.iter().enumerate() {
+            if let Tok::Var(v) = &t.tok {
+                if opens.contains_key(&self.br.parent[k]) {
+                    params.entry(self.br.parent[k]).or_default().push(v.clone());
+                }
             }
         }
-        let mut code = Code { toks, scope, functions, tainted: Default::default() };
-        code.spread();
-        code
+        for (open, name) in names {
+            let id = opens[&open];
+            self.functions.entry(name).or_insert((id, params.remove(&open).unwrap_or_default()));
+        }
+    }
+
+    /// For each `foreach (… as …)`: where its `as` is, and the variables right inside after it.
+    fn foreach_variables(&mut self) {
+        let toks = &self.toks;
+        let mut opens: std::collections::HashMap<usize, (usize, Vec<String>)> = Default::default();
+        for i in 0..toks.len() {
+            if matches!(&toks[i].tok, Tok::Ident(n) if n == "foreach") && is_punct(toks.get(i + 1), '(') {
+                opens.insert(i + 1, (NONE, Vec::new()));
+            }
+        }
+        for (k, t) in toks.iter().enumerate() {
+            let Some((as_at, vars)) = opens.get_mut(&self.br.parent[k]) else { continue };
+            match &t.tok {
+                Tok::Ident(a) if a == "as" && *as_at == NONE => *as_at = k,
+                Tok::Var(v) if *as_at != NONE => vars.push(v.clone()),
+                _ => {}
+            }
+        }
+        self.foreach_vars = opens.into_iter().filter(|(_, (as_at, _))| *as_at != NONE).collect();
     }
 
     /// How much of the visitor's text the tokens from..to carry.
     fn reach(&self, from: usize, to: usize) -> Option<Reach> {
         let toks = &self.toks;
+        let to = to.min(toks.len());
+        let whole_expression = from < to && self.expression_end(from) == to;
         let mut worst: Option<Reach> = None;
         let mut note = |r: Reach| worst = worst.max(Some(r));
         let mut i = from;
-        while i < to.min(toks.len()) {
+        while i < to {
+            if self.out_of_time() {
+                return worst;
+            }
+            // an expression inside this one that was read already in this pass
+            if i != from {
+                let known = self.memo.borrow()[i];
+                if known != 0 {
+                    let end = self.expression_end(i);
+                    if end <= to && end > i {
+                        match known {
+                            2 => note(Reach::Variable),
+                            3 => note(Reach::Direct),
+                            _ => {}
+                        }
+                        i = end;
+                        continue;
+                    }
+                }
+            }
             let scope = self.scope[i];
             let held = |v: &String| self.tainted.contains(&(scope, v.clone()));
             match &toks[i].tok {
@@ -452,14 +607,15 @@ impl Code {
                     }
                 }
                 Tok::Cast => {
-                    // the value cast: a variable with its keys, or a bracket
+                    // the value cast: a variable with its keys, or a bracket (never past the
+                    // expression's end)
                     i += 1;
                     if is_punct(toks.get(i), '(') {
-                        i = group_end(toks, i) + 1;
-                    } else {
+                        i = self.group_end(i) + 1;
+                    } else if matches!(toks.get(i).map(|t| &t.tok), Some(Tok::Var(_))) {
                         i += 1;
                         while is_punct(toks.get(i), '[') {
-                            i = group_end(toks, i) + 1;
+                            i = self.group_end(i) + 1;
                         }
                     }
                     continue;
@@ -469,7 +625,7 @@ impl Code {
                     if !passes {
                         // a function of the file is followed through its parameters (see `spread`);
                         // what any other gives back is not known to be the visitor's text
-                        i = group_end(toks, i + 1) + 1;
+                        i = self.group_end(i + 1) + 1;
                         continue;
                     }
                 }
@@ -477,21 +633,33 @@ impl Code {
             }
             i += 1;
         }
+        if whole_expression && !self.late.get() {
+            self.memo.borrow_mut()[from] = match worst {
+                None => 1,
+                Some(Reach::Variable) => 2,
+                Some(Reach::Direct) => 3,
+            };
+        }
         worst
     }
 
-    /// Marks the variables that are given what the visitor sent, until nothing more changes.
+    /// Marks the variables that are given what the visitor sent, until nothing more changes. Each
+    /// pass reads from the end, so that an expression inside another is read first.
     fn spread(&mut self) {
         for _ in 0..6 {
+            self.memo.borrow_mut().iter_mut().for_each(|m| *m = 0);
             let mut more: Vec<(usize, String)> = Vec::new();
             let toks = &self.toks;
-            for i in 0..toks.len() {
+            for i in (0..toks.len()).rev() {
+                if self.out_of_time() {
+                    return;
+                }
                 match &toks[i].tok {
                     // `$x = …`, `$x .= …`, `$x[…] = …`, `$x ??= …`
                     Tok::Var(v) if !SUPERGLOBALS.contains(&v.as_str()) && v != "$this" => {
                         let mut k = i + 1;
                         while is_punct(toks.get(k), '[') {
-                            k = group_end(toks, k) + 1;
+                            k = self.group_end(k) + 1;
                         }
                         if is_punct(toks.get(k), '.') || is_punct(toks.get(k), '?') && is_punct(toks.get(k + 1), '?') {
                             k += if is_punct(toks.get(k), '.') { 1 } else { 2 };
@@ -500,32 +668,22 @@ impl Code {
                         let assigns = is_punct(toks.get(k), '=')
                             && !is_punct(toks.get(k + 1), '=')
                             && !is_punct(toks.get(k + 1), '>');
-                        if assigns {
-                            let end = expression_end(toks, k + 1);
-                            if self.reach(k + 1, end).is_some() {
-                                more.push((self.scope[i], v.clone()));
-                            }
+                        if assigns && self.reach(k + 1, self.expression_end(k + 1)).is_some() {
+                            more.push((self.scope[i], v.clone()));
                         }
                     }
                     // `foreach ($_GET as $k => $v)`
                     Tok::Ident(n) if n == "foreach" && is_punct(toks.get(i + 1), '(') => {
-                        let close = group_end(toks, i + 1);
-                        if let Some(as_at) =
-                            (i + 2..close).find(|k| matches!(&toks[*k].tok, Tok::Ident(a) if a == "as"))
-                        {
-                            if self.reach(i + 2, as_at).is_some() {
-                                for t in &toks[as_at..close] {
-                                    if let Tok::Var(v) = &t.tok {
-                                        more.push((self.scope[i], v.clone()));
-                                    }
-                                }
+                        if let Some((as_at, vars)) = self.foreach_vars.get(&(i + 1)) {
+                            if self.reach(i + 2, *as_at).is_some() {
+                                more.extend(vars.iter().map(|v| (self.scope[i], v.clone())));
                             }
                         }
                     }
                     // a function of the file given what the visitor sent: its parameter has it
                     Tok::Ident(n) if is_punct(toks.get(i + 1), '(') && !not_a_call_of_the_function(toks, i) => {
                         if let Some((scope, params)) = self.functions.get(n) {
-                            for (k, (a, b)) in arguments(toks, i + 1).into_iter().enumerate() {
+                            for (k, (a, b)) in self.arguments(i + 1).into_iter().enumerate() {
                                 if let Some(p) = params.get(k) {
                                     if self.reach(a, b).is_some() {
                                         more.push((*scope, p.clone()));
@@ -545,8 +703,9 @@ impl Code {
         }
     }
 
-    /// Every place where what the visitor sent is run.
+    /// Every place where what the visitor sent is run (read from the end, as `spread` reads).
     fn sinks(&self) -> Vec<Taint> {
+        self.memo.borrow_mut().iter_mut().for_each(|m| *m = 0);
         let toks = &self.toks;
         let mut out = Vec::new();
         let mut found = |reach: Option<Reach>, sink: &str, at: usize| {
@@ -554,13 +713,16 @@ impl Code {
                 out.push(Taint { reach, sink: sink.to_string(), line: toks[at].line });
             }
         };
-        for i in 0..toks.len() {
+        for i in (0..toks.len()).rev() {
+            if self.out_of_time() {
+                break;
+            }
             match &toks[i].tok {
                 Tok::Ident(n) if SINKS.contains(&n.as_str()) && is_punct(toks.get(i + 1), '(') => {
                     if not_a_call_of_the_function(toks, i) {
                         continue;
                     }
-                    if let Some((a, b)) = arguments(toks, i + 1).first() {
+                    if let Some((a, b)) = self.arguments(i + 1).first() {
                         found(self.reach(*a, *b), n, i);
                     }
                 }
@@ -580,14 +742,14 @@ impl Code {
                         _ => false,
                     };
                     if !fixed_folder {
-                        found(self.reach(i + 1, expression_end(toks, i + 1)), n, i);
+                        found(self.reach(i + 1, self.expression_end(i + 1)), n, i);
                     }
                 }
                 Tok::Ident(n) if CALLERS.contains(&n.as_str()) && is_punct(toks.get(i + 1), '(') => {
                     if not_a_call_of_the_function(toks, i) {
                         continue;
                     }
-                    let args = arguments(toks, i + 1);
+                    let args = self.arguments(i + 1);
                     let named = args.iter().find_map(|(a, b)| match (b - a, &toks[*a].tok) {
                         (1, Tok::Str(f, _)) if SINKS.contains(&f.to_ascii_lowercase().as_str()) => {
                             Some((f.to_ascii_lowercase(), *a))
@@ -604,15 +766,26 @@ impl Code {
                 _ => {}
             }
         }
+        out.reverse();
         out
     }
 }
 
 /// Where PHP code (comments taken out, lines kept) runs what a visitor sends, the most direct first.
 pub fn php_taints(code: &str) -> Vec<Taint> {
-    let mut found = Code::new(code).sinks();
+    php_taints_by(code, std::time::Instant::now() + std::time::Duration::from_secs(3600)).unwrap_or_default()
+}
+
+/// [`php_taints`], or `None` when it could not be worked out by `limit` (or the module's time ran
+/// out): the file is left out, and the caller says so.
+pub fn php_taints_by(code: &str, limit: std::time::Instant) -> Option<Vec<Taint>> {
+    let code = Code::new(code, limit);
+    let mut found = code.sinks();
+    if code.late.get() {
+        return None;
+    }
     found.sort_by(|a, b| b.reach.cmp(&a.reach).then(a.line.cmp(&b.line)));
-    found
+    Some(found)
 }
 
 /// What a Python CGI or web script gets from the visitor (lower case).
@@ -649,34 +822,53 @@ const PYTHON_SINKS: [&str; 12] = [
     "exec(",
 ];
 
-/// Whether `word` stands in `text` as a whole name.
-fn has_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(at, _)| {
-        let before = text[..at].chars().next_back();
-        let after = text[at + word.len()..].chars().next();
-        !before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.')
-            && !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+/// The names in a piece of Python code that stand as whole names (not after a `.`).
+fn names_in(text: &str) -> impl Iterator<Item = &str> {
+    let bytes = text.as_bytes();
+    let name = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        while i < bytes.len() {
+            if name(bytes[i]) && (i == 0 || !name(bytes[i - 1]) && bytes[i - 1] != b'.') {
+                let start = i;
+                while i < bytes.len() && name(bytes[i]) {
+                    i += 1;
+                }
+                return Some(&text[start..i]);
+            }
+            i += 1;
+        }
+        None
     })
 }
 
 /// Where a Python script runs what a visitor sends: the names given the visitor's values on a line
 /// of their own (`cmd = form.getvalue("c")`), and the calls that run a command or code with them.
 pub fn python_taints(text: &str) -> Vec<Taint> {
+    python_taints_by(text, std::time::Instant::now() + std::time::Duration::from_secs(3600)).unwrap_or_default()
+}
+
+/// [`python_taints`], or `None` when it could not be worked out by `limit`.
+pub fn python_taints_by(text: &str, limit: std::time::Instant) -> Option<Vec<Taint>> {
+    let late = || std::time::Instant::now() >= limit || crate::deadline::passed();
     let lines: Vec<String> =
         text.lines().map(|l| l.split_once('#').map_or(l, |(code, _)| code).to_ascii_lowercase()).collect();
-    let mut names: Vec<String> = Vec::new();
+    let mut names: std::collections::HashSet<String> = Default::default();
+    let holds = |names: &std::collections::HashSet<String>, code: &str| names_in(code).any(|n| names.contains(n));
     for _ in 0..4 {
         let before = names.len();
-        for l in &lines {
+        for (n, l) in lines.iter().enumerate() {
+            if n % 4096 == 0 && late() {
+                return None;
+            }
             let Some((left, right)) = l.split_once('=') else { continue };
             let left = left.trim();
             if right.starts_with('=') || left.is_empty() || !left.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             {
                 continue;
             }
-            let carries = PYTHON_SOURCES.iter().any(|s| right.contains(s)) || names.iter().any(|n| has_word(right, n));
-            if carries && !names.iter().any(|n| n == left) {
-                names.push(left.to_string());
+            if !names.contains(left) && (PYTHON_SOURCES.iter().any(|s| right.contains(s)) || holds(&names, right)) {
+                names.insert(left.to_string());
             }
         }
         if names.len() == before {
@@ -685,16 +877,27 @@ pub fn python_taints(text: &str) -> Vec<Taint> {
     }
     let mut out = Vec::new();
     for (n, l) in lines.iter().enumerate() {
+        if n % 4096 == 0 && late() {
+            return None;
+        }
+        // where the last of the visitor's values and the last name that holds one start on the line:
+        // the arguments of a call hold one when it starts after the call's bracket (worked out once,
+        // not again for every call on a long line)
+        let last_source = PYTHON_SOURCES.iter().filter_map(|s| l.rfind(s)).max();
+        let last_name = names_in(l)
+            .filter(|name| names.contains(*name))
+            .map(|name| name.as_ptr() as usize - l.as_ptr() as usize)
+            .last();
         for sink in PYTHON_SINKS {
             for (at, _) in l.match_indices(sink) {
                 let before = l[..at].chars().next_back();
                 if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.') {
                     continue;
                 }
-                let args = &l[at + sink.len()..];
-                let reach = if PYTHON_SOURCES.iter().any(|s| args.contains(s)) {
+                let args = at + sink.len();
+                let reach = if last_source.is_some_and(|s| s >= args) {
                     Some(Reach::Direct)
-                } else if names.iter().any(|name| has_word(args, name)) {
+                } else if last_name.is_some_and(|s| s >= args) {
                     Some(Reach::Variable)
                 } else {
                     None
@@ -706,7 +909,7 @@ pub fn python_taints(text: &str) -> Vec<Taint> {
         }
     }
     out.sort_by(|a, b| b.reach.cmp(&a.reach).then(a.line.cmp(&b.line)));
-    out
+    Some(out)
 }
 
 /// The endings PHP runs as PHP by default (Debian's Apache and PHP-FPM configuration, and older

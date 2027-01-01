@@ -1,19 +1,20 @@
 //! services: web shells in web folders, and risky container setups.
 
-use super::{webcode, Collector, ScanCtx};
+use super::{Collector, ScanCtx};
 use crate::finding::{Finding, Severity};
-use crate::modules::common::{clip, clip_id, mode_string};
+use crate::modules::common::{clip, mode_string};
 use crate::modules::net_proc::{parse_proc_net, Proto};
 use crate::procinfo::status_field;
 use crate::sys::LARGE_READ;
 use crate::verify::Verify;
-use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 
 pub const MODULE: &str = "services";
 
-const MAX_FILES: usize = 40_000;
-const MAX_BYTES: u64 = 1024 * 1024;
+mod webroots;
+/// The web folder check with a shorter time for each file (for tests of a file that is slow to read).
+#[doc(hidden)]
+pub use webroots::check_web_roots_with;
 
 /// Code that runs whatever a web visitor sends (spaces removed, lower case).
 const SHELL_PATTERNS: [&str; 17] = [
@@ -146,196 +147,9 @@ fn calls_a_variable_with_input(squeezed: &str) -> bool {
 }
 
 pub fn run(ctx: &ScanCtx, col: &mut Collector) {
-    check_web_roots(ctx, col);
+    webroots::check_web_roots(ctx, col);
     check_docker(ctx, col);
     check_containers(ctx, col);
-}
-
-/// The endings of the files in web folders that are read as code.
-fn code_ending(ext: &str) -> bool {
-    webcode::PHP_ENDINGS.contains(&ext) || ["jsp", "jspx", "cgi", "py"].contains(&ext)
-}
-
-/// A file of a web folder: where it is on this computer, and as it is shown.
-struct WebFile {
-    real: std::path::PathBuf,
-    shown: String,
-}
-
-/// The first `MAX_BYTES` of a file, if it can be read.
-fn read_start(ctx: &ScanCtx, real: &std::path::Path) -> Option<String> {
-    let file = ctx.sys.open_real(real).ok()?;
-    let mut buf = Vec::new();
-    file.take(MAX_BYTES).read_to_end(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
-}
-
-/// Whether a text holds PHP code that PHP would run.
-fn holds_php(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("<?php") || lower.contains("<?=")
-}
-
-/// What `.user.ini` and `.htaccess` files make PHP run besides its own files: (the folder and the
-/// endings it hands to PHP, the files added to every page).
-#[derive(Default)]
-struct MadePhp {
-    endings: Vec<(String, Vec<String>)>,
-    files: std::collections::BTreeSet<String>,
-    /// The files added to every page that are outside the web folders, read as well.
-    outside: Vec<WebFile>,
-}
-
-impl MadePhp {
-    fn covers(&self, shown: &str, ext: &str) -> bool {
-        self.files.contains(shown)
-            || self.endings.iter().any(|(dir, endings)| {
-                shown.starts_with(&format!("{}/", dir.trim_end_matches('/')))
-                    && endings.iter().any(|e| e == "*" || e == ext)
-            })
-    }
-}
-
-/// Reads the settings files among `files`, reports the ones that make PHP run files that are not
-/// PHP's own, and returns what they make PHP run.
-fn php_settings_files(ctx: &ScanCtx, col: &mut Collector, files: &[WebFile]) -> MadePhp {
-    let mut made = MadePhp::default();
-    for f in files {
-        let name = f.shown.rsplit('/').next().unwrap_or("");
-        let ini = name.eq_ignore_ascii_case(".user.ini");
-        if !ini && !name.eq_ignore_ascii_case(".htaccess") {
-            continue;
-        }
-        let Some(text) = read_start(ctx, &f.real) else { continue };
-        let settings = webcode::php_settings(&text, ini);
-        let dir = f.shown.rsplit_once('/').map(|(d, _)| d.to_string()).unwrap_or_default();
-        let mut lines: Vec<String> = Vec::new();
-        let mut runs: Vec<String> = Vec::new();
-        for (line, file) in &settings.added_files {
-            let path = if file.starts_with('/') { file.clone() } else { format!("{dir}/{file}") };
-            let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-            if !webcode::PHP_ENDINGS.contains(&ext.as_str()) || path.contains("/.") {
-                lines.push(line.clone());
-                runs.push(path.clone());
-            }
-            made.files.insert(path);
-        }
-        for (line, endings) in webcode::unusual_endings(&settings) {
-            lines.push(line);
-            made.endings.push((dir.clone(), endings));
-        }
-        for path in &runs {
-            if !files.iter().any(|w| w.shown == *path) && !made.outside.iter().any(|w| w.shown == *path) {
-                made.outside.push(WebFile { real: ctx.sys.path(path), shown: path.clone() });
-            }
-        }
-        if lines.is_empty() {
-            continue;
-        }
-        // a file it makes PHP that holds PHP code: an image or text with a program hidden in it
-        let hidden: Vec<&WebFile> = files
-            .iter()
-            .chain(made.outside.iter())
-            .filter(|w| {
-                let ext = w.shown.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
-                !webcode::PHP_ENDINGS.contains(&ext.as_str())
-                    && (runs.contains(&w.shown)
-                        || made.endings.iter().any(|(d, e)| {
-                            *d == dir
-                                && e.iter().any(|e| *e == "*" || *e == ext)
-                                && w.shown.starts_with(&format!("{d}/"))
-                        }))
-                    && !w.shown.ends_with("/.htaccess")
-                    && !w.shown.ends_with("/.user.ini")
-            })
-            .filter(|w| read_start(ctx, &w.real).is_some_and(|t| holds_php(&t)))
-            .take(10)
-            .collect();
-        let severity = if hidden.is_empty() { Severity::High } else { Severity::Critical };
-        let mut evidence =
-            format!("{}\n{}", f.shown, lines.iter().map(|l| clip(l, 200)).collect::<Vec<_>>().join("\n"));
-        for w in &hidden {
-            evidence.push_str(&format!("\nholds PHP code: {}", w.shown));
-        }
-        col.push(
-            Finding::new(severity, MODULE, "SVC-PHP-SETTING", format!("PHP is made to run files that are not PHP: {}", f.shown))
-                .path(&f.shown)
-                .evidence(evidence)
-                .about(lines.iter().map(|l| format!("{}: {}", f.shown, clip_id(l, 200))))
-                .description("A .user.ini or .htaccess file makes PHP run a file before every page, or run images or text files as programs. Attackers use it to hide a web shell in a file that does not look like code, such as an uploaded picture.")
-                .verify(Verify::cmd("cat").arg(&f.shown)),
-        );
-    }
-    made
-}
-
-/// What in a code file runs what a visitor sends: (the level, what, the line).
-fn judge_web_code(text: &str, python: bool) -> Option<(Severity, String, String)> {
-    if let Some(pattern) = webshell_pattern(text) {
-        let direct = pattern.contains("$_") || pattern.contains("request");
-        let severity = if direct { Severity::Critical } else { Severity::High };
-        return Some((severity, pattern.to_string(), pattern_line(text).to_string()));
-    }
-    let found = if python { webcode::python_taints(text) } else { webcode::php_taints(&without_php_comments(text)) };
-    let first = found.first()?;
-    let (severity, how) = match first.reach {
-        webcode::Reach::Direct => (Severity::Critical, "what a visitor sends"),
-        webcode::Reach::Variable => (Severity::High, "a variable that holds what a visitor sends"),
-    };
-    let line = text.lines().nth(first.line.saturating_sub(1)).unwrap_or("").to_string();
-    Some((severity, format!("{}(…) with {how}", first.sink), line))
-}
-
-fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
-    let mut files: Vec<WebFile> = Vec::new();
-    'roots: for root in &ctx.cfg.web_roots {
-        let real = ctx.sys.path(root);
-        // checked first: it keeps out of file systems that must not be touched
-        if !ctx.sys.may_read(root) || !ctx.sys.metadata_real(&real).is_ok_and(|m| m.is_dir()) {
-            continue;
-        }
-        for entry in ctx.sys.walk(&real).max_depth(10).filter_map(|e| e.ok()) {
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            if files.len() >= MAX_FILES {
-                col.note(format!("services: stopped after {MAX_FILES} web files"));
-                break 'roots;
-            }
-            files.push(WebFile { real: entry.path().to_path_buf(), shown: ctx.sys.display(entry.path()) });
-        }
-    }
-    let made = php_settings_files(ctx, col, &files);
-    let mut found = 0usize;
-    for f in files.iter().chain(made.outside.iter()) {
-        if crate::deadline::passed() {
-            col.gap("Incomplete: the time for this check ran out before all web files were read");
-            break;
-        }
-        let name = f.shown.rsplit('/').next().unwrap_or("").to_lowercase();
-        let ext = name.rsplit('.').next().unwrap_or("");
-        if !code_ending(ext) && !made.covers(&f.shown, ext) {
-            continue;
-        }
-        let Some(text) = read_start(ctx, &f.real) else { continue };
-        let shown = &f.shown;
-        let Some((severity, pattern, line)) = judge_web_code(&text, ext == "py" || ext == "cgi" && !holds_php(&text))
-        else {
-            continue;
-        };
-        found += 1;
-        if found > 50 {
-            continue;
-        }
-        col.push(
-            Finding::new(severity, MODULE, "SVC-WEBSHELL", format!("Possible web shell: {shown}"))
-                .evidence(format!("{shown}: contains {pattern}\n{}", clip(line.trim(), 240)))
-                .about([format!("{shown}: {pattern}: {}", clip_id(line.trim(), 200))])
-                .description("The file runs commands or code that a web visitor sends – the way attackers keep control of a web server. Some obfuscated plug-ins look similar; compare with a clean copy of the application.")
-                .verify(Verify::cmd("ls -l --time-style=full-iso").arg(shown))
-                .verify(Verify::cmd("grep -nE 'eval|system|exec|base64_decode'").arg(shown)),
-        );
-    }
 }
 
 fn check_docker(ctx: &ScanCtx, col: &mut Collector) {

@@ -32,6 +32,7 @@ env:
   # tests running beside them on the runner's two processors do not slow them
   TIMED: >-
     long_line_checks::
+    web_file_time_checks::
     listen_checks::a_listener_that_ignores_sigterm_does_not_hang_listen
     listen_checks::a_quiet_listener_that_ends_when_its_time_is_up
     wildcard_time_checks::
