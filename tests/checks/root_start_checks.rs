@@ -23,10 +23,10 @@ fn chmod(root: &Path, abs: &str, mode: u32) {
 }
 
 /// A computer with dpkg, whose folders only their owner may change, and `/etc/group` giving the
-/// owner's group these members.
+/// owner's group these members. `bo` has an id no test user has (GitHub's runner is 1001).
 fn computer(root: &Path, group_members: &str) {
     let gid = fs::metadata(root).expect("meta").gid();
-    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nbo:x:1001:1001::/home/bo:/bin/sh\n", 0o644);
+    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nbo:x:4711:4711::/home/bo:/bin/sh\n", 0o644);
     write(root, "/etc/group", &format!("root:x:0:\nstaff:x:{gid}:{group_members}\n"), 0o644);
     write(root, "/var/lib/dpkg/info/base-passwd.list", "/etc/passwd\n", 0o644);
     write(root, "/opt/b.sh", "#!/bin/sh\necho backup\n", 0o755);
@@ -108,7 +108,7 @@ fn a_group_with_other_members_or_an_access_list_is_medium() {
     write(root, CRON.0, CRON.1, 0o644);
     let mut acl = 2u32.to_le_bytes().to_vec();
     for (tag, rights, id) in
-        [(0x01u16, 7u16, u32::MAX), (0x02, 7, 1001), (0x04, 5, u32::MAX), (0x10, 7, u32::MAX), (0x20, 5, u32::MAX)]
+        [(0x01u16, 7u16, u32::MAX), (0x02, 7, 4711), (0x04, 5, u32::MAX), (0x10, 7, u32::MAX), (0x20, 5, u32::MAX)]
     {
         acl.extend(tag.to_le_bytes());
         acl.extend(rights.to_le_bytes());
