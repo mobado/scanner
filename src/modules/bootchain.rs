@@ -52,6 +52,17 @@ fn systemd_option(key: &str, value: &str) -> Option<(Severity, &'static str)> {
         "systemd.mask" if value.split(',').any(|u| u.contains("apparmor") || u.contains("audit")) => {
             (Severity::High, "stops AppArmor or the audit log from starting")
         }
+        // a unit started beside the normal ones: the root shells are the point of it
+        "systemd.wants" | "rd.systemd.wants"
+            if value
+                .split(',')
+                .any(|u| matches!(u.split('.').next(), Some("debug-shell" | "emergency" | "rescue"))) =>
+        {
+            (Severity::High, "starts a root shell without a password at start")
+        }
+        "systemd.wants" | "rd.systemd.wants" if !value.is_empty() => {
+            (Severity::Medium, "starts this unit at every start, beside the normal ones")
+        }
         "systemd.unit" | "rd.systemd.unit" if matches!(unit, "rescue" | "emergency") => {
             (Severity::Medium, "starts in a root shell for repairs")
         }
@@ -76,12 +87,16 @@ pub fn weakening_options(line: &str) -> Vec<(Severity, String)> {
                 }
                 ("rdinit", _) => (Severity::High, "starts another program from the boot image"),
                 ("apparmor", "0") | ("security", "none") => (Severity::High, "switches off AppArmor"),
+                // another security module instead of AppArmor (or SELinux, which some choose)
+                ("security", v) if !["apparmor", "selinux"].contains(&v) => {
+                    (Severity::Medium, "starts another security module instead of AppArmor")
+                }
                 ("selinux", "0") => (Severity::Medium, "switches off SELinux"),
                 ("module.sig_enforce", "0") => (Severity::Medium, "accepts unsigned kernel modules"),
                 ("lockdown", "none") => (Severity::Medium, "switches off the kernel lockdown"),
                 ("nokaslr", _) => (Severity::Medium, "switches off address randomisation"),
                 ("mitigations", "off") => (Severity::Medium, "switches off protection against processor flaws"),
-                ("audit", "0") => (Severity::Low, "switches off the kernel's audit log"),
+                ("audit", "0" | "off") => (Severity::Medium, "switches off the kernel's audit log"),
                 // the Linux security modules to start: leaving AppArmor out disables it
                 ("lsm", list) if !list.split(',').any(|m| m == "apparmor") => {
                     (Severity::High, "starts without AppArmor")

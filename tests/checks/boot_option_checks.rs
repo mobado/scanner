@@ -226,3 +226,49 @@ fn a_grub_setting_is_read_as_the_shell_reads_it() {
         assert!(report.findings.iter().all(|f| f.rule != "INT-BOOT-OPTIONS"), "{line}: {:?}", report.findings);
     }
 }
+
+#[test]
+fn options_that_start_a_shell_or_drop_a_protection_are_judged() {
+    for high in [
+        "systemd.wants=debug-shell.service",
+        "rd.systemd.wants=debug-shell.service",
+        "systemd.wants=emergency.service",
+        "systemd.wants=rescue.target",
+        "rd.systemd.wants=rescue.service",
+    ] {
+        assert_eq!(levels(&format!("ro quiet {high}")), vec![Severity::High], "{high}");
+    }
+    for medium in [
+        "systemd.wants=backdoor.service",
+        "rd.systemd.wants=x.service",
+        "security=tomoyo",
+        "security=smack",
+        "audit=off",
+        "audit=0",
+    ] {
+        assert_eq!(levels(&format!("ro quiet {medium}")), vec![Severity::Medium], "{medium}");
+    }
+    assert_eq!(levels("ro security=none"), vec![Severity::High]);
+    for quiet in ["security=apparmor", "security=selinux", "audit=1", "audit=on", "systemd.wants="] {
+        assert!(levels(&format!("root=UUID=x ro quiet {quiet}")).is_empty(), "{quiet}");
+    }
+    // the same in GRUB's settings and in a boot entry
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/default/grub", "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet systemd.wants=debug-shell.service\"\n");
+    write(root, "/boot/loader/entries/debian.conf", "title Debian\noptions root=UUID=x ro audit=off\n");
+    let report = scan(root, &[ModuleId::Integrity]);
+    let f = report.findings.iter().find(|f| f.rule == "INT-BOOT-OPTIONS").expect("found");
+    assert_eq!(f.severity, Severity::High);
+    assert!(
+        f.evidence.contains("systemd.wants=debug-shell.service") && f.evidence.contains("/etc/default/grub"),
+        "{}",
+        f.evidence
+    );
+    assert!(f.evidence.contains("audit=off") && f.evidence.contains("debian.conf"), "{}", f.evidence);
+    // Debian's own command line stays quiet
+    write(root, "/etc/default/grub", "GRUB_CMDLINE_LINUX_DEFAULT=\"quiet\"\nGRUB_CMDLINE_LINUX=\"\"\n");
+    write(root, "/boot/loader/entries/debian.conf", "title Debian\noptions root=UUID=x ro quiet splash\n");
+    write(root, "/proc/cmdline", "BOOT_IMAGE=/boot/vmlinuz-6.12.48+deb13-amd64 root=UUID=x ro quiet\n");
+    assert!(scan(root, &[ModuleId::Integrity]).findings.iter().all(|f| f.rule != "INT-BOOT-OPTIONS"));
+}
