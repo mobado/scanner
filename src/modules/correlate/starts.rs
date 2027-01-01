@@ -259,7 +259,7 @@ pub(super) fn followed(ctx: &ScanCtx, path: &str) -> String {
 /// refers to, the word as written).
 pub(super) type Starts = BTreeMap<(String, String), (String, Option<String>, String)>;
 
-/// Whatever automatically starts a compiled program of no package is High, with or without a
+/// Whatever automatically starts a compiled program (or a Java archive) of no package is High, with or without a
 /// baseline: the findings about it are raised, and where there is none, one is created. A script
 /// it starts is judged by its content ([`super::scripts::raise_started_scripts`]).
 pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
@@ -323,7 +323,11 @@ fn raise_compiled_starts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
     let compiled: BTreeSet<String> = unpackaged(ctx, &paths.into_iter().collect::<Vec<_>>())
         .into_iter()
         .filter(|path| own.as_deref() != Some(path.as_str()) && !path.to_ascii_lowercase().ends_with(".appimage"))
-        .filter(|path| ctx.sys.open(path).is_ok_and(|file| programs::starts_as(&file).0))
+        .filter(|path| {
+            ctx.sys.open(path).is_ok_and(|file| {
+                programs::starts_as(&file).0 || path.ends_with(".jar") && programs::is_java_archive(&file)
+            })
+        })
         .collect();
     let mut made = Vec::new();
     for ((file, program), (line, home, written)) in starts {

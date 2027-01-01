@@ -17,36 +17,7 @@ const SCRIPTS_READ: usize = 400;
 /// The shell's own search path, for a script that names a program without a path.
 const SHELL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// The language a script is written in, from its first line (`#!`) or its name.
-#[derive(Clone, Copy, PartialEq)]
-enum Language {
-    Shell,
-    Python,
-    Perl,
-}
-
-fn language(path: &str, text: &str) -> Option<Language> {
-    let first = text.lines().next().unwrap_or("");
-    let named = |what: &str| {
-        first.strip_prefix("#!").is_some_and(|rest| {
-            rest.split_whitespace().any(|w| {
-                let base = basename(w);
-                base.starts_with(what) && base[what.len()..].chars().all(|c| c.is_ascii_digit() || c == '.')
-            })
-        })
-    };
-    if named("python") || first.is_empty() && path.ends_with(".py") || !first.starts_with("#!") && path.ends_with(".py")
-    {
-        Some(Language::Python)
-    } else if named("perl") || !first.starts_with("#!") && path.ends_with(".pl") {
-        Some(Language::Perl)
-    } else if !first.starts_with("#!") || ["sh", "bash", "dash", "zsh", "ash", "busybox"].iter().any(|s| named(s)) {
-        // a file without `#!` that is run is run by /bin/sh
-        Some(Language::Shell)
-    } else {
-        None
-    }
-}
+use super::script_languages::{command_text_issues, joined_lines, language, reverse_shell, Language};
 
 /// What a Python script does that only a backdoor does: a reverse shell (a socket made the
 /// program's input and output, and a shell or terminal started), or code fetched and run.
@@ -86,25 +57,36 @@ fn judge(ctx: &ScanCtx, path: &str, text: &str, language: Language, in_home: boo
     match language {
         Language::Shell => {
             let mut out = Vec::new();
-            for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            // the lines as the shell reads them: `curl … |` and `sh` on the next line are one
+            let all: Vec<&str> = text.lines().collect();
+            for line in joined_lines(&all).iter().filter(|l| !l.is_empty() && !l.starts_with('#')) {
                 let (issues, _) = crate::modules::persistence::rules::script_issues(ctx, line, in_home);
                 for issue in issues {
                     out.push((issue.severity, issue.reason, line.to_string()));
                 }
             }
             // a file downloaded on one line and run on another
-            let lines = outside_here_documents(text);
-            let code: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.starts_with('#')).collect();
+            let lines = joined_lines(&outside_here_documents(text));
+            let code: Vec<&str> = lines.iter().map(String::as_str).filter(|l| !l.starts_with('#')).collect();
             if let Some((severity, reason)) = crate::modules::common::runs_saved_download(&code.join("\n")) {
                 out.push((severity, reason, format!("(in {path})")));
             }
             out
         }
-        Language::Python => python_issues(text),
+        Language::Python => {
+            let mut out = python_issues(text);
+            out.extend(command_text_issues(ctx, text, language));
+            out
+        }
         Language::Perl => crate::modules::persistence::perl_code_issues(ctx, text)
             .into_iter()
             .map(|reason| (Severity::Critical, reason, format!("(in {path})")))
             .collect(),
+        Language::Ruby | Language::Php | Language::Node | Language::Lua => {
+            let mut out: Vec<(Severity, String, String)> = reverse_shell(text, language).into_iter().collect();
+            out.extend(command_text_issues(ctx, text, language));
+            out
+        }
     }
 }
 
@@ -128,6 +110,8 @@ struct Reading<'a> {
     ctx: &'a ScanCtx<'a>,
     left: usize,
     unreadable: BTreeSet<String>,
+    /// Scripts in a language no rule reads: (script, its interpreter).
+    unjudged: BTreeSet<(String, String)>,
     /// script -> its verdict, so that a script started from many places is read once
     owned: BTreeMap<String, bool>,
 }
@@ -153,7 +137,7 @@ impl Reading<'_> {
         // nothing but regular files (no FIFO, no device), and no compiled program: those are
         // `raise_compiled_starts`'s; then nothing a package ships as it is
         if !ctx.sys.metadata(&target).is_ok_and(|m| m.is_file())
-            || ctx.sys.open(&target).is_ok_and(|file| programs::starts_as(&file).0)
+            || ctx.sys.open(&target).is_ok_and(|file| programs::starts_as(&file).0 || programs::is_java_archive(&file))
             || self.packaged(&target)
         {
             return;
@@ -167,7 +151,13 @@ impl Reading<'_> {
             self.unreadable.insert(path.to_string());
             return;
         };
-        let Some(language) = language(&target, &text) else { return };
+        let language = match language(&target, &text) {
+            Ok(language) => language,
+            Err(interpreter) => {
+                self.unjudged.insert((path.to_string(), interpreter));
+                return;
+            }
+        };
         chain.way.push(path.to_string());
         chain.subjects.push(format!("{path} content {}", crate::display::fingerprint(&text)));
         for (severity, reason, line) in judge(ctx, path, &text, language, in_home) {
@@ -180,9 +170,8 @@ impl Reading<'_> {
             let defined = defined_functions(&text);
             // what a here-document holds is the input of a command (`python3 - <<'PY'`), not lines
             // the shell runs: a file it names is data
-            for line in outside_here_documents(&text)
-                .into_iter()
-                .map(str::trim)
+            for line in joined_lines(&outside_here_documents(&text))
+                .iter()
                 .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("alias "))
             {
                 for word in run_by(line) {
@@ -297,7 +286,13 @@ fn here_documents_opened(line: &str) -> Vec<(String, bool)> {
 /// the line stood in the starter file: the steps to the script and its lines are the evidence,
 /// and each script read is a subject, so that an approved finding comes back when one changes.
 pub(super) fn raise_started_scripts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
-    let mut reading = Reading { ctx, left: SCRIPTS_READ, unreadable: BTreeSet::new(), owned: BTreeMap::new() };
+    let mut reading = Reading {
+        ctx,
+        left: SCRIPTS_READ,
+        unreadable: BTreeSet::new(),
+        unjudged: BTreeSet::new(),
+        owned: BTreeMap::new(),
+    };
     let mut made = Vec::new();
     for ((file, program), (line, home, written)) in starts {
         let in_home = ["/home/", "/root/"].iter().any(|d| file.starts_with(d));
@@ -349,6 +344,16 @@ pub(super) fn raise_started_scripts(ctx: &ScanCtx, col: &mut Collector, starts: 
         }
     }
     col.findings.extend(made);
+    if !reading.unjudged.is_empty() {
+        let shown: Vec<String> =
+            reading.unjudged.iter().take(8).map(|(script, interpreter)| format!("{script} ({interpreter})")).collect();
+        col.note(format!(
+            "{} script(s) that something starts are written in a language no rule reads, so what they hold was not judged: {}{}",
+            reading.unjudged.len(),
+            shown.join(", "),
+            if reading.unjudged.len() > shown.len() { ", …" } else { "" }
+        ));
+    }
     if !reading.unreadable.is_empty() {
         let shown: Vec<&str> = reading.unreadable.iter().take(8).map(String::as_str).collect();
         col.note(format!(

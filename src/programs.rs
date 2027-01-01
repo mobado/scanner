@@ -58,6 +58,12 @@ pub fn starts_as(file: &File) -> (bool, bool) {
     (read == 4 && &magic == b"\x7fELF", read >= 2 && &magic[..2] == b"#!")
 }
 
+/// Is this file a Java archive, which `java -jar` runs as a program: a ZIP file (`PK\x03\x04`)?
+pub fn is_java_archive(file: &File) -> bool {
+    let mut magic = [0u8; 4];
+    file.read_at(&mut magic, 0).unwrap_or(0) == 4 && &magic == b"PK\x03\x04"
+}
+
 fn holds_upx_mark(data: &[u8]) -> bool {
     data.windows(4).any(|w| w == b"UPX!")
 }

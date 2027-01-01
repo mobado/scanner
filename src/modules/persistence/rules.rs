@@ -332,7 +332,10 @@ pub(crate) fn files_at(ctx: &ScanCtx, path: &str) -> Vec<String> {
 pub(crate) fn script_issues(ctx: &ScanCtx, text: &str, in_home: bool) -> (Vec<CmdIssue>, Vec<String>) {
     let mut issues: Vec<CmdIssue> = Vec::new();
     let mut lines = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+    // the lines as the shell reads them: `curl … |` and `sh` on the next line are one command
+    let all: Vec<&str> = text.lines().collect();
+    for line in crate::modules::common::joined_lines(&all).iter().filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let line = line.as_str();
         let found = if in_home { analyze_user_command(line, ctx.cfg) } else { analyze_command(line, ctx.cfg) };
         let found: Vec<CmdIssue> = found.into_iter().filter(|i| i.severity >= Severity::High).collect();
         if !found.is_empty() {

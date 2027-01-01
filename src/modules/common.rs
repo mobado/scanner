@@ -122,18 +122,57 @@ fn is_b64_char(c: char) -> bool {
 
 const HOME_REASON: &str = "points to a home directory (/home)";
 
+/// The lines of a shell script as the shell reads them: a line that ends in `\` goes on in the
+/// next one, and so does a line that ends in `|`, `||` or `&&`, whose command is not finished.
+pub(crate) fn joined_lines(lines: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in lines {
+        let line = line.trim();
+        if open {
+            let last = out.last_mut().expect("an open line");
+            last.push(' ');
+            last.push_str(line);
+        } else {
+            out.push(line.to_string());
+        }
+        let last = out.last_mut().expect("a line");
+        // a comment line goes on in nothing
+        open = !last.starts_with('#');
+        if let Some(head) = last.strip_suffix('\\') {
+            *last = head.trim_end().to_string();
+        } else if !(last.ends_with('|') || last.ends_with("&&")) {
+            open = false;
+        }
+    }
+    out
+}
+
 /// The words of a command that name a program to run: the first word of every command, and what a
 /// shell, interpreter or wrapper is given.
 pub fn program_words(cmd: &str) -> Vec<String> {
-    const WRAPPERS: [&str; 15] = [
+    const WRAPPERS: [&str; 20] = [
         "sh", "bash", "dash", "zsh", "env", "nohup", "setsid", "exec", "nice", "ionice", "python", "python3", "perl",
-        "source", ".",
+        "source", ".", "php", "ruby", "node", "nodejs", "lua",
     ];
+    // a wrapper with a version in its name: `python3.13`, `php8.4`, `lua5.4`
+    let wraps = |word: &str| {
+        let name = crate::procinfo::basename(word);
+        WRAPPERS.contains(&name) || WRAPPERS.contains(&name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+    };
     let mut out = Vec::new();
     // each command of the line, also in parentheses and substitutions (`(sh /run/user/x)`)
     for segment in segments(cmd) {
         let mut expect = true;
-        for word in segment.words {
+        let mut words = segment.words.into_iter();
+        while let Some(word) = words.next() {
+            // `java -jar /opt/x.jar`: the archive is what runs; a class path is not
+            if expect && crate::procinfo::basename(&word) == "java" {
+                out.push(word);
+                out.extend(words.by_ref().skip_while(|w| w != "-jar").nth(1));
+                expect = false;
+                continue;
+            }
             // options and NAME=value settings come between a wrapper and its program
             if !expect || word.starts_with('-') || (word.contains('=') && !word.starts_with('/')) {
                 continue;
@@ -144,7 +183,7 @@ pub fn program_words(cmd: &str) -> Vec<String> {
                 expect = false;
                 continue;
             }
-            expect = WRAPPERS.contains(&crate::procinfo::basename(&word));
+            expect = wraps(&word);
             out.push(word);
         }
     }
@@ -1409,6 +1448,22 @@ pub(crate) fn command_line_code(program: &str, args: &[String]) -> bool {
 /// Code given to an interpreter on its command line (`python3 -c`, `perl -e`, `node -e` …), and
 /// whether it opens a connection or a terminal, as a reverse shell does. The words are read as the
 /// shell splits them (a quoted value with a blank is one word), in every command of the line.
+/// Does code (in small letters) show signs of connecting or of starting a terminal: a socket, `pty`,
+/// `subprocess`, `connect`, Node's `child_process` and `net`, PHP's `fsockopen`? What the
+/// interpreters' `-e` and `-r` code is judged by, and, with a shell, scripts in those languages.
+pub(crate) fn code_connects(lower: &str) -> bool {
+    // `pty` as a word of its own, not in `empty`
+    let pty = lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == "pty");
+    lower.contains("socket")
+        || pty
+        || lower.contains("subprocess")
+        || lower.contains("connect")
+        || lower.contains("child_process")
+        || lower.contains("require(\"net\")")
+        || lower.contains("require('net')")
+        || lower.contains("fsockopen")
+}
+
 fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
     let mut out: Vec<(Severity, String)> = Vec::new();
     let is_interp = |t: &str, interp: &str| {
@@ -1419,16 +1474,7 @@ fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
             || (b.starts_with(interp) && b[interp.len()..].chars().all(|c| c.is_ascii_digit() || c == '.'))
     };
     let segments = all_segments(cmd);
-    // `pty` as a word of its own, not in `empty`
-    let pty = lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == "pty");
-    let connects = lower.contains("socket")
-        || pty
-        || lower.contains("subprocess")
-        || lower.contains("connect")
-        || lower.contains("child_process")
-        || lower.contains("require(\"net\")")
-        || lower.contains("require('net')")
-        || lower.contains("fsockopen");
+    let connects = code_connects(lower);
     // code fetched from the network and run in the same breath (`exec(urlopen(…).read())`)
     let fetches = ["urllib", "urlopen", "requests.get", "requests.post", "http.client", "urlretrieve"]
         .iter()
