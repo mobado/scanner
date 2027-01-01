@@ -94,15 +94,22 @@ fn machine(root: &Path, client: &Client, port: u16) {
     );
 }
 
-/// The NET-SUSP-PORT findings of a scan of this computer.
-fn port_findings(client: &Client, port: u16, packages: impl Fn(&Path)) -> Vec<Severity> {
+/// The findings of net_proc on this computer: (rule, level).
+fn net_findings(client: &Client, port: u16, packages: impl Fn(&Path)) -> Vec<(String, Severity)> {
     let dir = tempfile::tempdir().expect("tmp");
     let root = dir.path();
     packages(root);
     machine(root, client, port);
     let opts = ScanOptions { modules: vec![ModuleId::NetProc], ..ScanOptions::default() };
     let report: Report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
-    report.findings.iter().filter(|f| f.rule == "NET-SUSP-PORT").map(|f| f.severity).collect()
+    let mut found: Vec<(String, Severity)> = report.findings.iter().map(|f| (f.rule.clone(), f.severity)).collect();
+    found.sort();
+    found
+}
+
+/// The NET-SUSP-PORT findings of a scan of this computer.
+fn port_findings(client: &Client, port: u16, packages: impl Fn(&Path)) -> Vec<Severity> {
+    net_findings(client, port, packages).into_iter().filter(|(r, _)| r == "NET-SUSP-PORT").map(|(_, s)| s).collect()
 }
 
 fn chat_programs(root: &Path) {
@@ -115,11 +122,15 @@ fn chat_programs(root: &Path) {
     package(root, "netcat-openbsd", &[("/usr/bin/nc.openbsd", "nc program")]);
     package(root, "bash", &[("/usr/bin/bash", "bash program")]);
     package(root, "curl", &[("/usr/bin/curl", "curl program")]);
+    package(root, "inetutils-telnet", &[("/usr/bin/inetutils-telnet", "telnet program")]);
+    package(root, "telnet-old", &[("/usr/bin/telnet", "telnet program")]);
+    package(root, "irssi", &[("/usr/bin/irssi", "irssi program")]);
+    package(root, "weechat-curses", &[("/usr/bin/weechat", "weechat program")]);
 }
 
 #[test]
 fn chat_clients_from_packages_on_the_ports_of_irc_are_quiet() {
-    for exe in ["/usr/bin/konversation", "/usr/bin/hexchat"] {
+    for exe in ["/usr/bin/konversation", "/usr/bin/hexchat", "/usr/bin/irssi", "/usr/bin/weechat"] {
         for port in [6667, 6666, 6669] {
             assert_eq!(port_findings(&Client::program(exe), port, chat_programs), vec![], "{exe} to {port}");
         }
@@ -210,4 +221,25 @@ fn a_chat_client_on_other_backdoor_ports_is_still_high() {
             "{port}"
         );
     }
+}
+
+#[test]
+fn debians_telnet_file_is_telnet() {
+    // Debian 13 links /usr/bin/telnet to /usr/bin/inetutils-telnet, and the process shows that file
+    for port in [6667, 4444] {
+        let telnet = net_findings(&Client::program("/usr/bin/telnet"), port, chat_programs);
+        let debian =
+            Client { cmdline: &["inetutils-telnet", "192.0.2.10"], ..Client::program("/usr/bin/inetutils-telnet") };
+        let inetutils = net_findings(&debian, port, chat_programs);
+        assert_eq!(inetutils, telnet, "port {port}");
+        assert!(telnet.contains(&("NET-SUSP-PORT".to_string(), Severity::High)), "{telnet:?}");
+        assert!(telnet.iter().any(|(r, s)| r == "NET-REVSHELL" && *s == Severity::Critical), "{telnet:?}");
+    }
+    // the other files Debian 13 runs under another name than the command's
+    for (file, command) in
+        [("ksh93", "ksh"), ("bsd-csh", "csh"), ("mksh-static", "mksh"), ("telnet.netkit", "telnet"), ("wget2", "wget")]
+    {
+        assert_eq!(scanner::procinfo::command_of(file), command);
+    }
+    assert_eq!(scanner::procinfo::command_of("nc.openbsd"), "nc.openbsd");
 }

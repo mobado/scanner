@@ -452,6 +452,10 @@ impl ProcInfo {
         if let Some(a0) = self.cmdline.first() {
             v.push(basename(a0.trim_start_matches('-')).to_string());
         }
+        // the command a file of Debian's is (`inetutils-telnet` is `telnet`), so that every list
+        // of names, also an older whitelist's, knows it
+        let commands: Vec<String> = v.iter().filter_map(|n| debian_command(n)).map(String::from).collect();
+        v.extend(commands);
         v.sort();
         v.dedup();
         v
@@ -460,6 +464,33 @@ impl ProcInfo {
     pub fn display_name(&self) -> String {
         self.exe_basename().map(|s| s.to_string()).unwrap_or_else(|| self.comm.clone())
     }
+}
+
+/// Files that Debian 13 runs under another name than the command's: the alternatives and
+/// links point `telnet` to `inetutils-telnet`, `ksh` to `ksh93` and so on, and the process shows
+/// the real file. (file name, the command it is)
+const DEBIAN_FILES: [(&str, &str); 10] = [
+    ("inetutils-telnet", "telnet"),
+    // the process name, cut to 15 bytes by the kernel
+    ("inetutils-telne", "telnet"),
+    ("telnet.netkit", "telnet"),
+    ("telnet-ssl", "telnet"),
+    ("ksh93", "ksh"),
+    ("bsd-csh", "csh"),
+    ("mksh-static", "mksh"),
+    ("lksh", "mksh"),
+    ("original-awk", "awk"),
+    ("wget2", "wget"),
+];
+
+/// The command a file of Debian's with another name is (see [`DEBIAN_FILES`]), if it is one.
+pub fn debian_command(file: &str) -> Option<&'static str> {
+    DEBIAN_FILES.iter().find(|(f, _)| *f == file).map(|(_, command)| *command)
+}
+
+/// The command a program file's name is: itself, or what [`debian_command`] says.
+pub fn command_of(file: &str) -> &str {
+    debian_command(file).unwrap_or(file)
 }
 
 pub fn basename(p: &str) -> &str {
@@ -502,6 +533,7 @@ const ANY_CODE: [&str; 33] = [
 /// Does this program run whatever code it is given? "python3.13" counts as python; the dynamic
 /// loader (`ld-linux ...`) runs any program.
 pub fn runs_any_code(name: &str) -> bool {
+    let name = command_of(name);
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
     ANY_CODE.contains(&name)
         || ANY_CODE.contains(&stem)

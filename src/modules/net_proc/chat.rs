@@ -29,7 +29,8 @@ pub(super) fn installed_chat_client(ctx: &ScanCtx, p: &ProcInfo, port: u16) -> b
     }
     // a deleted program file is not the one that the package's file now is
     let Some(exe) = p.exe.as_deref().filter(|e| !e.ends_with(" (deleted)")) else { return false };
-    let name = basename(exe);
+    // the command, also when Debian's file has another name (`inetutils-telnet` is `telnet`)
+    let name = crate::procinfo::command_of(basename(exe));
     let cfg = ctx.cfg;
     if cfg.is_shell(name) || FETCHERS.contains(&name) || SSH_CLIENTS.contains(&name) {
         return false;
