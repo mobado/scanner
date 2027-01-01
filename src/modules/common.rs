@@ -649,9 +649,6 @@ fn is_variable_name(name: &str) -> bool {
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// The program of a command and its arguments, past what only starts it: the shell's keywords
-/// (`if`, `then`, `do`, `{`, `!` …), `NAME=value` settings, and the programs of [`WRAPPERS`] with
-/// their options (each its own: `sudo -n` takes no value, `nice -n 10` does) and their own words.
 /// What a line does with what it downloads: runs it at once, pipes something into a shell, runs
 /// the file it saved, or only downloads.
 fn download_issue(cmd: &str, downloads: bool, pipes_to_shell: bool) -> Option<(Severity, String)> {
@@ -672,6 +669,9 @@ pub(crate) fn runs_saved_download(text: &str) -> Option<(Severity, String)> {
     super::substitution::runs_saved_download(text)
 }
 
+/// The program of a command and its arguments, past what only starts it: the shell's keywords
+/// (`if`, `then`, `do`, `{`, `!` …), `NAME=value` settings, and the programs of [`WRAPPERS`] with
+/// their options (each its own: `sudo -n` takes no value, `nice -n 10` does) and their own words.
 pub(crate) fn program_and_arguments(words: &[String]) -> Option<(&str, &[String])> {
     let mut i = 0;
     while i < words.len() {

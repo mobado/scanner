@@ -8,10 +8,10 @@ use crate::finding::{Finding, Severity};
 use crate::procinfo::ProcInfo;
 use crate::verify::Verify;
 
-/// Interfaces the kernel creates by itself.
 /// The SSH clients, which carry whatever they are told to over their connection.
 pub(crate) const SSH_CLIENTS: [&str; 2] = ["ssh", "autossh"];
 
+/// Interfaces the kernel creates by itself.
 const KERNEL_DEFAULT: [&str; 9] =
     ["tunl0", "gre0", "gretap0", "erspan0", "sit0", "ip6tnl0", "ip6gre0", "ip_vti0", "ip6_vti0"];
 

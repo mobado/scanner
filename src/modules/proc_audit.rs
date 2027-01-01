@@ -181,14 +181,7 @@ fn account_can_write(ctx: &ScanCtx, uid: u32, exe: &str) -> bool {
     writes(exe) || writes(folder)
 }
 
-/// A program of no package that runs from a place where programs do not belong ([`odd_place`]), or
-/// that a system account (not root, below uid 1000) runs from a place it can write to itself:
-/// Medium here, and High when it is connected, or trying to connect, to the internet. A hacked web
-/// server looks like this: `/var/www/html/a`, run by www-data, talking to its owner on port 443.
-/// The connections are net_proc's, which runs in a process of its own: the linking step after the
-/// modules raises the finding ([`crate::modules::correlate::raise_online_odd_places`]).
-/// A process in a mount namespace of its own is judged when its paths are the host's
-/// ([`paths_are_the_hosts`]): a web server with `PrivateTmp=` is still the host's web server.
+/// The rule of [`audit_odd_places`].
 pub(crate) const ODD_PLACE: &str = "PROC-ODD-PLACE";
 
 /// Is the path a process shows as its program the host's? Always outside a mount namespace of its
@@ -221,6 +214,14 @@ fn system_service_group(text: &str) -> bool {
         && !crate::exceptions::CONTAINER_CGROUP_MARKS.iter().any(|mark| path.contains(mark))
 }
 
+/// A program of no package that runs from a place where programs do not belong ([`odd_place`]), or
+/// that a system account (not root, below uid 1000) runs from a place it can write to itself:
+/// Medium here, and High when it is connected, or trying to connect, to the internet. A hacked web
+/// server looks like this: `/var/www/html/a`, run by www-data, talking to its owner on port 443.
+/// The connections are net_proc's, which runs in a process of its own: the linking step after the
+/// modules raises the finding ([`crate::modules::correlate::raise_online_odd_places`]).
+/// A process in a mount namespace of its own is judged when its paths are the host's
+/// ([`paths_are_the_hosts`]): a web server with `PrivateTmp=` is still the host's web server.
 fn audit_odd_places(ctx: &ScanCtx, col: &mut Collector) {
     let mut candidates: Vec<(&ProcInfo, &str, String)> = Vec::new();
     for p in ctx.processes {
@@ -401,7 +402,6 @@ fn cut_command_lines(ctx: &ScanCtx, col: &mut Collector) {
     );
 }
 
-/// A process that ran another program at every reading (see `ProcInfo::program_changing`).
 /// A process whose main thread has ended while other threads run on: a process list shows it as a
 /// zombie, with no program, command line or open files, while it keeps running.
 fn main_thread_gone(ctx: &ScanCtx, p: &ProcInfo) -> Finding {
@@ -430,6 +430,7 @@ fn main_thread_gone(ctx: &ScanCtx, p: &ProcInfo) -> Finding {
     .verify(Verify::cmd("cat").arg(format!("/proc/{}/task/{tid}/cmdline", p.pid)))
 }
 
+/// A process that ran another program at every reading (see `ProcInfo::program_changing`).
 fn program_changing(ctx: &ScanCtx, p: &ProcInfo) -> Finding {
     let user = crate::procinfo::user_name(&ctx.accounts, p.uid);
     let parent = ctx.processes.iter().find(|q| q.pid == p.ppid).map(|q| q.display_name()).unwrap_or_else(|| "?".into());
