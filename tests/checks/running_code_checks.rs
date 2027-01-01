@@ -147,3 +147,31 @@ fn secrets_on_the_command_line_are_hidden() {
     assert_eq!(got.len(), 1, "{got:?}");
     assert!(!got[0].1.contains("abcdefghijklmnopqrstuvwxyz0123456789"), "{}", got[0].1);
 }
+
+#[test]
+fn code_padded_out_after_it_is_judged_by_the_part_that_was_read() {
+    let long = "x".repeat(200_000);
+    let many: Vec<String> = (0..1500).map(|n| format!("a{n}")).collect();
+    let mut padded_args: Vec<&str> = vec!["sh", "-c", LOOP, "sh"];
+    padded_args.extend(many.iter().map(String::as_str));
+    for args in
+        [vec!["sh", "-c", LOOP, "sh", long.as_str()], vec!["sh", "-c", LOOP, "sh", &long[..70_000]], padded_args]
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("root");
+        machine(&root);
+        process(&root, 700, "/usr/bin/dash", &args, 1000);
+        let report = scan(&root);
+        let got = found(&report);
+        assert!(got.len() == 1 && got[0].0 == Severity::Critical, "{} arguments: {got:?}", args.len());
+        assert!(got[0].1.contains("the command line was cut"), "{}", got[0].1);
+        // the finding of the cut command line stays
+        assert!(report.findings.iter().any(|f| f.rule == "PROC-CMDLINE-CUT"), "no PROC-CMDLINE-CUT");
+    }
+    // a long command line that runs nothing of the kind gives no finding of code
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path().join("root");
+    machine(&root);
+    process(&root, 700, "/usr/bin/dash", &["sh", "-c", "echo \"$1\" | wc -c", "sh", long.as_str()], 1000);
+    assert!(found(&scan(&root)).is_empty());
+}

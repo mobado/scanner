@@ -291,15 +291,18 @@ fn audit_command_code(ctx: &ScanCtx, col: &mut Collector, uptime: Option<f64>) {
     };
     let mut candidates = Vec::new();
     for p in ctx.processes {
-        if p.is_kernel_thread() || p.is_dead() || p.forged() || p.cmdline_cut.is_some() {
+        if p.is_kernel_thread() || p.is_dead() || p.forged() {
             continue;
         }
         let Some(exe) = p.exe_path().filter(|e| !p.exe_deleted() && e.starts_with('/')) else { continue };
-        let Some(args) = p.cmdline.get(1..) else { continue };
+        // a command line too long to keep whole is judged by the part that was kept (without the
+        // last argument, which says what was cut): padding after the code hides nothing
+        let kept = if p.cmdline_cut.is_some() { p.cmdline.len().saturating_sub(1) } else { p.cmdline.len() };
+        let Some(args) = p.cmdline.get(1..kept) else { continue };
         if !super::common::command_line_code(crate::procinfo::basename(exe), args) {
             continue;
         }
-        let line: Vec<String> = p.cmdline.iter().map(|a| super::common::shq(a)).collect();
+        let line: Vec<String> = p.cmdline[..kept].iter().map(|a| super::common::shq(a)).collect();
         // a person's own process points into their home folder, as their own files do
         let judged = if p.uid >= 1000 && p.uid != 65534 {
             super::common::analyze_user_command(&line.join(" "), ctx.cfg)
@@ -341,11 +344,17 @@ fn audit_command_code(ctx: &ScanCtx, col: &mut Collector, uptime: Option<f64>) {
         }
         let severity = super::common::max_severity(&issues).unwrap_or(Severity::High);
         let why = super::common::reasons(&issues);
+        let cut = p.cmdline_cut.as_ref().map_or(String::new(), |cut| {
+            format!(
+                "\nthe command line was cut ({} arguments, {} bytes in all): the part that was read is judged",
+                cut.arguments, cut.bytes
+            )
+        });
         col.push(
             Finding::new(severity, MODULE, "PROC-CMDLINE-CODE", format!("A running {} was given code that looks like a backdoor: {}", crate::procinfo::basename(p.exe_path().unwrap_or("?")), p.display_name()))
                 .pid(p.pid)
                 .evidence(format!("{}
-{why}", evidence(p)))
+{why}{cut}", evidence(p)))
                 .about([format!("{} {}: runs code: {why}]", p.subject(ctx), crate::procinfo::CLAIM)])
                 .description("A shell or an interpreter of the system was started with its code on the command line, and that code does what a backdoor does (a download run by a shell, a reverse shell), as a cron job or a unit would be judged. The process has kept running. The command line is what the process says of itself, so it can be made up; it is still worth a look at what started it.")
                 .verify_all(verify(p)),
