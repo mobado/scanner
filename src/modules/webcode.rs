@@ -220,10 +220,10 @@ fn heredoc(chars: &[char], mut i: usize) -> (Tok, usize, usize) {
 }
 
 /// The tokens with `(int)` and the other casts that make a number or a truth of a value as one.
-fn with_casts(out: Vec<T>) -> Vec<T> {
+fn with_casts(out: Vec<T>, clock: &Clock) -> Vec<T> {
     let mut toks: Vec<T> = Vec::with_capacity(out.len());
     let mut k = 0;
-    while k < out.len() {
+    while k < out.len() && !clock.out_of_time() {
         let cast = matches!(&out[k].tok, Tok::Punct('('))
             && matches!(out.get(k + 1).map(|t| &t.tok), Some(Tok::Ident(n)) if ["int", "integer", "float", "double", "bool", "boolean"].contains(&n.as_str()))
             && matches!(out.get(k + 2).map(|t| &t.tok), Some(Tok::Punct(')')));
@@ -240,13 +240,16 @@ fn with_casts(out: Vec<T>) -> Vec<T> {
 
 /// The tokens of PHP code (comments already taken out, lines kept). Outside `<?php … ?>` is the
 /// page, which is left out; a text without `<?` is code throughout.
-fn lex(code: &str) -> Vec<T> {
+fn lex(code: &str, clock: &Clock) -> Vec<T> {
     let chars: Vec<char> = code.chars().collect();
     let mut out = Vec::new();
     let mut php = !code.contains("<?");
     let (mut i, mut line) = (0, 1);
     let at = |i: usize, s: &str| s.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
     while i < chars.len() {
+        if clock.out_of_time() {
+            break;
+        }
         let c = chars[i];
         if c == '\n' {
             line += 1;
@@ -334,7 +337,7 @@ fn lex(code: &str) -> Vec<T> {
             push(&mut out, Tok::Punct(c));
         }
     }
-    with_casts(out)
+    with_casts(out, clock)
 }
 
 fn is_punct(t: Option<&T>, c: char) -> bool {
@@ -391,12 +394,15 @@ struct Brackets {
 }
 
 impl Brackets {
-    fn of(toks: &[T]) -> Self {
+    fn of(toks: &[T], clock: &Clock) -> Self {
         let n = toks.len();
         let (mut close, mut parent) = (vec![NONE; n], vec![NONE; n]);
         let mut stray = vec![false; n];
         let mut stack: Vec<usize> = Vec::new();
         for (k, t) in toks.iter().enumerate() {
+            if clock.out_of_time() {
+                break;
+            }
             if is_close(t) {
                 match stack.pop() {
                     Some(open) => close[open] = k,
@@ -412,6 +418,9 @@ impl Brackets {
         // the last end seen at each level, by the level's opening bracket + 1 (0 for the top)
         let mut last = vec![NONE; n + 1];
         for k in (0..n).rev() {
+            if clock.out_of_time() {
+                break;
+            }
             let level = parent[k].wrapping_add(1);
             if matches!(toks[k].tok, Tok::Punct(';' | ',')) || stray[k] {
                 last[level] = k;
@@ -419,6 +428,37 @@ impl Brackets {
             next_end[k] = last[level];
         }
         Brackets { close, parent, next_end }
+    }
+}
+
+/// When the analysis of one file must give up. Every step of it looks, every few thousand steps:
+/// the tokens, the brackets, the functions and their scopes, the shared variables, the spreading
+/// and the sinks, so that no step can take the file past its time.
+struct Clock {
+    limit: std::time::Instant,
+    steps: std::cell::Cell<u32>,
+    late: std::cell::Cell<bool>,
+}
+
+impl Clock {
+    fn new(limit: std::time::Instant) -> Self {
+        Clock { limit, steps: std::cell::Cell::new(0), late: std::cell::Cell::new(false) }
+    }
+
+    /// Whether the time for this file is up (looked at every few thousand steps).
+    fn out_of_time(&self) -> bool {
+        let steps = self.steps.get().wrapping_add(1);
+        self.steps.set(steps);
+        if steps.is_multiple_of(STEPS_BETWEEN_LOOKS)
+            && (std::time::Instant::now() >= self.limit || crate::deadline::passed())
+        {
+            self.late.set(true);
+        }
+        self.late.get()
+    }
+
+    fn late(&self) -> bool {
+        self.late.get()
     }
 }
 
@@ -443,15 +483,14 @@ struct Code {
     /// it takes the answer instead of reading it again.
     memo: std::cell::RefCell<Vec<u8>>,
     /// When the analysis of this file must give up.
-    limit: std::time::Instant,
-    steps: std::cell::Cell<u32>,
-    late: std::cell::Cell<bool>,
+    clock: Clock,
 }
 
 impl Code {
     fn new(code: &str, limit: std::time::Instant) -> Self {
-        let toks = lex(code);
-        let br = Brackets::of(&toks);
+        let clock = Clock::new(limit);
+        let toks = lex(code, &clock);
+        let br = Brackets::of(&toks, &clock);
         let n = toks.len();
         let mut code = Code {
             toks,
@@ -463,27 +502,23 @@ impl Code {
             open_scopes: Default::default(),
             shared: Default::default(),
             memo: std::cell::RefCell::new(vec![0; n]),
-            limit,
-            steps: std::cell::Cell::new(0),
-            late: std::cell::Cell::new(false),
+            clock,
         };
-        code.functions_and_scopes();
-        code.shared_variables();
-        code.foreach_variables();
-        code.spread();
+        // each step only while there is time: what a late step leaves half done is not used
+        let steps: [fn(&mut Code); 4] =
+            [Code::functions_and_scopes, Code::shared_variables, Code::foreach_variables, Code::spread];
+        for step in steps {
+            if code.clock.late() {
+                break;
+            }
+            step(&mut code);
+        }
         code
     }
 
     /// Whether the time for this file is up (looked at every few thousand steps).
     fn out_of_time(&self) -> bool {
-        let steps = self.steps.get().wrapping_add(1);
-        self.steps.set(steps);
-        if steps.is_multiple_of(STEPS_BETWEEN_LOOKS)
-            && (std::time::Instant::now() >= self.limit || crate::deadline::passed())
-        {
-            self.late.set(true);
-        }
-        self.late.get()
+        self.clock.out_of_time()
     }
 
     /// The index of the bracket that closes the one at `open`, or the last token.
@@ -528,6 +563,9 @@ impl Code {
         let mut ranges: Vec<(usize, usize, usize)> = Vec::new();
         let mut names: std::collections::HashMap<usize, String> = Default::default();
         for f in 0..toks.len() {
+            if self.clock.out_of_time() {
+                return;
+            }
             if !matches!(&toks[f].tok, Tok::Ident(n) if n == "function") {
                 continue;
             }
@@ -558,6 +596,9 @@ impl Code {
         let mut stack: Vec<(usize, usize)> = Vec::new();
         let mut next = 0;
         for (i, scope) in self.scope.iter_mut().enumerate() {
+            if self.clock.out_of_time() {
+                return;
+            }
             while next < ranges.len() && ranges[next].0 == i {
                 stack.push((ranges[next].1, ranges[next].2));
                 next += 1;
@@ -571,6 +612,9 @@ impl Code {
         let opens: std::collections::HashMap<usize, usize> = ranges.iter().map(|(open, _, id)| (*open, *id)).collect();
         let mut params: std::collections::HashMap<usize, Vec<String>> = Default::default();
         for (k, t) in toks.iter().enumerate() {
+            if self.clock.out_of_time() {
+                return;
+            }
             if let Tok::Var(v) = &t.tok {
                 if opens.contains_key(&self.br.parent[k]) {
                     params.entry(self.br.parent[k]).or_default().push(v.clone());
@@ -587,15 +631,27 @@ impl Code {
     fn shared_variables(&mut self) {
         let toks = &self.toks;
         let mut shared: std::collections::HashMap<(usize, String), usize> = Default::default();
+        // the `global` statement the tokens are in (its scope), read once up to its `;`, however
+        // many `global` words stand in it
+        let mut global: Option<usize> = None;
+        // the brackets of a closure's `use (…)`: the closure's scope, and the one it is in
+        let mut uses: std::collections::HashMap<usize, (usize, usize)> = Default::default();
         for i in 0..toks.len() {
+            if self.clock.out_of_time() {
+                return;
+            }
             match &toks[i].tok {
                 Tok::Ident(n) if n == "global" => {
-                    let mut k = i + 1;
-                    while let Some(t) = toks.get(k).filter(|t| !is_punct(Some(t), ';')) {
-                        if let Tok::Var(v) = &t.tok {
-                            shared.insert((self.scope[i], v.clone()), 0);
-                        }
-                        k += 1;
+                    global.get_or_insert(self.scope[i]);
+                }
+                Tok::Punct(';' | '{' | '}') => global = None,
+                Tok::Var(v) => {
+                    if let Some(scope) = global {
+                        shared.insert((scope, v.clone()), 0);
+                    }
+                    if let Some((closure, outer)) = uses.get(&self.br.parent[i]).copied() {
+                        let owner = shared.get(&(outer, v.clone())).copied().unwrap_or(outer);
+                        shared.insert((closure, v.clone()), owner);
                     }
                 }
                 Tok::Ident(n) if n == "function" => {
@@ -604,17 +660,10 @@ impl Code {
                         continue;
                     };
                     let close = self.group_end(open);
-                    if !matches!(toks.get(close + 1).map(|t| &t.tok), Some(Tok::Ident(u)) if u == "use")
-                        || !is_punct(toks.get(close + 2), '(')
+                    if matches!(toks.get(close + 1).map(|t| &t.tok), Some(Tok::Ident(u)) if u == "use")
+                        && is_punct(toks.get(close + 2), '(')
                     {
-                        continue;
-                    }
-                    let outer = self.scope[i];
-                    for t in &toks[close + 3..self.group_end(close + 2).max(close + 3)] {
-                        if let Tok::Var(v) = &t.tok {
-                            let owner = shared.get(&(outer, v.clone())).copied().unwrap_or(outer);
-                            shared.insert((i + 1, v.clone()), owner);
-                        }
+                        uses.insert(close + 2, (i + 1, self.scope[i]));
                     }
                 }
                 _ => {}
@@ -641,11 +690,17 @@ impl Code {
         let toks = &self.toks;
         let mut opens: std::collections::HashMap<usize, (usize, Vec<String>)> = Default::default();
         for i in 0..toks.len() {
+            if self.clock.out_of_time() {
+                return;
+            }
             if matches!(&toks[i].tok, Tok::Ident(n) if n == "foreach") && is_punct(toks.get(i + 1), '(') {
                 opens.insert(i + 1, (NONE, Vec::new()));
             }
         }
         for (k, t) in toks.iter().enumerate() {
+            if self.clock.out_of_time() {
+                return;
+            }
             let Some((as_at, vars)) = opens.get_mut(&self.br.parent[k]) else { continue };
             match &t.tok {
                 Tok::Ident(a) if a == "as" && *as_at == NONE => *as_at = k,
@@ -818,7 +873,7 @@ impl Code {
             }
             i += 1;
         }
-        if whole_expression && !self.late.get() {
+        if whole_expression && !self.clock.late() {
             self.memo.borrow_mut()[from] = match worst {
                 None => 1,
                 Some(Reach::Variable) => 2,
@@ -1002,6 +1057,28 @@ impl Code {
     }
 }
 
+/// The words of PHP that the analysis knows: every list it reads names from, and the words it
+/// looks for by themselves. A test repeats each of them to a large file, so that a step whose time
+/// grows faster than the file is found for every word, also one added later.
+#[doc(hidden)]
+pub fn known_words() -> Vec<&'static str> {
+    let own: [&[&str]; 11] = [
+        &SUPERGLOBALS,
+        &PASSING,
+        &SINKS,
+        &INCLUDES,
+        &CALLERS,
+        &SERVER_FROM_VISITOR,
+        &SOURCE_CALLS,
+        &INPUT_KINDS,
+        &NUMBER_FILTERS,
+        &MAKE_VARIABLES,
+        &["function", "use", "global", "foreach", "as", "list", "new", "fn", "$this", "$_SERVER", "php://input"],
+    ];
+    let casts: &[&str] = &["int", "integer", "float", "double", "bool", "boolean"];
+    own.into_iter().chain([casts]).flatten().copied().collect()
+}
+
 /// Where PHP code (comments taken out, lines kept) runs what a visitor sends, the most direct first.
 pub fn php_taints(code: &str) -> Vec<Taint> {
     php_taints_by(code, std::time::Instant::now() + std::time::Duration::from_secs(3600)).unwrap_or_default()
@@ -1012,7 +1089,7 @@ pub fn php_taints(code: &str) -> Vec<Taint> {
 pub fn php_taints_by(code: &str, limit: std::time::Instant) -> Option<Vec<Taint>> {
     let code = Code::new(code, limit);
     let mut found = code.sinks();
-    if code.late.get() {
+    if code.clock.late() {
         return None;
     }
     found.sort_by(|a, b| b.reach.cmp(&a.reach).then(a.line.cmp(&b.line)));

@@ -6,7 +6,7 @@
 use crate::cpu::{best_of_three, grows_linearly};
 use scanner::config::Config;
 use scanner::modules::services::check_web_roots_with;
-use scanner::modules::webcode::{php_taints, python_taints};
+use scanner::modules::webcode::{known_words, php_taints, python_taints};
 use scanner::modules::{Collector, ScanCtx};
 use scanner::{run_scan, ModuleId, ScanOptions, SysRoot};
 use std::fs;
@@ -14,7 +14,8 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// Patterns a file may repeat, each a trap for a search that starts over at every place.
-const PHP_PATTERNS: [&str; 7] = ["f(", "$x=", "function a(", "system(", "$a[", "foreach(", "$a=trim("];
+const PHP_PATTERNS: [&str; 10] =
+    ["f(", "$x=", "function a(", "system(", "$a[", "foreach(", "$a=trim(", "global $a,", "function()use(", "global "];
 
 fn write(root: &Path, abs: &str, content: &str) {
     let p = root.join(abs.trim_start_matches('/'));
@@ -148,4 +149,72 @@ fn a_file_that_takes_too_long_is_left_out_and_named_and_the_others_are_read() {
         "{:?}",
         col.gaps
     );
+}
+
+/// Each word the analysis knows, as a file repeats it: alone, as a call, with a variable after it,
+/// after a variable, and each sign of PHP alone.
+fn units() -> Vec<String> {
+    let mut units = Vec::new();
+    for word in known_words() {
+        units.extend([
+            format!("{word} "),
+            format!("{word}("),
+            format!("{word} $a,"),
+            format!("$a={word}("),
+            format!("{word}["),
+        ]);
+    }
+    let signs = "()[]{};,=.?>:<$\"'`#/*\\-!&|@%^~+\n";
+    units.extend(signs.chars().map(|c| c.to_string()));
+    units.extend(["<<<A\n", "<<<'A'\n", "(int)", "->", "::", "?>", "<?php ", "=>", "??=", ".="].map(String::from));
+    units
+}
+
+#[test]
+fn every_word_and_sign_the_analysis_knows_takes_time_in_proportion() {
+    let mut slow = Vec::new();
+    for unit in units() {
+        let time = |size: usize| {
+            let code = repeated("<?php\n", &unit, size);
+            crate::cpu::cpu_of(|| {
+                php_taints(&code);
+            })
+            .0
+        };
+        let (small, large) = (time(512 * 1024), time(1024 * 1024));
+        // measured once; again the least of three when it looks slow, as one slow run is no slow step
+        if large > Duration::from_secs(15) || !grows_linearly(small, large) {
+            let least = |size: usize| (0..3).map(|_| time(size)).min().unwrap_or_default();
+            let (small, large) = (least(512 * 1024), least(1024 * 1024));
+            eprintln!("{unit:?}: 512 KiB {small:?}, 1 MiB {large:?}");
+            if large > Duration::from_secs(15) || !grows_linearly(small, large) {
+                slow.push(format!("{unit:?}: {large:?} for 1 MiB, {small:?} for half"));
+            }
+        }
+    }
+    assert!(slow.is_empty(), "too slow: {slow:?}");
+}
+
+#[test]
+fn three_slow_files_of_1_mib_leave_the_module_time_for_the_shell_beside_them() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    for (n, unit) in ["global $a,", "function()use(", "$x="].iter().enumerate() {
+        write(root, &format!("/var/www/html/big{n}.php"), &repeated("<?php\n", unit, 1024 * 1024 - 1));
+    }
+    write(root, "/var/www/html/s.php", "<?php $c=$_GET[\"c\"]; system($c);\n");
+    let opts = ScanOptions {
+        modules: vec![ModuleId::Services],
+        module_program: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_scanner"))),
+        ..ScanOptions::default()
+    };
+    let start = Instant::now();
+    let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+    let took = start.elapsed();
+    assert!(
+        report.findings.iter().any(|f| f.rule == "SVC-WEBSHELL" && f.title.ends_with("/var/www/html/s.php")),
+        "{:?}",
+        report.findings.iter().map(|f| &f.title).collect::<Vec<_>>()
+    );
+    assert!(took < Duration::from_secs(120), "{took:?}");
 }
