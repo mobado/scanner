@@ -906,8 +906,10 @@ fn unit_issues<'a>(
         merge_issues(&mut issues, analyze_as_systemd_runs(cmd, own, ctx.cfg, &u.name, &host, u.scope == "system"));
     }
     // a file one command line of the unit downloads and a later one runs (`ExecStartPre=wget -O
-    // /opt/a …`, `ExecStart=/opt/a`)
-    let commands: Vec<&str> = lines
+    // /opt/a …`, `ExecStart=/opt/a`), in the order systemd runs them, whatever the file's order
+    let mut in_order = lines.clone();
+    in_order.sort_by_key(|line| run_order(line.split_once('=').map_or("", |(key, _)| key)));
+    let commands: Vec<&str> = in_order
         .iter()
         .map(|line| {
             line.split_once('=').map(|(_, v)| v.trim_start_matches(['-', '@', ':', '+', '!', '|'])).unwrap_or(line)
@@ -921,6 +923,15 @@ fn unit_issues<'a>(
         merge_issues(&mut issues, analyze_as_systemd_runs(&command, own, ctx.cfg, &u.name, &host, u.scope == "system"));
     }
     issues
+}
+
+/// When systemd runs the command lines of a key: the check, those before the start, the start,
+/// those after it, then reload and stop. Other keys come last.
+fn run_order(key: &str) -> usize {
+    ["ExecCondition", "ExecStartPre", "ExecStart", "ExecStartPost", "ExecReload", "ExecStop", "ExecStopPost"]
+        .iter()
+        .position(|k| *k == key)
+        .unwrap_or(usize::MAX)
 }
 
 /// What a local unit lays over the system or feeds its service, judged as a drop-in's is (the

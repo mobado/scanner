@@ -434,6 +434,33 @@ fn download_targets(program: &str, args: &[String]) -> (Vec<String>, Option<Stri
     (files, url)
 }
 
+/// Where the commands so far stand: the folder they are in, when it is known.
+struct Place {
+    cwd: Option<String>,
+}
+
+impl Place {
+    /// A file name as a full path from the folder the commands are in; as it is when the name is
+    /// relative and the folder is not known.
+    fn resolve(&self, word: &str) -> String {
+        let word = word.strip_prefix("./").unwrap_or(word);
+        match &self.cwd {
+            Some(cwd) if !word.starts_with('/') => format!("{}/{word}", cwd.trim_end_matches('/')),
+            _ => word.to_string(),
+        }
+    }
+
+    /// Follow `cd`: to a folder named in full or from a known folder; anything else (`cd`, `cd -`,
+    /// `cd "$X"`) leaves the folder unknown.
+    fn change(&mut self, args: &[String]) {
+        let dir = args.iter().find(|a| !a.starts_with('-') || a.as_str() == "-");
+        self.cwd = dir.filter(|d| !d.contains(['$', '`', '~', '*', '?']) && d.as_str() != "-").and_then(|d| {
+            let full = self.resolve(d);
+            full.starts_with('/').then(|| full.trim_end_matches('/').to_string()).filter(|f| !f.is_empty())
+        });
+    }
+}
+
 /// Whether `word`, as a command or a script, names the saved file `saved`.
 fn names_file(word: &str, saved: &str) -> bool {
     let word = word.strip_prefix("./").unwrap_or(word);
@@ -441,27 +468,38 @@ fn names_file(word: &str, saved: &str) -> bool {
     !word.is_empty() && word == saved
 }
 
-/// Does a command line or a script run a file that it downloaded before (`curl -o /opt/.x URL; sh
-/// /opt/.x`, `wget -O a URL && chmod +x a && ./a`), also after moving or copying it? The level:
-/// High, Critical when it came from a bare address. A file whose checksum or signature is checked
-/// first is not counted, nor one that is only unpacked.
-pub(super) fn runs_saved_download(text: &str) -> Option<(crate::finding::Severity, String)> {
-    saved_download_run(text, 0)
+/// The code a shell is given on its command line (`sh -c "…"`, `bash -ec "…"`).
+fn shell_code(args: &[String]) -> Option<&String> {
+    let at = args.iter().position(|a| a.strip_prefix('-').is_some_and(|o| !o.starts_with('-') && o.contains('c')))?;
+    args[at + 1..].iter().find(|a| !a.starts_with('-'))
 }
 
-fn saved_download_run(text: &str, depth: usize) -> Option<(crate::finding::Severity, String)> {
+/// Does a command line or a script run a file that it downloaded before (`curl -o /opt/.x URL; sh
+/// /opt/.x`, `wget -O a URL && chmod +x a && ./a`), also after moving or copying it, in the code of
+/// `sh -c "…"`, or after `cd` into its folder? The level: High, Critical when it came from a bare
+/// address. A file whose checksum or signature is checked first is not counted (a check that names
+/// it, or one that reads a list of sums with `-c`), nor one that is only unpacked.
+pub(super) fn runs_saved_download(text: &str) -> Option<(crate::finding::Severity, String)> {
+    saved_download_run(text, 0, &mut Vec::new(), &mut Place { cwd: None })
+}
+
+fn saved_download_run(
+    text: &str,
+    depth: usize,
+    saved: &mut Vec<Saved>,
+    place: &mut Place,
+) -> Option<(crate::finding::Severity, String)> {
     use crate::finding::Severity;
     if depth > DEPTH {
         return None;
     }
-    let mut saved: Vec<Saved> = Vec::new();
     for cmd in commands(text) {
         if crate::deadline::passed() {
             return None;
         }
         // what a substitution runs: `x=$(curl -o a …; sh a)`
         for body in cmd.words.iter().chain(&cmd.input).flat_map(|w| &w.subs) {
-            if let Some(found) = saved_download_run(body, depth + 1) {
+            if let Some(found) = saved_download_run(body, depth + 1, &mut Vec::new(), &mut Place { cwd: None }) {
                 return Some(found);
             }
         }
@@ -469,39 +507,75 @@ fn saved_download_run(text: &str, depth: usize) -> Option<(crate::finding::Sever
         let Some((program, args)) = program_and_arguments(&texts) else { continue };
         let at = texts.len() - args.len() - 1;
         let base = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+        // the code of `sh -c "…"` runs in the same place, after what came before
+        if SHELLS.contains(&base) {
+            if let Some(code) = shell_code(args) {
+                if let Some(found) = saved_download_run(code, depth + 1, saved, place) {
+                    return Some(found);
+                }
+                continue;
+            }
+        }
         // what is run: the program itself, the script of a shell or interpreter, or what is sourced
         let script = if SHELLS.contains(&base) || INTERPRETERS.contains(&base) || matches!(program, "source" | ".") {
             args.iter().find(|a| !a.starts_with('-'))
         } else {
             None
         };
-        let run =
-            saved.iter().find(|s| names_file(&texts[at], &s.path) || script.is_some_and(|w| names_file(w, &s.path)));
+        let names = |word: &str, s: &Saved| names_file(&place.resolve(word), &s.path);
+        let run = saved.iter().find(|s| names(&texts[at], s) || script.is_some_and(|w| names(w, s)));
         if let Some(s) = run {
             let severity = if s.bare_address { Severity::Critical } else { Severity::High };
             let from = if s.bare_address { " from a bare address" } else { "" };
             return Some((severity, format!("runs a file it downloaded{from} ({})", s.path)));
         }
-        if DOWNLOADERS[..2].contains(&program) {
-            let (files, url) = download_targets(program, args);
-            let bare = url.as_deref().is_some_and(bare_address);
-            saved.extend(files.into_iter().map(|path| Saved { path, bare_address: bare }));
-        } else if matches!(program, "mv" | "cp" | "install") {
-            let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
-            if let Some((target, sources)) = plain.split_last() {
-                for src in sources {
-                    let Some(bare) = saved.iter().find(|s| names_file(src, &s.path)).map(|s| s.bare_address) else {
-                        continue;
-                    };
-                    let name = src.rsplit('/').next().unwrap_or(src);
-                    let to = if target.ends_with('/') { format!("{target}{name}") } else { target.to_string() };
-                    saved.push(Saved { path: to, bare_address: bare });
-                }
-            }
-        } else if CHECKERS.contains(&program) {
-            // what was downloaded so far has been checked
-            saved.clear();
-        }
+        follow_files(program, args, saved, place);
     }
     None
+}
+
+/// What a command that runs none of the downloads does with them: saves another, moves or copies
+/// one, checks some, or changes the folder.
+fn follow_files(program: &str, args: &[String], saved: &mut Vec<Saved>, place: &mut Place) {
+    if DOWNLOADERS[..2].contains(&program) {
+        let (files, url) = download_targets(program, args);
+        let bare = url.as_deref().is_some_and(bare_address);
+        saved.extend(files.into_iter().map(|path| Saved { path: place.resolve(&path), bare_address: bare }));
+    } else if matches!(program, "mv" | "cp" | "install") {
+        let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
+        if let Some((target, sources)) = plain.split_last() {
+            for src in sources {
+                let src = place.resolve(src);
+                let Some(bare) = saved.iter().find(|s| names_file(&src, &s.path)).map(|s| s.bare_address) else {
+                    continue;
+                };
+                let name = src.rsplit('/').next().unwrap_or(&src).to_string();
+                let target = place.resolve(target);
+                let to = if target.ends_with('/') { format!("{target}{name}") } else { target };
+                saved.push(Saved { path: to, bare_address: bare });
+            }
+        }
+    } else if CHECKERS.contains(&program) {
+        checked(args, saved, place);
+    } else if program == "cd" {
+        place.change(args);
+    }
+}
+
+/// What a checksum or signature program checks: a list of sums read with `-c` (`sha256sum -c
+/// x.sha256`, `… | sha256sum --check`) may name any file, so everything downloaded so far counts as
+/// checked; otherwise only the files it names (`gpg --verify x.sh.asc x.sh`, or a signature named
+/// after the file, `x.sh.asc`). `md5sum /etc/hostname` checks nothing that was downloaded.
+fn checked(args: &[String], saved: &mut Vec<Saved>, place: &Place) {
+    let reads_list = args
+        .iter()
+        .any(|a| a == "--check" || a.strip_prefix('-').is_some_and(|o| !o.starts_with('-') && o.contains('c')));
+    if reads_list {
+        saved.clear();
+        return;
+    }
+    let named: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).map(|a| place.resolve(a)).collect();
+    saved.retain(|s| {
+        !named.iter().any(|n| n == &s.path || n.strip_prefix(s.path.as_str()).is_some_and(|rest| rest.starts_with('.')))
+    });
 }
