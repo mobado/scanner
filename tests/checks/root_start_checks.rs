@@ -151,3 +151,26 @@ fn only_a_file_system_that_is_read_only_as_a_whole_counts_as_unchangeable() {
     assert!(!scanner::sys::read_only_file_system(table, 29));
     assert!(!scanner::sys::read_only_file_system(table, 99));
 }
+
+#[test]
+fn a_file_a_script_only_reads_after_a_braced_variable_is_not_run() {
+    // Debian's /etc/cron.daily/exim4-base: `${…}` is a variable, not a group of commands
+    let script = "#!/bin/sh\n\
+        E4BCD_PANICLOG_LINES=10\n\
+        if [ -s /var/log/exim4/paniclog ]; then\n\
+        \x20 echo \"$(if [ -z \"$E4BCD_PANICLOG_NOISE\" ] ; then tail -n \"${E4BCD_PANICLOG_LINES}\" /var/log/exim4/paniclog ; else grep -v \"$E4BCD_PANICLOG_NOISE\" /var/log/exim4/paniclog | tail -n \"${E4BCD_PANICLOG_LINES}\" ; fi)\" \\\n\
+        \x20   | mail root\n\
+        fi\n";
+    let got = with("", ("/etc/cron.daily/exim4-base", script), &|root: &Path| {
+        chmod(root, "/etc/cron.daily/exim4-base", 0o755);
+        write(root, "/var/log/exim4/paniclog", "", 0o666);
+        chmod(root, "/var/log/exim4", 0o777);
+    });
+    assert!(got.is_empty(), "{got:?}");
+    // a program named after such a variable is still run
+    let got =
+        with("", ("/etc/cron.d/backup", "*/5 * * * * root test -n \"${HOME}\" && /opt/b.sh\n"), &|root: &Path| {
+            chmod(root, "/opt/b.sh", 0o777)
+        });
+    assert!(got.len() == 1 && got[0].1.contains("/opt/b.sh"), "{got:?}");
+}

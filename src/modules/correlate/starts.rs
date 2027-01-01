@@ -118,12 +118,30 @@ pub(super) fn commands(file: &str, text: &str) -> Vec<(String, String)> {
     }
 }
 
+/// A command with the braces of its variables (`${NAME}`, `${NAME:-x}`) left out: they group no
+/// commands, so what follows such a variable is no command of its own.
+fn without_variable_braces(command: &str) -> String {
+    let (mut out, mut depth, mut chars) = (String::new(), 0usize, command.chars().peekable());
+    while let Some(c) = chars.next() {
+        match c {
+            '$' if chars.peek() == Some(&'{') => {
+                chars.next();
+                depth += 1;
+                out.push('$');
+            }
+            '}' if depth > 0 => depth -= 1,
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Commands that run a program named later in the line.
 const HANDS_ON: [&str; 6] = ["timeout", "sudo", "flock", "stdbuf", "start-stop-daemon", "runuser"];
 
 /// The programs a command runs: its first word, and those after separators and wrappers.
 pub(super) fn run_by(command: &str) -> Vec<String> {
-    let mut spaced = format!(" {command} ");
+    let mut spaced = format!(" {} ", without_variable_braces(command));
     for separator in [";", "&", "|", "(", ")", "{", "}"] {
         spaced = spaced.replace(separator, " ; ");
     }
