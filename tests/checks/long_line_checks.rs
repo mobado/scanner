@@ -90,12 +90,15 @@ fn twice(kib: usize, make: &dyn Fn(usize) -> String, work: &dyn Fn(&str)) -> (Du
     (time(kib), time(2 * kib))
 }
 
-/// Twice the length takes about twice the time, not four times, and never long.
+/// Twice the length takes about twice the time, not four times, and never long. The growth is
+/// what catches a search that starts over at every place; the fixed 15 s only leave room for a
+/// slower or busier machine (a CI runner took 5.0 s for the history of 2 MiB that takes 2.3 s
+/// here), as in [`too_slow`].
 fn grows_in_proportion(what: &str, kib: usize, make: &dyn Fn(usize) -> String, work: &dyn Fn(&str)) {
     let (one, two) = twice(kib, make, work);
     eprintln!("{what}: {kib} KiB {one:?}, {} KiB {two:?}", 2 * kib);
     assert!(two < one * 3 + Duration::from_millis(300), "{what}: {one:?} for {kib} KiB, {two:?} for twice that");
-    assert!(two < Duration::from_secs(5), "{what}: {two:?} for {} KiB", 2 * kib);
+    assert!(two < Duration::from_secs(15), "{what}: {two:?} for {} KiB", 2 * kib);
 }
 
 /// Variables set from a download (`a1=$(wget);a2=$(wget);...`), then a command of many words.
