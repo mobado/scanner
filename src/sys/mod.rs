@@ -930,12 +930,19 @@ impl SysRoot {
     }
 
     /// Is the file at this path on a file system that is read-only as a whole
-    /// ([`read_only_file_system`])? The mount ids are those of the running system, so its own table
-    /// is asked, as in [`Self::user_fuse_mount`]. False when it cannot be told.
+    /// ([`read_only_file_system`])? Where the file does not exist, the nearest folder above it that
+    /// does is asked: nothing can be made in it either. The mount ids are those of the running
+    /// system, so its own table is asked, as in [`Self::user_fuse_mount`]. False when it cannot be
+    /// told.
     pub fn on_read_only_file_system(&self, abs: &str) -> bool {
         // found, not opened for reading: a file a user controls is not read for them, yet where it
         // lies is still known
-        let Some(id) = self.walk_to(&self.path(abs), true).ok().and_then(|way| mount_of(&way.found)) else {
+        let found = Path::new(abs).ancestors().find_map(|at| match self.walk_to(&self.path(at), true) {
+            Ok(way) => Some(Some(way.found)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => Some(None),
+        });
+        let Some(id) = found.flatten().as_ref().and_then(mount_of) else {
             return false;
         };
         let (table, _) = read_mount_table(find_file(Path::new("/proc/self/mountinfo")).and_then(|f| read_found(&f)));
