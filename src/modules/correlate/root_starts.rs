@@ -1,0 +1,151 @@
+//! Files that root runs by itself and others can change: whoever may change them becomes root the
+//! next time they run. The programs and scripts that cron (`/etc/crontab`, `/etc/cron.d`, root's
+//! crontab and the `cron.daily` folders), the system's systemd units, udev rules and init scripts
+//! start as root, and the files those scripts run in turn, are checked as sudo's commands are
+//! (`persistence::python::writable_by`): High when everyone can change the file or a folder above
+//! it, Medium when a particular user or group other than root can.
+
+use super::scripts::{outside_here_documents, STEPS};
+use super::starts::{bare_name, defined_functions, found_in, written_out, Starts};
+#[allow(unused_imports)]
+use super::*;
+use crate::modules::common::joined_lines;
+use crate::modules::persistence::python::{accounts, copy_owner, writable_by, Accounts};
+
+pub const ROOT_RUNS_CHANGEABLE: &str = "PERS-ROOT-CHANGEABLE";
+
+/// The folders whose scripts run-parts runs as root.
+const ROOT_SCRIPT_FOLDERS: [&str; 6] = [
+    "/etc/cron.hourly/",
+    "/etc/cron.daily/",
+    "/etc/cron.weekly/",
+    "/etc/cron.monthly/",
+    "/etc/cron.yearly/",
+    "/etc/init.d/",
+];
+
+/// The folders of the system's own units (not a user's).
+const SYSTEM_UNIT_FOLDERS: [&str; 6] = [
+    "/etc/systemd/system/",
+    "/run/systemd/system/",
+    "/usr/local/lib/systemd/system/",
+    "/usr/lib/systemd/system/",
+    "/lib/systemd/system/",
+    "/etc/systemd/system.control/",
+];
+
+/// The search path of a script that root runs, for a name written without a path.
+const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// Does root run the commands of this line of this starter file?
+fn runs_as_root(ctx: &ScanCtx, file: &str, line: &str) -> bool {
+    if file == "/etc/crontab" || file.starts_with("/etc/cron.d/") {
+        return parse_cron_line(line, true).and_then(|c| c.1).as_deref() == Some("root");
+    }
+    if file == format!("{CRONTABS}root") || file == "/etc/rc.local" || file == "/etc/anacrontab" {
+        return true;
+    }
+    if ROOT_SCRIPT_FOLDERS.iter().any(|d| file.starts_with(d)) || file.contains("/udev/rules.d/") {
+        return true;
+    }
+    if SYSTEM_UNIT_FOLDERS.iter().any(|d| file.starts_with(d)) {
+        // a unit that names another user (or a dynamic one) does not run as root
+        let Ok(text) = ctx.sys.read_string_max(file, 1024 * 1024) else { return false };
+        return !parse_systemd_unit(&text).iter().any(|(_, key, value)| {
+            (key == "User" && !value.is_empty() && value != "root" && value != "0")
+                || key == "DynamicUser" && ["yes", "true", "1", "on"].contains(&value.as_str())
+        });
+    }
+    false
+}
+
+/// What is found along the files a start leads to: (the file, why it can be changed, the way).
+type Changeable = Vec<(String, String, Vec<String>)>;
+
+/// What a walk from one root start needs and gathers.
+struct Walk<'a> {
+    ctx: &'a ScanCtx<'a>,
+    people: &'a Accounts,
+    trusted: &'a BTreeSet<u32>,
+    way: Vec<String>,
+    seen: BTreeSet<String>,
+    found: Changeable,
+}
+
+/// The files a root start leads to, from `path` (step `step`, the first is 1): each checked, and a
+/// shell script's own starts followed up to [`STEPS`].
+fn walk(w: &mut Walk, path: &str, step: usize) {
+    if step > STEPS || !w.seen.insert(path.to_string()) || crate::deadline::passed() {
+        return;
+    }
+    let ctx = w.ctx;
+    w.way.push(path.to_string());
+    if let Some(why) = writable_by(ctx, w.people, w.trusted, path) {
+        w.found.push((path.to_string(), why, w.way.clone()));
+    }
+    let target = followed(ctx, path);
+    let script = ctx.sys.metadata(&target).is_ok_and(|m| m.is_file())
+        && !ctx.sys.open(&target).is_ok_and(|f| programs::starts_as(&f).0 || programs::is_java_archive(&f));
+    let text = script.then(|| ctx.sys.read_string_max(&target, 1024 * 1024).ok()).flatten();
+    // a shell script's own starts (a script in another language names its files in its own way)
+    if let Some(text) =
+        text.filter(|t| super::script_languages::language(&target, t) == Ok(super::script_languages::Language::Shell))
+    {
+        let defined = defined_functions(&text);
+        for line in joined_lines(&outside_here_documents(&text)) {
+            if line.is_empty() || line.starts_with('#') || line.starts_with("alias ") {
+                continue;
+            }
+            for word in run_by(&line) {
+                let next = written_out(&word, None, "").or_else(|| {
+                    let name = bare_name(&word).filter(|name| !defined.contains(*name))?;
+                    found_in(ctx, name, ROOT_PATH)
+                });
+                if let Some(next) = next {
+                    walk(w, &next, step + 1);
+                }
+            }
+        }
+    }
+    w.way.pop();
+}
+
+/// One finding for each file that root starts (or that a script root starts runs) and others can
+/// change.
+pub(super) fn raise_changeable_root_starts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
+    let people = accounts(ctx);
+    let trusted: BTreeSet<u32> = copy_owner(ctx).into_iter().collect();
+    let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
+    for ((file, program), (line, _, _)) in starts {
+        if !runs_as_root(ctx, file, line) {
+            continue;
+        }
+        let mut w = Walk {
+            ctx,
+            people: &people,
+            trusted: &trusted,
+            way: Vec::new(),
+            seen: BTreeSet::new(),
+            found: Changeable::new(),
+        };
+        walk(&mut w, program, 1);
+        for (path, why, way) in w.found {
+            if !reported.insert((file.clone(), path.clone())) {
+                continue;
+            }
+            let everyone = why.starts_with("everyone can write");
+            let severity = if everyone { Severity::High } else { Severity::Medium };
+            let who = if everyone { "anyone on this computer" } else { "someone other than root" };
+            col.push(
+                Finding::new(severity, persistence::MODULE, ROOT_RUNS_CHANGEABLE, format!("Root runs a file that others can change: {path}"))
+                    .path(file)
+                    .evidence(format!("{file}: {}\nroot runs {}\n{why}", clip(line, 300), way.join(" -> ")))
+                    .about([format!("{file}: {path}: {why}")])
+                    .description(format!("{file} makes root run this file by itself, and {who} can change it (or a folder above it): whoever does becomes root the next time it runs. Make the file and its folders root's own, writable by root only (chown root:root, chmod go-w)."))
+                    .verify(Verify::cmd("ls -ld").arg(&path))
+                    .verify(Verify::cmd("namei -l").arg(&path))
+                    .verify(Verify::cmd("getfacl").arg(&path)),
+            );
+        }
+    }
+}

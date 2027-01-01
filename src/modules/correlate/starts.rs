@@ -266,6 +266,7 @@ pub fn raise_unpackaged_starts(ctx: &ScanCtx, col: &mut Collector) {
     let starts = gather_starts(ctx, col);
     raise_compiled_starts(ctx, col, &starts);
     super::scripts::raise_started_scripts(ctx, col, &starts);
+    super::root_starts::raise_changeable_root_starts(ctx, col, &starts);
 }
 
 /// The programs that the recorded starter files start, and a note of the names not found.

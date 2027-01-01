@@ -130,6 +130,7 @@ mod removed_protection_checks;
 mod report_checks;
 mod review_checks;
 mod root_malware_checks;
+mod root_start_checks;
 mod root_starter_checks;
 mod rules_checks;
 mod running_code_checks;

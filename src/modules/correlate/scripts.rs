@@ -9,7 +9,7 @@ use super::starts::{bare_name, defined_functions, found_in, written_out, Starts}
 use super::*;
 
 /// How many steps of scripts that start scripts are read: the starter's script and two more.
-const STEPS: usize = 3;
+pub(super) const STEPS: usize = 3;
 /// The part of each script that is read.
 const SCRIPT_BYTES: u64 = 1024 * 1024;
 /// How many scripts are read in one scan, at most.
@@ -192,7 +192,7 @@ impl Reading<'_> {
 /// The lines of a shell script that the shell runs: without the bodies of here-documents
 /// (`<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`; not the here-string `<<<`), which end at a line
 /// that is the word alone (with tabs before it after `<<-`).
-fn outside_here_documents(text: &str) -> Vec<&str> {
+pub(super) fn outside_here_documents(text: &str) -> Vec<&str> {
     let lines: Vec<&str> = text.lines().collect();
     let mut out = Vec::new();
     let mut at = 0;
