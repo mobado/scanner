@@ -138,3 +138,16 @@ fn roots_own_files_and_others_jobs_stay_quiet() {
     assert!(with("", ("/etc/systemd/system/b.service", "[Service]\nDynamicUser=yes\nExecStart=/opt/b.sh\n"), &open)
         .is_empty());
 }
+
+#[test]
+fn only_a_file_system_that_is_read_only_as_a_whole_counts_as_unchangeable() {
+    let table = "29 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw\n\
+                 41 29 0:25 / /run rw,nosuid,nodev shared:5 - tmpfs tmpfs rw,size=1600k,mode=755\n\
+                 57 41 8:16 / /run/lab ro,nosuid,nodev,relatime shared:30 - ext4 /dev/sdb ro\n\
+                 58 29 8:1 /home/bo/x /opt/x ro,relatime shared:1 - ext4 /dev/sda1 rw\n";
+    assert!(scanner::sys::read_only_file_system(table, 57));
+    // read-only only in this mount: the same files can be changed through another one
+    assert!(!scanner::sys::read_only_file_system(table, 58));
+    assert!(!scanner::sys::read_only_file_system(table, 29));
+    assert!(!scanner::sys::read_only_file_system(table, 99));
+}

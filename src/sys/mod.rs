@@ -929,6 +929,15 @@ impl SysRoot {
         }
     }
 
+    /// Is the file at this path on a file system that is read-only as a whole
+    /// ([`read_only_file_system`])? The mount ids are those of the running system, so its own table
+    /// is asked, as in [`Self::user_fuse_mount`]. False when it cannot be told.
+    pub fn on_read_only_file_system(&self, abs: &str) -> bool {
+        let Some(id) = self.open(abs).ok().as_ref().and_then(mount_of) else { return false };
+        let (table, _) = read_mount_table(find_file(Path::new("/proc/self/mountinfo")).and_then(|f| read_found(&f)));
+        read_only_file_system(&table, id)
+    }
+
     /// Is the mount with this id (as [`mount_of`] gives it) a user's FUSE file system on the running
     /// system? The mount ids are those of the running system, also when scanning another root, so
     /// its own mount table is read for this. A mount it does not know yet (mounted since it was
@@ -1491,6 +1500,21 @@ pub fn user_fuse_mounts_by_id(table: &str) -> Vec<(u64, String, u32)> {
             Some((id, point, user))
         })
         .collect()
+}
+
+/// Is the file system of the mount with this id read-only as a whole in a `/proc/self/mountinfo`
+/// table: its super options say `ro`? Then only root, by mounting it again, can change a file on it.
+/// A mount that is read-only by itself (a bind mount made `ro`) does not count: the same files may
+/// be changed through another mount.
+pub fn read_only_file_system(table: &str, id: u64) -> bool {
+    table.lines().any(|line| {
+        // id parent device root point options ... - type source super-options
+        line.split_whitespace().next().and_then(|i| i.parse::<u64>().ok()) == Some(id)
+            && line
+                .split_once(" - ")
+                .and_then(|(_, right)| right.split_whitespace().nth(2))
+                .is_some_and(|o| o.split(',').any(|o| o == "ro"))
+    })
 }
 
 /// The id of every mount in a `/proc/self/mountinfo` table.

@@ -80,7 +80,9 @@ fn walk(w: &mut Walk, path: &str, step: usize) {
     }
     let ctx = w.ctx;
     w.way.push(path.to_string());
-    if let Some(why) = writable_by(ctx, w.people, w.trusted, path) {
+    // a file on a file system mounted read-only as a whole can only be changed by root
+    let fixed = || ctx.sys.on_read_only_file_system(path);
+    if let Some(why) = writable_by(ctx, w.people, w.trusted, path).filter(|_| !fixed()) {
         w.found.push((path.to_string(), why, w.way.clone()));
     }
     let target = followed(ctx, path);
