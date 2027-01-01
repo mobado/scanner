@@ -56,18 +56,34 @@ pub const NEVER_GENERATE_CODE: [&str; 17] = [
     "dash",
 ];
 
-/// The address ranges in a `/proc/<pid>/maps` listing that are writable and executable at once and
-/// belong to no file (and are not the stack, heap or another named area).
-pub fn anonymous_rwx(maps: &str) -> Vec<String> {
+/// The kernel's own code pages, which every process has: the vDSO, the old system-call page and
+/// the page uprobes runs its copied instructions from.
+const KERNEL_CODE_AREAS: [&str; 3] = ["[vdso]", "[vsyscall]", "[uprobes]"];
+
+/// The executable areas in a `/proc/<pid>/maps` listing that belong to no file, as "range rights"
+/// with the area's name after them if it has one: anonymous memory whatever its other rights (code
+/// is written and then often made read-only), an area a program named (`[anon:…]`), and the heap
+/// and the stacks. Not the kernel's own code pages.
+pub fn anonymous_exec(maps: &str) -> Vec<String> {
     maps.lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
             let (range, rights) = (words.next()?, words.next()?);
-            // address perms offset dev inode [path]: nothing after the inode is an anonymous area
-            let inode_and_after: Vec<&str> = words.skip(2).collect();
-            (rights.starts_with("rwx") && inode_and_after.len() == 1).then(|| range.to_string())
+            // address perms offset dev inode [name]
+            let name = words.skip(3).collect::<Vec<_>>().join(" ");
+            let fileless =
+                name.is_empty() || name.starts_with("[anon") || name == "[heap]" || name.starts_with("[stack");
+            (rights.contains('x') && fileless && !KERNEL_CODE_AREAS.contains(&name.as_str()))
+                .then(|| format!("{range} {rights} {name}").trim_end().to_string())
         })
         .collect()
+}
+
+/// The files whose code a `/proc/<pid>/maps` listing runs, each once, as the listing names them
+/// (with ` (deleted)` for a file that is gone).
+pub fn code_files(maps: &str) -> Vec<String> {
+    let out: BTreeSet<String> = executable_files(maps).map(str::to_string).collect();
+    out.into_iter().collect()
 }
 
 /// Is an installed OpenGL/EGL library among the code a process runs (libglvnd's dispatcher, or a

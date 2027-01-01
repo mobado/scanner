@@ -393,12 +393,11 @@ impl ProcInfo {
         self.code_from_writable_places(sys).map(|(code, _)| code)
     }
 
-    /// The address ranges of this process that are writable and executable and belong to no file,
-    /// from its `maps` (see [`crate::mapped::anonymous_rwx`]). `None` when the list could not be
-    /// read whole.
-    pub fn anonymous_exec(&self, sys: &SysRoot) -> Option<Vec<String>> {
+    /// This process's memory map (`/proc/<pid>/maps`, see [`crate::mapped`]). `None` when it could
+    /// not be read whole.
+    pub fn memory_map(&self, sys: &SysRoot) -> Option<String> {
         let maps = self.read_file_whole(sys, "maps", 64 * 1024 * 1024)?;
-        Some(crate::mapped::anonymous_rwx(&String::from_utf8_lossy(&maps)))
+        Some(String::from_utf8_lossy(&maps).into_owned())
     }
 
     /// Does the process run in a Flatpak: has its own root a `/.flatpak-info`?

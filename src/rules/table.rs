@@ -104,6 +104,7 @@ pub(super) const TABLE: &[(&str, Severity)] = &[
     ("PROC-APP-SPAWN", Severity::High),
     ("PROC-MEMFD", Severity::Critical),
     ("PROC-ANON-EXEC", Severity::High),
+    ("PROC-UNOWNED-CODE", Severity::High),
     ("PROC-LD-PRELOAD", Severity::Critical),
     ("PROC-MALWARE-NAME", Severity::Critical),
     ("PROC-SHM-CWD", Severity::Medium),

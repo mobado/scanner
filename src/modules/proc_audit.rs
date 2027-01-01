@@ -556,16 +556,7 @@ fn audit_process<'a>(
 
     let program = exe.strip_suffix(" (deleted)").unwrap_or(exe).rsplit('/').next().unwrap_or("");
     if crate::mapped::NEVER_GENERATE_CODE.contains(&program) {
-        if let Some(areas) = p.anonymous_exec(ctx.sys).filter(|areas| !areas.is_empty()) {
-            col.push(
-                    Finding::new(Severity::High, MODULE, "PROC-ANON-EXEC", format!("Writable and executable memory in {program}: {}", p.display_name()))
-                        .evidence(format!("{}\nanonymous rwx memory: {}", evidence(p), areas.join(", ")))
-                        .about([p.subject(ctx)])
-                        .description("This program never builds code while it runs, yet part of its memory is writable and executable at once and belongs to no file. Injected shell code and payloads loaded into a process look like this.")
-                        .verify_all(verify(p))
-                        .verify(Verify::cmd("grep -E ' rwx[ps] '").arg(format!("/proc/{}/maps", p.pid))),
-                );
-        }
+        audit_code_in_memory(ctx, col, p, program, exe);
     }
 
     if in_writable_place(exe) && !p.forged() && !is_appimage_mount(ctx.sys, exe) {
@@ -856,4 +847,54 @@ pub fn preload_entries(value: &str) -> (Vec<&str>, usize) {
     let dropped = unique.len().saturating_sub(PRELOAD_ENTRIES);
     unique.truncate(PRELOAD_ENTRIES);
     (unique, dropped)
+}
+
+/// The code in the memory of a program that never builds code while it runs
+/// ([`crate::mapped::NEVER_GENERATE_CODE`]): executable memory that belongs to no file, and code
+/// from files that no package installed.
+fn audit_code_in_memory(ctx: &ScanCtx, col: &mut Collector, p: &ProcInfo, program: &str, exe: &str) {
+    let Some(maps) = p.memory_map(ctx.sys) else { return };
+    let areas = crate::mapped::anonymous_exec(&maps);
+    if !areas.is_empty() {
+        col.push(
+            Finding::new(Severity::High, MODULE, "PROC-ANON-EXEC", format!("Executable memory of no file in {program}: {}", p.display_name()))
+                .evidence(format!("{}\nexecutable memory of no file: {}", evidence(p), clip(&areas.join(", "), 600)))
+                .about([p.subject(ctx)])
+                .description("This program never builds code while it runs, yet part of its memory can be run and belongs to no file (anonymous memory, the heap or a stack). Injected shell code and payloads loaded into a process look like this.")
+                .verify_all(verify(p))
+                .verify(Verify::cmd("grep -E '^[^ ]+ ..x. [0-9a-f]+ 00:00 0 '").arg(format!("/proc/{}/maps", p.pid))),
+        );
+    }
+    // which files count as a package's is known only where the process sees the host's files, and
+    // only on a computer with a package database
+    if p.mounts.is_some() || ctx.sys.dpkg_index().listed.is_empty() {
+        return;
+    }
+    let own = exe.strip_suffix(" (deleted)").unwrap_or(exe);
+    // a file an update replaced while the program runs is judged by the one at its path now
+    let files: Vec<(String, String)> = crate::mapped::code_files(&maps)
+        .into_iter()
+        .map(|shown| (shown.strip_suffix(" (deleted)").unwrap_or(&shown).to_string(), shown))
+        .filter(|(file, _)| file != own && !file.starts_with("/memfd:"))
+        .collect();
+    let paths: Vec<String> = files.iter().map(|(file, _)| file.clone()).collect();
+    let owned = crate::pkgverify::owners(ctx.sys, &paths, crate::pkgverify::Check::Recorded);
+    let foreign: Vec<&(String, String)> = files.iter().filter(|(file, _)| !owned.contains_key(file)).collect();
+    if foreign.is_empty() || !p.is_still_there(ctx.sys) {
+        return;
+    }
+    // built or copied into the system's own folders, or anywhere else
+    let system = |file: &str| ["/usr/", "/lib/", "/lib64/", "/opt/"].iter().any(|d| file.starts_with(d));
+    let severity = if foreign.iter().all(|(file, _)| system(file)) { Severity::Medium } else { Severity::High };
+    let shown: Vec<&str> = foreign.iter().map(|(_, shown)| shown.as_str()).collect();
+    col.push(
+        Finding::new(severity, MODULE, "PROC-UNOWNED-CODE", format!("{program} runs code that no package installed: {}", p.display_name()))
+            .pid(p.pid)
+            .evidence(format!("{}\ncode of no package: {}", evidence(p), clip(&shown.join(", "), 700)))
+            .about(foreign.iter().map(|(file, _)| format!("{} runs {file}", p.subject(ctx))))
+            .description("This program never builds code while it runs and loads only its package's libraries, yet it runs a file that no package installed. Under /usr or /opt that may be something built by hand (a PAM or NSS module); anywhere else it is a library planted in the program, for example with LD_PRELOAD or by writing into its memory.")
+            .verify_all(verify(p))
+            .verify(Verify::cmd("grep -F").arg(foreign[0].0.as_str()).arg(format!("/proc/{}/maps", p.pid)))
+            .verify(Verify::cmd("dpkg -S").arg(foreign[0].0.as_str())),
+    );
 }
