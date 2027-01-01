@@ -2,9 +2,12 @@
 //! `system`, `exec`, `passthru`, `shell_exec`, `popen`, `proc_open`, `eval`, `assert`, `include`
 //! and backquotes, and Python CGI scripts' `os.system`, `subprocess` and `eval`. The code is read
 //! as tokens, not run; a value counts as the visitor's when it comes from `$_GET`, `$_POST`,
-//! `$_REQUEST`, `$_COOKIE`, `php://input` or a `$_SERVER["HTTP_…"]` header, directly or through a
-//! variable it was given to (in the same function), through a few functions that hand it on as it
-//! is (`trim`, `base64_decode` …), or a function of the file it is passed to. `escapeshellarg`,
+//! `$_REQUEST`, `$_COOKIE`, `php://input`, a `$_SERVER["HTTP_…"]` header, the query string,
+//! `getallheaders()` or `filter_input(INPUT_GET, …)`, directly or through a variable it was given
+//! to (in the same function, or shared with `global` or a closure's `use`; `list(…) =`; every
+//! variable after `extract` or `parse_str`), through a few functions that hand it on as it is
+//! (`trim`, `base64_decode`, `substr` …), or a function of the file it is passed to. A function
+//! the visitor names (`$f(…)`) is a sink of its own. `escapeshellarg`,
 //! `escapeshellcmd`, `intval` and `(int)` make it harmless, and so does any other function: what
 //! it gives back is not known to be the visitor's text.
 //!
@@ -52,7 +55,7 @@ const SUPERGLOBALS: [&str; 4] = ["$_GET", "$_POST", "$_REQUEST", "$_COOKIE"];
 
 /// Functions that hand on what they are given, decoded or trimmed: a value through them is still
 /// the visitor's text.
-const PASSING: [&str; 30] = [
+const PASSING: [&str; 42] = [
     "trim",
     "ltrim",
     "rtrim",
@@ -83,7 +86,41 @@ const PASSING: [&str; 30] = [
     "fread",
     "fgets",
     "unserialize",
+    "substr",
+    "mb_substr",
+    "explode",
+    "str_split",
+    "preg_split",
+    "array_pop",
+    "array_shift",
+    "array_values",
+    "array_slice",
+    "current",
+    "reset",
+    "end",
 ];
+
+/// `$_SERVER` keys that the visitor writes: the headers (`HTTP_…`) and these parts of the address.
+const SERVER_FROM_VISITOR: [&str; 3] = ["QUERY_STRING", "REQUEST_URI", "PATH_INFO"];
+
+/// Calls that give what the visitor sent: the request's headers.
+const SOURCE_CALLS: [&str; 2] = ["getallheaders", "apache_request_headers"];
+
+/// `filter_input(INPUT_GET, …)`: the inputs that are the visitor's.
+const INPUT_KINDS: [&str; 4] = ["INPUT_GET", "INPUT_POST", "INPUT_COOKIE", "INPUT_REQUEST"];
+
+/// Filters that leave only a number or a truth value of what the visitor sent.
+const NUMBER_FILTERS: [&str; 5] = [
+    "FILTER_VALIDATE_INT",
+    "FILTER_VALIDATE_FLOAT",
+    "FILTER_VALIDATE_BOOL",
+    "FILTER_SANITIZE_NUMBER_INT",
+    "FILTER_VALIDATE_BOOLEAN",
+];
+
+/// Calls that make variables of what they are given: every variable of the scope after
+/// `extract($_GET)` or `parse_str($q)` may hold what the visitor sent.
+const MAKE_VARIABLES: [&str; 3] = ["extract", "parse_str", "mb_parse_str"];
 
 /// The calls that run what they are given (the first argument).
 const SINKS: [&str; 8] = ["system", "exec", "passthru", "shell_exec", "popen", "proc_open", "eval", "assert"];
@@ -318,6 +355,21 @@ fn not_a_call_of_the_function(toks: &[T], at: usize) -> bool {
         || matches!(before(1).map(|t| &t.tok), Some(Tok::Ident(n)) if n == "function" || n == "new")
 }
 
+/// Does a `[` after this token take a key of it (`$a[…]`, `f()[…]`, `"s"[…]`), rather than start an
+/// array?
+fn indexes(t: &T) -> bool {
+    matches!(t.tok, Tok::Var(_) | Tok::Ident(_) | Tok::Str(..))
+        || is_punct(Some(t), ']')
+        || is_punct(Some(t), ')')
+        || is_punct(Some(t), '}')
+}
+
+/// Is this token the end of `->` or `::` before a member's name, or a `$` before a variable
+/// variable?
+fn member(t: &T) -> bool {
+    is_punct(Some(t), '>') || is_punct(Some(t), ':') || is_punct(Some(t), '$')
+}
+
 fn is_open(t: &T) -> bool {
     matches!(t.tok, Tok::Punct('(' | '[' | '{'))
 }
@@ -381,6 +433,11 @@ struct Code {
     foreach_vars: std::collections::HashMap<usize, (usize, Vec<String>)>,
     /// The variables that hold what the visitor sent: (scope, name).
     tainted: std::collections::HashSet<(usize, String)>,
+    /// Scopes where every variable may hold it (after `extract($_GET)`).
+    open_scopes: std::collections::HashSet<usize>,
+    /// A variable that is another scope's: `global $c` (the file's), `function () use ($c)` (the
+    /// enclosing function's). (scope, name) -> the scope it belongs to.
+    shared: std::collections::HashMap<(usize, String), usize>,
     /// What an expression that starts at a token carries, once worked out in this pass (0 not yet,
     /// 1 nothing, 2 through a variable, 3 directly): a later question about an expression that holds
     /// it takes the answer instead of reading it again.
@@ -403,12 +460,15 @@ impl Code {
             functions: Default::default(),
             foreach_vars: Default::default(),
             tainted: Default::default(),
+            open_scopes: Default::default(),
+            shared: Default::default(),
             memo: std::cell::RefCell::new(vec![0; n]),
             limit,
             steps: std::cell::Cell::new(0),
             late: std::cell::Cell::new(false),
         };
         code.functions_and_scopes();
+        code.shared_variables();
         code.foreach_variables();
         code.spread();
         code
@@ -523,6 +583,59 @@ impl Code {
         }
     }
 
+    /// The variables that are another scope's: `global $a, $b;` and `function (…) use ($a)`.
+    fn shared_variables(&mut self) {
+        let toks = &self.toks;
+        let mut shared: std::collections::HashMap<(usize, String), usize> = Default::default();
+        for i in 0..toks.len() {
+            match &toks[i].tok {
+                Tok::Ident(n) if n == "global" => {
+                    let mut k = i + 1;
+                    while let Some(t) = toks.get(k).filter(|t| !is_punct(Some(t), ';')) {
+                        if let Tok::Var(v) = &t.tok {
+                            shared.insert((self.scope[i], v.clone()), 0);
+                        }
+                        k += 1;
+                    }
+                }
+                Tok::Ident(n) if n == "function" => {
+                    // a closure: `function (…) use ($a) {`
+                    let Some(open) = (i + 1..toks.len().min(i + 3)).find(|k| is_punct(toks.get(*k), '(')) else {
+                        continue;
+                    };
+                    let close = self.group_end(open);
+                    if !matches!(toks.get(close + 1).map(|t| &t.tok), Some(Tok::Ident(u)) if u == "use")
+                        || !is_punct(toks.get(close + 2), '(')
+                    {
+                        continue;
+                    }
+                    let outer = self.scope[i];
+                    for t in &toks[close + 3..self.group_end(close + 2).max(close + 3)] {
+                        if let Tok::Var(v) = &t.tok {
+                            let owner = shared.get(&(outer, v.clone())).copied().unwrap_or(outer);
+                            shared.insert((i + 1, v.clone()), owner);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.shared = shared;
+    }
+
+    /// The scope a variable of this scope belongs to, and its name.
+    fn key(&self, scope: usize, v: &str) -> (usize, String) {
+        let v = v.to_string();
+        let owner = self.shared.get(&(scope, v.clone())).copied().unwrap_or(scope);
+        (owner, v)
+    }
+
+    /// Does this variable of this scope hold what the visitor sent?
+    fn holds(&self, scope: usize, v: &str) -> bool {
+        let key = self.key(scope, v);
+        self.open_scopes.contains(&key.0) && v != "$this" || self.tainted.contains(&key)
+    }
+
     /// For each `foreach (… as …)`: where its `as` is, and the variables right inside after it.
     fn foreach_variables(&mut self) {
         let toks = &self.toks;
@@ -541,6 +654,67 @@ impl Code {
             }
         }
         self.foreach_vars = opens.into_iter().filter(|(_, (as_at, _))| *as_at != NONE).collect();
+    }
+
+    /// Is the call at `at` one that gives what the visitor sent: the request's headers, or
+    /// `filter_input(INPUT_GET, …)` without a filter that leaves only a number?
+    fn gives_visitor_text(&self, at: usize) -> bool {
+        let toks = &self.toks;
+        let Tok::Ident(name) = &toks[at].tok else { return false };
+        if not_a_call_of_the_function(toks, at) {
+            return false;
+        }
+        if SOURCE_CALLS.contains(&name.as_str()) {
+            return true;
+        }
+        if name != "filter_input" && name != "filter_input_array" {
+            return false;
+        }
+        let args = self.arguments(at + 1);
+        let word = |k: usize| match &toks[k].tok {
+            Tok::Ident(w) => Some(w.as_str()),
+            _ => None,
+        };
+        // the lexer gives names in small letters
+        let among = |list: &[&str], w: &str| list.iter().any(|l| l.eq_ignore_ascii_case(w));
+        let kind = args.first().is_some_and(|(a, b)| (*a..*b).any(|k| word(k).is_some_and(|w| among(&INPUT_KINDS, w))));
+        let numbers =
+            args.iter().skip(1).any(|(a, b)| (*a..*b).any(|k| word(k).is_some_and(|w| among(&NUMBER_FILTERS, w))));
+        kind && !numbers
+    }
+
+    /// Where a `function (…) use (…) { … }` at `f` ends (exclusive): past its body, or past its
+    /// parameters when no body follows soon.
+    fn closure_end(&self, f: usize) -> usize {
+        let toks = &self.toks;
+        let Some(open) = (f + 1..toks.len().min(f + 3)).find(|k| is_punct(toks.get(*k), '(')) else { return f + 1 };
+        let mut k = self.group_end(open) + 1;
+        for _ in 0..32 {
+            match toks.get(k) {
+                Some(t) if is_punct(Some(t), '{') => return self.group_end(k) + 1,
+                Some(t) if is_punct(Some(t), '(') => k = self.group_end(k) + 1,
+                Some(t) if is_punct(Some(t), ';') || is_punct(Some(t), ',') || is_close(t) => break,
+                Some(_) => k += 1,
+                None => break,
+            }
+        }
+        self.group_end(open) + 1
+    }
+
+    /// The variables right inside the brackets from `open` to its end: `list($a, $b)`, `[$a, $b]`.
+    fn variables_in(&self, open: usize) -> Vec<String> {
+        (open + 1..self.group_end(open))
+            .filter_map(|k| match &self.toks[k].tok {
+                Tok::Var(v) => Some(v.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Is the token at `k` a `=` that gives a value: not `==`, nor `=>` (an array's key)?
+    fn assigns_at(&self, k: usize) -> bool {
+        let toks = &self.toks;
+        is_punct(toks.get(k), '=') && !is_punct(toks.get(k + 1), '=') && !is_punct(toks.get(k + 1), '>')
     }
 
     /// How much of the visitor's text the tokens from..to carry.
@@ -572,13 +746,14 @@ impl Code {
                 }
             }
             let scope = self.scope[i];
-            let held = |v: &String| self.tainted.contains(&(scope, v.clone()));
+            let held = |v: &String| self.holds(scope, v);
             match &toks[i].tok {
                 Tok::Var(v) if SUPERGLOBALS.contains(&v.as_str()) => note(Reach::Direct),
                 Tok::Var(v) if v == "$_SERVER" => {
                     if is_punct(toks.get(i + 1), '[') {
                         if let Some(Tok::Str(key, _)) = toks.get(i + 2).map(|t| &t.tok) {
-                            if key.to_ascii_uppercase().starts_with("HTTP_") {
+                            let key = key.to_ascii_uppercase();
+                            if key.starts_with("HTTP_") || SERVER_FROM_VISITOR.contains(&key.as_str()) {
                                 note(Reach::Direct);
                             }
                         }
@@ -620,6 +795,16 @@ impl Code {
                     }
                     continue;
                 }
+                // a closure's code runs when it is called, with what it is given then
+                Tok::Ident(n) if n == "function" => {
+                    i = self.closure_end(i);
+                    continue;
+                }
+                Tok::Ident(_) if is_punct(toks.get(i + 1), '(') && self.gives_visitor_text(i) => {
+                    note(Reach::Direct);
+                    i = self.group_end(i + 1) + 1;
+                    continue;
+                }
                 Tok::Ident(name) if is_punct(toks.get(i + 1), '(') => {
                     let passes = PASSING.contains(&name.as_str()) && !not_a_call_of_the_function(toks, i);
                     if !passes {
@@ -649,6 +834,7 @@ impl Code {
         for _ in 0..6 {
             self.memo.borrow_mut().iter_mut().for_each(|m| *m = 0);
             let mut more: Vec<(usize, String)> = Vec::new();
+            let mut opened: Vec<usize> = Vec::new();
             let toks = &self.toks;
             for i in (0..toks.len()).rev() {
                 if self.out_of_time() {
@@ -669,14 +855,43 @@ impl Code {
                             && !is_punct(toks.get(k + 1), '=')
                             && !is_punct(toks.get(k + 1), '>');
                         if assigns && self.reach(k + 1, self.expression_end(k + 1)).is_some() {
-                            more.push((self.scope[i], v.clone()));
+                            more.push(self.key(self.scope[i], v));
+                        }
+                    }
+                    // `list($a, $b) = …`, `[$a, $b] = …`
+                    Tok::Ident(n) if n == "list" && is_punct(toks.get(i + 1), '(') => {
+                        let close = self.group_end(i + 1);
+                        if self.assigns_at(close + 1) && self.reach(close + 2, self.expression_end(close + 2)).is_some()
+                        {
+                            more.extend(self.variables_in(i + 1).iter().map(|v| self.key(self.scope[i], v)));
+                        }
+                    }
+                    Tok::Punct('[') if !i.checked_sub(1).is_some_and(|b| indexes(&toks[b])) => {
+                        let close = self.group_end(i);
+                        if self.assigns_at(close + 1) && self.reach(close + 2, self.expression_end(close + 2)).is_some()
+                        {
+                            more.extend(self.variables_in(i).iter().map(|v| self.key(self.scope[i], v)));
+                        }
+                    }
+                    // `extract($_GET)`, `parse_str($q)`: any variable; `parse_str($q, $a)`: `$a`
+                    Tok::Ident(n)
+                        if MAKE_VARIABLES.contains(&n.as_str())
+                            && is_punct(toks.get(i + 1), '(')
+                            && !not_a_call_of_the_function(toks, i) =>
+                    {
+                        let args = self.arguments(i + 1);
+                        if args.first().is_some_and(|(a, b)| self.reach(*a, *b).is_some()) {
+                            match args.get(1).map(|(a, _)| &toks[*a].tok) {
+                                Some(Tok::Var(v)) if n != "extract" => more.push(self.key(self.scope[i], v)),
+                                _ => opened.push(self.key(self.scope[i], "").0),
+                            }
                         }
                     }
                     // `foreach ($_GET as $k => $v)`
                     Tok::Ident(n) if n == "foreach" && is_punct(toks.get(i + 1), '(') => {
                         if let Some((as_at, vars)) = self.foreach_vars.get(&(i + 1)) {
                             if self.reach(i + 2, *as_at).is_some() {
-                                more.extend(vars.iter().map(|v| (self.scope[i], v.clone())));
+                                more.extend(vars.iter().map(|v| self.key(self.scope[i], v)));
                             }
                         }
                     }
@@ -686,7 +901,7 @@ impl Code {
                             for (k, (a, b)) in self.arguments(i + 1).into_iter().enumerate() {
                                 if let Some(p) = params.get(k) {
                                     if self.reach(a, b).is_some() {
-                                        more.push((*scope, p.clone()));
+                                        more.push(self.key(*scope, p));
                                     }
                                 }
                             }
@@ -695,9 +910,10 @@ impl Code {
                     _ => {}
                 }
             }
-            let before = self.tainted.len();
+            let before = (self.tainted.len(), self.open_scopes.len());
             self.tainted.extend(more);
-            if self.tainted.len() == before {
+            self.open_scopes.extend(opened);
+            if (self.tainted.len(), self.open_scopes.len()) == before {
                 break;
             }
         }
@@ -738,7 +954,12 @@ impl Code {
                     }
                     let fixed_folder = match toks.get(first).map(|t| &t.tok) {
                         Some(Tok::Ident(_)) => !is_punct(toks.get(first + 1), '('),
-                        Some(Tok::Str(text, _)) => !text.starts_with('$') && !text.starts_with("{$"),
+                        // `"./"` and `""` name no folder: the visitor's part is the whole path
+                        Some(Tok::Str(text, _)) => {
+                            !text.starts_with('$')
+                                && !text.starts_with("{$")
+                                && !matches!(text.as_str(), "" | "." | "./")
+                        }
                         _ => false,
                     };
                     if !fixed_folder {
@@ -763,6 +984,16 @@ impl Code {
                     }
                 }
                 Tok::Tick(_) => found(self.reach(i, i + 1), "`…`", i),
+                // `$f($x)`, `$_GET["f"](…)`: a function the visitor names
+                Tok::Var(v) if v != "$this" && !i.checked_sub(1).is_some_and(|b| member(&toks[b])) => {
+                    let mut k = i + 1;
+                    while is_punct(toks.get(k), '[') {
+                        k = self.group_end(k) + 1;
+                    }
+                    if is_punct(toks.get(k), '(') {
+                        found(self.reach(i, k), v, i);
+                    }
+                }
                 _ => {}
             }
         }

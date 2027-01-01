@@ -228,6 +228,44 @@ fn web_shell(shown: &str, severity: Severity, pattern: &str, line: &str) -> Find
         .verify(Verify::cmd("grep -nE 'eval|system|exec|base64_decode'").arg(shown))
 }
 
+/// Where Apache's `userdir` module serves the users' own pages, when it is enabled
+/// (`/etc/apache2/mods-enabled/userdir.load`): the folder of each `UserDir` line (`public_html`
+/// when none names one) in each home folder, except the users it is disabled for.
+fn user_web_folders(ctx: &ScanCtx) -> Vec<String> {
+    let enabled = "/etc/apache2/mods-enabled";
+    if !ctx.sys.exists(format!("{enabled}/userdir.load")) {
+        return Vec::new();
+    }
+    let text = ctx.sys.read_string_max(format!("{enabled}/userdir.conf"), MAX_BYTES).unwrap_or_default();
+    let (mut folders, mut disabled, mut only): (Vec<String>, HashSet<String>, Option<HashSet<String>>) =
+        (Vec::new(), HashSet::new(), None);
+    let mut all_disabled = false;
+    for line in text.lines().map(str::trim) {
+        let mut words = line.split_whitespace();
+        if !words.next().is_some_and(|w| w.eq_ignore_ascii_case("UserDir")) {
+            continue;
+        }
+        let rest: Vec<String> = words.map(|w| w.trim_matches('"').to_string()).collect();
+        match rest.first().map(|w| w.to_ascii_lowercase()).as_deref() {
+            Some("disabled") if rest.len() == 1 => all_disabled = true,
+            Some("disabled") => disabled.extend(rest[1..].iter().cloned()),
+            Some("enabled") => only.get_or_insert_with(HashSet::new).extend(rest[1..].iter().cloned()),
+            Some(_) => folders.extend(rest.iter().filter(|f| !f.starts_with('/') && !f.contains("://")).cloned()),
+            None => {}
+        }
+    }
+    if folders.is_empty() {
+        folders.push("public_html".into());
+    }
+    let wanted =
+        |name: &str| !disabled.contains(name) && (!all_disabled || only.as_ref().is_some_and(|o| o.contains(name)));
+    crate::modules::persistence::home_dirs(ctx, &ctx.accounts)
+        .into_iter()
+        .filter(|(name, _, _)| wanted(name))
+        .flat_map(|(_, _, home)| folders.iter().map(move |f| format!("{}/{f}", home.trim_end_matches('/'))))
+        .collect()
+}
+
 pub(super) fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
     check_web_roots_with(ctx, col, FILE_TIME);
 }
@@ -235,7 +273,8 @@ pub(super) fn check_web_roots(ctx: &ScanCtx, col: &mut Collector) {
 /// [`check_web_roots`] with the time each file may take to follow (shorter in tests).
 pub fn check_web_roots_with(ctx: &ScanCtx, col: &mut Collector, file_time: Duration) {
     let mut files: Vec<WebFile> = Vec::new();
-    'roots: for root in &ctx.cfg.web_roots {
+    let roots: Vec<String> = ctx.cfg.web_roots.iter().cloned().chain(user_web_folders(ctx)).collect();
+    'roots: for root in &roots {
         let real = ctx.sys.path(root);
         // checked first: it keeps out of file systems that must not be touched
         if !ctx.sys.may_read(root) || !ctx.sys.metadata_real(&real).is_ok_and(|m| m.is_dir()) {

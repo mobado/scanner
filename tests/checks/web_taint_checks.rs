@@ -121,3 +121,77 @@ fn ordinary_settings_files_stay_quiet() {
     assert!(found(&report, "SVC-PHP-SETTING").is_empty());
     assert!(found(&report, "SVC-WEBSHELL").is_empty());
 }
+
+#[test]
+fn more_forms_of_visitor_text_that_is_run() {
+    for (name, code, want) in [
+        ("call.php", "<?php $f=$_GET[\"f\"]; $x=$_GET[\"x\"]; $f($x);", Severity::High),
+        ("call2.php", "<?php $_GET[\"f\"]($_GET[\"x\"]);", Severity::Critical),
+        ("extract.php", "<?php extract($_GET); system($c);", Severity::High),
+        ("parse.php", "<?php parse_str($_SERVER[\"QUERY_STRING\"]); system($c);", Severity::High),
+        ("parse2.php", "<?php parse_str(file_get_contents(\"php://input\"), $a); system($a[\"c\"]);", Severity::High),
+        ("query.php", "<?php system(urldecode($_SERVER[\"QUERY_STRING\"]));", Severity::Critical),
+        ("headers.php", "<?php system(getallheaders()[\"X\"]);", Severity::Critical),
+        ("filter.php", "<?php system(filter_input(INPUT_GET,\"c\"));", Severity::Critical),
+        ("substr.php", "<?php $c=substr($_GET[\"c\"],1); system($c);", Severity::High),
+        ("explode.php", "<?php $a=explode(\",\",$_GET[\"c\"]); system($a[0]);", Severity::High),
+        ("list.php", "<?php list($a)=array($_GET[\"a\"]); system($a);", Severity::High),
+        ("short.php", "<?php [$a, $b]=[$_GET[\"a\"], 1]; system($a);", Severity::High),
+        ("global.php", "<?php $c=$_GET[\"c\"];\nfunction r() { global $c; system($c); }\nr();", Severity::High),
+        ("use.php", "<?php $c=$_GET[\"c\"];\n$r = function () use ($c) { system($c); };\n$r();", Severity::High),
+        ("dot.php", "<?php include(\"./\".$_GET[\"p\"]);", Severity::Critical),
+        ("empty.php", "<?php include(\"\".$_GET[\"p\"]);", Severity::Critical),
+    ] {
+        assert_eq!(level(name, code), Some(want), "{name}: {code}");
+    }
+}
+
+#[test]
+fn the_new_forms_leave_ordinary_code_quiet() {
+    for (name, code) in [
+        ("a.php", "<?php system('ping -c1 ' . filter_input(INPUT_GET, 'n', FILTER_VALIDATE_INT));"),
+        ("b.php", "<?php $f = 'strtolower'; $y = $_GET['x']; echo htmlspecialchars($f($y));"),
+        ("c.php", "<?php $x = $_GET['x']; $o->$m(htmlspecialchars($x));"),
+        ("d.php", "<?php include(WP_PLUGIN_DIR . '/' . $_GET['plugin']);"),
+        ("e.php", "<?php require_once ABSPATH . 'wp-admin/includes/' . $_GET['p'] . '.php';"),
+        ("f.php", "<?php $c = $_GET['c']; $r = function () use ($c) { echo htmlspecialchars($c); }; $r();"),
+        ("g.php", "<?php function r() { global $c; system($c); } r();"),
+        ("h.php", "<?php parse_str('a=1&b=2', $q); system($q['a']);"),
+        ("i.php", "<?php $x = [$_GET['a']]; list($k) = ['ls']; system($k);"),
+    ] {
+        assert_eq!(level(name, code), None, "{name}: {code}");
+    }
+}
+
+/// A computer with Apache's userdir module as `enabled` says, and a web shell in anna's
+/// public_html.
+fn userdir_scan(load: bool, conf: &str) -> Option<Severity> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n");
+    write(
+        root,
+        "/etc/apache2/mods-available/userdir.load",
+        "LoadModule userdir_module /usr/lib/apache2/modules/mod_userdir.so\n",
+    );
+    if load {
+        write(
+            root,
+            "/etc/apache2/mods-enabled/userdir.load",
+            "LoadModule userdir_module /usr/lib/apache2/modules/mod_userdir.so\n",
+        );
+        write(root, "/etc/apache2/mods-enabled/userdir.conf", conf);
+    }
+    write(root, "/home/anna/public_html/s.php", "<?php $c = $_GET['c'];\nsystem($c);\n");
+    found(&scan(root), "SVC-WEBSHELL").into_iter().map(|(s, _)| s).max()
+}
+
+#[test]
+fn a_shell_in_a_public_html_that_apache_serves_is_found() {
+    let debian = "<IfModule mod_userdir.c>\n\tUserDir public_html\n\tUserDir disabled root\n</IfModule>\n";
+    assert_eq!(userdir_scan(true, debian), Some(Severity::High));
+    assert_eq!(userdir_scan(false, debian), None);
+    assert_eq!(userdir_scan(true, "UserDir public_html\nUserDir disabled anna\n"), None);
+    assert_eq!(userdir_scan(true, "UserDir disabled\nUserDir enabled anna\n"), Some(Severity::High));
+    assert_eq!(userdir_scan(true, "UserDir www\n"), None);
+}
