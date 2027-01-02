@@ -91,10 +91,14 @@ fn write(root: &Path, abs: &str, content: &[u8]) {
     fs::write(p, content).expect("write");
 }
 
+// each file once as one long line and once as many lines; two tests, so that they run side by side
 #[test]
 fn a_computer_full_of_hostile_user_files_is_scanned_in_time_with_a_report_of_bounded_size() {
-    // each file once as one long line and once as many lines
     scan_hostile(0);
+}
+
+#[test]
+fn a_computer_with_the_hostile_files_lines_and_long_lines_swapped_is_scanned_in_time_too() {
     scan_hostile(1);
 }
 

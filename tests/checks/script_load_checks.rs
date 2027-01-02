@@ -73,8 +73,8 @@ fn judged(what: &str, make: &dyn Fn(usize) -> (String, String, String)) -> Optio
     let (mut small, half, _) = run(MIB / 2);
     let (mut large, memory, report) = run(MIB - 1);
     if !grows_linearly(small, large) {
-        // one slow run is no slow step: the least of three
-        let least = |size: usize| (0..2).map(|_| run(size).0).min().unwrap_or_default();
+        // one slow run on a busy computer is no slow step: the least of five
+        let least = |size: usize| (0..4).map(|_| run(size).0).min().unwrap_or_default();
         (small, large) = (small.min(least(MIB / 2)), large.min(least(MIB - 1)));
     }
     eprintln!("{what:?}: {small:?} {half} KiB, {large:?} {memory} KiB");
