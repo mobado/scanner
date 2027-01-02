@@ -25,7 +25,7 @@ use super::script_languages::{command_text_issues, joined_lines, language, Judge
 
 /// What a Python script does that only a backdoor does: a reverse shell (a socket made the
 /// program's input and output, and a shell or terminal started), or code fetched and run.
-fn python_issues(text: &str) -> Vec<(Severity, String, String)> {
+pub(super) fn python_issues(text: &str) -> Vec<(Severity, String, String)> {
     let lower = text.to_ascii_lowercase();
     let connects = lower.contains("socket") && lower.contains("connect");
     let redirected = lower.contains("dup2(");
@@ -98,7 +98,6 @@ fn judge(ctx: &ScanCtx, path: &str, text: &str, language: Language, in_home: boo
                 .map(|reason| (Severity::Critical, reason, format!("(in {path})"))),
         ),
         Language::Ruby | Language::Php | Language::Node | Language::Lua => {
-            out.extend(super::reverse_shells::reverse_shell(text, language, false));
             let commands = command_text_issues(ctx, text, language);
             out.extend(commands.issues);
             judged.cut = commands.cut;

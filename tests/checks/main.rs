@@ -125,6 +125,7 @@ mod program_origin_checks;
 mod pycode_checks;
 mod reach_checks;
 mod reading_checks;
+mod received_code_checks;
 mod redaction_checks;
 mod redirect_after_shell_checks;
 mod removed_protection_checks;

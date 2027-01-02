@@ -4,6 +4,7 @@
 //! Node's `child_process`, Lua's `os.execute`) are judged as command lines, as Perl's lines are;
 //! and a shell tied to a network connection is a reverse shell ([`super::reverse_shells`]).
 
+use super::decoded::Decoded;
 use super::script_tokens::{tokens, Kind, Tok};
 use crate::finding::Severity;
 use crate::modules::common::analyze_command;
@@ -111,7 +112,7 @@ pub(super) fn command_calls(language: Language) -> &'static [&'static str] {
 
 /// The longest command text that is judged whole, and how much command text one script may hand out
 /// (a name that stands for a text may be used many times).
-const COMMAND_BYTES: usize = 64 * 1024;
+pub(super) const COMMAND_BYTES: usize = 64 * 1024;
 pub(super) const COMMANDS_BYTES: usize = 2 * 1024 * 1024;
 /// How many of a script's serious commands are kept.
 const ISSUES_KEPT: usize = 50;
@@ -119,7 +120,7 @@ const ISSUES_KEPT: usize = 50;
 const EVAL_STEPS: usize = 2;
 
 /// The calls that run a text as code of the same language.
-fn code_calls(language: Language) -> &'static [&'static str] {
+pub(super) fn code_calls(language: Language) -> &'static [&'static str] {
     match language {
         Language::Python | Language::Node => &["exec", "eval"],
         Language::Ruby => &["eval"],
@@ -131,7 +132,10 @@ fn code_calls(language: Language) -> &'static [&'static str] {
 
 fn calls_and_words(language: Language) -> Vec<&'static str> {
     let words = super::reverse_shells::known_words(language);
-    command_calls(language).iter().chain(code_calls(language)).copied().chain(words).collect()
+    let received = super::received::known_words(language);
+    let decoders = super::decoded::known_words(language);
+    let calls = command_calls(language).iter().chain(code_calls(language)).copied();
+    calls.chain(words).chain(received).chain(decoders).collect()
 }
 
 /// The words the reading of scripts knows, by the ending of a file in that language: for a test that
@@ -217,9 +221,9 @@ pub(super) struct Commands<'a> {
     pub toks: Vec<Tok<'a>>,
     pub language: Language,
     /// Names that stand for a text: `$shell = 'uname -a; /bin/sh -i';`.
-    texts: HashMap<&'a str, &'a str>,
+    pub texts: HashMap<&'a str, &'a str>,
     /// Names that stand for a module or a call: `from os import system as run`, `go = os.execute`.
-    aliases: HashMap<&'a str, String>,
+    pub aliases: HashMap<&'a str, String>,
     /// The command text that may still be read, of all the script's.
     left: usize,
     cut: Option<&'static str>,
@@ -242,13 +246,8 @@ impl<'a> Commands<'a> {
         if is_call(&self.toks, i, calls, self.language) {
             return true;
         }
-        let Some(word) = self.toks[i].word().filter(|w| !self.aliases.is_empty() && w.len() <= 64) else {
-            return false;
-        };
-        let (head, rest) = word.split_at(word.find('.').unwrap_or(word.len()));
-        self.aliases
-            .get(head)
-            .is_some_and(|full| names_call(&self.toks, i, &format!("{full}{rest}"), calls, self.language))
+        super::reverse_shells::full_name(&self.toks, &self.aliases, i)
+            .is_some_and(|full| names_call(&self.toks, i, &full, calls, self.language))
     }
 
     /// Python's names for what the `import` at `i` takes in: a module's (`import subprocess as sp`) or
@@ -264,7 +263,9 @@ impl<'a> Commands<'a> {
                 }
                 Kind::Op(b'*') => {
                     let Some(module) = module else { return };
-                    for call in command_calls(self.language) {
+                    for call in
+                        command_calls(self.language).iter().chain(&["socket.socket", "socket.create_connection"])
+                    {
                         if let Some(name) = call.strip_prefix(module).and_then(|c| c.strip_prefix('.')) {
                             self.aliases.insert(name, (*call).to_string());
                         }
@@ -293,6 +294,14 @@ impl<'a> Commands<'a> {
     /// A name that the word at `i` gives to one of these calls itself: `run = os.system`.
     fn name_call(&mut self, i: usize, name: &'a str, calls: &[&str]) {
         let Some(word) = self.toks.get(i + 2).and_then(Tok::word) else { return };
+        // `o = __import__("os")`
+        if let (true, Some(Kind::Str(module))) = (word == "__import__", self.toks.get(i + 4).map(|t| t.kind)) {
+            let whole = self.toks.get(i + 5).is_some_and(|t| t.is(b')')) && module.len() <= 64;
+            if whole && self.toks.get(i + 6).and_then(Tok::word).is_none_or(|w| !w.starts_with('.')) {
+                self.aliases.insert(name, module.to_string());
+            }
+            return;
+        }
         if !self.toks.get(i + 3).is_some_and(|t| t.is(b'(')) && self.calls(i + 2, calls) {
             self.aliases.insert(name, word.to_string());
         }
@@ -347,7 +356,13 @@ impl<'a> Commands<'a> {
                         _ => op == b'+',
                     };
                     // the arguments after the first are words of the command in `spawn("sh", ["-c", …])`
-                    let more = list || !matches!(self.language, Language::Python | Language::Lua);
+                    // (PHP's `proc_open` and `popen` take the command alone)
+                    let more = list
+                        || match self.language {
+                            Language::Python | Language::Lua => false,
+                            Language::Php => name.eq_ignore_ascii_case("pcntl_exec"),
+                            _ => true,
+                        };
                     match op {
                         b'[' => list = true,
                         b',' if more => glued = false,
@@ -459,12 +474,27 @@ fn judge_commands(
     left: &mut usize,
     judged: &mut Judged,
 ) {
+    let network = super::reverse_shells::read(text, language, shown.is_some(), *left);
+    let line = |at: usize| shown.map_or_else(|| line_at(text, at), str::to_string);
+    judged.issues.extend(network.shell.map(|(severity, why, at)| (severity, why, line(at))));
+    if judged.issues.len() < ISSUES_KEPT {
+        judged.issues.extend(
+            network
+                .decoded
+                .first()
+                .map(|d| (Severity::High, "runs base64-coded text as a command or code".to_string(), line(d.at))),
+        );
+    }
     let mut reader = Commands::new(text, language, shown.is_some(), *left);
     let (mut found, mut codes) = (Vec::new(), Vec::new());
     reader.each(|command| found.push(command), |code| codes.push(code));
     *left = reader.left;
-    judged.cut = judged.cut.or(reader.cut);
-    let line = |at: usize| shown.map_or_else(|| line_at(text, at), str::to_string);
+    judged.cut = judged.cut.or(reader.cut).or(network.cut);
+    for Decoded { at, text, code } in network.decoded {
+        let Some(text) = text else { continue };
+        *left = left.saturating_sub(text.len());
+        if code { &mut codes } else { &mut found }.push(Command { at, token: 0, text });
+    }
     for command in found {
         let lines: Vec<&str> = command.text.lines().collect();
         for issue in joined_lines(&lines).iter().flat_map(|l| analyze_command(l, ctx.cfg)) {
@@ -483,9 +513,12 @@ fn judge_commands(
     }
     if step < EVAL_STEPS {
         for code in codes {
-            if !matches!(language, Language::Python) && judged.issues.len() < ISSUES_KEPT {
-                let found = super::reverse_shells::reverse_shell(&code.text, language, true);
-                judged.issues.extend(found.map(|(severity, why, _)| (severity, why, line(code.at))));
+            if judged.issues.len() >= ISSUES_KEPT {
+                break;
+            }
+            if language == Language::Python {
+                let found = super::scripts::python_issues(&code.text);
+                judged.issues.extend(found.into_iter().map(|(severity, why, _)| (severity, why, line(code.at))));
             }
             judge_commands(ctx, &code.text, language, Some(&line(code.at)), step + 1, left, judged);
         }

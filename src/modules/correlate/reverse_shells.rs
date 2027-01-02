@@ -1,19 +1,20 @@
-//! Reverse shells in Ruby, PHP, Node and Lua: a shell that the script starts in the call itself and
+//! Reverse shells in Python, Ruby, PHP, Node and Lua: a shell that the script starts in the call itself and
 //! whose input or output it ties to a network connection. The names of a script are sorted into two
 //! sides, those that stand for a connection and those that stand for the shell (and what is read
 //! from either), and a tie is a place where the two meet: `c.pipe(sh.stdin)`, `proc_open` with the
 //! socket, `$stdin.reopen(s)`, `<&3` in the shell's command line. A script that only names a shell,
-//! or hands one a command, has none.
+//! or hands one a command, has none. What comes in and is run as a command is read by [`super::received`].
 
-use super::script_languages::{is_call, line_at, Commands, Language, COMMANDS_BYTES};
+use super::decoded::Decoded;
+use super::script_languages::{is_call, Commands, Language, COMMANDS_BYTES};
 use super::script_tokens::{Kind, Tok};
 use crate::finding::Severity;
 use crate::modules::common::starts_bare_shell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What a name of the script stands for.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Side {
+pub(super) enum Side {
     Connection,
     Shell,
 }
@@ -25,6 +26,7 @@ fn network_modules(language: Language) -> (&'static [&'static str], &'static [&'
             &["net", "tls", "node:net", "node:tls", "ws"],
             &["connect", "createconnection", "socket", "tlssocket", "createserver", "websocket"],
         ),
+        Language::Python => (&["socket"], &["socket", "create_connection", "create_server"]),
         Language::Lua => (&["socket", "ssl"], &["tcp", "tcp4", "tcp6", "connect", "connect4", "connect6", "bind"]),
         _ => (&[], &[]),
     }
@@ -48,11 +50,12 @@ fn openers(language: Language) -> &'static [&'static str] {
 }
 
 /// Calls that write to what they are called on, or from one of their arguments to another.
-const WRITES: [&str; 13] = [
+const WRITES: [&str; 14] = [
     "pipe",
     "write",
     "end",
     "send",
+    "sendall",
     "puts",
     "print",
     "fwrite",
@@ -78,18 +81,18 @@ pub(super) fn known_words(language: Language) -> Vec<&'static str> {
 
 /// How far from a word its assignment, its arguments and its function's parameters are looked for,
 /// in tokens: a script of one line must not be read again from every place.
-const NEAR: usize = 24;
-const ARGUMENTS: usize = 120;
+pub(super) const NEAR: usize = 24;
+pub(super) const ARGUMENTS: usize = 120;
 
 /// The name a word starts from, without the signs of a variable: `sh` of `this.sh.stdin`.
-fn root(word: &str) -> &str {
+pub(super) fn root(word: &str) -> &str {
     let word = word.trim_start_matches(['@', '$']);
     let word = ["this.", "self."].iter().find_map(|own| word.strip_prefix(own)).unwrap_or(word);
     word.split('.').next().unwrap_or(word)
 }
 
 /// The last name of a word, in lower case: `pipe` of `sh.stdout.pipe`.
-fn last(word: &str) -> String {
+pub(super) fn last(word: &str) -> String {
     word.rsplit('.').next().unwrap_or(word).trim_start_matches('@').to_ascii_lowercase()
 }
 
@@ -100,10 +103,10 @@ fn itself(word: &str) -> bool {
     word.split_once('.').is_none_or(|(_, rest)| ["fileno", "fd", "_handle", "to_i", "to_io"].contains(&rest))
 }
 
-struct Reader<'a> {
+pub(super) struct Reader<'a> {
     text: &'a str,
-    toks: Vec<Tok<'a>>,
-    language: Language,
+    pub(super) toks: Vec<Tok<'a>>,
+    pub(super) language: Language,
     sides: HashMap<&'a str, Side>,
     /// Names that stand for a module of connections, and functions taken out of one.
     modules: HashSet<&'a str>,
@@ -111,20 +114,33 @@ struct Reader<'a> {
     /// The calls that start a shell which reads its commands from its input: where, and the text.
     shells: HashMap<usize, String>,
     /// Whether a connection is opened, and where the two sides first meet.
-    connects: bool,
+    pub(super) connects: bool,
     tie: Option<usize>,
+    /// Python's names for modules and functions, as its imports give them.
+    aliases: HashMap<&'a str, String>,
+    /// Names that stand for a text, and the call that decodes the one a name stands for.
+    pub(super) texts: HashMap<&'a str, &'a str>,
+    pub(super) coded: HashMap<&'a str, usize>,
+    /// Node's names for the modules of web requests and of programs (and the latter's functions).
+    pub(super) web: HashSet<&'a str>,
+    pub(super) programs: HashSet<&'a str>,
+    /// Names of the answers to web requests, and of text that came in over the network.
+    pub(super) answers: HashSet<&'a str>,
+    pub(super) received: HashSet<&'a str>,
+    /// The calls that run what came in.
+    runs: BTreeSet<usize>,
 }
 
 impl<'a> Reader<'a> {
-    fn word(&self, i: usize) -> Option<&'a str> {
+    pub(super) fn word(&self, i: usize) -> Option<&'a str> {
         self.toks.get(i)?.word().filter(|w| w.len() <= 64)
     }
 
-    fn is(&self, i: usize, op: u8) -> bool {
+    pub(super) fn is(&self, i: usize, op: u8) -> bool {
         self.toks.get(i).is_some_and(|t| t.is(op))
     }
 
-    fn arrow(&self, i: usize) -> bool {
+    pub(super) fn arrow(&self, i: usize) -> bool {
         self.is(i, b'=') && self.is(i + 1, b'>')
     }
 
@@ -144,7 +160,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The names that what stands at `i` is assigned to: `a = new b(`, `i, o = f(`, `{a, b} = f(`.
-    fn assigned(&self, i: usize) -> Vec<&'a str> {
+    pub(super) fn assigned(&self, i: usize) -> Vec<&'a str> {
         let mut j = i;
         for _ in 0..NEAR / 2 {
             if self.statement_begins(j) || j == 0 {
@@ -180,7 +196,7 @@ impl<'a> Reader<'a> {
     }
 
     /// The parameters of the first function or block that stands shortly after `i`.
-    fn parameters(&self, i: usize) -> Vec<&'a str> {
+    pub(super) fn parameters(&self, i: usize) -> Vec<&'a str> {
         let words = |from: usize, end: u8| {
             (from..from + 12).take_while(move |&j| j < self.toks.len() && !self.is(j, end)).filter_map(|j| self.word(j))
         };
@@ -208,7 +224,7 @@ impl<'a> Reader<'a> {
 
     /// The tokens of the arguments of the call at `i`, at most `most`: those in its brackets, or up to
     /// the end of the statement. They end where a function begins.
-    fn arguments(&self, i: usize, most: usize) -> Vec<usize> {
+    pub(super) fn arguments(&self, i: usize, most: usize) -> Vec<usize> {
         let (mut depth, mut out) = (0usize, Vec::new());
         for j in i + 1..(i + 1 + most).min(self.toks.len()) {
             let t = &self.toks[j];
@@ -232,7 +248,24 @@ impl<'a> Reader<'a> {
         out
     }
 
-    fn give(&mut self, names: Vec<&'a str>, side: Side) {
+    /// Where argument `n` (the first is 0) of the call at `i` begins.
+    pub(super) fn argument(&self, i: usize, n: usize) -> Option<usize> {
+        let (mut depth, mut commas) = (0usize, 0);
+        for j in (i + 2..i + 2 + ARGUMENTS).take_while(|&j| j < self.toks.len() && self.is(i + 1, b'(')) {
+            if depth == 0 && commas == n {
+                return Some(j);
+            }
+            match self.toks[j].kind {
+                Kind::Op(b'(' | b'[' | b'{') => depth += 1,
+                Kind::Op(b')' | b']' | b'}') => depth = depth.checked_sub(1)?,
+                Kind::Op(b',') if depth == 0 => commas += 1,
+                _ => {}
+            }
+        }
+        None
+    }
+
+    pub(super) fn give(&mut self, names: Vec<&'a str>, side: Side) {
         for name in names {
             self.sides.insert(root(name), side);
         }
@@ -240,8 +273,8 @@ impl<'a> Reader<'a> {
 
     /// The side of what stands at `j`: a name's, a call's that opens a connection or starts a shell,
     /// or that of PHP's `"$input"`.
-    fn side(&self, j: usize) -> Option<Side> {
-        if self.shells.contains_key(&j) {
+    pub(super) fn side(&self, j: usize) -> Option<Side> {
+        if self.shells.contains_key(&j) || self.runs.contains(&j) {
             return Some(Side::Shell);
         }
         match self.toks.get(j)?.kind {
@@ -260,11 +293,18 @@ impl<'a> Reader<'a> {
     fn opens(&self, i: usize) -> bool {
         let Some(word) = self.word(i) else { return false };
         let (modules, members) = network_modules(self.language);
+        if self.language == Language::Python {
+            let full = self.full_name(i).unwrap_or_else(|| word.to_string());
+            return full
+                .split_once('.')
+                .is_some_and(|(module, name)| modules.contains(&module) && members.contains(&name))
+                && self.is(i + 1, b'(');
+        }
         if !modules.is_empty() {
             let member = || members.contains(&last(word).as_str());
             if word.starts_with('.') {
                 // `require('net').connect(`
-                return member() && self.required(i);
+                return member() && self.required(i, modules);
             }
             if !word.contains('.') {
                 return self.functions.contains(word)
@@ -276,18 +316,31 @@ impl<'a> Reader<'a> {
         openers(self.language).iter().any(|o| lower.strip_prefix(o).is_some_and(|r| r.is_empty() || r.starts_with('.')))
     }
 
-    /// Does `require('net')` stand right before token `i`?
-    fn required(&self, i: usize) -> bool {
+    /// Does `require('net')` of one of these modules stand right before token `i`?
+    pub(super) fn required(&self, i: usize, modules: &[&str]) -> bool {
         let end = i - usize::from(i > 0 && self.is(i - 1, b')'));
-        end > 0 && matches!(self.toks[end - 1].kind, Kind::Str(s) if network_modules(self.language).0.contains(&s))
+        end > 0 && matches!(self.toks[end - 1].kind, Kind::Str(s) if modules.contains(&s))
+    }
+
+    /// What Python calls the word at `i`, when an import gave it another name.
+    pub(super) fn full_name(&self, i: usize) -> Option<String> {
+        full_name(&self.toks, &self.aliases, i)
     }
 
     /// Names given to a module of connections: `n = require('net')`, `{connect} = require('net')`,
     /// `import n from 'net'`.
     fn name_modules(&mut self, i: usize) {
-        let Kind::Str(s) = self.toks[i].kind else { return };
-        if !network_modules(self.language).0.contains(&s) || i == 0 {
-            return;
+        if let Some((names, taken_out)) = self.names_of_module(i, network_modules(self.language).0) {
+            if taken_out { &mut self.functions } else { &mut self.modules }.extend(names);
+        }
+    }
+
+    /// The names that the script gives to the module the string at `i` names, when it is one of
+    /// `modules`, and whether they are functions taken out of it.
+    pub(super) fn names_of_module(&self, i: usize, modules: &[&str]) -> Option<(Vec<&'a str>, bool)> {
+        let Kind::Str(s) = self.toks[i].kind else { return None };
+        if !modules.contains(&s) || i == 0 {
+            return None;
         }
         let asked = i - 1 - usize::from(i > 1 && self.is(i - 1, b'('));
         let (names, taken_out) = match self.word(asked) {
@@ -303,19 +356,22 @@ impl<'a> Reader<'a> {
                 let names = words.filter_map(|j| self.word(j)).take_while(|w| *w != "import");
                 (names.take(if out { 8 } else { 1 }).collect(), out)
             }
-            _ => return,
+            _ => return None,
         };
-        if taken_out { &mut self.functions } else { &mut self.modules }.extend(names);
+        Some((names, taken_out))
     }
 
     /// Sort the names that the word at `i` gives a side to.
     fn sort_names(&mut self, i: usize) {
         self.name_modules(i);
+        self.name_node_modules(i);
         let Some(word) = self.word(i) else { return };
         if self.opens(i) {
             self.connects = true;
             self.give(self.assigned(i), Side::Connection);
-            if self.language == Language::Ruby || last(word) == "createserver" {
+            if self.language == Language::Python {
+                self.give(self.given_as(i), Side::Connection);
+            } else if self.language == Language::Ruby || last(word) == "createserver" {
                 self.give(self.parameters(i), Side::Connection);
             }
         } else if self.shells.contains_key(&i) {
@@ -323,13 +379,18 @@ impl<'a> Reader<'a> {
             self.give(self.parameters(i), Side::Shell);
             // `proc_open($shell, $how, $pipes)`
             if last(word) == "proc_open" {
-                let commas = |j: usize| self.is(j, b',');
-                let arguments = self.arguments(i, NEAR);
-                let third = arguments.iter().filter(|&&j| commas(j)).nth(1).copied();
-                let pipes = third.and_then(|comma| self.word(comma + 1));
+                let pipes = self.argument(i, 2).and_then(|third| self.word(third));
                 self.give(pipes.into_iter().collect(), Side::Shell);
             }
+        } else if self.language == Language::Python && word.ends_with(".accept") {
+            if self.side(i) == Some(Side::Connection) {
+                self.give(self.assigned(i), Side::Connection);
+            }
         } else if self.is(i + 1, b'=') && !self.is(i + 2, b'=') && !self.arrow(i + 1) {
+            // Python's `f(a=b)` gives no name of the script a value
+            if self.language == Language::Python && !self.statement_begins(i) && !self.is(i.max(1) - 1, b',') {
+                return;
+            }
             let value = self.arguments(i + 1, NEAR);
             if let Some(side) = value.into_iter().find_map(|j| self.side(j)) {
                 self.give(vec![word], side);
@@ -345,7 +406,7 @@ impl<'a> Reader<'a> {
 
     /// The side of what the call at `i` is made on: `c` of `c.write(`, of `c:send(`, or what stands
     /// before the dot of `spawn('/bin/sh').stdout.pipe(`.
-    fn before(&self, i: usize) -> Option<Side> {
+    pub(super) fn before(&self, i: usize) -> Option<Side> {
         let word = self.word(i)?;
         if word.starts_with('.') {
             let mut j = i;
@@ -366,12 +427,24 @@ impl<'a> Reader<'a> {
         (i > 1 && self.is(i - 1, b':')).then(|| self.side(i - 2)).flatten()
     }
 
+    /// The name Python's `with f() as name:` gives what the call at `i` gives.
+    fn given_as(&self, i: usize) -> Vec<&'a str> {
+        let mut after = (i + 1..i + 1 + NEAR).take_while(|&j| j < self.toks.len() && !self.statement_begins(j));
+        after.find(|&j| self.word(j) == Some("as")).and_then(|j| self.word(j + 1)).into_iter().collect()
+    }
+
+    /// May the argument at `j` be what the program reads and writes? In Python those are named.
+    fn is_its_input(&self, j: usize) -> bool {
+        self.language != Language::Python
+            || j > 1 && self.is(j - 1, b'=') && matches!(self.word(j - 2), Some("stdin" | "stdout" | "stderr"))
+    }
+
     /// Do a connection and the shell meet at the word at `i`?
     fn meets(&self, i: usize) -> bool {
         let Some(word) = self.word(i) else { return false };
         if let Some(text) = self.shells.get(&i) {
             return hands_descriptor(text)
-                || self.arguments(i, ARGUMENTS).into_iter().any(|j| {
+                || self.arguments(i, ARGUMENTS).into_iter().filter(|&j| self.is_its_input(j)).any(|j| {
                     self.side(j) == Some(Side::Connection) && self.word(j).is_none_or(|w| itself(w) || self.opens(j))
                 });
         }
@@ -399,6 +472,21 @@ fn hands_descriptor(text: &str) -> bool {
             || after.starts_with(|c: char| c.is_ascii_digit() && c > '2')
             || after.starts_with(['1', '2']) && after[1..].starts_with(|c: char| c.is_ascii_digit())
     })
+}
+
+/// What Python calls the word at `i`: by its imports' names, or `__import__("os").system`.
+pub(super) fn full_name(toks: &[Tok], aliases: &HashMap<&str, String>, i: usize) -> Option<String> {
+    let word = toks[i].word().filter(|w| w.len() <= 64)?;
+    if word.starts_with('.') {
+        let asks = |j: usize| matches!(toks[j].word(), Some("__import__" | "importlib.import_module"));
+        let module = match (i >= 4 && toks[i - 1].is(b')') && asks(i - 4)).then(|| toks[i - 2].kind)? {
+            Kind::Str(module) if module.len() <= 64 => module,
+            _ => return None,
+        };
+        return Some(format!("{module}{word}"));
+    }
+    let (head, rest) = word.split_at(word.find('.').unwrap_or(word.len()));
+    aliases.get(head).map(|full| format!("{full}{rest}"))
 }
 
 /// The calls of the script that start a shell which reads its commands from its input.
@@ -446,13 +534,26 @@ fn shells(reader: &mut Commands) -> HashMap<usize, String> {
     found
 }
 
-/// A reverse shell in Ruby, PHP, Node or Lua: Critical when a shell is started and its input or
-/// output tied to a connection, Medium when the script starts one and opens a connection and
-/// nothing shows that they belong together. `inside`: the text is code given to `eval`.
-pub(super) fn reverse_shell(text: &str, language: Language, inside: bool) -> Option<(Severity, String, String)> {
+/// What one script does with the network and with coded text.
+#[derive(Default)]
+pub(super) struct Read {
+    /// A shell or commands over the network: how serious, why, and where.
+    pub shell: Option<(Severity, String, usize)>,
+    /// Coded text it runs.
+    pub decoded: Vec<Decoded>,
+    /// Why not all of it was judged.
+    pub cut: Option<&'static str>,
+}
+
+/// Read a script for a reverse shell and for coded text that it runs, at most `left` bytes of that.
+/// `inside`: the text is code given to `eval`.
+pub(super) fn read(text: &str, language: Language, inside: bool, left: usize) -> Read {
+    if matches!(language, Language::Shell | Language::Perl) {
+        return Read::default();
+    }
     let mut commands = Commands::new(text, language, inside, COMMANDS_BYTES);
     let shells = shells(&mut commands);
-    let first = shells.keys().min().copied()?;
+    let first = shells.keys().min().copied();
     let mut r = Reader {
         text,
         toks: commands.toks,
@@ -463,7 +564,16 @@ pub(super) fn reverse_shell(text: &str, language: Language, inside: bool) -> Opt
         shells,
         connects: false,
         tie: None,
+        aliases: commands.aliases,
+        texts: commands.texts,
+        web: HashSet::new(),
+        programs: HashSet::new(),
+        answers: HashSet::new(),
+        received: HashSet::new(),
+        coded: HashMap::new(),
+        runs: BTreeSet::new(),
     };
+    let (mut decoded, mut left, mut cut) = (Vec::new(), left, None);
     // twice: a function may use names that are given further down
     for round in 0..2 {
         for i in 0..r.toks.len() {
@@ -471,20 +581,54 @@ pub(super) fn reverse_shell(text: &str, language: Language, inside: bool) -> Opt
                 break;
             }
             r.sort_names(i);
-            if round == 1 && r.connects && r.tie.is_none() && r.meets(i) {
+            r.follow(i);
+            r.name_coded(i);
+            if r.runs_text(i) {
+                if !r.shells.contains_key(&i) && r.runs_received(i) {
+                    r.runs.insert(i);
+                    r.answers_of(i);
+                }
+                if round == 1 && left > 0 {
+                    decoded.extend(r.decoded_at(i, &mut left, &mut cut));
+                }
+            }
+            if round == 1 && r.tie.is_none() && (r.connects && r.meets(i) || r.carries_answer(i)) {
                 r.tie = Some(i);
             }
         }
     }
-    if !r.connects {
-        return None;
+    Read { shell: r.verdict(first).map(|(severity, why, i)| (severity, why.to_string(), r.toks[i].at)), decoded, cut }
+}
+
+impl Reader<'_> {
+    /// Critical when a shell is started and its input or output tied to a connection, or commands
+    /// from one are run and answered; High when they are run only; Medium when the script starts a
+    /// shell (at `first`) and opens a connection and nothing shows that they belong together.
+    fn verdict(&self, first: Option<usize>) -> Option<(Severity, &'static str, usize)> {
+        if let Some(&run) = self.runs.first() {
+            return Some(match self.tie {
+                Some(_) => (
+                    Severity::Critical,
+                    "a reverse shell: runs the commands it gets over the network and sends the answers",
+                    run,
+                ),
+                None => (Severity::High, "runs what it gets over the network as a command or code", run),
+            });
+        }
+        let first = first.filter(|_| self.connects)?;
+        match self.tie {
+            Some(tie) => Some((
+                Severity::Critical,
+                "a reverse shell: the script connects over the network and hands the connection a shell",
+                tie,
+            )),
+            // most programs in Python that start a shell and open a connection do so for two reasons
+            None if self.language == Language::Python => None,
+            None => {
+                Some((Severity::Medium, "starts a shell that reads commands, and connects over the network", first))
+            }
+        }
     }
-    let (severity, why) = if r.tie.is_some() {
-        (Severity::Critical, "a reverse shell: the script connects over the network and hands the connection a shell")
-    } else {
-        (Severity::Medium, "starts a shell that reads commands, and connects over the network")
-    };
-    Some((severity, why.to_string(), line_at(text, r.toks[r.tie.unwrap_or(first)].at)))
 }
 
 #[cfg(test)]
@@ -493,7 +637,7 @@ mod tests {
     use Language::{Lua, Node, Php, Ruby};
 
     fn level(text: &str, language: Language) -> Option<Severity> {
-        reverse_shell(text, language, true).map(|(severity, _, _)| severity)
+        read(text, language, true, COMMANDS_BYTES).shell.map(|(severity, _, _)| severity)
     }
 
     #[test]

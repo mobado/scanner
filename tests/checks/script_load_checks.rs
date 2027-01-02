@@ -108,19 +108,22 @@ fn all_good(wrong: Vec<String>) {
 }
 
 /// Each call of the language as a script may repeat it, each a trap for a reader that starts over
-/// at every place or keeps a text for each; then each sign.
-fn every_call_and_sign(ending: &str) {
+/// at every place or keeps a text for each; then each sign. `half`: every second call, so that the two
+/// halves run side by side.
+fn every_call_and_sign(ending: &str, half: usize) {
     let calls = known_calls().into_iter().find(|(e, _)| *e == ending).expect("language").1;
     let mut wrong = Vec::new();
-    wrong.extend(script(ending, "x(['", &format!("{}([','", calls[0])));
-    for call in &calls {
+    if half == 0 {
+        wrong.extend(script(ending, "x(['", &format!("{}([','", calls[0])));
+        wrong.extend(script(ending, "", &format!("{}('a');", calls[0])));
+        wrong.extend(script(ending, "a='curl x';", &format!("{}(a);", calls[0])));
+    }
+    for call in calls.iter().skip(half).step_by(2) {
         let units = [format!("{call}([','"), format!("{call}("), format!("{call} 'a',"), format!("a='{call}(a)';")];
         // each call in one of the forms with and one without a string, by turns, all with the first
         wrong.extend(script(ending, "", &units[0]));
         wrong.extend(script(ending, "", &units[1 + call.len() % 3]));
     }
-    wrong.extend(script(ending, "", &format!("{}('a');", calls[0])));
-    wrong.extend(script(ending, "a='curl x';", &format!("{}(a);", calls[0])));
     all_good(wrong);
 }
 
@@ -135,11 +138,16 @@ macro_rules! alone {
     };
 }
 
-alone!(every_call_of_python_costs_in_proportion, every_call_and_sign(".py"));
-alone!(every_call_of_ruby_costs_in_proportion, every_call_and_sign(".rb"));
-alone!(every_call_of_php_costs_in_proportion, every_call_and_sign(".php"));
-alone!(every_call_of_node_costs_in_proportion, every_call_and_sign(".js"));
-alone!(every_call_of_lua_costs_in_proportion, every_call_and_sign(".lua"));
+alone!(every_call_of_python_costs_in_proportion, every_call_and_sign(".py", 0));
+alone!(every_other_call_of_python_costs_in_proportion, every_call_and_sign(".py", 1));
+alone!(every_call_of_ruby_costs_in_proportion, every_call_and_sign(".rb", 0));
+alone!(every_other_call_of_ruby_costs_in_proportion, every_call_and_sign(".rb", 1));
+alone!(every_call_of_php_costs_in_proportion, every_call_and_sign(".php", 0));
+alone!(every_other_call_of_php_costs_in_proportion, every_call_and_sign(".php", 1));
+alone!(every_call_of_node_costs_in_proportion, every_call_and_sign(".js", 0));
+alone!(every_other_call_of_node_costs_in_proportion, every_call_and_sign(".js", 1));
+alone!(every_call_of_lua_costs_in_proportion, every_call_and_sign(".lua", 0));
+alone!(every_other_call_of_lua_costs_in_proportion, every_call_and_sign(".lua", 1));
 
 /// Signs and openings that are never closed, in each language that is read by words.
 fn signs(endings: &[&str]) {
@@ -195,6 +203,60 @@ alone!(
     each(".py", &["from os import a,", "import os as a,", "from os import *;", "a=os.system;", "system(", "b.a("])
 );
 alone!(perl_scripts_cost_in_proportion, each(".pl", &["system(", "system('a');\n", "=a\n", "}\n=a\n", "`"]));
+
+/// What came in over the network and is run, and coded text that is decoded: `start` sets the names,
+/// `unit` uses them over and over.
+fn from_the_network(ending: &str, rows: &[(&str, &str)]) {
+    all_good(rows.iter().filter_map(|(start, unit)| script(ending, start, unit)).collect());
+}
+alone!(
+    what_came_in_costs_in_proportion_in_node,
+    from_the_network(
+        ".js",
+        &[
+            (
+                "const {exec}=require('child_process');const c=require('net').connect(1);c.on('data',d=>exec(d));",
+                "exec(x(d,y=>c.write(y)));"
+            ),
+            ("const r=await fetch('a');", ".then(r=>r.text())"),
+            ("const c=require('net').connect(1);", "c.on('data',d=>b+=d);"),
+            ("const c=require('child_process');", "c.exec(x('a',[("),
+            ("", "eval(Buffer.from('YQ==','base64').toString());"),
+        ]
+    )
+);
+alone!(
+    what_came_in_costs_in_proportion_in_python,
+    from_the_network(
+        ".py",
+        &[
+            ("import socket,os\ns=socket.socket()\nc=s.recv(9)\n", "s.send(os.popen(c).read())\n"),
+            ("import socket,os\ns=socket.socket()\n", "c=c+s.recv(9)\n"),
+            ("import os\n", "__import__('os').system("),
+            ("", "exec(b64decode('YQ=='))\n"),
+            ("", "a=b64decode(a)\nexec(a)\n"),
+        ]
+    )
+);
+alone!(
+    what_came_in_costs_in_proportion_in_php,
+    from_the_network(
+        ".php",
+        &[
+            ("$s=fsockopen('a');$c=fgets($s);", "fwrite($s,shell_exec($c));"),
+            ("$s=fsockopen('a');", "$c.=fgets($s);"),
+            ("$s=fsockopen('a');$c=fgets($s);", "exec(trim('a','b',"),
+            ("$s=fsockopen('a');", "proc_open('sh',[$s,[$s,"),
+            ("", "eval(base64_decode('YQ=='));"),
+        ]
+    )
+);
+alone!(a_long_coded_text_run_many_times_costs_in_proportion, {
+    // the same 48 KiB, decoded for each of its uses: what may be decoded has a limit
+    let coded = "Y3VybCB4Ow".repeat(4_900);
+    from_the_network(".py", &[(&format!("a='{coded}'\n"), "exec(b64decode(a))\n")]);
+    from_the_network(".php", &[(&format!("$a='{coded}';"), "eval(base64_decode($a));")]);
+});
 
 // here-documents whose end never comes, each with a word of its own, and commands of their own
 alone!(numbered_lines_cost_in_proportion, {
