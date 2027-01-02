@@ -140,7 +140,8 @@ pub(crate) fn joined_lines(lines: &[&str]) -> Vec<String> {
         // a comment line goes on in nothing
         open = !last.starts_with('#');
         if let Some(head) = last.strip_suffix('\\') {
-            *last = head.trim_end().to_string();
+            let end = head.trim_end().len();
+            last.truncate(end);
         } else if !(last.ends_with('|') || last.ends_with("&&")) {
             open = false;
         }
@@ -1846,7 +1847,8 @@ fn files_written(line: &str) -> Vec<String> {
                 after.trim_start().chars().take_while(|c| !c.is_whitespace() && !";|&<>)`".contains(*c)).collect();
             out.push(word.trim_matches(|c| c == '"' || c == '\'').to_string());
         }
-        rest = &rest[at + 1..];
+        // past the whole `>>`: a run of them is read once
+        rest = after;
     }
     for segment in all_segments(line) {
         let Some((program, args)) = program_and_arguments(&segment.words) else { continue };

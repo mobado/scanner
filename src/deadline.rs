@@ -37,3 +37,19 @@ pub fn left() -> Option<Duration> {
 pub fn reached() -> bool {
     REACHED.get()
 }
+
+/// Run `work` with at most `time` of what is left, and say whether that limit (not the deadline
+/// around it) stopped something in it. One file that is made to be slow then costs its own time,
+/// not that of what comes after it.
+pub fn within<T>(time: Duration, work: impl FnOnce() -> T) -> (T, bool) {
+    let (outer, before) = (UNTIL.get(), REACHED.get());
+    let own = Instant::now() + time;
+    UNTIL.set(Some(outer.map_or(own, |outer| outer.min(own))));
+    REACHED.set(false);
+    let done = work();
+    let stopped = REACHED.get();
+    UNTIL.set(outer);
+    let outside = outer.is_some_and(|outer| Instant::now() >= outer);
+    REACHED.set(before || stopped && outside);
+    (done, stopped && !outside)
+}

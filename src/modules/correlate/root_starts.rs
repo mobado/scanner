@@ -5,11 +5,10 @@
 //! (`persistence::python::writable_by`): High when everyone can change the file or a folder above
 //! it, Medium when a particular user or group other than root can.
 
-use super::scripts::{outside_here_documents, STEPS};
-use super::starts::{bare_name, defined_functions, found_in, written_out, Starts};
+use super::scripts::{script_starts, started_by, STEPS};
+use super::starts::{Start, Starts};
 #[allow(unused_imports)]
 use super::*;
-use crate::modules::common::joined_lines;
 use crate::modules::persistence::python::{accounts, copy_owner, writable_by, Accounts};
 
 pub const ROOT_RUNS_CHANGEABLE: &str = "PERS-ROOT-CHANGEABLE";
@@ -62,6 +61,11 @@ fn runs_as_root(ctx: &ScanCtx, file: &str, line: &str) -> bool {
 /// What is found along the files a start leads to: (the file, why it can be changed, the way).
 type Changeable = Vec<(String, String, Vec<String>)>;
 
+/// How many files one start is followed to, and how long: a script that others can change may name any
+/// number of them.
+const FILES_WALKED: usize = 2000;
+const START_TIME: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What a walk from one root start needs and gathers.
 struct Walk<'a> {
     ctx: &'a ScanCtx<'a>,
@@ -70,12 +74,18 @@ struct Walk<'a> {
     way: Vec<String>,
     seen: BTreeSet<String>,
     found: Changeable,
+    /// Whether the start leads to more files than are looked at.
+    cut: bool,
 }
 
 /// The files a root start leads to, from `path` (step `step`, the first is 1): each checked, and a
 /// shell script's own starts followed up to [`STEPS`].
 fn walk(w: &mut Walk, path: &str, step: usize) {
-    if step > STEPS || !w.seen.insert(path.to_string()) || crate::deadline::passed() {
+    if step > STEPS || crate::deadline::passed() || !w.seen.insert(path.to_string()) {
+        return;
+    }
+    if w.seen.len() > FILES_WALKED {
+        w.cut = true;
         return;
     }
     let ctx = w.ctx;
@@ -93,20 +103,10 @@ fn walk(w: &mut Walk, path: &str, step: usize) {
     if let Some(text) =
         text.filter(|t| super::script_languages::language(&target, t) == Ok(super::script_languages::Language::Shell))
     {
-        let defined = defined_functions(&text);
-        for line in joined_lines(&outside_here_documents(&text)) {
-            if line.is_empty() || line.starts_with('#') || line.starts_with("alias ") {
-                continue;
-            }
-            for word in run_by(&line) {
-                let next = written_out(&word, None, "").or_else(|| {
-                    let name = bare_name(&word).filter(|name| !defined.contains(*name))?;
-                    found_in(ctx, name, ROOT_PATH)
-                });
-                if let Some(next) = next {
-                    walk(w, &next, step + 1);
-                }
-            }
+        let (started, more) = started_by(&text);
+        w.cut |= more;
+        for next in started.iter().filter_map(|word| script_starts(ctx, word, None, ROOT_PATH)) {
+            walk(w, &next, step + 1);
         }
     }
     w.way.pop();
@@ -118,7 +118,8 @@ pub(super) fn raise_changeable_root_starts(ctx: &ScanCtx, col: &mut Collector, s
     let people = accounts(ctx);
     let trusted: BTreeSet<u32> = copy_owner(ctx).into_iter().collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
-    for ((file, program), (line, _, _)) in starts {
+    let mut partly: BTreeSet<String> = BTreeSet::new();
+    for ((file, program), Start { line, .. }) in starts {
         if !runs_as_root(ctx, file, line) {
             continue;
         }
@@ -129,8 +130,12 @@ pub(super) fn raise_changeable_root_starts(ctx: &ScanCtx, col: &mut Collector, s
             way: Vec::new(),
             seen: BTreeSet::new(),
             found: Changeable::new(),
+            cut: false,
         };
-        walk(&mut w, program, 1);
+        let ((), late) = crate::deadline::within(START_TIME, || walk(&mut w, program, 1));
+        if w.cut || late {
+            partly.insert(format!("{file} -> {program}"));
+        }
         for (path, why, way) in w.found {
             if !reported.insert((file.clone(), path.clone())) {
                 continue;
@@ -149,5 +154,14 @@ pub(super) fn raise_changeable_root_starts(ctx: &ScanCtx, col: &mut Collector, s
                     .verify(Verify::cmd("getfacl").arg(&path)),
             );
         }
+    }
+    if !partly.is_empty() {
+        let shown: Vec<&str> = partly.iter().take(8).map(String::as_str).collect();
+        col.gap(format!(
+            "{} start(s) by root lead to more files than were looked at for who can change them: {}{}",
+            partly.len(),
+            shown.join(", "),
+            if partly.len() > shown.len() { ", …" } else { "" }
+        ));
     }
 }

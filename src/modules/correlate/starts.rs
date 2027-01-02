@@ -3,6 +3,8 @@
 
 #[allow(unused_imports)]
 use super::*;
+use std::collections::HashMap;
+use std::rc::Rc;
 /// Where scripts that run automatically are kept.
 const SCRIPT_PLACES: [&str; 27] = [
     "/etc/profile",
@@ -169,36 +171,59 @@ const SYSTEMD_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin";
 /// Where a shell file, an autostart entry or anything else looks.
 const SHELL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// The folders a word without a `/` is looked for in when `file` starts it, at `line`: cron's
+/// How many folders of a `PATH=` are looked in, and how many programs one starter file is linked to.
+/// Both can be set by any user, and each name is looked for in each folder.
+const PATH_FOLDERS: usize = 50;
+pub(super) const PROGRAMS_PER_FILE: usize = 1000;
+
+/// The folders a word without a `/` is looked for in when `file` starts it, by line: cron's
 /// `PATH=` set above the line in the same file (else Debian's), a unit's `ExecSearchPath=` (else
-/// systemd's fixed list), the usual list for the rest.
-pub(super) fn search_path(file: &str, text: &str, line: &str) -> String {
-    let name = basename(file);
-    if file == "/etc/crontab" || file.starts_with("/etc/cron.d/") || file.starts_with(CRONTABS) {
-        let mut path = CRON_PATH.to_string();
-        for above in text.lines().map(str::trim).take_while(|l| *l != line) {
-            if let Some((variable, value)) = persistence::cron_variable(above) {
-                if variable == "PATH" {
-                    path = value;
+/// systemd's fixed list), the usual list for the rest. The file is read once for all its lines.
+pub(super) struct SearchPaths<'a> {
+    /// The path where the file sets none (above a line).
+    first: String,
+    /// For a cron table: each line where it stands first, and the path set above it.
+    by_line: HashMap<&'a str, usize>,
+    paths: Vec<String>,
+}
+
+impl<'a> SearchPaths<'a> {
+    pub fn of(file: &str, text: &'a str) -> Self {
+        let name = basename(file);
+        let (mut by_line, mut paths) = (HashMap::new(), Vec::new());
+        let first = if file == "/etc/crontab" || file.starts_with("/etc/cron.d/") || file.starts_with(CRONTABS) {
+            for line in text.lines().map(str::trim) {
+                by_line.entry(line).or_insert(paths.len());
+                if let Some((variable, value)) = persistence::cron_variable(line) {
+                    if variable == "PATH" {
+                        paths.push(value);
+                    }
                 }
             }
-        }
-        path
-    } else if file.contains("/systemd/") && (is_any_unit(name) || name.ends_with(".conf")) {
-        let set: Vec<String> = parse_systemd_unit(text)
-            .into_iter()
-            .filter(|(_, key, _)| key == "ExecSearchPath")
-            .flat_map(|(_, _, value)| {
-                value.split([':', ' ']).filter(|d| !d.is_empty()).map(str::to_string).collect::<Vec<_>>()
-            })
-            .collect();
-        if set.is_empty() {
-            SYSTEMD_PATH.to_string()
+            CRON_PATH.to_string()
+        } else if file.contains("/systemd/") && (is_any_unit(name) || name.ends_with(".conf")) {
+            let set: Vec<String> = parse_systemd_unit(text)
+                .into_iter()
+                .filter(|(_, key, _)| key == "ExecSearchPath")
+                .flat_map(|(_, _, value)| {
+                    value.split([':', ' ']).filter(|d| !d.is_empty()).map(str::to_string).collect::<Vec<_>>()
+                })
+                .collect();
+            if set.is_empty() {
+                SYSTEMD_PATH.to_string()
+            } else {
+                set.join(":")
+            }
         } else {
-            set.join(":")
-        }
-    } else {
-        SHELL_PATH.to_string()
+            SHELL_PATH.to_string()
+        };
+        SearchPaths { first, by_line, paths }
+    }
+
+    /// The folders for what `line` starts (a line that is not in the file: the last path set).
+    pub fn at(&self, line: &str) -> &str {
+        let set_above = self.by_line.get(line).copied().unwrap_or(self.paths.len());
+        set_above.checked_sub(1).map_or(self.first.as_str(), |at| self.paths[at].as_str())
     }
 }
 
@@ -247,6 +272,7 @@ pub fn defined_functions(text: &str) -> BTreeSet<String> {
 pub(super) fn found_in(ctx: &ScanCtx, name: &str, path: &str) -> Option<String> {
     path.split(':')
         .filter(|folder| folder.starts_with('/'))
+        .take(PATH_FOLDERS)
         .map(|folder| format!("{}/{name}", folder.trim_end_matches('/')))
         .find(|file| ctx.sys.metadata(file).is_ok_and(|m| m.is_file() && crate::perms::executable(m.mode())))
 }
@@ -273,9 +299,27 @@ pub(super) fn followed(ctx: &ScanCtx, path: &str) -> String {
     at
 }
 
-/// What the files that start things start: (file, program) -> (the line, the home folder the file
-/// refers to, the word as written).
-pub(super) type Starts = BTreeMap<(String, String), (String, Option<String>, String)>;
+/// How a file starts a program.
+pub(super) struct Start {
+    /// The line that starts it, shared by all the programs that line starts.
+    pub line: Rc<str>,
+    /// The home folder the file refers to.
+    pub home: Option<String>,
+    /// The program as the line writes it.
+    pub written: String,
+}
+
+/// What the files that start things start: (file, program) -> how.
+pub(super) type Starts = BTreeMap<(String, String), Start>;
+
+/// The subject of a finding for a line of a starter file. A line of many thousand bytes is known by
+/// its beginning and a fingerprint of the whole.
+pub(super) fn line_subject(file: &str, line: &str) -> String {
+    if line.len() <= 4096 {
+        return format!("{file}: {line}");
+    }
+    format!("{file}: {}", crate::display::clip_id(line, 300))
+}
 
 /// Whatever automatically starts a compiled program (or a Java archive) of no package is High, with or without a
 /// baseline: the findings about it are raised, and where there is none, one is created. A script
@@ -292,20 +336,38 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
     let mut starts: Starts = BTreeMap::new();
     // names no folder of their path has
     let mut missing: BTreeSet<(String, String)> = BTreeSet::new();
+    // files that name more programs than are linked
+    let mut crowded: BTreeSet<String> = BTreeSet::new();
     for file in col.inventory.persistence_files.keys() {
         let Ok(text) = ctx.sys.read_string_max(file, STARTER_BYTES) else { continue };
         let defined = defined_functions(&text);
         let system_table = file == "/etc/crontab" || file.starts_with("/etc/cron.d/");
-        for (line, command) in commands(file, &text) {
+        let paths = SearchPaths::of(file, &text);
+        let mut linked = BTreeSet::new();
+        'file: for (line, command) in commands(file, &text) {
+            if crate::deadline::passed() {
+                break;
+            }
+            let path = paths.at(&line);
+            let line: Rc<str> = line.into();
             let user = system_table.then(|| parse_cron_line(&line, true).and_then(|c| c.1)).flatten();
             let home = home_for(ctx, file, user.as_deref());
             for word in run_by(&command) {
+                let start = (home.clone(), word.clone());
+                if linked.contains(&start) {
+                    continue;
+                }
+                if linked.len() == PROGRAMS_PER_FILE {
+                    crowded.insert(file.clone());
+                    break 'file;
+                }
+                linked.insert(start);
                 let program = match written_out(&word, home.as_deref(), file) {
                     Some(program) => program,
                     // a name without a path: found where the way it is started looks for it, or not
                     // linked at all (a guess would link the wrong file)
                     None => match bare_name(&word).filter(|name| !defined.contains(*name)) {
-                        Some(name) => match found_in(ctx, name, &search_path(file, &text, &line)) {
+                        Some(name) => match found_in(ctx, name, path) {
                             Some(found) => found,
                             None => {
                                 missing.insert((file.clone(), name.to_string()));
@@ -315,9 +377,22 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
                         None => continue,
                     },
                 };
-                starts.entry((file.clone(), program)).or_insert_with(|| (line.clone(), home.clone(), word.clone()));
+                starts.entry((file.clone(), program)).or_insert_with(|| Start {
+                    line: line.clone(),
+                    home: home.clone(),
+                    written: word.clone(),
+                });
             }
         }
+    }
+    if !crowded.is_empty() {
+        let shown: Vec<&str> = crowded.iter().take(8).map(String::as_str).collect();
+        col.gap(format!(
+            "{} file(s) that start things name more than {PROGRAMS_PER_FILE} programs; the rest were not linked: {}{}",
+            crowded.len(),
+            shown.join(", "),
+            if crowded.len() > shown.len() { ", …" } else { "" }
+        ));
     }
     if !missing.is_empty() {
         let shown: Vec<String> = missing.iter().take(8).map(|(file, name)| format!("{name} (in {file})")).collect();
@@ -349,7 +424,7 @@ fn raise_compiled_starts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
         })
         .collect();
     let mut made = Vec::new();
-    for ((file, program), (line, home, written)) in starts {
+    for ((file, program), Start { line, home, written }) in starts {
         let Some(target) = targets.get(program.as_str()).filter(|t| compiled.contains(*t)) else { continue };
         let facts = programs::at(ctx.sys, target);
         let content = facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into());
@@ -388,7 +463,7 @@ fn raise_compiled_starts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
                 Finding::new(Severity::High, persistence::MODULE, STARTS_UNOWNED, format!("{file} starts a program that no package installed: {program}"))
                     .path(file)
 .evidence(format!("{file}: {}\nthe program: {content}{poses}", clip(line, 300)))
-                    .about([format!("{file}: {line}"), subject])
+                    .about([line_subject(file, line), subject])
                     .description("Something starts this program by itself, and no package installed it. Programs you install by hand are started like this; so is malware that wants to survive a restart. Check that you know both the line and the program, and look the hash up on VirusTotal or MalwareBazaar if not.")
                     .verify(Verify::cmd("cat").arg(file))
                     .verify(Verify::cmd("sha256sum").arg(program))
@@ -406,12 +481,13 @@ fn reboot_programs(ctx: &ScanCtx, file: &str, line: &str) -> Vec<String> {
     let home = home_for(ctx, file, user.as_deref());
     let text = ctx.sys.read_string_max(file, STARTER_BYTES).unwrap_or_default();
     let defined = defined_functions(&text);
+    let paths = SearchPaths::of(file, &text);
     program_words(&command)
         .iter()
         .filter_map(|word| {
             written_out(word, home.as_deref(), file).or_else(|| {
                 let name = bare_name(word).filter(|name| !defined.contains(*name))?;
-                found_in(ctx, name, &search_path(file, &text, line))
+                found_in(ctx, name, paths.at(line))
             })
         })
         .collect()

@@ -8,7 +8,7 @@
 //! script as data does not run it.
 
 use super::common::{program_and_arguments, reads_code_from_stdin};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 const DOWNLOADERS: [&str; 5] = ["curl", "wget", "fetch", "tftp", "lwp-download"];
 const SHELLS: [&str; 8] = ["sh", "bash", "dash", "zsh", "ash", "ksh", "mksh", "busybox"];
@@ -357,11 +357,31 @@ const CHECKERS: [&str; 11] = [
     "cosign",
 ];
 
-/// A file a download was saved as, and whether it came from a bare address (no name).
+/// The files downloads were saved as, and whether each came from a bare address (no name). Looked
+/// up by path, so that a script of many downloads is read in time that grows with its length.
+#[derive(Default)]
 struct Saved {
-    path: String,
-    bare_address: bool,
+    files: HashMap<String, bool>,
 }
+
+impl Saved {
+    /// A name as it is kept: without `./` before it.
+    fn key(name: &str) -> &str {
+        name.strip_prefix("./").unwrap_or(name)
+    }
+
+    fn add(&mut self, path: &str, bare_address: bool) {
+        self.files.entry(Self::key(path).to_string()).or_insert(bare_address);
+    }
+
+    /// The saved file that `word`, as a command or a script, names.
+    fn named(&self, word: &str) -> Option<(&String, bool)> {
+        self.files.get_key_value(Self::key(word)).map(|(path, bare)| (path, *bare))
+    }
+}
+
+/// The longest folder name that `cd` is followed to (the longest path the kernel takes).
+const LONGEST_PATH: usize = 4096;
 
 /// Whether the server in a web address is a bare IPv4 or IPv6 address.
 fn bare_address(url: &str) -> bool {
@@ -456,16 +476,11 @@ impl Place {
         let dir = args.iter().find(|a| !a.starts_with('-') || a.as_str() == "-");
         self.cwd = dir.filter(|d| !d.contains(['$', '`', '~', '*', '?']) && d.as_str() != "-").and_then(|d| {
             let full = self.resolve(d);
-            full.starts_with('/').then(|| full.trim_end_matches('/').to_string()).filter(|f| !f.is_empty())
+            full.starts_with('/')
+                .then(|| full.trim_end_matches('/').to_string())
+                .filter(|f| !f.is_empty() && f.len() <= LONGEST_PATH)
         });
     }
-}
-
-/// Whether `word`, as a command or a script, names the saved file `saved`.
-fn names_file(word: &str, saved: &str) -> bool {
-    let word = word.strip_prefix("./").unwrap_or(word);
-    let saved = saved.strip_prefix("./").unwrap_or(saved);
-    !word.is_empty() && word == saved
 }
 
 /// The code a shell is given on its command line (`sh -c "…"`, `bash -ec "…"`).
@@ -480,13 +495,13 @@ fn shell_code(args: &[String]) -> Option<&String> {
 /// address. A file whose checksum or signature is checked first is not counted (a check that names
 /// it, or one that reads a list of sums with `-c`), nor one that is only unpacked.
 pub(super) fn runs_saved_download(text: &str) -> Option<(crate::finding::Severity, String)> {
-    saved_download_run(text, 0, &mut Vec::new(), &mut Place { cwd: None })
+    saved_download_run(text, 0, &mut Saved::default(), &mut Place { cwd: None })
 }
 
 fn saved_download_run(
     text: &str,
     depth: usize,
-    saved: &mut Vec<Saved>,
+    saved: &mut Saved,
     place: &mut Place,
 ) -> Option<(crate::finding::Severity, String)> {
     use crate::finding::Severity;
@@ -499,7 +514,7 @@ fn saved_download_run(
         }
         // what a substitution runs: `x=$(curl -o a …; sh a)`
         for body in cmd.words.iter().chain(&cmd.input).flat_map(|w| &w.subs) {
-            if let Some(found) = saved_download_run(body, depth + 1, &mut Vec::new(), &mut Place { cwd: None }) {
+            if let Some(found) = saved_download_run(body, depth + 1, &mut Saved::default(), &mut Place { cwd: None }) {
                 return Some(found);
             }
         }
@@ -522,12 +537,11 @@ fn saved_download_run(
         } else {
             None
         };
-        let names = |word: &str, s: &Saved| names_file(&place.resolve(word), &s.path);
-        let run = saved.iter().find(|s| names(&texts[at], s) || script.is_some_and(|w| names(w, s)));
-        if let Some(s) = run {
-            let severity = if s.bare_address { Severity::Critical } else { Severity::High };
-            let from = if s.bare_address { " from a bare address" } else { "" };
-            return Some((severity, format!("runs a file it downloaded{from} ({})", s.path)));
+        let run = std::iter::once(&texts[at]).chain(script).find_map(|word| saved.named(&place.resolve(word)));
+        if let Some((path, bare_address)) = run {
+            let severity = if bare_address { Severity::Critical } else { Severity::High };
+            let from = if bare_address { " from a bare address" } else { "" };
+            return Some((severity, format!("runs a file it downloaded{from} ({path})")));
         }
         follow_files(program, args, saved, place);
     }
@@ -536,23 +550,23 @@ fn saved_download_run(
 
 /// What a command that runs none of the downloads does with them: saves another, moves or copies
 /// one, checks some, or changes the folder.
-fn follow_files(program: &str, args: &[String], saved: &mut Vec<Saved>, place: &mut Place) {
+fn follow_files(program: &str, args: &[String], saved: &mut Saved, place: &mut Place) {
     if DOWNLOADERS[..2].contains(&program) {
         let (files, url) = download_targets(program, args);
         let bare = url.as_deref().is_some_and(bare_address);
-        saved.extend(files.into_iter().map(|path| Saved { path: place.resolve(&path), bare_address: bare }));
+        for path in files {
+            saved.add(&place.resolve(&path), bare);
+        }
     } else if matches!(program, "mv" | "cp" | "install") {
         let plain: Vec<&String> = args.iter().filter(|a| !a.starts_with('-')).collect();
         if let Some((target, sources)) = plain.split_last() {
             for src in sources {
                 let src = place.resolve(src);
-                let Some(bare) = saved.iter().find(|s| names_file(&src, &s.path)).map(|s| s.bare_address) else {
-                    continue;
-                };
+                let Some((_, bare)) = saved.named(&src) else { continue };
                 let name = src.rsplit('/').next().unwrap_or(&src).to_string();
                 let target = place.resolve(target);
                 let to = if target.ends_with('/') { format!("{target}{name}") } else { target };
-                saved.push(Saved { path: to, bare_address: bare });
+                saved.add(&to, bare);
             }
         }
     } else if CHECKERS.contains(&program) {
@@ -566,16 +580,21 @@ fn follow_files(program: &str, args: &[String], saved: &mut Vec<Saved>, place: &
 /// x.sha256`, `… | sha256sum --check`) may name any file, so everything downloaded so far counts as
 /// checked; otherwise only the files it names (`gpg --verify x.sh.asc x.sh`, or a signature named
 /// after the file, `x.sh.asc`). `md5sum /etc/hostname` checks nothing that was downloaded.
-fn checked(args: &[String], saved: &mut Vec<Saved>, place: &Place) {
+fn checked(args: &[String], saved: &mut Saved, place: &Place) {
     let reads_list = args
         .iter()
         .any(|a| a == "--check" || a.strip_prefix('-').is_some_and(|o| !o.starts_with('-') && o.contains('c')));
     if reads_list {
-        saved.clear();
+        saved.files.clear();
         return;
     }
-    let named: Vec<String> = args.iter().filter(|a| !a.starts_with('-')).map(|a| place.resolve(a)).collect();
-    saved.retain(|s| {
-        !named.iter().any(|n| n == &s.path || n.strip_prefix(s.path.as_str()).is_some_and(|rest| rest.starts_with('.')))
-    });
+    for arg in args.iter().filter(|a| !a.starts_with('-')) {
+        let named = place.resolve(arg);
+        let named = Saved::key(&named);
+        saved.files.remove(named);
+        // the file a signature is named after: what stands before one of its last dots
+        for (dot, _) in named.rmatch_indices('.').take(8) {
+            saved.files.remove(&named[..dot]);
+        }
+    }
 }

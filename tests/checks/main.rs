@@ -140,6 +140,7 @@ mod scan_state_checks;
 mod scanner_dialogs_checks;
 mod sched_table_checks;
 mod script_language_checks;
+mod script_load_checks;
 mod sensitive_acl_checks;
 mod session_checks;
 mod shell_files_checks;

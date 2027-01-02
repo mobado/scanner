@@ -30,8 +30,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod root_starts;
 mod script_languages;
+mod script_tokens;
 mod scripts;
 mod starts;
+#[doc(hidden)]
+pub use script_languages::known_calls;
 pub use starts::*;
 
 pub const MODULE: &str = "correlation";
@@ -131,18 +134,20 @@ fn starters(ctx: &ScanCtx, program: &str, files: &[(String, String, Option<Strin
     for (file, text, home) in files {
         let forms = forms(program, home.as_deref(), file);
         // what each line runs, for the lines that name the program without a path
-        let mut commands: Option<BTreeMap<String, String>> = None;
+        let mut commands: Option<(BTreeMap<String, String>, starts::SearchPaths)> = None;
         for line in starts::file_lines(file, text).into_iter().map(str::trim).filter(|l| !l.starts_with(['#', ';'])) {
             if forms.iter().any(|form| names(line, form)) {
                 found.push((file.clone(), clip(line, 200)));
             } else if names(line, name) {
                 // "evil" in a line of a file that starts things: the file at the end of the path
                 // that way of starting looks in is the program, or it is not
-                let by_line = commands.get_or_insert_with(|| starts::commands(file, text).into_iter().collect());
+                let (by_line, paths) = commands.get_or_insert_with(|| {
+                    (starts::commands(file, text).into_iter().collect(), starts::SearchPaths::of(file, text))
+                });
                 let runs_it = by_line.get(line).is_some_and(|command| {
                     run_by(command).iter().any(|word| {
                         starts::bare_name(word) == Some(name)
-                            && starts::found_in(ctx, name, &starts::search_path(file, text, line))
+                            && starts::found_in(ctx, name, paths.at(line))
                                 .is_some_and(|at| at == program || starts::followed(ctx, &at) == program)
                     })
                 });
