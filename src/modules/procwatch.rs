@@ -176,7 +176,37 @@ pub fn parse_mount(line: &str) -> Option<(String, String, String, String)> {
 }
 
 /// Folders where nothing is normally mounted over single files or subfolders.
-const PROTECTED: [&str; 7] = ["/etc", "/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/lib"];
+const PROTECTED: [&str; 11] = [
+    "/etc",
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/usr/lib",
+    "/lib",
+    "/usr/libexec",
+    "/usr/local",
+    "/var/lib/dpkg",
+    "/var/spool/cron",
+];
+
+/// Does `/etc/fstab` mount this btrfs subvolume there? A system on btrfs may keep `/usr/local` or
+/// `/var/spool` in a subvolume of its own, which looks like a part of a file system mounted over the
+/// folder. `options`: those of the file system, the last part of the line in mountinfo.
+fn subvolume_of_fstab(fstab: &str, point: &str, root: &str, options: &str) -> bool {
+    let id = options.split(',').find_map(|o| o.strip_prefix("subvolid="));
+    fstab.lines().map(str::trim).filter(|l| !l.starts_with('#')).any(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [_, at, "btrfs", chosen, ..] = fields[..] else { return false };
+        let at = at.replace("\\040", " ");
+        (at == point || at.strip_suffix('/') == Some(point))
+            && chosen.split(',').any(|o| match o.split_once('=') {
+                Some(("subvol", name)) => name.trim_matches('/') == root.trim_matches('/').replace("\\040", " "),
+                Some(("subvolid", number)) => id == Some(number),
+                _ => false,
+            })
+    })
+}
 
 /// Does this mount hide something? (severity, reason)
 pub fn judge_mount(point: &str, root: &str, kind: &str) -> Option<(Severity, &'static str)> {
@@ -205,9 +235,14 @@ pub(crate) fn check_mounts(ctx: &ScanCtx, col: &mut Collector) {
     else {
         return;
     };
+    let fstab = ctx.sys.read_string("/etc/fstab").unwrap_or_default();
     for line in text.lines() {
         let Some((point, root, kind, from)) = parse_mount(line) else { continue };
         let Some((severity, why)) = judge_mount(&point, &root, &kind) else { continue };
+        let options = line.rsplit(' ').next().unwrap_or("");
+        if kind == "btrfs" && subvolume_of_fstab(&fstab, &point, &root, options) {
+            continue;
+        }
         col.push(
             Finding::new(severity, MODULE, "PROC-HIDDEN-MOUNT", format!("Something is mounted over {point}"))
                 .evidence(format!("{source}: {}", clip(line, 300)))

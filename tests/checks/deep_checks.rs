@@ -164,6 +164,9 @@ fn tracing_mounts_and_process_lists() {
     assert_eq!(judge_mount(&point, &root, &kind).map(|m| m.0), Some(Severity::Critical));
     assert_eq!(judge_mount("/usr/bin/ps", "/tmp/fake", "ext4").map(|m| m.0), Some(Severity::High));
     assert_eq!(judge_mount("/etc/cron.d", "/", "tmpfs").map(|m| m.0), Some(Severity::High));
+    for point in ["/usr/libexec/sudo", "/usr/local/bin", "/var/lib/dpkg/info", "/var/spool/cron/crontabs"] {
+        assert_eq!(judge_mount(point, "/home/x", "ext4").map(|m| m.0), Some(Severity::High), "{point}");
+    }
     for (p, r, k) in [
         ("/usr", "/", "ext4"),
         ("/proc/sys/fs/binfmt_misc", "/", "binfmt_misc"),
@@ -385,4 +388,33 @@ fn an_account_that_gets_a_password_is_a_change_whatever_its_user_id() {
     assert!(got.contains(&(Severity::High, "Account got a password: root")), "{got:?}");
     assert!(got.contains(&(Severity::High, "Account got a password: backup")), "{got:?}");
     assert!(got.contains(&(Severity::Medium, "Account got a password: anna")), "{got:?}");
+}
+
+/// `/usr/local` or `/var/spool` in a btrfs subvolume of its own is a mount of part of a file system
+/// too: quiet when `/etc/fstab` says so, and only for that subvolume.
+#[test]
+fn a_btrfs_subvolume_of_fstab_hides_nothing() {
+    let over = |fstab: &str, mounts: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write(dir.path(), "/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+        write(dir.path(), "/etc/fstab", fstab);
+        write(dir.path(), "/proc/1/mountinfo", mounts);
+        let report = scan(dir.path(), &[ModuleId::ProcAudit]);
+        of(&report, "PROC-HIDDEN-MOUNT").len()
+    };
+    let mount = |point: &str, root: &str| {
+        format!("40 27 0:30 {root} {point} rw,relatime shared:1 - btrfs /dev/sda2 rw,space_cache=v2,subvolid=258,subvol={root}\n")
+    };
+    let local = mount("/usr/local", "/@local");
+    assert_eq!(over("UUID=1 /usr/local btrfs defaults,subvol=@local 0 0\n", &local), 0);
+    assert_eq!(over("UUID=1 /usr/local/ btrfs subvol=/@local,noatime 0 0\n", &local), 0);
+    assert_eq!(over("UUID=1 /usr/local btrfs subvolid=258 0 0\n", &local), 0);
+    // not in fstab, another subvolume than it says, or a folder mounted over another one
+    assert_eq!(over("", &local), 1);
+    assert_eq!(over("#UUID=1 /usr/local btrfs subvol=@local 0 0\n", &local), 1);
+    assert_eq!(over("UUID=1 /usr/local btrfs subvol=@local 0 0\n", &mount("/usr/local", "/@home/x")), 1);
+    assert_eq!(over("UUID=1 /usr/local btrfs subvol=@local 0 0\n", &mount("/var/spool/cron", "/@local")), 1);
+    // what Docker and libvirt mount
+    let theirs = "41 27 0:31 / /var/lib/docker/overlay2/a/merged rw - overlay overlay rw\n42 27 0:32 / /run/docker/netns/x rw - nsfs nsfs rw\n43 27 0:33 / /var/lib/libvirt/images rw - btrfs /dev/sdb rw,subvolid=5,subvol=/\n";
+    assert_eq!(over("", theirs), 0);
 }
