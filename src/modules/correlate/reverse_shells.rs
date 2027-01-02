@@ -112,7 +112,7 @@ pub(super) struct Reader<'a> {
     modules: HashSet<&'a str>,
     functions: HashSet<&'a str>,
     /// The calls that start a shell which reads its commands from its input: where, and the text.
-    shells: HashMap<usize, String>,
+    pub(super) shells: HashMap<usize, String>,
     /// Whether a connection is opened, and where the two sides first meet.
     pub(super) connects: bool,
     tie: Option<usize>,

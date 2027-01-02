@@ -101,6 +101,70 @@ fn what_comes_in_and_is_run_without_an_answer_and_coded_text_are_high() {
     );
 }
 
+/// Coded text is High only as the command or the code itself: as input or argument of a program that
+/// runs neither it is data.
+#[test]
+fn coded_text_that_is_only_data_for_a_program_is_quiet() {
+    each(
+        &[
+            ("py", "import base64, subprocess\nsubprocess.run([\"gpg\",\"--import\"],input=base64.b64decode(\"aGVsbG8gd29ybGQ=\"))"),
+            ("py", "import base64, subprocess\nkey = base64.b64decode(\"aGVsbG8gd29ybGQ=\")\nsubprocess.run([\"gpg\", \"--import\"], input=key, check=True)"),
+            ("py", "import base64, subprocess\nsubprocess.run(input=base64.b64decode(\"aGVsbG8gd29ybGQ=\"), args=[\"gpg\", \"--import\"])"),
+            ("py", "import base64, subprocess\nsubprocess.run([\"logger\", base64.b64decode(\"aGVsbG8gd29ybGQ=\").decode()])"),
+            ("py", "import base64, os\nos.system(\"logger \" + base64.b64decode(\"aGVsbG8=\").decode())"),
+            ("py", "import base64, os\nos.system(\"logger %s\" % base64.b64decode(\"aGVsbG8=\").decode())"),
+            ("py", "import base64, subprocess\nsubprocess.run([\"make\"], env={\"KEY\": base64.b64decode(\"aGVsbG8=\").decode()})"),
+            // a shell with a command or a script of its own only hands its input on
+            ("py", "import base64, subprocess\nsubprocess.run([\"sh\", \"-c\", \"gpg --import\"], input=base64.b64decode(\"aGVsbG8=\"))"),
+            ("py", "import base64, subprocess\nsubprocess.run([\"python3\", \"/opt/import.py\"], input=base64.b64decode(\"aGVsbG8=\"))"),
+            ("js", "const cp=require('child_process');cp.execFileSync('gpg',['--import'],{input:Buffer.from('aGVsbG8=','base64')})"),
+            ("js", "const cp=require('child_process');const input=Buffer.from('aGVsbG8=','base64');cp.spawnSync('gpg',['--import'],{input})"),
+            ("rb", "require 'base64'\nrequire 'open3'\nOpen3.capture2('gpg', '--import', stdin_data: Base64.decode64('aGVsbG8='))"),
+            ("php", "exec('/usr/bin/logger '.escapeshellarg(base64_decode('aGVsbG8=')));"),
+            ("php", "exec(sprintf('logger %s', escapeshellarg(base64_decode('aGVsbG8='))));"),
+            // the shell's own script gets it as an argument
+            ("py", "import base64, subprocess\nsubprocess.run([\"sh\", \"-c\", \"logger $1\", \"x\", base64.b64decode(\"aGVsbG8=\")])"),
+            ("py", "import base64, os\nos.system(\"sh -c 'logger \" + base64.b64decode(\"aGVsbG8=\").decode() + \"'\")"),
+            ("py", "import base64, os\nos.system(\"%s --import %s\" % (\"gpg\", base64.b64decode(\"aGVsbG8=\").decode()))"),
+            ("py", "import base64, subprocess\nsubprocess.run([gpg, \"--import\"], input=base64.b64decode(\"aGVsbG8=\"))"),
+            ("php", "assert(base64_decode($a) === 'x');"),
+            ("py", "import base64\nexec(open('/opt/a.py').read(), {\"key\": base64.b64decode(\"aGVsbG8=\")})"),
+        ],
+        None,
+    );
+}
+
+#[test]
+fn coded_text_that_a_shell_or_interpreter_runs_is_high_in_every_form() {
+    each(
+        &[
+            ("py", "import base64, subprocess\nsubprocess.run([\"sh\"],input=base64.b64decode(\"ZWNobyBoZWxsbw==\"))"),
+            ("py", "import base64, subprocess\nsubprocess.run(\"/bin/bash -s\", shell=True, input=base64.b64decode(\"ZWNobyBoZWxsbw==\"))"),
+            ("py", "import base64, subprocess\nsh = \"/bin/sh\"\nsubprocess.run([sh], input=base64.b64decode(\"ZWNobyBoZWxsbw==\"))"),
+            ("py", "import base64, subprocess\nsubprocess.run(input=base64.b64decode(\"ZWNobyBoZWxsbw==\"), args=[\"sudo\", \"sh\"])"),
+            ("py", "import base64, subprocess\nsubprocess.run([\"python3\", \"-\"], input=base64.b64decode(\"cHJpbnQoMSk=\"))"),
+            ("py", "import base64, subprocess, sys\nsubprocess.run([sys.executable], input=base64.b64decode(\"cHJpbnQoMSk=\"))"),
+            ("py", "import base64, subprocess\nsubprocess.run([\"perl\"], input=base64.b64decode(\"cHJpbnQgMQ==\"))"),
+            ("py", "import base64, subprocess\nsubprocess.run([\"bash\", \"-c\", base64.b64decode(\"ZWNobyBoZWxsbw==\").decode()])"),
+            ("py", "import base64, subprocess\nsubprocess.run([\"python3\", \"-c\", base64.b64decode(\"cHJpbnQoMSk=\")])"),
+            ("py", "import base64, os\nos.system(\"sh -c '\" + base64.b64decode(\"ZWNobyBoZWxsbw==\").decode() + \"'\")"),
+            ("py", "import base64, os\nos.system(\"echo \" + base64.b64decode(\"ZWNobyBoZWxsbw==\").decode() + \" | sh\")"),
+            ("py", "import base64, os\nos.system(\"{} &\".format(base64.b64decode(\"ZWNobyBoZWxsbw==\").decode()))"),
+            ("py", "import base64, os\nos.system(\"cd /opt; \" + base64.b64decode(\"ZWNobyBoZWxsbw==\").decode())"),
+            ("py", "import base64, os\nos.system(base64.b64decode(\"ZWNobyBoZWxsbw==\").decode())"),
+            ("js", "const cp=require('child_process');cp.execFileSync('sh',{input:Buffer.from('ZWNobyBoZWxsbw==','base64')})"),
+            ("js", "const cp=require('child_process');const input=Buffer.from('ZWNobyBoZWxsbw==','base64');cp.spawnSync('bash',['-s'],{input})"),
+            ("js", "const cp=require('child_process');cp.spawn('sh',['-c',Buffer.from('ZWNobyBoZWxsbw==','base64').toString()])"),
+            ("rb", "require 'base64'\nrequire 'open3'\nOpen3.capture2('sh', stdin_data: Base64.decode64('ZWNobyBoZWxsbw=='))"),
+            ("rb", "require 'base64'\nsystem Base64.decode64('ZWNobyBoZWxsbw==')"),
+            ("php", "exec(trim(\"\\n\", base64_decode('ZWNobyBoZWxsbw==')));"),
+            ("php", "pcntl_exec('/bin/sh', ['-c', base64_decode('ZWNobyBoZWxsbw==')]);"),
+            ("php", "eval('$a=1;'.base64_decode('ZWNobyAnaGVsbG8nOw=='));"),
+        ],
+        Some(Severity::High),
+    );
+}
+
 #[test]
 fn ordinary_scripts_that_use_the_network_or_base64_stay_quiet() {
     each(

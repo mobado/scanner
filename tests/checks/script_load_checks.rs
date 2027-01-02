@@ -218,6 +218,7 @@ alone!(
             ("const c=require('net').connect(1);", "c.on('data',d=>b+=d);"),
             ("const c=require('child_process');", "c.exec(x('a',[("),
             ("", "eval(Buffer.from('YQ==','base64').toString());"),
+            ("const c=require('child_process');const a=atob('YQ==');", "c.execFileSync('gpg',['a'],{input:a,b:{"),
         ]
     )
 );
@@ -231,6 +232,9 @@ alone!(
             ("import os\n", "__import__('os').system("),
             ("", "exec(b64decode('YQ=='))\n"),
             ("", "a=b64decode(a)\nexec(a)\n"),
+            ("", "subprocess.run(['gpg'],input=b64decode('YQ=='))\n"),
+            ("", "os.system('a %s;'%b64decode("),
+            ("a=b64decode('YQ==')\n", "os.system('sh -c ',[a,'b c',\n"),
         ]
     )
 );
@@ -244,6 +248,7 @@ alone!(
             ("$s=fsockopen('a');$c=fgets($s);", "exec(trim('a','b',"),
             ("$s=fsockopen('a');", "proc_open('sh',[$s,[$s,"),
             ("", "eval(base64_decode('YQ=='));"),
+            ("", "exec(sprintf('a %s',trim(base64_decode('YQ=='))));"),
         ]
     )
 );

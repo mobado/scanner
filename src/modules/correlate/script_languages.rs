@@ -150,7 +150,7 @@ pub fn known_calls() -> Vec<(&'static str, Vec<&'static str>)> {
 
 /// The text a string stands for: its escapes read (`\\n` ends a line), at most
 /// [`COMMAND_BYTES`] of it, and whether there was more.
-fn unescaped(raw: &str) -> (String, bool) {
+pub(super) fn unescaped(raw: &str) -> (String, bool) {
     let mut out = String::new();
     let mut chars = raw.chars();
     while let Some(c) = chars.next() {
