@@ -680,8 +680,18 @@ fn only_a_finding_that_roots_own_report_holds_can_be_approved() {
         assert!(!handle(&wrong, Mode::Change, Some(1000), &places).ok, "{wrong:?}");
     }
     assert!(!places.whitelist.exists());
-    // exactly what the report holds goes through, whatever order the subjects come in
-    let right = approve("PERS-CRON-CMD", "Suspicious cron job", Critical, &["/etc/cron.d/other", "/etc/cron.d/evil"]);
+    // the same subjects in another order, or one of them twice, is another way to write the same request:
+    // only the report's own goes through
+    for wrong in [
+        &["/etc/cron.d/other", "/etc/cron.d/evil"][..],
+        &["/etc/cron.d/evil", "/etc/cron.d/evil", "/etc/cron.d/other"],
+        &["/etc/cron.d/evil", "/etc/cron.d/other", "/etc/cron.d/evil"],
+    ] {
+        let wrong = approve("PERS-CRON-CMD", "Suspicious cron job", Critical, wrong);
+        assert!(!handle(&wrong, Mode::Change, Some(1000), &places).ok, "{wrong:?}");
+    }
+    assert!(!places.whitelist.exists());
+    let right = approve("PERS-CRON-CMD", "Suspicious cron job", Critical, &["/etc/cron.d/evil", "/etc/cron.d/other"]);
     assert!(handle(&right, Mode::Change, Some(1000), &places).ok);
     assert_eq!(Config::load(&places.whitelist).expect("load").approved_findings.len(), 1);
     // a finding with no subjects is approved by its title, and a High one is not a Medium one
@@ -1246,12 +1256,13 @@ mod what_the_password_dialog_shows {
         let request = approve(title, scanner::Severity::Critical);
         let said = describe(&request);
         assert!(said.starts_with("Hide the finding of the rule NET-REVSHELL (Critical, 1 subject(s)): \""), "{said}");
-        // one quote opens the title and one closes it, and the hash after it is the only one
-        assert_eq!(said.matches('"').count(), 2, "{said}");
+        // two quotes around the title and two around the subject, and the hash after them is the only one
+        assert_eq!(said.matches('"').count(), 4, "{said}");
+        assert!(said.contains("\", about \"/tmp/x\" ["), "{said}");
         assert_eq!(said.matches('[').count(), 1, "{said}");
         assert!(said.contains("INFO-X, Info") && said.ends_with(']'), "{said}");
         let digest = &said[said.rfind('[').expect("hash") + 1..said.len() - 1];
-        assert!(digest.len() == 12 && digest != "0123456789ab", "{said}");
+        assert!(digest.len() == 32 && digest.bytes().all(|b| b.is_ascii_hexdigit()), "{said}");
         let unapprove = describe(&Request::UnapproveFinding { rule: "NET-REVSHELL".into(), title: title.into() });
         assert!(unapprove.starts_with("Stop hiding the finding of the rule NET-REVSHELL: \""), "{unapprove}");
         assert_eq!(unapprove.matches('"').count(), 2, "{unapprove}");
@@ -1259,6 +1270,32 @@ mod what_the_password_dialog_shows {
         assert!(is_what_was_shown(Mode::Change, Some(&said), &request));
         assert!(!is_what_was_shown(Mode::Change, Some(&said), &approve(title, scanner::Severity::Low)));
         assert!(!is_what_was_shown(Mode::Change, Some(&said), &approve("Low thing", scanner::Severity::Critical)));
+    }
+
+    #[test]
+    fn names_the_first_subject_shortened_and_without_its_secrets() {
+        let about = |subjects: &[&str]| {
+            describe(&Request::ApproveFinding {
+                rule: "PROC-CMDLINE-CODE".into(),
+                title: "A process".into(),
+                severity: scanner::Severity::High,
+                subjects: subjects.iter().map(|s| s.to_string()).collect(),
+            })
+        };
+        let said = about(&["backup --password=hunter2hunter2 /srv", "other"]);
+        assert!(!said.contains("hunter2") && said.contains("about \"backup --password="), "{said}");
+        assert!(said.contains("/srv\" and 1 more ["), "{said}");
+        // the same words in the window and in the helper, whichever of them has the scan's key
+        scanner::redact::set_key(Some(b"a key".to_vec()));
+        assert_eq!(about(&["backup --password=hunter2hunter2 /srv", "other"]), said);
+        scanner::redact::set_key(None);
+        // a very long one is cut, and the words come first and the hash last
+        let long = about(&[&"/very/long".repeat(500)]);
+        assert!(long.chars().count() < 300 && long.starts_with("Hide the finding of the rule "), "{long}");
+        assert!(long.ends_with(']') && long.chars().rev().nth(33) == Some('['), "{long}");
+        // and one that is cut still differs by its hash
+        assert_ne!(long, about(&[&"/very/long".repeat(501)]));
+        assert!(!about(&[]).contains("about"), "{}", about(&[]));
     }
 
     #[test]

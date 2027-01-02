@@ -254,7 +254,8 @@ impl Request {
 /// title cannot end its quote and pose as another rule, level or hash.
 pub fn describe(request: &Request) -> String {
     use sha2::{Digest, Sha256};
-    let words = |text: &str| crate::display::clip(&crate::display::line(text), 90);
+    // the dialog's text stands on a command line, which every user of the computer can read
+    let words = |text: &str| crate::display::clip(&crate::display::line(&crate::redact::text_alike(text)), 90);
     let quoted = |text: &str| {
         let plain: String = words(text)
             .chars()
@@ -268,12 +269,20 @@ pub fn describe(request: &Request) -> String {
         format!("\"{plain}\"")
     };
     let human = match request {
-        Request::ApproveFinding { rule, title, severity, subjects } => format!(
-            "Hide the finding of the rule {} ({severity:?}, {} subject(s)): {}",
-            words(rule),
-            subjects.len(),
-            quoted(title)
-        ),
+        Request::ApproveFinding { rule, title, severity, subjects } => {
+            // what it is about: many findings of a rule have the same title
+            let about = match subjects.split_first() {
+                Some((first, [])) => format!(", about {}", quoted(first)),
+                Some((first, more)) => format!(", about {} and {} more", quoted(first), more.len()),
+                None => String::new(),
+            };
+            format!(
+                "Hide the finding of the rule {} ({severity:?}, {} subject(s)): {}{about}",
+                words(rule),
+                subjects.len(),
+                quoted(title)
+            )
+        }
         Request::UnapproveFinding { rule, title } => {
             format!("Stop hiding the finding of the rule {}: {}", words(rule), quoted(title))
         }
@@ -298,7 +307,9 @@ pub fn describe(request: &Request) -> String {
         Request::NightlyReport {} => "Read the last nightly report".to_string(),
     };
     let whole = serde_json::to_vec(request).unwrap_or_default();
-    let digest: String = Sha256::digest(&whole).iter().take(6).map(|b| format!("{b:02x}")).collect();
+    // 128 bits: two requests with the same words and the same hash cannot be made in any time (with 48
+    // bits it took a minute and a half)
+    let digest: String = Sha256::digest(&whole).iter().take(16).map(|b| format!("{b:02x}")).collect();
     format!("{human} [{digest}]")
 }
 
@@ -904,7 +915,8 @@ fn vouched(reports: &mut Vouching, holds: &dyn Fn(&crate::finding::Finding) -> b
 }
 
 /// May this approval be carried out? Only if the last scan through the helper, or the last nightly
-/// report, holds a finding with this rule, title and level and exactly these subjects. The
+/// report, holds a finding with this rule, title and level and exactly these subjects, in its order
+/// and each once (a report's are sorted): the same approval has one way to be written. The
 /// whitelist is the user's to change, but not to change in advance of a finding: a request for a
 /// finding that no report of root's holds is refused, however plausible it reads.
 pub fn check_approval(
@@ -914,12 +926,10 @@ pub fn check_approval(
     severity: Severity,
     subjects: &[String],
 ) -> Result<(), String> {
-    use std::collections::BTreeSet;
     let mut reports = Vouching::of(places);
-    let wanted: BTreeSet<&String> = subjects.iter().collect();
     let holds = |f: &crate::finding::Finding| {
         let level = f.severity == severity || f.lowered_from == Some(severity) || f.approved_as == Some(severity);
-        f.rule == rule && f.title == title && level && f.subjects.iter().collect::<BTreeSet<_>>() == wanted
+        f.rule == rule && f.title == title && level && f.subjects == subjects
     };
     match vouched(&mut reports, &holds) {
         Ok(()) => return Ok(()),

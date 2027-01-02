@@ -113,6 +113,16 @@ pub fn text(s: &str) -> String {
     s.split_inclusive('\n').map(|line| tokens(&services(&words(&json(line), 0)))).collect()
 }
 
+/// [`text`] without the digits that tell two hidden values apart: the same in every process, whether
+/// it has the key of the scan or not.
+pub fn text_alike(s: &str) -> String {
+    let own = key();
+    set_key(None);
+    let hidden = text(s);
+    set_key(own);
+    hidden
+}
+
 /// The tokens of [`TOKEN_PREFIXES`] in a line put in their hidden form. The line is searched once
 /// for each prefix.
 fn tokens(line: &str) -> String {
