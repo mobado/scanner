@@ -1629,13 +1629,10 @@ pub(crate) fn command_line_code(program: &str, args: &[String]) -> bool {
         .any(|interp| code_option(interp, &words, 0).is_some())
 }
 
-/// Code given to an interpreter on its command line (`python3 -c`, `perl -e`, `node -e` …), and
-/// whether it opens a connection or a terminal, as a reverse shell does. The words are read as the
-/// shell splits them (a quoted value with a blank is one word), in every command of the line.
 /// Does code (in small letters) show signs of connecting or of starting a terminal: a socket, `pty`,
 /// `subprocess`, `connect`, Node's `child_process` and `net`, PHP's `fsockopen`? What the
-/// interpreters' `-e` and `-r` code is judged by, and, with a shell, scripts in those languages.
-pub(crate) fn code_connects(lower: &str) -> bool {
+/// interpreters' `-e` and `-r` code is judged by.
+fn code_connects(lower: &str) -> bool {
     // `pty` as a word of its own, not in `empty`
     let pty = lower.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|w| w == "pty");
     lower.contains("socket")
@@ -1648,6 +1645,9 @@ pub(crate) fn code_connects(lower: &str) -> bool {
         || lower.contains("fsockopen")
 }
 
+/// Code given to an interpreter on its command line (`python3 -c`, `perl -e`, `node -e` …), and
+/// whether it opens a connection or a terminal, as a reverse shell does. The words are read as the
+/// shell splits them (a quoted value with a blank is one word), in every command of the line.
 fn inline_code(cmd: &str, lower: &str) -> Vec<(Severity, String)> {
     let mut out: Vec<(Severity, String)> = Vec::new();
     let is_interp = |t: &str, interp: &str| {

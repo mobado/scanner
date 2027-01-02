@@ -20,6 +20,8 @@ into the repository is still English.**
   (`rustfmt.toml`: 120 columns).
 * **Comments:** plain technical English. Say what the code does and why, name the attack or
   case it handles, and keep sentences short. A comment that only repeats the code is left out.
+* A new function goes before the next function's comment, never between that comment and its
+  function: a comment belongs to the line right after it.
 
 ## Reports from the offline lab are untrusted text
 
