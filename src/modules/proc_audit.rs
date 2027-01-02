@@ -849,6 +849,37 @@ pub fn preload_entries(value: &str) -> (Vec<&str>, usize) {
     (unique, dropped)
 }
 
+/// The home folder of the ordinary user whose shell this is: what such a shell loads is often the
+/// user's own doing (Steam's overlay, conda's libraries). None for any other program and for a shell
+/// with root's or a service's rights, where a file from a user's folder is a planted one.
+fn own_home_of_shell<'a>(ctx: &'a ScanCtx, p: &ProcInfo, program: &str) -> Option<&'a str> {
+    let ordinary = |uid: u32| uid >= 1000 && uid != 65534;
+    if !["bash", "dash"].contains(&program) || !ordinary(p.uid) || !p.euid.is_none_or(ordinary) {
+        return None;
+    }
+    let home = ctx.accounts.iter().find(|a| a.uid == p.uid)?.home.trim_end_matches('/');
+    (home.starts_with('/')).then_some(home)
+}
+
+/// How serious code of no package from `file` is in a program that never builds code: nothing in a
+/// user's own shell for the Steam client's files and a mounted AppImage's, and Medium for the rest
+/// of that user's home; Medium for what was built or copied into the system's folders; else High.
+fn unowned_code_level(ctx: &ScanCtx, file: &str, own_home: Option<&str>) -> Option<Severity> {
+    if let Some(home) = own_home {
+        let inside = file.strip_prefix(home).filter(|rest| rest.starts_with('/'));
+        let installed =
+            inside.is_some_and(|rest| crate::exceptions::OWN_INSTALLATIONS.iter().any(|d| rest.starts_with(d)));
+        if installed || is_appimage_mount(ctx.sys, file) {
+            return None;
+        }
+        if inside.is_some() {
+            return Some(Severity::Medium);
+        }
+    }
+    let system = ["/usr/", "/lib/", "/lib64/", "/opt/"].iter().any(|d| file.starts_with(d));
+    Some(if system { Severity::Medium } else { Severity::High })
+}
+
 /// The code in the memory of a program that never builds code while it runs
 /// ([`crate::mapped::NEVER_GENERATE_CODE`]): executable memory that belongs to no file, and code
 /// from files that no package installed.
@@ -877,22 +908,29 @@ fn audit_code_in_memory(ctx: &ScanCtx, col: &mut Collector, p: &ProcInfo, progra
         .map(|shown| (shown.strip_suffix(" (deleted)").unwrap_or(&shown).to_string(), shown))
         .filter(|(file, _)| file != own && !file.starts_with("/memfd:"))
         .collect();
-    let paths: Vec<String> = files.iter().map(|(file, _)| file.clone()).collect();
+    let paths: Vec<String> = files.iter().map(|(file, _)| file.clone()).chain([own.to_string()]).collect();
     let owned = crate::pkgverify::owners(ctx.sys, &paths, crate::pkgverify::Check::Recorded);
-    let foreign: Vec<&(String, String)> = files.iter().filter(|(file, _)| !owned.contains_key(file)).collect();
-    if foreign.is_empty() || !p.is_still_there(ctx.sys) {
+    // a shell of no package (Nix, Homebrew, conda) runs the libraries it was built with
+    if !owned.contains_key(own) {
         return;
     }
-    // built or copied into the system's own folders, or anywhere else
-    let system = |file: &str| ["/usr/", "/lib/", "/lib64/", "/opt/"].iter().any(|d| file.starts_with(d));
-    let severity = if foreign.iter().all(|(file, _)| system(file)) { Severity::Medium } else { Severity::High };
+    let own_home = own_home_of_shell(ctx, p, program);
+    let judged: Vec<(Severity, &(String, String))> = files
+        .iter()
+        .filter(|(file, _)| !owned.contains_key(file))
+        .filter_map(|file| Some((unowned_code_level(ctx, &file.0, own_home)?, file)))
+        .collect();
+    let Some(severity) = judged.iter().map(|(level, _)| *level).max().filter(|_| p.is_still_there(ctx.sys)) else {
+        return;
+    };
+    let foreign: Vec<&(String, String)> = judged.into_iter().map(|(_, file)| file).collect();
     let shown: Vec<&str> = foreign.iter().map(|(_, shown)| shown.as_str()).collect();
     col.push(
         Finding::new(severity, MODULE, "PROC-UNOWNED-CODE", format!("{program} runs code that no package installed: {}", p.display_name()))
             .pid(p.pid)
             .evidence(format!("{}\ncode of no package: {}", evidence(p), clip(&shown.join(", "), 700)))
             .about(foreign.iter().map(|(file, _)| format!("{} runs {file}", p.subject(ctx))))
-            .description("This program never builds code while it runs and loads only its package's libraries, yet it runs a file that no package installed. Under /usr or /opt that may be something built by hand (a PAM or NSS module); anywhere else it is a library planted in the program, for example with LD_PRELOAD or by writing into its memory.")
+            .description("This program never builds code while it runs and loads only its package's libraries, yet it runs a file that no package installed. Under /usr or /opt that may be something built by hand (a PAM or NSS module); in the folders of the user whose shell it is, something they set LD_LIBRARY_PATH or LD_PRELOAD to; anywhere else it is a library planted in the program, for example with LD_PRELOAD or by writing into its memory.")
             .verify_all(verify(p))
             .verify(Verify::cmd("grep -F").arg(foreign[0].0.as_str()).arg(format!("/proc/{}/maps", p.pid)))
             .verify(Verify::cmd("dpkg -S").arg(foreign[0].0.as_str())),
