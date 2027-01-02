@@ -469,8 +469,12 @@ fn judge_commands(
         let lines: Vec<&str> = command.text.lines().collect();
         for issue in joined_lines(&lines).iter().flat_map(|l| analyze_command(l, ctx.cfg)) {
             let worst = judged.issues.iter().all(|(severity, _, _)| issue.severity > *severity);
+            // a file in /tmp that the call names through a variable is data more often than not
+            let named_file = issue.reason.starts_with("points to temporary")
+                && !["/tmp", "/shm"].iter().any(|place| line(command.at).contains(place));
             if issue.severity >= Severity::High
                 && !issue.reason.starts_with("runs from")
+                && !named_file
                 && (judged.issues.len() < ISSUES_KEPT || worst)
             {
                 judged.issues.push((issue.severity, issue.reason, line(command.at)));
