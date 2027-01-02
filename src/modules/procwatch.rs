@@ -110,14 +110,32 @@ pub(crate) const FETCHERS: [&str; 8] =
     ["curl", "wget", "nc", "ncat", "netcat", "nc.openbsd", "nc.traditional", "socat"];
 const SCRIPTING: [&str; 7] = ["sh", "bash", "dash", "zsh", "python3", "perl", "ruby"];
 
-/// How worrying it is that `tool` was started below the application `app`.
-pub fn judge_spawn(app: &str, tool: &str, command: &str) -> Option<Severity> {
-    // browsers start their helpers with the helper's manifest file or the add-on's address, and
-    // open files through xdg-open
-    if ["native-messaging-hosts", "NativeMessagingHosts", "chrome-extension://", "xdg-open", "xdg-mime", "xdg-settings"]
-        .iter()
-        .any(|n| command.contains(n))
-    {
+/// Does a browser start this as part of its job: its helpers, with the helper's manifest file or the
+/// add-on's address as an argument, and `xdg-open` and its relatives to open files? By the program
+/// itself (an interpreter's is the script it is given) and its own arguments: the same words in an
+/// address or in the text of `sh -c` say nothing about what runs.
+fn browsers_helper(command: &[String]) -> bool {
+    const HELPERS: [&str; 2] = ["native-messaging-hosts", "NativeMessagingHosts"];
+    let name = |path: &str| crate::procinfo::basename(path).to_string();
+    let Some(program) = command.first() else { return false };
+    let scripted = SCRIPTING.contains(&name(program).trim_end_matches(|c: char| c.is_ascii_digit() || c == '.'))
+        || name(program).starts_with("python");
+    let (program, arguments) = match command.get(1) {
+        Some(script) if scripted && !script.starts_with('-') => (script, &command[2..]),
+        _ if scripted => return false,
+        _ => (program, &command[1..]),
+    };
+    let in_helpers = |path: &str| path.starts_with('/') && path.split('/').any(|part| HELPERS.contains(&part));
+    ["xdg-open", "xdg-mime", "xdg-settings"].contains(&name(program).as_str())
+        || in_helpers(program)
+        || arguments.iter().any(|a| a.starts_with("chrome-extension://") || in_helpers(a) && a.ends_with(".json"))
+}
+
+/// How worrying it is that `tool`, with the command line `command`, was started below the
+/// application `app`.
+pub fn judge_spawn(app: &str, tool: &str, command: &[String]) -> Option<Severity> {
+    // a download tool is no helper of a browser, whatever it is told to fetch
+    if !FETCHERS.contains(&tool) && browsers_helper(command) {
         return None;
     }
     let stem = tool.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
@@ -144,7 +162,7 @@ pub(crate) fn check_app_spawns(ctx: &ScanCtx, col: &mut Collector) {
         let mut parent = by_pid.get(&p.ppid);
         for _ in 0..4 {
             let Some(app) = parent else { break };
-            if let Some(severity) = judge_spawn(&app.display_name(), &tool, &p.cmdline_str()) {
+            if let Some(severity) = judge_spawn(&app.display_name(), &tool, &p.cmdline) {
                 col.push(
                     Finding::new(severity, MODULE, "PROC-APP-SPAWN", format!("{} started {tool}", app.display_name()))
                         .pid(p.pid)
