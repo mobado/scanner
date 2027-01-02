@@ -123,31 +123,100 @@ fn is_b64_char(c: char) -> bool {
 
 const HOME_REASON: &str = "points to a home directory (/home)";
 
+/// How a line of a shell script goes on in the next one.
+#[derive(Clone, Copy, PartialEq)]
+enum GoesOn {
+    No,
+    /// It ends in `\`, which the shell takes away with the line end: a word may go on.
+    InTheWord,
+    /// It ends in `|`, `||`, `&&` or `|&`: its command follows, after blank lines and comments too.
+    WithACommand,
+}
+
 /// The lines of a shell script as the shell reads them: a line that ends in `\` goes on in the
-/// next one, and so does a line that ends in `|`, `||` or `&&`, whose command is not finished.
+/// next one (without a blank, unless one stands on either side: `cu\` and `rl` are `curl`), and so
+/// does a line whose command is not finished (see [`GoesOn`]), also when a comment stands after it.
 pub(crate) fn joined_lines(lines: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let mut open = false;
-    for line in lines {
-        let line = line.trim();
-        if open {
-            let last = out.last_mut().expect("an open line");
-            last.push(' ');
-            last.push_str(line);
-        } else {
-            out.push(line.to_string());
+    let (mut goes_on, mut quote) = (GoesOn::No, None::<u8>);
+    for raw in lines {
+        let raw = raw.trim_end_matches('\r');
+        let line = raw.trim();
+        if goes_on == GoesOn::WithACommand && (line.is_empty() || line.starts_with('#') && quote.is_none()) {
+            continue;
         }
+        let start = match goes_on {
+            GoesOn::No => {
+                quote = None;
+                out.push(String::new());
+                0
+            }
+            GoesOn::WithACommand => {
+                out.last_mut().expect("an open line").push(' ');
+                0
+            }
+            GoesOn::InTheWord => {
+                let last = out.last_mut().expect("an open line");
+                let end = last.trim_end().len();
+                if end < last.len() || raw.starts_with(char::is_whitespace) {
+                    last.truncate(end);
+                    last.push(' ');
+                }
+                usize::from(!last.ends_with(' ') && !last.is_empty())
+            }
+        };
         let last = out.last_mut().expect("a line");
-        // a comment line goes on in nothing
-        open = !last.starts_with('#');
-        if let Some(head) = last.strip_suffix('\\') {
-            let end = head.trim_end().len();
-            last.truncate(end);
-        } else if !(last.ends_with('|') || last.ends_with("&&")) {
-            open = false;
-        }
+        // (`start`: the line goes on inside a word, where a `#` is no comment)
+        let comment = comment_start(line, start == 0, &mut quote);
+        let code = comment.map_or(line, |at| line[..at].trim_end());
+        // an even number of backslashes stands for themselves
+        let backslashes = raw.len() - raw.trim_end_matches('\\').len();
+        goes_on = if comment.is_none() && backslashes % 2 == 1 {
+            last.push_str(&raw.trim_start()[..raw.trim_start().len() - 1]);
+            GoesOn::InTheWord
+        } else if code.ends_with('|') || code.ends_with("&&") || code.ends_with("|&") {
+            last.push_str(code);
+            GoesOn::WithACommand
+        } else {
+            last.push_str(line);
+            GoesOn::No
+        };
+    }
+    for line in &mut out {
+        line.truncate(line.trim_end().len());
     }
     out
+}
+
+/// Where the comment of a line begins: a `#` that starts a word outside quotes. `quote` is the quote
+/// the text before the line left open, and what this one leaves open.
+fn comment_start(line: &str, mut word_starts: bool, quote: &mut Option<u8>) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        let b = bytes[at];
+        match *quote {
+            Some(open) => {
+                if b == b'\\' && open == b'"' {
+                    at += 1;
+                } else if b == open {
+                    *quote = None;
+                }
+                word_starts = false;
+            }
+            None => {
+                match b {
+                    b'#' if word_starts => return Some(at),
+                    b'\\' => at += 1,
+                    b'\'' | b'"' => *quote = Some(b),
+                    _ => {}
+                }
+                word_starts = b.is_ascii_whitespace() || b";&|(".contains(&b);
+            }
+        }
+        at += 1;
+    }
+    None
 }
 
 /// The words of a command that name a program to run: the first word of every command, and what a

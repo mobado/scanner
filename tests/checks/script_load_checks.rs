@@ -172,6 +172,28 @@ alone!(
     shell_signs_cost_in_proportion,
     each(".sh", &["|", ";", "/a;", "a;", "$(", "`", "sh -c '", "${", "'", "\"", ">", "a=b "])
 );
+alone!(
+    shell_lines_in_parts_and_other_users_cost_in_proportion,
+    each(
+        ".sh",
+        &[
+            "a|\n\n#\n",
+            "a|#\n",
+            "'\\\n",
+            "#\\\n",
+            "sudo -u a ",
+            "sudo -u a /b;",
+            "su - a -c 'b c';",
+            "sh /a;",
+            "sudo ",
+            "timeout 1 sh /b "
+        ]
+    )
+);
+alone!(
+    names_of_calls_cost_in_proportion_in_python,
+    each(".py", &["from os import a,", "import os as a,", "from os import *;", "a=os.system;", "system(", "b.a("])
+);
 alone!(perl_scripts_cost_in_proportion, each(".pl", &["system(", "system('a');\n", "=a\n", "}\n=a\n", "`"]));
 
 // here-documents whose end never comes, each with a word of its own, and commands of their own
