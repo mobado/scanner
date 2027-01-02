@@ -467,6 +467,15 @@ pub(crate) fn programs_and_arguments(line: &str) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
+/// Does a line start a shell that reads its commands from its input: `/bin/sh -i`, not `sh -c ls`
+/// nor `sh /opt/x.sh`?
+pub(super) fn starts_bare_shell(line: &str) -> bool {
+    const SHELLS: [&str; 11] = ["sh", "bash", "dash", "zsh", "ash", "ksh", "mksh", "fish", "csh", "tcsh", "busybox"];
+    programs_and_arguments(line)
+        .iter()
+        .any(|(program, args)| SHELLS.contains(&program.as_str()) && reads_code_from_stdin(program, args))
+}
+
 /// The program of the last command of a line (`cd /x && python3` gives `python3`), past what only
 /// starts it.
 pub(crate) fn last_program(line: &str) -> Option<String> {

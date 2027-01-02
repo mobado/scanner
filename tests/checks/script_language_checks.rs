@@ -150,3 +150,36 @@ fn a_script_in_a_language_no_rule_reads_is_named_in_a_note() {
         report.notes
     );
 }
+
+#[test]
+fn a_program_that_names_a_shell_and_connects_is_no_reverse_shell() {
+    for (command, path, script) in [
+        (
+            "node /opt/a.js",
+            "/opt/a.js",
+            "const {exec} = require(\"child_process\");\nexec(\"ls\", {shell: \"/bin/sh\"}, (e, out) => console.log(out));\n",
+        ),
+        (
+            "node /opt/b.js",
+            "/opt/b.js",
+            "const http = require('http');\nconst net = require('net');\nconst { spawn } = require('child_process');\nconst shell = process.env.SHELL || \"/bin/sh\";\nhttp.createServer((req, res) => {\n  const p = spawn('git', ['pull'], { shell });\n  p.stdout.pipe(res);\n}).listen(8080);\nnet.connect(9000, 'localhost');\n",
+        ),
+        (
+            "php /opt/c.php",
+            "/opt/c.php",
+            "<?php\n$redis = new Redis();\n$redis->connect('127.0.0.1', 6379);\nif (!file_exists('/bin/sh')) { die('no shell'); }\nexec(\"ls\", $files);\n$redis->set('files', count($files));\n",
+        ),
+    ] {
+        let report = cron_runs(command, path, script.as_bytes());
+        let about: Vec<&scanner::finding::Finding> =
+            report.findings.iter().filter(|f| f.severity >= Severity::Medium && f.evidence.contains(path)).collect();
+        assert!(about.is_empty(), "{path}: {about:#?}");
+    }
+}
+
+#[test]
+fn a_shell_that_nothing_ties_to_the_connection_is_medium() {
+    let script = "const net = require('net');\nconst c = net.connect(9000, 'localhost');\nc.write('ready');\nrequire('child_process').spawn('/bin/bash', { stdio: 'inherit' });\n";
+    let report = cron_runs("node /opt/a.js", "/opt/a.js", script.as_bytes());
+    assert_eq!(worst(&report, "/opt/a.js"), Some(Severity::Medium), "{:?}", shown(&report));
+}

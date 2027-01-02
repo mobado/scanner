@@ -2,9 +2,7 @@
 //! [`super::scripts`] reads the shell's: the command texts a script hands to the system (Python's
 //! `os.system`, `os.popen` and `subprocess`, Ruby's `system` and backquotes, PHP's `shell_exec`,
 //! Node's `child_process`, Lua's `os.execute`) are judged as command lines, as Perl's lines are;
-//! and a network connection together with a shell is a reverse shell, with the signs of
-//! connecting that the command line's `-e` and `-r` code is judged by
-//! ([`crate::modules::common::code_connects`]).
+//! and a shell tied to a network connection is a reverse shell ([`super::reverse_shells`]).
 
 use super::script_tokens::{tokens, Kind, Tok};
 use crate::finding::Severity;
@@ -81,7 +79,7 @@ pub(super) fn language(path: &str, text: &str) -> Result<Language, String> {
 }
 
 /// The calls of each language that hand a text to the system's shell, or run a program it names.
-fn command_calls(language: Language) -> &'static [&'static str] {
+pub(super) fn command_calls(language: Language) -> &'static [&'static str] {
     match language {
         Language::Python => &[
             "os.system",
@@ -108,7 +106,7 @@ fn command_calls(language: Language) -> &'static [&'static str] {
 /// The longest command text that is judged whole, and how much command text one script may hand out
 /// (a name that stands for a text may be used many times).
 const COMMAND_BYTES: usize = 64 * 1024;
-const COMMANDS_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const COMMANDS_BYTES: usize = 2 * 1024 * 1024;
 /// How many of a script's serious commands are kept.
 const ISSUES_KEPT: usize = 50;
 /// Code given as a text to `eval` is read this far down.
@@ -125,13 +123,18 @@ fn code_calls(language: Language) -> &'static [&'static str] {
     }
 }
 
+fn calls_and_words(language: Language) -> Vec<&'static str> {
+    let words = super::reverse_shells::known_words(language);
+    command_calls(language).iter().chain(code_calls(language)).copied().chain(words).collect()
+}
+
 /// The words the reading of scripts knows, by the ending of a file in that language: for a test that
 /// repeats each of them.
 pub fn known_calls() -> Vec<(&'static str, Vec<&'static str>)> {
     use Language::{Lua, Node, Php, Python, Ruby};
     [(".py", Python), (".rb", Ruby), (".php", Php), (".js", Node), (".lua", Lua)]
         .into_iter()
-        .map(|(ending, l)| (ending, command_calls(l).iter().chain(code_calls(l)).copied().collect()))
+        .map(|(ending, l)| (ending, calls_and_words(l)))
         .collect()
 }
 
@@ -159,7 +162,7 @@ fn unescaped(raw: &str) -> (String, bool) {
 }
 
 /// Does the word at `i` name one of these calls?
-fn is_call(toks: &[Tok], i: usize, calls: &[&str], language: Language) -> bool {
+pub(super) fn is_call(toks: &[Tok], i: usize, calls: &[&str], language: Language) -> bool {
     let Some(word) = toks[i].word().filter(|w| w.len() <= 64) else { return false };
     let lower = word.to_ascii_lowercase();
     // the last name of `child.exec`; `$db->exec` and `Db::exec` are a database's
@@ -181,9 +184,11 @@ fn is_call(toks: &[Tok], i: usize, calls: &[&str], language: Language) -> bool {
 }
 
 /// A command a script hands to the system: where its call stands, and the text.
-struct Command {
+pub(super) struct Command {
     at: usize,
-    text: String,
+    /// The token its call stands at.
+    pub token: usize,
+    pub text: String,
 }
 
 /// What reading the commands of one script gives.
@@ -195,9 +200,9 @@ pub(super) struct Judged {
 }
 
 /// Reads the command texts of one script, in one pass over its tokens.
-struct Commands<'a> {
-    toks: Vec<Tok<'a>>,
-    language: Language,
+pub(super) struct Commands<'a> {
+    pub toks: Vec<Tok<'a>>,
+    pub language: Language,
     /// Names that stand for a text: `$shell = 'uname -a; /bin/sh -i';`.
     texts: HashMap<&'a str, &'a str>,
     /// The command text that may still be read, of all the script's.
@@ -206,7 +211,7 @@ struct Commands<'a> {
 }
 
 impl<'a> Commands<'a> {
-    fn new(text: &'a str, language: Language, inside: bool, left: usize) -> Self {
+    pub fn new(text: &'a str, language: Language, inside: bool, left: usize) -> Self {
         Commands { toks: tokens(text, language, inside), language, texts: HashMap::new(), left, cut: None }
     }
 
@@ -292,7 +297,7 @@ impl<'a> Commands<'a> {
     }
 
     /// Each command of the script in turn, and each text it runs as code.
-    fn each(&mut self, mut command: impl FnMut(Command), mut code: impl FnMut(Command)) {
+    pub fn each(&mut self, mut command: impl FnMut(Command), mut code: impl FnMut(Command)) {
         let (commands, evals) = (command_calls(self.language), code_calls(self.language));
         for i in 0..self.toks.len() {
             if i % 1024 == 0 && crate::deadline::passed() {
@@ -316,10 +321,10 @@ impl<'a> Commands<'a> {
             let Some(text) = self.text_of(i) else { continue };
             // `exec` starts a program in Node and runs code in Python: both are asked where both may be
             if runs_code {
-                code(Command { at, text: text.clone() });
+                code(Command { at, token: i, text: text.clone() });
             }
             if is_call(&self.toks, i, commands, self.language) {
-                command(Command { at, text });
+                command(Command { at, token: i, text });
             }
         }
     }
@@ -331,7 +336,7 @@ fn formats(t: &Tok) -> bool {
 }
 
 /// The line around `at`, at most a few hundred bytes of it: a script may be one line of a megabyte.
-fn line_at(text: &str, at: usize) -> String {
+pub(super) fn line_at(text: &str, at: usize) -> String {
     const AROUND: usize = 200;
     let (mut from, mut to) = (at.saturating_sub(AROUND), (at + AROUND).min(text.len()));
     while !text.is_char_boundary(from) {
@@ -385,33 +390,13 @@ fn judge_commands(
     }
     if step < EVAL_STEPS {
         for code in codes {
+            if !matches!(language, Language::Python) && judged.issues.len() < ISSUES_KEPT {
+                let found = super::reverse_shells::reverse_shell(&code.text, language, true);
+                judged.issues.extend(found.map(|(severity, why, _)| (severity, why, line(code.at))));
+            }
             judge_commands(ctx, &code.text, language, Some(&line(code.at)), step + 1, left, judged);
         }
     }
-}
-
-/// Signs that a script starts a shell.
-const SHELLS: [&str; 9] =
-    ["/bin/sh", "/bin/bash", "\"sh\"", "'sh'", "\"bash\"", "'bash'", "sh -i", "bash -i", "cmd.exe"];
-
-/// A reverse shell in Ruby, PHP, Node or Lua: the script connects (the signs of `-e` and `-r`
-/// code), starts a shell, and hands it to the system.
-pub(super) fn reverse_shell(text: &str, language: Language) -> Option<(Severity, String, String)> {
-    let lower = text.to_ascii_lowercase();
-    let connects = crate::modules::common::code_connects(&lower)
-        || ["tcpsocket", "socket.tcp(", "stream_socket_client", "net.connect(", "createconnection("]
-            .iter()
-            .any(|s| lower.contains(s));
-    let shell = SHELLS.iter().find(|s| lower.contains(*s))?;
-    let runs = command_calls(language).iter().any(|c| lower.contains(c));
-    (connects && runs).then(|| {
-        let line = text.lines().map(str::trim).find(|l| l.to_ascii_lowercase().contains(shell)).unwrap_or("");
-        (
-            Severity::Critical,
-            "a reverse shell: the script connects over the network and starts a shell".to_string(),
-            line.to_string(),
-        )
-    })
 }
 
 #[cfg(test)]

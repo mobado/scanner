@@ -21,7 +21,7 @@ const SCRIPTS_READ: usize = 400;
 /// The shell's own search path, for a script that names a program without a path.
 const SHELL_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-use super::script_languages::{command_text_issues, joined_lines, language, reverse_shell, Judged, Language};
+use super::script_languages::{command_text_issues, joined_lines, language, Judged, Language};
 
 /// What a Python script does that only a backdoor does: a reverse shell (a socket made the
 /// program's input and output, and a shell or terminal started), or code fetched and run.
@@ -98,7 +98,7 @@ fn judge(ctx: &ScanCtx, path: &str, text: &str, language: Language, in_home: boo
                 .map(|reason| (Severity::Critical, reason, format!("(in {path})"))),
         ),
         Language::Ruby | Language::Php | Language::Node | Language::Lua => {
-            out.extend(reverse_shell(text, language));
+            out.extend(super::reverse_shells::reverse_shell(text, language, false));
             let commands = command_text_issues(ctx, text, language);
             out.extend(commands.issues);
             judged.cut = commands.cut;
@@ -376,9 +376,6 @@ pub(super) fn raise_started_scripts(ctx: &ScanCtx, col: &mut Collector, starts: 
             reading.partly.insert(program.clone(), why);
         }
         let Some((severity, way)) = chain.worst.clone() else { continue };
-        if severity < Severity::High {
-            continue;
-        }
         let shown: Vec<String> = chain
             .lines
             .iter()
