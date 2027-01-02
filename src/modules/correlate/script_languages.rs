@@ -13,7 +13,7 @@ use std::collections::HashMap;
 pub(super) use crate::modules::common::joined_lines;
 
 /// The languages of scripts that are judged by what they hold.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(super) enum Language {
     Shell,
     Python,
@@ -25,7 +25,7 @@ pub(super) enum Language {
 }
 
 /// The interpreters named in a `#!` line, by language.
-const INTERPRETERS: [(&str, Language); 11] = [
+const INTERPRETERS: [(&str, Language); 13] = [
     ("sh", Language::Shell),
     ("bash", Language::Shell),
     ("dash", Language::Shell),
@@ -37,7 +37,15 @@ const INTERPRETERS: [(&str, Language); 11] = [
     ("ruby", Language::Ruby),
     ("php", Language::Php),
     ("lua", Language::Lua),
+    ("node", Language::Node),
+    ("nodejs", Language::Node),
 ];
+
+/// The language an interpreter of this name reads, whatever its version: `python3.13`, `php8.4`.
+pub(super) fn named(interpreter: &str) -> Option<Language> {
+    let stem = interpreter.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    INTERPRETERS.iter().find(|(n, _)| *n == stem || *n == interpreter).map(|(_, language)| *language)
+}
 
 /// File endings that name the language of a script without a `#!` line.
 const ENDINGS: [(&str, Language); 8] = [
@@ -51,30 +59,28 @@ const ENDINGS: [(&str, Language); 8] = [
     (".lua", Language::Lua),
 ];
 
-/// The language of a script, from its first line (`#!`, or PHP's `<?php`) or its name: `Ok`, or
-/// `Err` with the interpreter a `#!` line names that no rule reads.
-pub(super) fn language(path: &str, text: &str) -> Result<Language, String> {
+/// The language of a script: that of the interpreter the command gives it to (`by`), which reads the
+/// file whatever stands in it, else from its first line (`#!`, or PHP's `<?php`) or its name. `Ok`,
+/// or `Err` with the interpreter a `#!` line names that no rule reads.
+pub(super) fn language(path: &str, text: &str, by: Option<Language>) -> Result<Language, String> {
     let first = text.lines().next().unwrap_or("");
+    // perl alone hands a script over to another interpreter that its first line names
+    let handed_on = by == Some(Language::Perl) && first.starts_with("#!") && !first.contains("perl");
+    if let Some(by) = by.filter(|_| !handed_on) {
+        return Ok(by);
+    }
     if let Some(rest) = first.strip_prefix("#!") {
         let words: Vec<&str> = rest.split_whitespace().collect();
         // `#!/usr/bin/env ruby`: the interpreter is the word after env (and its options)
         let mut named =
             words.iter().map(|w| crate::procinfo::basename(w)).filter(|w| *w != "env" && !w.starts_with('-'));
         let Some(name) = named.next() else { return Err(rest.trim().to_string()) };
-        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-        if matches!(name, "node" | "nodejs") {
-            return Ok(Language::Node);
-        }
-        return INTERPRETERS
-            .iter()
-            .find(|(n, _)| *n == stem || *n == name)
-            .map(|(_, language)| *language)
-            .ok_or_else(|| name.to_string());
+        return self::named(name).ok_or_else(|| name.to_string());
     }
     if first.trim_start().starts_with("<?php") {
         return Ok(Language::Php);
     }
-    // a file without `#!` that is run is run by /bin/sh, unless its interpreter is named before it
+    // a file without `#!` that is run as it is, is run by /bin/sh; its name is a hint
     Ok(ENDINGS.iter().find(|(ending, _)| path.ends_with(ending)).map_or(Language::Shell, |(_, l)| *l))
 }
 
@@ -430,11 +436,17 @@ mod tests {
 
     #[test]
     fn the_language_of_a_script() {
-        assert_eq!(language("/opt/x", "#!/usr/bin/env ruby\n"), Ok(Language::Ruby));
-        assert_eq!(language("/opt/x", "#!/usr/bin/python3.13\n"), Ok(Language::Python));
-        assert_eq!(language("/opt/x.php", "<?php\n"), Ok(Language::Php));
-        assert_eq!(language("/opt/x.js", "const a = 1;\n"), Ok(Language::Node));
-        assert_eq!(language("/opt/x", "echo\n"), Ok(Language::Shell));
-        assert_eq!(language("/opt/x", "#!/usr/bin/tclsh\n"), Err("tclsh".to_string()));
+        assert_eq!(language("/opt/x", "#!/usr/bin/env ruby\n", None), Ok(Language::Ruby));
+        assert_eq!(language("/opt/x", "#!/usr/bin/python3.13\n", None), Ok(Language::Python));
+        assert_eq!(language("/opt/x.php", "<?php\n", None), Ok(Language::Php));
+        assert_eq!(language("/opt/x.js", "const a = 1;\n", None), Ok(Language::Node));
+        assert_eq!(language("/opt/x", "echo\n", None), Ok(Language::Shell));
+        assert_eq!(language("/opt/x", "#!/usr/bin/tclsh\n", None), Err("tclsh".to_string()));
+        // the interpreter the command names reads the file, whatever it holds
+        assert_eq!(language("/opt/x.js", "#!/usr/bin/node\n", named("dash")), Ok(Language::Shell));
+        assert_eq!(language("/opt/x.sh", "#!/bin/sh\n", named("python3.13")), Ok(Language::Python));
+        assert_eq!(language("/opt/x", "a\n", named("nodejs")), Ok(Language::Node));
+        // perl reads the first line and starts the shell it names
+        assert_eq!(language("/opt/x", "#!/bin/sh\n", named("perl")), Ok(Language::Shell));
     }
 }

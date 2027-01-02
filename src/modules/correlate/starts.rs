@@ -5,6 +5,10 @@
 use super::*;
 use std::collections::HashMap;
 use std::rc::Rc;
+
+use super::script_languages::{named, Language};
+use crate::modules::common::started_words;
+
 /// Where scripts that run automatically are kept.
 const SCRIPT_PLACES: [&str; 27] = [
     "/etc/profile",
@@ -141,8 +145,22 @@ fn without_variable_braces(command: &str) -> String {
 /// Commands that run a program named later in the line.
 const HANDS_ON: [&str; 6] = ["timeout", "sudo", "flock", "stdbuf", "start-stop-daemon", "runuser"];
 
+/// A program or script that a command runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct Ran {
+    /// As the command writes it.
+    pub word: String,
+    /// The language of the interpreter that the command gives it to: `sh /opt/x.js` is a shell script.
+    pub by: Option<Language>,
+}
+
 /// The programs a command runs: its first word, and those after separators and wrappers.
 pub(super) fn run_by(command: &str) -> Vec<String> {
+    runs(command).into_iter().map(|ran| ran.word).collect()
+}
+
+/// [`run_by`], with how each is run.
+pub(super) fn runs(command: &str) -> Vec<Ran> {
     let mut spaced = format!(" {} ", without_variable_braces(command));
     for separator in [";", "&", "|", "(", ")", "{", "}"] {
         spaced = spaced.replace(separator, " ; ");
@@ -150,16 +168,30 @@ pub(super) fn run_by(command: &str) -> Vec<String> {
     for keyword in [" then ", " do ", " else "] {
         spaced = spaced.replace(keyword, " ; ");
     }
-    let mut run = program_words(&spaced);
+    let interpreter = |name: &str| if name == "." || name == "source" { Some(Language::Shell) } else { named(name) };
+    let mut run: Vec<Ran> = started_words(&spaced)
+        .into_iter()
+        .map(|(word, by)| Ran { word, by: by.as_deref().and_then(interpreter) })
+        .collect();
     let words = split_quoted(&spaced);
     if words.iter().any(|w| HANDS_ON.contains(&basename(w))) {
-        run.extend(words.iter().filter(|w| w.starts_with('/')).cloned());
+        // the word before it, past that one's options: `timeout 60 sh -e /opt/x`
+        let mut by = None;
+        for word in &words {
+            if word.starts_with('/') {
+                run.push(Ran { word: word.clone(), by });
+            }
+            if !word.starts_with('-') {
+                by = named(basename(word));
+            }
+        }
     }
     // how init scripts name their program
-    run.extend(words.iter().filter_map(|w| w.strip_prefix("DAEMON=").map(str::to_string)));
+    let daemon = |w: &String| Some(Ran { word: w.strip_prefix("DAEMON=")?.to_string(), by: None });
+    run.extend(words.iter().filter_map(daemon));
     // sh -c '/path --option'
     for pair in words.windows(2).filter(|pair| pair[0] == "-c" && pair[1].trim().contains(' ')) {
-        run.extend(run_by(&pair[1]));
+        run.extend(runs(&pair[1]));
     }
     run
 }
@@ -307,6 +339,8 @@ pub(super) struct Start {
     pub home: Option<String>,
     /// The program as the line writes it.
     pub written: String,
+    /// What it is given to, in each of the ways the file starts it.
+    pub by: Vec<Option<Language>>,
 }
 
 /// What the files that start things start: (file, program) -> how.
@@ -352,8 +386,8 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
             let line: Rc<str> = line.into();
             let user = system_table.then(|| parse_cron_line(&line, true).and_then(|c| c.1)).flatten();
             let home = home_for(ctx, file, user.as_deref());
-            for word in run_by(&command) {
-                let start = (home.clone(), word.clone());
+            for ran in runs(&command) {
+                let start = (home.clone(), ran.clone());
                 if linked.contains(&start) {
                     continue;
                 }
@@ -362,6 +396,7 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
                     break 'file;
                 }
                 linked.insert(start);
+                let Ran { word, by } = ran;
                 let program = match written_out(&word, home.as_deref(), file) {
                     Some(program) => program,
                     // a name without a path: found where the way it is started looks for it, or not
@@ -377,11 +412,15 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
                         None => continue,
                     },
                 };
-                starts.entry((file.clone(), program)).or_insert_with(|| Start {
+                let start = starts.entry((file.clone(), program)).or_insert_with(|| Start {
                     line: line.clone(),
                     home: home.clone(),
                     written: word.clone(),
+                    by: Vec::new(),
                 });
+                if !start.by.contains(&by) {
+                    start.by.push(by);
+                }
             }
         }
     }
@@ -424,7 +463,7 @@ fn raise_compiled_starts(ctx: &ScanCtx, col: &mut Collector, starts: &Starts) {
         })
         .collect();
     let mut made = Vec::new();
-    for ((file, program), Start { line, home, written }) in starts {
+    for ((file, program), Start { line, home, written, .. }) in starts {
         let Some(target) = targets.get(program.as_str()).filter(|t| compiled.contains(*t)) else { continue };
         let facts = programs::at(ctx.sys, target);
         let content = facts.as_ref().map(programs::Facts::line).unwrap_or_else(|| "(content not checked)".into());

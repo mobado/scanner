@@ -152,6 +152,13 @@ pub(crate) fn joined_lines(lines: &[&str]) -> Vec<String> {
 /// The words of a command that name a program to run: the first word of every command, and what a
 /// shell, interpreter or wrapper is given.
 pub fn program_words(cmd: &str) -> Vec<String> {
+    started_words(cmd).into_iter().map(|(word, _)| word).collect()
+}
+
+/// [`program_words`], each with the shell or interpreter that is given it, without its version: a
+/// script after `python3` is read by Python whatever it is called (`.` and `source` are the shell's).
+pub(super) fn started_words(cmd: &str) -> Vec<(String, Option<String>)> {
+    const STARTERS: [&str; 6] = ["env", "nohup", "setsid", "exec", "nice", "ionice"];
     const WRAPPERS: [&str; 20] = [
         "sh", "bash", "dash", "zsh", "env", "nohup", "setsid", "exec", "nice", "ionice", "python", "python3", "perl",
         "source", ".", "php", "ruby", "node", "nodejs", "lua",
@@ -164,13 +171,13 @@ pub fn program_words(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     // each command of the line, also in parentheses and substitutions (`(sh /run/user/x)`)
     for segment in segments(cmd) {
-        let mut expect = true;
+        let (mut expect, mut by) = (true, None::<String>);
         let mut words = segment.words.into_iter();
         while let Some(word) = words.next() {
             // `java -jar /opt/x.jar`: the archive is what runs; a class path is not
             if expect && crate::procinfo::basename(&word) == "java" {
-                out.push(word);
-                out.extend(words.by_ref().skip_while(|w| w != "-jar").nth(1));
+                out.push((word, None));
+                out.extend(words.by_ref().skip_while(|w| w != "-jar").nth(1).map(|jar| (jar, None)));
                 expect = false;
                 continue;
             }
@@ -180,12 +187,14 @@ pub fn program_words(cmd: &str) -> Vec<String> {
             }
             // sh -c "program arguments"
             if word.contains(char::is_whitespace) && !word.starts_with('/') {
-                out.extend(program_words(&word));
+                out.extend(started_words(&word));
                 expect = false;
                 continue;
             }
             expect = wraps(&word);
-            out.push(word);
+            let name = crate::procinfo::basename(&word);
+            let interpreter = (expect && !STARTERS.contains(&name)).then(|| name.to_string());
+            out.push((word, std::mem::replace(&mut by, interpreter)));
         }
     }
     out

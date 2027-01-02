@@ -5,8 +5,9 @@
 //! (`persistence::python::writable_by`): High when everyone can change the file or a folder above
 //! it, Medium when a particular user or group other than root can.
 
+use super::script_languages::{language, Language};
 use super::scripts::{script_starts, started_by, STEPS};
-use super::starts::{Start, Starts};
+use super::starts::{Ran, Start, Starts};
 #[allow(unused_imports)]
 use super::*;
 use crate::modules::persistence::python::{accounts, copy_owner, writable_by, Accounts};
@@ -72,7 +73,7 @@ struct Walk<'a> {
     people: &'a Accounts,
     trusted: &'a BTreeSet<u32>,
     way: Vec<String>,
-    seen: BTreeSet<String>,
+    seen: BTreeSet<(String, Option<Language>)>,
     found: Changeable,
     /// Whether the start leads to more files than are looked at.
     cut: bool,
@@ -80,8 +81,8 @@ struct Walk<'a> {
 
 /// The files a root start leads to, from `path` (step `step`, the first is 1): each checked, and a
 /// shell script's own starts followed up to [`STEPS`].
-fn walk(w: &mut Walk, path: &str, step: usize) {
-    if step > STEPS || crate::deadline::passed() || !w.seen.insert(path.to_string()) {
+fn walk(w: &mut Walk, (path, by): (&str, Option<Language>), step: usize) {
+    if step > STEPS || crate::deadline::passed() || !w.seen.insert((path.to_string(), by)) {
         return;
     }
     if w.seen.len() > FILES_WALKED {
@@ -100,13 +101,12 @@ fn walk(w: &mut Walk, path: &str, step: usize) {
         && !ctx.sys.open(&target).is_ok_and(|f| programs::starts_as(&f).0 || programs::is_java_archive(&f));
     let text = script.then(|| ctx.sys.read_string_max(&target, 1024 * 1024).ok()).flatten();
     // a shell script's own starts (a script in another language names its files in its own way)
-    if let Some(text) =
-        text.filter(|t| super::script_languages::language(&target, t) == Ok(super::script_languages::Language::Shell))
-    {
+    if let Some(text) = text.filter(|t| language(&target, t, by) == Ok(Language::Shell)) {
         let (started, more) = started_by(&text);
         w.cut |= more;
-        for next in started.iter().filter_map(|word| script_starts(ctx, word, None, ROOT_PATH)) {
-            walk(w, &next, step + 1);
+        let found = |ran: &Ran| Some((script_starts(ctx, &ran.word, None, ROOT_PATH)?, ran.by));
+        for (next, by) in started.iter().filter_map(found) {
+            walk(w, (&next, by), step + 1);
         }
     }
     w.way.pop();
@@ -119,7 +119,7 @@ pub(super) fn raise_changeable_root_starts(ctx: &ScanCtx, col: &mut Collector, s
     let trusted: BTreeSet<u32> = copy_owner(ctx).into_iter().collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let mut partly: BTreeSet<String> = BTreeSet::new();
-    for ((file, program), Start { line, .. }) in starts {
+    for ((file, program), Start { line, by, .. }) in starts {
         if !runs_as_root(ctx, file, line) {
             continue;
         }
@@ -132,7 +132,11 @@ pub(super) fn raise_changeable_root_starts(ctx: &ScanCtx, col: &mut Collector, s
             found: Changeable::new(),
             cut: false,
         };
-        let ((), late) = crate::deadline::within(START_TIME, || walk(&mut w, program, 1));
+        let ((), late) = crate::deadline::within(START_TIME, || {
+            for by in by {
+                walk(&mut w, (program, *by), 1);
+            }
+        });
         if w.cut || late {
             partly.insert(format!("{file} -> {program}"));
         }

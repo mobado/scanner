@@ -5,7 +5,7 @@
 //! what it holds counts as if the line stood in the starter file itself.
 
 use super::starts::{
-    bare_name, defined_functions, found_in, line_subject, written_out, Start, Starts, PROGRAMS_PER_FILE,
+    bare_name, defined_functions, found_in, line_subject, runs, written_out, Ran, Start, Starts, PROGRAMS_PER_FILE,
 };
 #[allow(unused_imports)]
 use super::*;
@@ -110,6 +110,8 @@ fn judge(ctx: &ScanCtx, path: &str, text: &str, language: Language, in_home: boo
 /// What reading the scripts of one start found.
 #[derive(Default)]
 struct Chain {
+    /// Whether the starter file is in a user's home.
+    in_home: bool,
     /// The worst script on the way, with the steps that lead to it.
     worst: Option<(Severity, Vec<String>)>,
     /// (script, line, reason) for each serious line.
@@ -118,8 +120,9 @@ struct Chain {
     subjects: Vec<String>,
     /// The scripts that lead to the one read now.
     way: Vec<String>,
-    /// Every file met on the way, each read once (a script that starts itself ends there).
-    seen: BTreeSet<String>,
+    /// Every file met on the way, each read once in each language it is given to (a script that
+    /// starts itself ends there).
+    seen: BTreeSet<(String, Option<Language>)>,
 }
 
 /// The shared state of a scan's script reading: what may still be read, and what could not be.
@@ -147,10 +150,10 @@ impl Reading<'_> {
     }
 
     /// Read the script at `path` (step `step`, the first is 1) and what it starts, into `chain`.
-    fn follow(&mut self, path: &str, home: Option<&str>, in_home: bool, step: usize, chain: &mut Chain) {
+    fn follow(&mut self, (path, by): (&str, Option<Language>), home: Option<&str>, step: usize, chain: &mut Chain) {
         let ctx = self.ctx;
         let target = followed(ctx, path);
-        if step > STEPS || !chain.seen.insert(target.clone()) {
+        if step > STEPS || !chain.seen.insert((target.clone(), by)) {
             return;
         }
         // nothing but regular files (no FIFO, no device), and no compiled program: those are
@@ -170,7 +173,7 @@ impl Reading<'_> {
             self.unreadable.insert(path.to_string());
             return;
         };
-        let language = match language(&target, &text) {
+        let language = match language(&target, &text, by) {
             Ok(language) => language,
             Err(interpreter) => {
                 self.unjudged.insert((path.to_string(), interpreter));
@@ -178,8 +181,11 @@ impl Reading<'_> {
             }
         };
         chain.way.push(path.to_string());
-        chain.subjects.push(format!("{path} content {}", crate::display::fingerprint(&text)));
-        let (judged, late) = crate::deadline::within(SCRIPT_TIME, || judge(ctx, path, &text, language, in_home));
+        let subject = format!("{path} content {}", crate::display::fingerprint(&text));
+        if !chain.subjects.contains(&subject) {
+            chain.subjects.push(subject);
+        }
+        let (judged, late) = crate::deadline::within(SCRIPT_TIME, || judge(ctx, path, &text, language, chain.in_home));
         let why = if late { Some(format!("it took longer than {} s", SCRIPT_TIME.as_secs())) } else { None };
         if let Some(why) = why.or_else(|| judged.cut.map(String::from)) {
             self.partly.insert(path.to_string(), why);
@@ -197,11 +203,12 @@ impl Reading<'_> {
             if more {
                 self.partly.insert(path.to_string(), format!("it names more than {PROGRAMS_PER_FILE} programs"));
             }
-            for next in started.iter().filter_map(|word| script_starts(ctx, word, home, SHELL_PATH)) {
+            let found = |ran: &Ran| Some((script_starts(ctx, &ran.word, home, SHELL_PATH)?, ran.by));
+            for (next, by) in started.iter().filter_map(found) {
                 if crate::deadline::passed() {
                     break;
                 }
-                self.follow(&next, home, in_home, step + 1, chain);
+                self.follow((&next, by), home, step + 1, chain);
             }
         }
         chain.way.pop();
@@ -212,7 +219,7 @@ impl Reading<'_> {
 /// were more than are followed ([`PROGRAMS_PER_FILE`]). What the script defines itself is none of
 /// them, and what a here-document holds is the input of a command (`python3 - <<'PY'`), not lines the
 /// shell runs: a file it names is data.
-pub(super) fn started_by(text: &str) -> (Vec<String>, bool) {
+pub(super) fn started_by(text: &str) -> (Vec<Ran>, bool) {
     let defined = defined_functions(text);
     let (mut seen, mut out) = (HashSet::new(), Vec::new());
     for line in joined_lines(&outside_here_documents(text))
@@ -222,15 +229,15 @@ pub(super) fn started_by(text: &str) -> (Vec<String>, bool) {
         if crate::deadline::passed() {
             break;
         }
-        for word in run_by(line).into_iter().filter(|w| !defined.contains(w)) {
-            if seen.contains(&word) {
+        for ran in runs(line).into_iter().filter(|ran| !defined.contains(&ran.word)) {
+            if seen.contains(&ran) {
                 continue;
             }
             if out.len() == PROGRAMS_PER_FILE {
                 return (out, true);
             }
-            seen.insert(word.clone());
-            out.push(word);
+            seen.insert(ran.clone());
+            out.push(ran);
         }
     }
     (out, false)
@@ -362,13 +369,15 @@ pub(super) fn raise_started_scripts(ctx: &ScanCtx, col: &mut Collector, starts: 
     let mut made = Vec::new();
     // the time each starter file's scripts have taken: one user's files take none from another's
     let mut spent: BTreeMap<&str, Duration> = BTreeMap::new();
-    for ((file, program), Start { line, home, written }) in starts {
+    for ((file, program), Start { line, home, written, by }) in starts {
         let in_home = ["/home/", "/root/"].iter().any(|d| file.starts_with(d));
-        let mut chain = Chain::default();
+        let mut chain = Chain { in_home, ..Chain::default() };
         let taken = spent.entry(file.as_str()).or_default();
         let began = Instant::now();
         let ((), late) = crate::deadline::within(STARTER_TIME.saturating_sub(*taken), || {
-            reading.follow(program, home.as_deref(), in_home, 1, &mut chain);
+            for by in by {
+                reading.follow((program, *by), home.as_deref(), 1, &mut chain);
+            }
         });
         *taken += began.elapsed();
         if late {
