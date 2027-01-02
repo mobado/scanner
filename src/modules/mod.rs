@@ -18,6 +18,7 @@ pub mod integrity;
 pub mod journal;
 pub mod kernel;
 pub mod kernelstate;
+pub mod long_text;
 pub mod net_group;
 pub mod net_proc;
 pub mod netlocal;

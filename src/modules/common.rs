@@ -117,10 +117,6 @@ pub fn reasons(issues: &[CmdIssue]) -> String {
     issues.iter().map(|i| i.reason.as_str()).collect::<Vec<_>>().join("; ")
 }
 
-fn is_b64_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '='
-}
-
 const HOME_REASON: &str = "points to a home directory (/home)";
 
 /// How a line of a shell script goes on in the next one.
@@ -2458,10 +2454,7 @@ fn analyze_line(cmd: &str, cfg: &Config) -> Vec<CmdIssue> {
     if decodes_hex {
         add(Severity::High, "decodes hex at run time (xxd -r)");
     }
-    let long_blob = cmd.split(|c: char| !is_b64_char(c)).any(|tok| {
-        tok.len() >= 60 && tok.chars().any(|c| c.is_ascii_digit()) && tok.chars().any(|c| c.is_ascii_uppercase())
-    });
-    if long_blob {
+    if super::long_text::holds_coded_text(cmd) {
         add(Severity::High, "contains a long base64-like string");
     }
     if cmd.matches("\\x").count() >= 8 {

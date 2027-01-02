@@ -524,7 +524,7 @@ fn steps_after_modules(
         if let Some(made) = baseline_made {
             correlate::raise_new_reboot_jobs(ctx, col, made);
         }
-        correlate::link(ctx, col);
+        crate::modules::long_text::with_system(sys, || correlate::link(ctx, col));
         // files that only a package's file list claims, as noticed by any of the checks above
         crate::pkgverify::report_false_listings(sys, &mut col.findings);
     });
@@ -818,7 +818,7 @@ pub(crate) fn run_module(
 ) -> crate::report::ModuleStatus {
     let began = Instant::now();
     let gaps_before = col.gaps.len();
-    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match m {
+    let work = || match m {
         _ if stall == Some(Stall::Flood) => flood(col),
         _ if stall.is_some() => stall_for_a_test(ctx.cfg, stall),
         ModuleId::NetProc => net_proc::run(ctx, col),
@@ -831,6 +831,9 @@ pub(crate) fn run_module(
         ModuleId::Kernel => kernel::run(ctx, col),
         ModuleId::Services => services::run(ctx, col),
         ModuleId::Integrity => integrity::run(ctx, col),
+    };
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::modules::long_text::with_system(ctx.sys, work)
     }));
     // searches that stopped at their limit, and tools that did not finish
     for note in ctx.sys.take_cut_short().into_iter().chain(crate::cutshort::take_cut_short()) {
