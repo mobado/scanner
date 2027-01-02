@@ -6,6 +6,7 @@ use super::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::root_starts::{is_root, Runner};
 use super::script_languages::{named, Language};
 use crate::modules::common::started_words;
 
@@ -152,6 +153,8 @@ pub(super) struct Ran {
     pub word: String,
     /// The language of the interpreter that the command gives it to: `sh /opt/x.js` is a shell script.
     pub by: Option<Language>,
+    /// The user the command changes to first: `sudo -u anna /opt/x`.
+    pub user: Option<String>,
 }
 
 /// The programs a command runs: its first word, and those after separators and wrappers.
@@ -161,6 +164,18 @@ pub(super) fn run_by(command: &str) -> Vec<String> {
 
 /// [`run_by`], with how each is run.
 pub(super) fn runs(command: &str) -> Vec<Ran> {
+    let mut run = given_to(command);
+    let others = crate::modules::common::words_of_other_users(command);
+    if !others.is_empty() {
+        for ran in &mut run {
+            ran.user = others.get(&ran.word).cloned();
+        }
+    }
+    run
+}
+
+/// The programs a command runs, with the interpreter each is given to.
+fn given_to(command: &str) -> Vec<Ran> {
     let mut spaced = format!(" {} ", without_variable_braces(command));
     for separator in [";", "&", "|", "(", ")", "{", "}"] {
         spaced = spaced.replace(separator, " ; ");
@@ -171,7 +186,7 @@ pub(super) fn runs(command: &str) -> Vec<Ran> {
     let interpreter = |name: &str| if name == "." || name == "source" { Some(Language::Shell) } else { named(name) };
     let mut run: Vec<Ran> = started_words(&spaced)
         .into_iter()
-        .map(|(word, by)| Ran { word, by: by.as_deref().and_then(interpreter) })
+        .map(|(word, by)| Ran { word, by: by.as_deref().and_then(interpreter), user: None })
         .collect();
     let words = split_quoted(&spaced);
     if words.iter().any(|w| HANDS_ON.contains(&basename(w))) {
@@ -179,7 +194,7 @@ pub(super) fn runs(command: &str) -> Vec<Ran> {
         let mut by = None;
         for word in &words {
             if word.starts_with('/') {
-                run.push(Ran { word: word.clone(), by });
+                run.push(Ran { word: word.clone(), by, user: None });
             }
             if !word.starts_with('-') {
                 by = named(basename(word));
@@ -187,11 +202,11 @@ pub(super) fn runs(command: &str) -> Vec<Ran> {
         }
     }
     // how init scripts name their program
-    let daemon = |w: &String| Some(Ran { word: w.strip_prefix("DAEMON=")?.to_string(), by: None });
+    let daemon = |w: &String| Some(Ran { word: w.strip_prefix("DAEMON=")?.to_string(), by: None, user: None });
     run.extend(words.iter().filter_map(daemon));
     // sh -c '/path --option'
     for pair in words.windows(2).filter(|pair| pair[0] == "-c" && pair[1].trim().contains(' ')) {
-        run.extend(runs(&pair[1]));
+        run.extend(given_to(&pair[1]));
     }
     run
 }
@@ -341,6 +356,8 @@ pub(super) struct Start {
     pub written: String,
     /// What it is given to, in each of the ways the file starts it.
     pub by: Vec<Option<Language>>,
+    /// The lines that start it as root, one for each thing it is given to.
+    pub as_root: Vec<(Rc<str>, Option<Language>)>,
 }
 
 /// What the files that start things start: (file, program) -> how.
@@ -377,6 +394,7 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
         let defined = defined_functions(&text);
         let system_table = file == "/etc/crontab" || file.starts_with("/etc/cron.d/");
         let paths = SearchPaths::of(file, &text);
+        let runner = Runner::of(ctx, file, &text);
         let mut linked = BTreeSet::new();
         'file: for (line, command) in commands(file, &text) {
             if crate::deadline::passed() {
@@ -386,8 +404,10 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
             let line: Rc<str> = line.into();
             let user = system_table.then(|| parse_cron_line(&line, true).and_then(|c| c.1)).flatten();
             let home = home_for(ctx, file, user.as_deref());
+            let root = runner.is_root(ctx, &line);
             for ran in runs(&command) {
-                let start = (home.clone(), ran.clone());
+                let root = root && ran.user.as_deref().is_none_or(|user| is_root(ctx, user));
+                let start = (home.clone(), ran.clone(), root);
                 if linked.contains(&start) {
                     continue;
                 }
@@ -396,7 +416,7 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
                     break 'file;
                 }
                 linked.insert(start);
-                let Ran { word, by } = ran;
+                let Ran { word, by, .. } = ran;
                 let program = match written_out(&word, home.as_deref(), file) {
                     Some(program) => program,
                     // a name without a path: found where the way it is started looks for it, or not
@@ -417,9 +437,13 @@ fn gather_starts(ctx: &ScanCtx, col: &mut Collector) -> Starts {
                     home: home.clone(),
                     written: word.clone(),
                     by: Vec::new(),
+                    as_root: Vec::new(),
                 });
                 if !start.by.contains(&by) {
                     start.by.push(by);
+                }
+                if root && !start.as_root.iter().any(|(_, given_to)| *given_to == by) {
+                    start.as_root.push((line.clone(), by));
                 }
             }
         }

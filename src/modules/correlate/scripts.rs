@@ -369,7 +369,7 @@ pub(super) fn raise_started_scripts(ctx: &ScanCtx, col: &mut Collector, starts: 
     let mut made = Vec::new();
     // the time each starter file's scripts have taken: one user's files take none from another's
     let mut spent: BTreeMap<&str, Duration> = BTreeMap::new();
-    for ((file, program), Start { line, home, written, by }) in starts {
+    for ((file, program), Start { line, home, written, by, .. }) in starts {
         let in_home = ["/home/", "/root/"].iter().any(|d| file.starts_with(d));
         let mut chain = Chain { in_home, ..Chain::default() };
         let taken = spent.entry(file.as_str()).or_default();

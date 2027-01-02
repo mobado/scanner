@@ -174,3 +174,134 @@ fn a_file_a_script_only_reads_after_a_braced_variable_is_not_run() {
         });
     assert!(got.len() == 1 && got[0].1.contains("/opt/b.sh"), "{got:?}");
 }
+
+/// The findings on a computer with `anna`'s own script, `/opt/pre.sh` that everyone can change, and
+/// these files. In this copy the files of a folder of hers that her group may change stand for hers.
+fn with_files(files: &[(&str, &str)]) -> Vec<(Severity, String)> {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    computer(root, "anna");
+    let passwd = "root:x:0:0::/root:/bin/bash\ntoor:x:0:0::/root:/bin/sh\nanna:x:4711:4711::/home/anna:/bin/sh\nwww-data:x:33:33::/var/www:/bin/sh\n";
+    write(root, "/etc/passwd", passwd, 0o644);
+    for path in ["/home/anna/b.sh", "/home/anna/app/pre.sh"] {
+        write(root, path, "#!/bin/sh\necho\n", 0o775);
+    }
+    write(root, "/opt/pre.sh", "#!/bin/sh\necho\n", 0o777);
+    for program in ["sudo", "runuser", "su", "setpriv", "sh"] {
+        write(root, &format!("/usr/bin/{program}"), "\x7fELF", 0o755);
+    }
+    for (path, text) in files {
+        write(root, path, text, 0o644);
+    }
+    for dir in ["/home", "/home/anna", "/home/anna/app", "/usr/bin", "/etc/systemd", "/etc/systemd/system"] {
+        fs::create_dir_all(root.join(dir.trim_start_matches('/'))).expect("mkdir");
+        chmod(root, dir, 0o755);
+    }
+    found(&scan(root))
+}
+
+const UNIT: &str = "/etc/systemd/system/app.service";
+const DROP_IN: &str = "/etc/systemd/system/app.service.d/10-a.conf";
+
+#[test]
+fn the_user_of_a_unit_comes_from_its_file_and_all_its_drop_ins() {
+    let own = "[Service]\nExecStart=/home/anna/b.sh\n";
+    let as_anna = "[Service]\nUser=anna\nExecStart=/usr/bin/true\n";
+    let quiet: [&[(&str, &str)]; 9] = [
+        // the drop-in starts her script, and the unit says it runs as her
+        &[(UNIT, as_anna), (DROP_IN, "[Service]\nExecStart=\nExecStart=/home/anna/b.sh\n")],
+        // the unit's file of a package
+        &[("/usr/lib/systemd/system/app.service", as_anna), (DROP_IN, own)],
+        // the other way round
+        &[(UNIT, own), (DROP_IN, "[Service]\nUser=anna\n")],
+        &[(UNIT, own), ("/etc/systemd/system/service.d/10-a.conf", "[Service]\nUser=anna\n")],
+        &[(UNIT, own), (DROP_IN, "[Service]\nDynamicUser=yes\n")],
+        // the last one counts, by the drop-ins' names
+        &[
+            (UNIT, own),
+            ("/etc/systemd/system/app.service.d/20-b.conf", "[Service]\nUser=anna\n"),
+            (DROP_IN, "[Service]\nUser=root\n"),
+        ],
+        // the user is the instance
+        &[("/etc/systemd/system/app@.service", "[Service]\nUser=%i\nExecStart=/home/anna/b.sh\n")],
+        &[
+            ("/etc/systemd/system/app@.service", "[Service]\nUser=%i\nExecStart=/usr/bin/true\n"),
+            ("/etc/systemd/system/app@anna.service.d/a.conf", own),
+        ],
+        // `User=` in another section is none
+        &[(UNIT, "[Service]\nUser=anna\nExecStart=/home/anna/b.sh\n[Install]\nUser=root\n")],
+    ];
+    for files in quiet {
+        let got = with_files(files);
+        assert!(got.is_empty(), "{files:?}: {got:?}");
+    }
+    let root: [&[(&str, &str)]; 7] = [
+        &[(UNIT, own)],
+        &[(UNIT, "[Service]\nUser=anna\nUser=\nExecStart=/home/anna/b.sh\n")],
+        &[(UNIT, "[Service]\nUser=anna\nExecStart=/home/anna/b.sh\n"), (DROP_IN, "[Service]\nUser=\n")],
+        &[(UNIT, "[Service]\nUser=toor\nExecStart=/home/anna/b.sh\n")],
+        // root's rights for one command alone, also when the service runs the same file as anna
+        &[(UNIT, "[Service]\nUser=anna\nExecStartPre=+/home/anna/b.sh\nExecStart=/home/anna/app/pre.sh\n")],
+        &[(UNIT, "[Service]\nUser=anna\nExecStart=/home/anna/b.sh\nExecStopPost=-+/home/anna/b.sh\n")],
+        &[
+            ("/etc/systemd/system/app@.service", "[Service]\nUser=%i\nExecStart=/home/anna/b.sh\n"),
+            ("/etc/systemd/system/multi-user.target.wants/app@root.service", ""),
+        ],
+    ];
+    for files in root {
+        let got = with_files(files);
+        assert!(
+            got.len() == 1 && got[0].0 == Severity::Medium && got[0].1.contains("/home/anna/b.sh"),
+            "{files:?}: {got:?}"
+        );
+    }
+    for prefix in ["!", "!!", "+", "-!", "@+"] {
+        let unit = format!("[Service]\nUser=www-data\nExecStartPre={prefix}/opt/pre.sh\nExecStart=/usr/bin/true\n");
+        let got = with_files(&[(UNIT, &unit)]);
+        assert!(got.len() == 1 && got[0].0 == Severity::High && got[0].1.contains("/opt/pre.sh"), "{prefix}: {got:?}");
+    }
+}
+
+#[test]
+fn a_command_that_changes_user_first_does_not_run_as_root() {
+    for command in [
+        "sudo -u anna /home/anna/b.sh",
+        "sudo -n --user=anna /home/anna/b.sh",
+        "sudo -nu anna -- /home/anna/b.sh",
+        "sudo -uanna /home/anna/b.sh",
+        "runuser -u anna -- /home/anna/b.sh",
+        "runuser -l anna -c '/home/anna/b.sh --all'",
+        "su - anna -c '/home/anna/b.sh --all'",
+        "su -c '/home/anna/b.sh --all' anna",
+        "su -s /bin/sh anna -c 'sh /home/anna/b.sh'",
+        "nice -n 10 setpriv --reuid=anna --regid anna --clear-groups sh /home/anna/b.sh",
+        "sh -c 'sudo -u anna /home/anna/b.sh'",
+    ] {
+        let line = format!("*/5 * * * * root {command}\n");
+        let got = with_files(&[("/etc/cron.d/job", &line)]);
+        assert!(got.is_empty(), "{command}: {got:?}");
+        // and in a script that root runs
+        let script = format!("#!/bin/sh\n{command}\n");
+        let got = with_files(&[("/etc/cron.daily/job", &script)]);
+        assert!(
+            !got.iter().any(|f| f.1.contains("/home/anna/b.sh: ") || f.1.contains("-> /home/anna")),
+            "{command}: {got:?}"
+        );
+    }
+    for command in [
+        "/home/anna/b.sh",
+        "sudo /home/anna/b.sh",
+        "sudo -u root /home/anna/b.sh",
+        "sudo -g anna /home/anna/b.sh",
+        "timeout 60 runuser -u toor -- /home/anna/b.sh",
+        "su -c '/home/anna/b.sh --all'",
+        "sh -c 'sh /home/anna/b.sh'",
+        // once as anna and once as root
+        "sudo -u anna /home/anna/b.sh; /home/anna/b.sh",
+        "echo sudo -u anna; /home/anna/b.sh",
+    ] {
+        let line = format!("*/5 * * * * root {command}\n");
+        let got = with_files(&[("/etc/cron.d/job", &line)]);
+        assert!(got.len() == 1 && got[0].0 == Severity::Medium, "{command}: {got:?}");
+    }
+}

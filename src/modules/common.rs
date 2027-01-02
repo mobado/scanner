@@ -8,6 +8,7 @@ use crate::finding::Severity;
 pub use crate::verify::shq;
 use jiff::civil::DateTime;
 use jiff::SignedDuration;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 
 /// The finding for a folder that a user controls and whose search stopped at its limit.
@@ -725,6 +726,101 @@ fn download_issue(cmd: &str, downloads: bool, pipes_to_shell: bool) -> Option<(S
 /// See [`super::substitution::runs_saved_download`].
 pub(crate) fn runs_saved_download(text: &str) -> Option<(Severity, String)> {
     super::substitution::runs_saved_download(text)
+}
+
+/// The value a word gives to a short option (`-u anna`, `-uanna`, `-nu anna`) or a long one
+/// (`--user=anna`, `--user anna`), when it is `short` or `long` and the word after is `next`.
+fn option_value(word: &str, next: Option<&String>, short: char, valued: &str, long: &str) -> Option<String> {
+    if let Some(name) = word.strip_prefix("--") {
+        return match name.split_once('=') {
+            Some((name, value)) => (name == long).then(|| value.to_string()),
+            None => next.filter(|_| name == long).cloned(),
+        };
+    }
+    let cluster = word.strip_prefix('-')?;
+    // the first option of the cluster that takes a value takes the rest of it
+    let (at, option) = cluster.char_indices().find(|(_, c)| valued.contains(*c) || *c == short)?;
+    let rest = &cluster[at + option.len_utf8()..];
+    (option == short).then(|| if rest.is_empty() { next.cloned() } else { Some(rest.to_string()) }).flatten()
+}
+
+/// The user that `su` or `runuser` (without `-u`) is given: its first word that is no option.
+fn su_user(words: &[String]) -> String {
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        let long = ["--command", "--session-command", "--shell", "--group", "--supp-group", "--whitelist-environment"];
+        if long.contains(&word.as_str()) || word.len() > 1 && !word.starts_with("--") && word.starts_with('-') {
+            // `-c`, `-s`, `-g`, `-G`, `-w` at the end of a cluster take the next word (`-lc x`)
+            if word.starts_with("--") || word.ends_with(['c', 's', 'g', 'G', 'w']) {
+                words.next();
+            }
+            continue;
+        }
+        if word != "-" && !word.starts_with("--") {
+            return word.clone();
+        }
+    }
+    "root".to_string()
+}
+
+/// The user that a command is run as, when it changes user first: `sudo -u`, `runuser -u`, `su … -c`
+/// and `setpriv --reuid`, past what else only starts it.
+fn changed_user(words: &[String]) -> Option<String> {
+    let mut i = 0;
+    while i < words.len() {
+        let word = words[i].as_str();
+        if LEADING_KEYWORDS.contains(&word) || word.split_once('=').is_some_and(|(name, _)| is_variable_name(name)) {
+            i += 1;
+            continue;
+        }
+        let (name, rest) = (crate::procinfo::basename(word), &words[i + 1..]);
+        let wrapper = WRAPPERS.iter().find(|w| w.name == name);
+        let end = wrapper.map_or(words.len(), |w| past_wrapper_options(w, words, i + 1)).min(words.len());
+        let option = |short, valued, long| {
+            (i + 1..end).find_map(|at| option_value(&words[at], words.get(at + 1), short, valued, long))
+        };
+        match name {
+            "sudo" => return Some(option('u', "CDghpRrtTU", "user").unwrap_or_else(|| "root".to_string())),
+            "runuser" => return Some(option('u', "cgGsw", "user").unwrap_or_else(|| su_user(rest))),
+            "su" => return Some(su_user(rest)),
+            "setpriv" => {
+                if let Some(user) = option('\0', "", "reuid").or_else(|| option('\0', "", "euid")) {
+                    return Some(user);
+                }
+            }
+            _ => {}
+        }
+        i = end + wrapper?.words;
+    }
+    None
+}
+
+/// The words of a line's commands that run as another user than the line itself: word -> user. A
+/// word that also stands in a command without such a change is not among them.
+pub(super) fn words_of_other_users(line: &str) -> HashMap<String, String> {
+    fn collect(line: &str, user: Option<&str>, depth: usize, all: &mut (HashMap<String, String>, HashSet<String>)) {
+        for segment in segments(line) {
+            let changed = changed_user(&segment.words);
+            let user = changed.as_deref().or(user);
+            for word in segment.words {
+                if depth < 3 && word.contains(char::is_whitespace) {
+                    collect(&word, user, depth + 1, all);
+                }
+                match user {
+                    Some(user) => drop(all.0.entry(word).or_insert_with(|| user.to_string())),
+                    None => drop(all.1.insert(word)),
+                }
+            }
+        }
+    }
+    let changes = ["sudo", "runuser", "setpriv", "su "].iter().any(|name| line.contains(name));
+    let mut all = (HashMap::new(), HashSet::new());
+    if changes {
+        collect(line, None, 0, &mut all);
+    }
+    let (mut changed, same) = all;
+    changed.retain(|word, _| !same.contains(word));
+    changed
 }
 
 /// The program of a command and its arguments, past what only starts it: the shell's keywords
