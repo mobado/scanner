@@ -22,7 +22,6 @@ const LONGER: &[(&str, &str, usize)] = &[
     ("src/main.rs", "cli_scan", 165),
     ("src/modules/auth_logs.rs", "evaluate", 227),
     ("src/modules/fs_perms.rs", "run", 145),
-    ("src/modules/net_proc/hidden.rs", "check_hidden_processes", 137),
     ("src/modules/net_proc/masquerade.rs", "check_masquerade", 131),
     ("src/modules/persistence/apt.rs", "check_hooks", 133),
     ("src/modules/persistence/cron.rs", "check_cron", 230),

@@ -68,7 +68,7 @@ fn a_name_with_spaces_and_the_old_tree_key_header_are_read() {
             ('S', "systemd", 1, "  142.213655     12345   120         0.000000       123.456000         0.000000"),
         ],
     );
-    let pids = parse_sched_table(&cpu(0, &old)).expect("understood");
+    let pids = parse_sched_table(cpu(0, &old)).expect("understood");
     assert_eq!(pids.into_iter().collect::<Vec<_>>(), [1, 77]);
 }
 
@@ -212,10 +212,16 @@ fn a_later_table_without_a_header_counts_against_the_list() {
     let good = table(WEIGHT_HEADER, &WEIGHT_ROWS);
     let second = "runnable tasks:\n S systemd 1 12.5\n S b 2 12.5\n S c 3 12.5\n S d 4 12.5\n S e 5 12.5\n";
     let text = format!("cpu#0\n{good}\ncpu#1\n{second}");
-    let why = scanner::modules::net_proc::parse_sched_table(&text).expect_err("not understood");
+    // its rows are counted as not read, and the tasks of the first table are used
+    let list = scanner::modules::net_proc::parse_sched_list(&text).expect("the first table");
+    assert_eq!((list.pids.len(), list.unread), (4, 5));
+    let report = scan(&text, &[1, 2, 4101, 4194304], &[]);
+    assert!(report.notes.iter().any(|n| n.contains("5 row(s) of the scheduler's list")), "{:?}", report.notes);
+    assert!(!report.findings.iter().any(|f| f.rule == "NET-HIDDEN-PID"));
+    let why = parse_sched_table(format!("cpu#1\n{second}")).expect_err("no row can be read");
     assert!(why.contains("a table has no header"), "{why}");
     // and the first table alone is fine
-    assert!(scanner::modules::net_proc::parse_sched_table(&format!("cpu#0\n{good}")).is_ok());
+    assert!(scanner::modules::net_proc::parse_sched_table(format!("cpu#0\n{good}")).is_ok());
 }
 
 #[test]
@@ -229,4 +235,173 @@ fn how_serious_a_hidden_task_is() {
     assert_eq!(hidden_level(false, true, true), Severity::High);
     // only the list, one look: Medium
     assert_eq!(hidden_level(false, true, false), Severity::Medium);
+}
+
+/// A row as the kernel prints it, of a name of any bytes: right-aligned to 15 of them.
+fn raw_row(name: &[u8], pid: u32, rest: &str) -> Vec<u8> {
+    let mut row = b" S ".to_vec();
+    row.extend(std::iter::repeat_n(b' ', 15 - name.len()));
+    row.extend(name);
+    row.extend(format!(" {pid:>5} {rest}\n").bytes());
+    row
+}
+
+/// A list of two processors with `names` among ordinary tasks, and after the last of them more.
+fn raw_list(header: &str, rest: &str, rows: &[(&[u8], u32)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (n, part) in rows.chunks(rows.len().div_ceil(2).max(1)).enumerate() {
+        out.extend(format!("cpu#{n}, 2995.200 MHz\n  .nr_running : 1\n\n").bytes());
+        out.extend(table(header, &[]).bytes());
+        part.iter().for_each(|(name, pid)| out.extend(raw_row(name, *pid, rest)));
+        out.push(b'\n');
+    }
+    out
+}
+
+const ODD: [&[u8]; 8] = [
+    b"a\nb\nc\nd\ne",
+    b"\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n",
+    b"a 1\nb",
+    b"nan\nb",
+    b"1\n",
+    b"ab\xff\xfe",
+    b"\ncpu#1\n 77 1.5",
+    b"\n\nPID   4243 1",
+];
+
+#[test]
+fn a_name_made_to_break_the_list_hides_no_process_and_is_told() {
+    for (header, rest) in [(WEIGHT_HEADER, WEIGHT_ROWS[0].3), (NO_WEIGHT_HEADER, NO_WEIGHT_ROWS[0].3)] {
+        for name in ODD {
+            for ordinary in [1u32, 20, 46, 400] {
+                let mut rows: Vec<(&[u8], u32)> = (1..=ordinary).map(|pid| (&b"kworker/0:1"[..], pid)).collect();
+                rows.insert(rows.len() / 2, (name, 4242));
+                let list = scanner::modules::net_proc::parse_sched_list(raw_list(header, rest, &rows)).expect("list");
+                let wanted: std::collections::BTreeSet<u32> = (1..=ordinary).chain([4242]).collect();
+                assert_eq!((&list.pids, list.unread), (&wanted, 0), "{name:?} with {ordinary}");
+                assert_eq!(list.odd_names.iter().map(|(pid, _)| *pid).collect::<Vec<_>>(), [4242], "{name:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hidden_process_with_such_a_name_is_reported_with_it() {
+    for name in ODD {
+        let rows: Vec<(&[u8], u32)> = (1..=20).map(|pid| (&b"task"[..], pid)).chain([(name, 4242)]).collect();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\n");
+        write(root, "/proc/1/status", "Name:\tx\nTgid:\t1\nPid:\t1\nPPid:\t0\nUid:\t0\t0\t0\t0\n");
+        fs::write(root.join("proc/sched_debug"), raw_list(WEIGHT_HEADER, WEIGHT_ROWS[0].3, &rows)).expect("write");
+        for pid in 2..=20 {
+            write(root, &format!("/proc/{pid}/status"), &format!("Name:\tx\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t1\n"));
+        }
+        let opts = ScanOptions { modules: vec![ModuleId::NetProc], ..ScanOptions::default() };
+        let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+        for rule in ["NET-HIDDEN-PID", "NET-TASK-NAME-ODD"] {
+            let found: Vec<_> = report.findings.iter().filter(|f| f.rule == rule).collect();
+            assert!(found.len() == 1 && found[0].evidence.contains("4242"), "{rule} {name:?}: {found:?}");
+        }
+    }
+}
+
+/// 120 000 names from a fixed seed, of the bytes that a reading of the list could trip over.
+#[test]
+fn random_names_neither_hide_nor_add_a_process() {
+    const PIECES: [&[u8]; 20] = [
+        b"\n",
+        b"\t",
+        b" ",
+        b"0",
+        b"1",
+        b"7",
+        b"42",
+        b".",
+        b"-",
+        b"#",
+        b"cpu#",
+        b"PID",
+        b"task",
+        b"\xff",
+        b"\xfe",
+        b"\xc3",
+        b"\r",
+        b"\0",
+        b"S",
+        b"runnable tasks:",
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let (mut names, mut odd) = (0, 0);
+    for round in 0..600u32 {
+        let rows: Vec<(Vec<u8>, u32)> = (0..200u32)
+            .map(|n| {
+                let length = 1 + random(15) as usize;
+                let mut name = Vec::new();
+                while name.len() < length {
+                    name.extend(PIECES[random(PIECES.len() as u64) as usize]);
+                }
+                name.truncate(length);
+                // PIDs of one to seven digits, each once
+                (name, (round % 7 + 1).pow(7) * 300 % 4_000_000 + n + 1)
+            })
+            .collect();
+        let borrowed: Vec<(&[u8], u32)> = rows.iter().map(|(name, pid)| (name.as_slice(), *pid)).collect();
+        let (header, rest) =
+            if round % 2 == 0 { (WEIGHT_HEADER, WEIGHT_ROWS[2].3) } else { (NO_WEIGHT_HEADER, NO_WEIGHT_ROWS[2].3) };
+        let list = scanner::modules::net_proc::parse_sched_list(raw_list(header, rest, &borrowed)).expect("list");
+        assert_eq!(list.pids, rows.iter().map(|(_, pid)| *pid).collect(), "round {round}");
+        assert_eq!(list.unread, 0);
+        names += rows.len();
+        odd += list.odd_names.len();
+    }
+    assert!(names >= 100_000 && odd > names / 4, "{names} names, {odd} odd");
+}
+
+#[test]
+fn a_list_that_ends_in_the_middle_of_a_row_is_used_and_told() {
+    let whole = raw_list(WEIGHT_HEADER, WEIGHT_ROWS[0].3, &[(b"a", 1), (b"b", 2), (b"c", 4242)]);
+    let text = String::from_utf8(whole).expect("text");
+    let row = text.rfind(" S ").expect("the last row");
+    // inside the name's column, and after two digits of 4242, which is then no PID 42
+    for end in [row + 5, row + 3 + 15 + 1 + 3] {
+        let list = scanner::modules::net_proc::parse_sched_list(&text[..end]).expect("list");
+        assert_eq!((list.pids.into_iter().collect::<Vec<_>>(), list.unread), (vec![1, 2], 1), "{:?}", &text[row..end]);
+    }
+    let report = scan(&text[..row + 5], &[1, 2], &[]);
+    assert!(report.notes.iter().any(|n| n.contains("1 row(s) of the scheduler's list")), "{:?}", report.notes);
+}
+
+#[test]
+fn an_odd_name_is_told_from_proc_alone_and_once() {
+    let named = |comm: &[u8], sched: &str| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        write(root, "/proc/7/status", "Name:\tx\nTgid:\t7\nPid:\t7\nPPid:\t1\nUid:\t0\t0\t0\t0\n");
+        fs::write(root.join("proc/7/comm"), [comm, b"\n"].concat()).expect("write");
+        if !sched.is_empty() {
+            write(root, "/proc/sched_debug", sched);
+        }
+        let opts = ScanOptions { modules: vec![ModuleId::NetProc], ..ScanOptions::default() };
+        let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
+        report.findings.iter().filter(|f| f.rule == "NET-TASK-NAME-ODD").map(|f| f.evidence.clone()).collect::<Vec<_>>()
+    };
+    for comm in [&b"ev\nil"[..], b"ab\xff\xfe", b"a\x1b[2J"] {
+        let found = named(comm, "");
+        assert!(found.len() == 1 && found[0].contains("/proc/7/comm"), "{found:?}");
+    }
+    // in the scheduler's list too: one process, one finding
+    let row = String::from_utf8(raw_row(b"ev\nil", 7, WEIGHT_ROWS[0].3)).expect("text");
+    assert_eq!(named(b"ev\nil", &(noisy(&[]).trim_end().to_string() + "\n" + &row)).len(), 1);
+    // ordinary names, one in another alphabet, and one that the kernel cut in the middle of a letter
+    for comm in ["(sd-pam)", "kworker/0:1-eve", "Web Content", "Blåbärssylt", "привет"] {
+        assert_eq!(named(comm.as_bytes(), ""), Vec::<String>::new(), "{comm}");
+    }
+    assert_eq!(named(&"приветпривет".as_bytes()[..15], ""), Vec::<String>::new());
 }

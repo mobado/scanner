@@ -284,166 +284,159 @@ pub(super) fn check_ss_connections(ctx: &ScanCtx, col: &mut Collector) {
     }
 }
 
-/// The words of a line with where each begins and ends (byte offsets): `(start, end, word)`.
-fn words_at(line: &str) -> Vec<(usize, usize, &str)> {
-    let mut out = Vec::new();
-    let mut start = None;
-    for (i, b) in line.bytes().enumerate() {
-        match (b == b' ' || b == b'\t' || b == b'\n', start) {
-            (false, None) => start = Some(i),
-            (true, Some(s)) => {
-                out.push((s, i, &line[s..i]));
-                start = None;
-            }
-            _ => {}
-        }
-    }
-    if let Some(s) = start {
-        out.push((s, line.len(), &line[s..]));
-    }
-    out
-}
-
-/// What the scheduler's list says: the tasks, and the names that hold control characters.
+/// What the scheduler's list says: the tasks, and the names that no ordinary program has.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct SchedList {
     /// The process ids of the tasks.
     pub pids: BTreeSet<u32>,
-    /// The tasks whose name has a line break or another control character, as (PID, the name as the
-    /// kernel printed it). Nothing but a program that sets its own name does that.
+    /// The tasks whose name is odd (see [`odd_task_name`]), as (PID, the name).
     pub odd_names: Vec<(u32, String)>,
+    /// How many rows had no PID where the header says; their tasks are not in `pids`.
+    pub unread: usize,
 }
 
-/// The whole number of a row that ends where the header's `PID` ends, or a little to the right of it
-/// when it has more digits, and the task's name (what stands between the state and the PID).
-fn pid_of_row(row: &str, pid_end: usize) -> Option<(u32, String)> {
-    let words = words_at(row);
-    let (at, (_, _, word)) = words.iter().enumerate().find(|(at, (_, end, word))| {
-        *at > 0 && (pid_end..=pid_end + 3).contains(end) && word.bytes().all(|b| b.is_ascii_digit())
-    })?;
-    let pid = word.parse::<u32>().ok()?;
-    // from the end of the state to the start of the PID, as the kernel wrote it (line breaks in it too)
-    let name = row[words[0].1..words[at].0].trim_matches(' ').to_string();
-    Some((pid, name))
+/// The most bytes of a task's name; the kernel right-aligns shorter ones to it in the list.
+const TASK_NAME: usize = 15;
+
+/// The name of a task as text, when it is one that no ordinary program has: with a line break or
+/// another control character, or bytes that are no text. Nothing but a program that sets its own
+/// name so does that. A name of full length may end in the middle of a letter (the kernel cut it).
+fn odd_task_name(name: &[u8]) -> Option<String> {
+    let cut = |chunk: &std::str::Utf8Chunk| {
+        name.len() >= TASK_NAME
+            && name.ends_with(chunk.invalid())
+            && std::str::from_utf8(chunk.invalid()).is_err_and(|e| e.error_len().is_none())
+    };
+    let (mut shown, mut odd) = (String::new(), false);
+    for chunk in name.utf8_chunks() {
+        shown.push_str(chunk.valid());
+        odd |= chunk.valid().contains(char::is_control) || !chunk.invalid().is_empty() && !cut(&chunk);
+        chunk.invalid().iter().for_each(|b| shown.push_str(&format!("\\x{b:02x}")));
+    }
+    odd.then_some(shown)
+}
+
+/// Where the columns of a table stand, by its header line: the end of the name and of the PID, in
+/// bytes from the start of a row.
+#[derive(Clone, Copy)]
+struct Columns {
+    name_end: usize,
+    pid_end: usize,
+}
+
+impl Columns {
+    /// From the header line; `None` when it is no header (it does not name the task's column), and an
+    /// error when it has no PID after that.
+    fn of(header: &[u8]) -> Option<std::result::Result<Columns, String>> {
+        let end_of = |word: &[u8]| {
+            let mut at = 0;
+            header.split(|b| b.is_ascii_whitespace()).find_map(|w| {
+                let end = at + w.len();
+                at = end + 1;
+                (w == word).then_some(end)
+            })
+        };
+        let name_end = end_of(b"task")?;
+        Some(match end_of(b"PID").filter(|pid_end| *pid_end > name_end + 1) {
+            Some(pid_end) => Ok(Columns { name_end, pid_end }),
+            None => Err("the header of a table of tasks has no PID column".into()),
+        })
+    }
+
+    /// The PID of the row that `rest` begins with, its name, and where the PID ends. The PID is
+    /// right-aligned under the header's; one with more digits than the column has goes on to the right.
+    fn row<'a>(&self, rest: &'a [u8]) -> Option<(u32, &'a [u8], usize)> {
+        let field = rest.get(self.name_end..self.pid_end)?;
+        let blanks = field.iter().take_while(|b| **b == b' ').count();
+        if blanks == 0 || blanks == field.len() {
+            return None;
+        }
+        // a number that the text ends in may have gone on
+        let after = rest[self.pid_end..].iter().position(|b| !b.is_ascii_digit())? + self.pid_end;
+        if !rest[after].is_ascii_whitespace() || after > self.pid_end && blanks > 1 {
+            return None;
+        }
+        let pid = std::str::from_utf8(&rest[self.name_end + blanks..after]).ok()?;
+        let pid = pid.bytes().all(|b| b.is_ascii_digit()).then(|| pid.parse().ok())??;
+        let name = &rest[self.name_end.saturating_sub(TASK_NAME)..self.name_end];
+        Some((pid, name, after))
+    }
 }
 
 /// The tasks of /proc/sched_debug or /sys/kernel/debug/sched/debug, or why the list was not
 /// understood.
 ///
 /// Under each "runnable tasks:" there is a table with a header line (` S  task  PID  tree-key ...`, or
-/// `vruntime`, `weight` and more columns on newer kernels). The kernel prints the PID right-aligned
-/// under the header's `PID`, so the PID of a row is the whole number that ends there (a PID with more
-/// digits than the column has ends a little to the right of it), whatever columns come before or after
-/// and however many words the task's name has. Not the first number that is followed by a decimal
-/// number: on a kernel with a `weight` column that is the weight (1048576, the default), and every
-/// task then looked hidden.
+/// `vruntime`, `weight` and more columns on newer kernels). The kernel prints each row with a name
+/// right-aligned to 15 bytes, never longer, and the PID right-aligned under the header's `PID`, so the
+/// PID stands at a fixed number of bytes from the start of its row, whatever columns come after it and
+/// whatever the name holds.
 ///
-/// The kernel writes a task's name as it is. A name with a line break makes a row of two lines; the
-/// first line has no PID, and the second has it where the line break counted as one more byte of the
-/// name, so the two are read as one row (up to three line breaks) and the name is told
-/// (`odd_names`). Such rows cannot make the list not understood.
+/// The kernel writes a name as it is, and a program chooses its own: one with line breaks makes one
+/// row look like several lines, one with numbers looks like other columns, and one may hold bytes that
+/// are no text. So the list is read as bytes, a row ends at the first line break after its PID, and
+/// nothing is concluded from what the name holds but that it is odd (`odd_names`).
 ///
-/// The list is not understood when a table has no header with `PID` (every table counts: a later one
-/// without a header has its rows counted as not understood), or when a tenth or more of the rows do
-/// not have a PID where the header says.
-pub fn parse_sched_list(content: &str) -> std::result::Result<SchedList, String> {
+/// A row without a PID there is counted (`unread`), and the others are used. The list is not
+/// understood when a table's header has no `PID`, or when no row could be read.
+pub fn parse_sched_list(content: impl AsRef<[u8]>) -> std::result::Result<SchedList, String> {
+    let mut rest = content.as_ref();
     let mut list = SchedList::default();
-    let (mut in_tasks, mut seen_table) = (false, false);
-    let mut pid_end: Option<usize> = None;
-    let mut headerless_tables = 0usize;
-    let mut counted_headerless = false;
-    let (mut understood, mut not) = (0usize, 0usize);
-    let lines: Vec<&str> = content.lines().collect();
-    let mut at = 0;
-    while at < lines.len() {
-        let line = lines[at];
-        at += 1;
-        if line.starts_with("cpu#") {
-            in_tasks = false;
-            pid_end = None;
-            continue;
-        }
-        if line.contains("runnable tasks:") {
-            in_tasks = true;
-            seen_table = true;
-            pid_end = None;
-            counted_headerless = false;
-            continue;
-        }
-        let words = words_at(line);
-        if !in_tasks || words.is_empty() || line.trim_start().starts_with('-') {
-            continue;
-        }
-        let Some(end) = pid_end else {
-            // the header line of the table: the state column, `task` and `PID`
-            if words.iter().any(|w| w.2 == "task") {
-                pid_end = words.iter().find(|w| w.2 == "PID").map(|w| w.1);
-                if pid_end.is_none() {
-                    return Err("the header of a table of tasks has no PID column".into());
-                }
-            } else {
-                // a row of a table that has no header: it cannot be read, and it is counted
-                if !counted_headerless {
-                    counted_headerless = true;
-                    headerless_tables += 1;
-                }
-                not += 1;
-            }
-            continue;
-        };
-        // the row as one line, or, when its name had a line break, as two to four
-        // (a line that the name was cut off in has no number in it: it is the state and the start of the name)
-        let cut_off = |l: &str| !words_at(l).iter().skip(1).any(|w| w.2.parse::<f64>().is_ok());
-        let mut found = pid_of_row(line, end);
-        let mut used = 1;
-        while found.is_none()
-            && used < 4
-            && at + used - 1 < lines.len()
-            && lines[at - 1..at + used - 1].iter().all(|l| cut_off(l))
-        {
-            let joined = lines[at - 1..at + used].join("\n");
-            found = pid_of_row(&joined, end);
-            if found.is_some() {
-                used += 1;
-                break;
-            }
-            used += 1;
-        }
-        match found {
-            Some((pid, name)) => {
-                at += used - 1;
+    let (mut in_tasks, mut seen_table, mut headerless) = (false, false, false);
+    let mut columns: Option<Columns> = None;
+    while !rest.is_empty() {
+        let end = rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len());
+        let line = &rest[..end];
+        let next = (end + 1).min(rest.len());
+        if let Some(columns) = columns.filter(|_| !line.is_empty() && !line.starts_with(b"cpu#") && line[0] != b'-') {
+            // a row: to the line break after its PID, which may be another than the next one
+            if let Some((pid, name, after)) = columns.row(rest) {
                 list.pids.insert(pid);
-                if name.chars().any(char::is_control) {
-                    list.odd_names.push((pid, name));
-                }
-                understood += 1;
+                let name = name.iter().position(|b| *b != b' ').map_or(&[][..], |from| &name[from..]);
+                list.odd_names.extend(odd_task_name(name).map(|name| (pid, name)));
+                let end = rest[after..].iter().position(|b| *b == b'\n').map_or(rest.len(), |n| after + n + 1);
+                rest = &rest[end..];
+                continue;
             }
-            None => not += 1,
+        }
+        rest = &rest[next..];
+        let blank = line.iter().all(u8::is_ascii_whitespace);
+        if line.starts_with(b"cpu#") {
+            (in_tasks, columns) = (false, None);
+        } else if line.trim_ascii() == b"runnable tasks:" {
+            (in_tasks, seen_table, columns) = (true, true, None);
+        } else if !in_tasks || blank || line.trim_ascii_start().starts_with(b"-") {
+            continue;
+        } else if columns.is_some() {
+            list.unread += 1;
+        } else if let Some(found) = Columns::of(line) {
+            columns = Some(found?);
+        } else {
+            // a row of a table that has no header: it cannot be read, and it is counted
+            headerless = true;
+            list.unread += 1;
         }
     }
     if !seen_table {
         return Err("there is no table of runnable tasks".into());
     }
-    if understood == 0 && headerless_tables == 0 && pid_end.is_none() {
-        return Err("no header of the table of tasks was found".into());
-    }
-    if understood == 0 || not * 10 >= understood + not {
+    if list.pids.is_empty() && list.unread > 0 {
         return Err(format!(
-            "{not} of {} rows of the tables of tasks do not have a PID where the header says{}",
-            understood + not,
-            if headerless_tables > 0 { " (a table has no header)" } else { "" }
+            "none of {} rows of the tables of tasks has a PID where the header says{}",
+            list.unread,
+            if headerless { " (a table has no header)" } else { "" }
         ));
     }
     Ok(list)
 }
 
 /// The tasks of the list as a set, or why it was not understood (see [`parse_sched_list`]).
-pub fn parse_sched_table(content: &str) -> std::result::Result<BTreeSet<u32>, String> {
+pub fn parse_sched_table(content: impl AsRef<[u8]>) -> std::result::Result<BTreeSet<u32>, String> {
     parse_sched_list(content).map(|list| list.pids)
 }
 
 /// [`parse_sched_table`] for those who do not need to know why a table was not understood: no tasks then.
-pub fn parse_sched_debug(content: &str) -> BTreeSet<u32> {
+pub fn parse_sched_debug(content: impl AsRef<[u8]>) -> BTreeSet<u32> {
     parse_sched_table(content).unwrap_or_default()
 }
 
@@ -465,19 +458,67 @@ fn is_thread_of_other(ctx: &ScanCtx, pid: u32) -> Option<bool> {
     Some(tgid != pid)
 }
 
+/// The processes of `/proc` whose name is odd (see [`odd_task_name`]), by their own `comm`, which
+/// needs neither root nor debugfs: PID -> (name, where it was read).
+fn odd_names_of_processes(ctx: &ScanCtx, visible: &HashSet<u32>) -> BTreeMap<u32, (String, String)> {
+    let mut out = BTreeMap::new();
+    for pid in visible {
+        // proc-unchecked: the name alone, told with its PID; nothing else is joined to it
+        let path = format!("/proc/{pid}/comm");
+        let Ok(comm) = ctx.sys.read_bytes(&path) else { continue };
+        if let Some(name) = odd_task_name(comm.strip_suffix(b"\n").unwrap_or(&comm)) {
+            out.insert(*pid, (name, path));
+        }
+    }
+    out
+}
+
+/// A task whose name has a line break, another control character or bytes that are no text: nothing
+/// but a program that sets its own name does that, and it is made to break a reading of the list.
+fn tell_odd_names(odd_names: &BTreeMap<u32, (String, String)>, col: &mut Collector) {
+    for (pid, (name, from)) in odd_names.iter().take(10) {
+        col.push(
+            Finding::new(Severity::High, MODULE, "NET-TASK-NAME-ODD", "A task has a control character or broken text in its name")
+                .evidence(format!("PID {pid} has the name {name:?}, read from {from}"))
+                .about([format!("task name {name:?}")])
+                .description("A process name is a short word. A line break, another control character or bytes that are no text are made to confuse what reads the lists of processes (also this scanner's). Look at what runs under that name.")
+                .verify(Verify::cmd("ls -l").arg(format!("/proc/{pid}/exe")))
+                .verify(Verify::cmd("cat").arg(format!("/proc/{pid}/comm")).pipe(Verify::cmd("od -c"))),
+        );
+    }
+    if odd_names.len() > 10 {
+        col.push(
+            Finding::new(Severity::High, MODULE, "NET-TASK-NAME-ODD", format!("{} more tasks have a control character or broken text in their name", odd_names.len() - 10))
+                .evidence(format!("{} tasks have such a name; the first ten are told one by one", odd_names.len()))
+                .about([format!("{} more tasks with an odd name", odd_names.len() - 10)])
+                .description("A process name is a short word. A control character or broken text in it is made to confuse what reads the lists of processes."),
+        );
+    }
+}
+
 pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
     let visible: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
     let sched_sources = ["/proc/sched_debug", "/sys/kernel/debug/sched/debug"];
     let mut sched_pids: Option<BTreeSet<u32>> = None;
-    let mut odd_names: Vec<(u32, String)> = Vec::new();
+    let mut odd_names: BTreeMap<u32, (String, String)> = odd_names_of_processes(ctx, &visible);
     let mut used = "";
     let mut not_understood: Vec<String> = Vec::new();
     for src in sched_sources {
-        if let Ok(text) = ctx.sys.read_string(src) {
+        // as bytes: a name may hold any, and replaced ones would move the PID after it
+        if let Ok(text) = ctx.sys.read_bytes(src) {
             match parse_sched_list(&text) {
                 Ok(list) if !list.pids.is_empty() => {
+                    if list.unread > 0 {
+                        col.gap_outside_baseline(format!(
+                            "{} row(s) of the scheduler's list of tasks ({src}) could not be read, so the tasks they name were not compared with /proc; the other {} were",
+                            list.unread,
+                            list.pids.len()
+                        ));
+                    }
                     sched_pids = Some(list.pids);
-                    odd_names = list.odd_names;
+                    for (pid, name) in list.odd_names {
+                        odd_names.entry(pid).or_insert_with(|| (name, format!("the scheduler's list ({src})")));
+                    }
                     used = src;
                     break;
                 }
@@ -505,7 +546,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
             // on a live system, confirm once more so short-lived processes do not raise an alarm
             if ctx.sys.is_live() && !hidden.is_empty() {
                 let again: HashSet<u32> = crate::procinfo::list_pids(ctx.sys).into_iter().collect();
-                let sched_again = ctx.sys.read_string(used).map(|t| parse_sched_debug(&t)).unwrap_or_default();
+                let sched_again = ctx.sys.read_bytes(used).map(|t| parse_sched_debug(&t)).unwrap_or_default();
                 hidden.retain(|p, _| !again.contains(p) && sched_again.contains(p));
             }
         }
@@ -537,26 +578,7 @@ pub(super) fn check_hidden_processes(ctx: &ScanCtx, col: &mut Collector) {
                 .verify("unhide proc   # if the unhide package is installed"),
         );
     }
-    // a task whose name has a line break or another control character: nothing but a program that sets
-    // its own name does that, and it is what breaks a reading of the list
-    for (pid, name) in odd_names.iter().take(10) {
-        col.push(
-            Finding::new(Severity::High, MODULE, "NET-TASK-NAME-ODD", "A task has a control character in its name")
-                .evidence(format!("The scheduler's list ({used}) has a task with the name {name:?} (PID {pid})"))
-                .about([format!("task name {name:?}")])
-                .description("A process name is a short word. A line break or another control character in it is made to confuse what reads the lists of processes (also this scanner's). Look at what runs under that name.")
-                .verify(Verify::cmd("ls -l").arg(format!("/proc/{pid}/exe")))
-                .verify(Verify::cmd("cat").arg(format!("/proc/{pid}/comm")).pipe(Verify::cmd("od -c"))),
-        );
-    }
-    if odd_names.len() > 10 {
-        col.push(
-            Finding::new(Severity::High, MODULE, "NET-TASK-NAME-ODD", format!("{} more tasks have a control character in their name", odd_names.len() - 10))
-                .evidence(format!("The scheduler's list ({used}) has {} tasks with a control character in the name; the first ten are told one by one", odd_names.len()))
-                .about([format!("{} more tasks with an odd name", odd_names.len() - 10)])
-                .description("A process name is a short word. A line break or another control character in it is made to confuse what reads the lists of processes."),
-        );
-    }
+    tell_odd_names(&odd_names, col);
 
     if ctx.deep_pid_scan {
         let max: u32 = ctx
