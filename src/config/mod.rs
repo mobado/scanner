@@ -285,6 +285,15 @@ impl Config {
         self.allowed_out_of_tree_modules.iter().any(|entry| glob_match(&norm(entry), &name))
     }
 
+    /// Is the module allowed only by the names the scanner comes with, and by none the person wrote?
+    /// An intruder can read that list too, and name a module after one of them.
+    pub fn is_module_allowed_by_default_only(&self, name: &str) -> bool {
+        let mut own = self.clone();
+        let built_in = Config::default().allowed_out_of_tree_modules;
+        own.allowed_out_of_tree_modules.retain(|entry| !built_in.contains(entry));
+        self.is_out_of_tree_module_allowed(name) && !own.is_out_of_tree_module_allowed(name)
+    }
+
     /// An entry of `allowed_out_of_tree_modules` without a `*` that is the start of this module's
     /// name: from an older version such an entry allowed every module that starts with it.
     pub fn out_of_tree_entry_that_used_to_match(&self, name: &str) -> Option<&str> {

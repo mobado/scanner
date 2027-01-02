@@ -507,7 +507,10 @@ fn check_module_files(ctx: &ScanCtx, col: &mut Collector) {
     let mut more = 0;
     for (kernel, path) in &files {
         let Some(name) = module_name(path) else { continue };
-        if ctx.cfg.is_out_of_tree_module_allowed(&name) {
+        let loads = boot.get(&name);
+        // a name of the scanner's own list is no proof: a module that is loaded at boot is told
+        let known = ctx.cfg.is_out_of_tree_module_allowed(&name);
+        if known && (loads.is_none() || !ctx.cfg.is_module_allowed_by_default_only(&name)) {
             continue;
         }
         let file = crate::procinfo::basename(path).to_string();
@@ -519,8 +522,12 @@ fn check_module_files(ctx: &ScanCtx, col: &mut Collector) {
             continue;
         }
         reported += 1;
-        let loads = boot.get(&name);
-        let severity = if loads.is_some() { Severity::High } else { Severity::Medium };
+        let severity = if loads.is_some() && !known { Severity::High } else { Severity::Medium };
+        let advice = if known {
+            format!("Its name is one that drivers use ({name}), which anyone can give a file. If it is yours, add `{name}*` to allowed_out_of_tree_modules.")
+        } else {
+            "If it is yours, add its name to allowed_out_of_tree_modules.".to_string()
+        };
         let how = loads
             .map_or_else(|| "nothing loads it by name at boot".to_string(), |line| format!("loaded at boot by {line}"));
         col.push(
@@ -528,7 +535,7 @@ fn check_module_files(ctx: &ScanCtx, col: &mut Collector) {
                 .path(path)
                 .evidence(format!("{path}\nno package installed it, and DKMS did not build it\n{how}"))
                 .about([format!("{path} {how}")])
-                .description("A kernel module runs with all the rights there are. This one is on the disk without a package or DKMS behind it. Drivers built by hand look like this; so does a kernel rootkit, which hides itself from the list of loaded modules but needs its file and a line that loads it at every boot. If it is yours, add its name to allowed_out_of_tree_modules.")
+                .description(format!("A kernel module runs with all the rights there are. This one is on the disk without a package or DKMS behind it. Drivers built by hand look like this; so does a kernel rootkit, which hides itself from the list of loaded modules but needs its file and a line that loads it at every boot. {advice}"))
                 .verify(Verify::cmd("modinfo").arg(path))
                 .verify(Verify::cmd("dpkg -S").arg(path))
                 .verify("dkms status 2>/dev/null"),

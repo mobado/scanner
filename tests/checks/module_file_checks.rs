@@ -99,6 +99,12 @@ fn an_allowed_out_of_tree_module_and_the_packaged_ones_give_nothing() {
     write(root, "/etc/modules", "vboxdrv\n");
     let cfg = Config { allowed_out_of_tree_modules: vec!["vbox*".into()], ..Config::default() };
     assert_eq!(found(&scan(root, &cfg)), []);
+    // the scanner's own list names vboxdrv too, and anyone can give a file that name
+    let got = found(&scan(root, &Config::default()));
+    assert!(got.len() == 1 && got[0].0 == Severity::Medium, "{got:?}");
+    // nothing loads it at boot: a driver built by hand, as before
+    write(root, "/etc/modules", "\n");
+    assert_eq!(found(&scan(root, &Config::default())), []);
     // a clean system: the kernel's own modules, /lib as a link to /usr/lib
     let dir = tempfile::tempdir().expect("tempdir");
     base(dir.path());
