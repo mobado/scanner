@@ -173,6 +173,13 @@ fn a_journal_that_keeps_nothing_is_medium() {
     assert_eq!(off(&[("/etc/systemd/journald.conf", "[Journal]\nStorage=none\n")]), [Severity::Medium]);
     assert_eq!(off(&[("/etc/systemd/journald.conf.d/zz.conf", "[Journal]\nStorage=none\n")]), [Severity::Medium]);
     assert_eq!(off(&[("/usr/lib/systemd/journald.conf.d/10-x.conf", "[Journal]\nStorage=none\n")]), [Severity::Medium]);
+    for level in ["emerg", "alert", "crit", "2"] {
+        let text = format!("[Journal]\nMaxLevelStore={level}\n");
+        assert_eq!(off(&[("/etc/systemd/journald.conf.d/a.conf", &text)]), [Severity::Medium], "{level}");
+    }
+    for text in ["[Journal]\nMaxLevelStore=debug\n", "[Journal]\nMaxLevelStore=warning\n", "MaxLevelStore=crit\n"] {
+        assert!(off(&[("/etc/systemd/journald.conf", text)]).is_empty(), "{text}");
+    }
     // a later drop-in turns it back on; one of /etc takes the place of the same name in /usr/lib
     assert!(off(&[
         ("/etc/systemd/journald.conf", "[Journal]\nStorage=none\n"),

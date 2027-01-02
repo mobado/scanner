@@ -72,10 +72,10 @@ const JOURNALD_DROPINS: [&str; 4] = [
     "/usr/lib/systemd/journald.conf.d",
 ];
 
-/// journald's `Storage=` as it takes it: from `journald.conf`, then each drop-in (`*.conf`, by
+/// journald's setting `key` (`Storage`, `MaxLevelStore`) as it takes it: from `journald.conf`, then each drop-in (`*.conf`, by
 /// name, the first folder's file for a name) overriding, the last in the `[Journal]` section of
 /// each file counting: (value, the file that set it).
-pub fn journal_storage(ctx: &ScanCtx) -> Option<(String, String)> {
+pub fn journal_setting(ctx: &ScanCtx, key: &str) -> Option<(String, String)> {
     let mut names: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for folder in JOURNALD_DROPINS {
         for name in ctx.sys.dir_names(folder).into_iter().filter(|n| n.ends_with(".conf")) {
@@ -89,17 +89,37 @@ pub fn journal_storage(ctx: &ScanCtx) -> Option<(String, String)> {
         for line in text.lines().map(str::trim) {
             if line.starts_with('[') {
                 journal = line == "[Journal]";
-            } else if let Some(value) = line.strip_prefix("Storage=").filter(|_| journal) {
-                found = Some((value.trim().to_string(), path.clone()));
+            } else if let Some((name, value)) = line.split_once('=').filter(|_| journal) {
+                if name.trim_end() == key {
+                    found = Some((value.trim().to_string(), path.clone()));
+                }
             }
         }
     }
     found
 }
 
+/// `MaxLevelStore=crit` and above keeps next to nothing: logins, sudo and the kernel's warnings are
+/// all below it.
+fn check_journal_level(ctx: &ScanCtx, col: &mut Collector) {
+    let Some((value, path)) = journal_setting(ctx, "MaxLevelStore") else { return };
+    if !["emerg", "alert", "crit", "0", "1", "2"].contains(&value.to_ascii_lowercase().as_str()) {
+        return;
+    }
+    col.push(
+        Finding::new(Severity::Medium, MODULE, "INT-JOURNAL-OFF", format!("The system journal keeps almost nothing (MaxLevelStore={value})"))
+            .path(&path)
+            .evidence(format!("{path}: MaxLevelStore={value}"))
+            .about([format!("{path}: MaxLevelStore={value}")])
+            .description("journald keeps only the gravest messages and throws the others away: logins, sudo and programs that fail are not logged. Intruders set this to work unseen; Debian keeps everything.")
+            .verify(Verify::cmd("grep -rn MaxLevelStore").arg("/etc/systemd/journald.conf").fixed("/etc/systemd/journald.conf.d /usr/lib/systemd/journald.conf.d 2>/dev/null")),
+    );
+}
+
 /// `Storage=none` throws every log message away.
 fn check_journal_storage(ctx: &ScanCtx, col: &mut Collector) {
-    let Some((value, path)) = journal_storage(ctx) else { return };
+    check_journal_level(ctx, col);
+    let Some((value, path)) = journal_setting(ctx, "Storage") else { return };
     if !value.eq_ignore_ascii_case("none") {
         return;
     }
