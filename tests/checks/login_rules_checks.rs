@@ -1564,9 +1564,8 @@ fn aliases_deeper_than_the_scanner_follows_are_said_and_cheap() {
         text.push_str(&format!("Cmnd_Alias C{i}=C{n},C{n}\n", n = i + 1));
     }
     text.push_str("Cmnd_Alias C40=/bin/ls\nanna ALL=(ALL) NOPASSWD: C0\n");
-    let start = std::time::Instant::now();
-    let found = sudo_file(&text);
-    assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
+    let (took, found) = crate::cpu::cpu_of(|| sudo_file(&text));
+    assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     assert!(found.iter().any(|(r, s)| r == "PERS-SUDO-NOPASSWD" && *s >= Severity::Medium), "{found:?}");
 }
 

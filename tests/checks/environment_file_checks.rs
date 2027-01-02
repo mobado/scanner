@@ -189,9 +189,8 @@ fn a_long_line_of_many_assignments_is_read_in_proportion() {
     let root = dir.path();
     write(root, "/etc/passwd", "root:x:0:0::/root:/bin/bash\nanna:x:1000:1000::/home/anna:/bin/bash\n");
     write(root, "/home/anna/.bashrc", &"A=1;".repeat(400_000));
-    let started = std::time::Instant::now();
-    scan(root);
-    assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+    let (took, _) = crate::cpu::cpu_of(|| scan(root));
+    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
 }
 
 /// Three ways 0.40.66 lost a variable of an environment.d file that systemd sets (0.40.65 found

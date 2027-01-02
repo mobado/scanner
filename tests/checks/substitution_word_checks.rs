@@ -79,21 +79,10 @@ fn the_command_inside_a_substitution_is_still_judged() {
 
 #[test]
 fn many_nested_substitutions_take_time_in_proportion_to_the_length() {
-    use std::time::Instant;
     let nested = |n: usize| format!("{}x{}", "echo $(".repeat(n), ")".repeat(n));
     let cfg = Config::default();
-    let time = |n: usize| {
-        let line = nested(n);
-        (0..3)
-            .map(|_| {
-                let start = Instant::now();
-                analyze_command(&line, &cfg);
-                start.elapsed()
-            })
-            .min()
-            .expect("three runs")
-    };
-    let (half, full) = (time(20_000), time(40_000));
+    let (short, long) = (nested(20_000), nested(40_000));
+    let (half, full) = crate::cpu::least_of(|| analyze_command(&short, &cfg), || analyze_command(&long, &cfg));
     assert!(full < std::time::Duration::from_secs(5), "{full:?}");
     assert!(full < half * 3 + std::time::Duration::from_millis(50), "half {half:?}, full {full:?}");
 }

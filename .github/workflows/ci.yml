@@ -96,9 +96,9 @@ jobs:
       - name: Clippy (CLI only)
         run: cargo clippy --locked --all-targets --no-default-features -- -D warnings
       - name: Tests (mocked /proc and systemd files, sandbox self-test)
-        # the tests that measure time run alone in the next step
+        # the tests that measure time run alone in the next step, the largest in a job each (hostile)
         run: |
-          skip=""
+          skip="--skip hostile_files_checks::"
           for t in $TIMED; do skip="$skip --skip $t"; done
           cargo test --locked -- $skip
       - name: Tests that measure time, alone (one at a time, each length measured three times)
@@ -115,6 +115,36 @@ jobs:
         with:
           name: scanner-static-x86_64
           path: target/x86_64-unknown-linux-gnu/release/scanner
+
+  # A computer where every file a user owns is hostile and as large as the scanner reads, in two
+  # halves of about seven minutes each. A job each: side by side on one machine's two processors
+  # they slowed each other so much that the time limit was passed.
+  hostile:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        half:
+          - a_computer_full_of_hostile_user_files_is_scanned_in_time_with_a_report_of_bounded_size
+          - a_computer_with_the_hostile_files_lines_and_long_lines_swapped_is_scanned_in_time_too
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Scan the made-up computer (the time it took is printed)
+        env:
+          HALF: ${{ matrix.half }}
+        run: |
+          set -o pipefail
+          cargo test --locked --no-default-features --test checks -- \
+            --exact "hostile_files_checks::$HALF" --nocapture | tee hostile.log
+          # a renamed test would match nothing and pass
+          grep -q "^test result: ok. 1 passed" hostile.log
 
   # The tests that need real root, run in a Debian 13 container: the attacks through planted links
   # and edited files (root-write-test.sh) and a FUSE file system that never answers (fuse-test.sh)
@@ -265,7 +295,7 @@ jobs:
   # The tag must match the version in Cargo.toml. A version that is released is left as it is:
   # its files never change under someone's feet.
   release:
-    needs: [test, deb, rebuild, root-tests]
+    needs: [test, hostile, deb, rebuild, root-tests]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

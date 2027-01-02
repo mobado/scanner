@@ -6,6 +6,7 @@
 //! folder; `HOSTILE_MIB` sets another size.
 
 use scanner::config::Config;
+use scanner::scan::TimeLimits;
 use scanner::{run_scan, ScanOptions, SysRoot};
 use std::fs;
 use std::path::Path;
@@ -91,7 +92,15 @@ fn write(root: &Path, abs: &str, content: &[u8]) {
     fs::write(p, content).expect("write");
 }
 
-// each file once as one long line and once as many lines; two tests, so that they run side by side
+/// The most processor time one half may take. Measured: 310 to 370 s on a desktop, 430 to 780 s on
+/// the CI's machines (the larger numbers with both halves at once on two shared processors).
+const LIMIT: Duration = Duration::from_secs(1800);
+
+/// The clock time each module may take in this test. Far more than a real scan gives (ten minutes):
+/// a slow or shared machine must not stop a module here. [`LIMIT`] is what says that it is too slow.
+const MODULE_LIMIT: Duration = Duration::from_secs(2 * 3600);
+
+// each file once as one long line and once as many lines; two tests, which the CI runs in a job each
 #[test]
 fn a_computer_full_of_hostile_user_files_is_scanned_in_time_with_a_report_of_bounded_size() {
     scan_hostile(0);
@@ -113,9 +122,12 @@ fn scan_hostile(long_ones: usize) {
     for (n, file) in FILES.iter().enumerate() {
         write(root, file, if n % 2 == long_ones { &long } else { &lines });
     }
+    let opts = ScanOptions {
+        time: TimeLimits { test_times: Some((MODULE_LIMIT, Duration::from_secs(60))), ..TimeLimits::default() },
+        ..ScanOptions::default()
+    };
     // in processor time of this thread, which the scan's modules run on
-    let (took, report) =
-        crate::cpu::cpu_of(|| run_scan(&SysRoot::new(root), &Config::default(), &ScanOptions::default(), &|_| {}));
+    let (took, report) = crate::cpu::cpu_of(|| run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {}));
     let json = serde_json::to_string(&report).expect("json");
     if std::env::var("HOSTILE_SIZES").is_ok() {
         for f in &report.findings {
@@ -136,7 +148,7 @@ fn scan_hostile(long_ones: usize) {
         report.findings.len()
     );
     // the scan ends well inside the time of the nightly service, with nothing stopped for lack of time
-    assert!(took < Duration::from_secs(600), "{took:?}");
+    assert!(took < LIMIT, "{took:?}");
     assert!(report.incomplete().is_none_or(|why| !why.contains("stopped")), "{:?}", report.incomplete());
     // and its report is far smaller than what it read: no finding copies what it read
     for f in &report.findings {

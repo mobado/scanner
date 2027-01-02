@@ -49,21 +49,11 @@ fn a_script_a_module_or_code_on_the_line_is_as_before() {
 /// again for each (0.40.68: 42 s for 1 MB). A user could put such a line in their own `.bashrc`.
 #[test]
 fn many_piped_loops_without_done_take_time_in_proportion_to_the_length() {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
     let cfg = Config::default();
-    let time = |n: usize| {
-        let line = "| while read l; ".repeat(n);
-        (0..3)
-            .map(|_| {
-                let start = Instant::now();
-                analyze_command(&line, &cfg);
-                start.elapsed()
-            })
-            .min()
-            .expect("three runs")
-    };
     // 60 000 is about 1 MB
-    let (half, full) = (time(30_000), time(60_000));
+    let (short, long) = ("| while read l; ".repeat(30_000), "| while read l; ".repeat(60_000));
+    let (half, full) = crate::cpu::least_of(|| analyze_command(&short, &cfg), || analyze_command(&long, &cfg));
     assert!(full < Duration::from_secs(5), "{full:?}");
     assert!(full < half * 3 + Duration::from_millis(50), "half {half:?}, full {full:?}");
 }

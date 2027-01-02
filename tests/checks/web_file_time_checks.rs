@@ -3,7 +3,7 @@
 //! still takes too long is left out and named, and the plain forms of web shells are looked for in
 //! every file first. 0.40.77 took minutes for a file of repeated `$x=`, `system(` or `function a(`.
 
-use crate::cpu::{best_of_three, grows_linearly};
+use crate::cpu::{grows_linearly, least_of};
 use scanner::config::Config;
 use scanner::modules::services::check_web_roots_with;
 use scanner::modules::webcode::{known_words, php_taints, python_taints};
@@ -11,7 +11,7 @@ use scanner::modules::{Collector, ScanCtx};
 use scanner::{run_scan, ModuleId, ScanOptions, SysRoot};
 use std::fs;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Patterns a file may repeat, each a trap for a search that starts over at every place.
 const PHP_PATTERNS: [&str; 10] =
@@ -31,8 +31,7 @@ fn repeated(start: &str, unit: &str, size: usize) -> String {
 /// Half a mebibyte and a whole one take about as much more time as they are longer, and little.
 fn in_proportion(what: &str, make: &dyn Fn(usize) -> String, work: &dyn Fn(&str)) -> Option<String> {
     let (half, full) = (make(512 * 1024), make(1024 * 1024));
-    let small = best_of_three(|| work(&half));
-    let large = best_of_three(|| work(&full));
+    let (small, large) = least_of(|| work(&half), || work(&full));
     eprintln!("{what}: 512 KiB {small:?}, 1 MiB {large:?}");
     (large > Duration::from_secs(15) || !grows_linearly(small, large))
         .then(|| format!("{what}: {large:?} for 1 MiB, {small:?} for half"))
@@ -89,9 +88,7 @@ fn many_settings_files_take_time_in_proportion_to_their_number() {
             write(dir.path(), &format!("/var/www/html/u{n}/.htaccess"), "AddType application/x-httpd-php .jpg\n");
             write(dir.path(), &format!("/var/www/html/u{n}/a.jpg"), "plain picture");
         }
-        let start = Instant::now();
-        let report = scan(dir.path());
-        let took = start.elapsed();
+        let (took, report) = crate::cpu::cpu_of(|| scan(dir.path()));
         assert_eq!(report.findings.iter().filter(|f| f.rule == "SVC-PHP-SETTING").count(), count);
         took
     };
@@ -108,9 +105,7 @@ fn a_shell_beside_a_file_made_to_be_slow_is_found() {
         let root = dir.path();
         write(root, "/var/www/html/big.php", &repeated("<?php\n", unit, 1024 * 1024 - 1));
         write(root, "/var/www/html/s.php", "<?php $c = $_GET['c'];\nsystem($c);\n");
-        let start = Instant::now();
-        let report = scan(root);
-        let took = start.elapsed();
+        let (took, report) = crate::cpu::cpu_of(|| scan(root));
         assert!(
             report.findings.iter().any(|f| f.rule == "SVC-WEBSHELL" && f.title.ends_with("/var/www/html/s.php")),
             "{unit}: {:?}",
@@ -197,6 +192,10 @@ fn every_word_and_sign_the_analysis_knows_takes_time_in_proportion() {
 
 #[test]
 fn three_slow_files_of_1_mib_leave_the_module_time_for_the_shell_beside_them() {
+    let name = "web_file_time_checks::three_slow_files_of_1_mib_leave_the_module_time_for_the_shell_beside_them";
+    if !crate::cpu::in_a_process_of_its_own(name) {
+        return;
+    }
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
     for (n, unit) in ["global $a,", "function()use(", "$x="].iter().enumerate() {
@@ -208,9 +207,10 @@ fn three_slow_files_of_1_mib_leave_the_module_time_for_the_shell_beside_them() {
         module_program: Some(std::path::PathBuf::from(env!("CARGO_BIN_EXE_scanner"))),
         ..ScanOptions::default()
     };
-    let start = Instant::now();
+    // the module runs in a process of its own: what that process took, not this thread
+    let before = crate::cpu::children_cpu();
     let report = run_scan(&SysRoot::new(root), &Config::default(), &opts, &|_| {});
-    let took = start.elapsed();
+    let took = crate::cpu::children_cpu().saturating_sub(before);
     assert!(
         report.findings.iter().any(|f| f.rule == "SVC-WEBSHELL" && f.title.ends_with("/var/www/html/s.php")),
         "{:?}",

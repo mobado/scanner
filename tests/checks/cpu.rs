@@ -11,6 +11,17 @@ pub fn thread_cpu() -> Duration {
     Duration::new(t.tv_sec.unsigned_abs(), t.tv_nsec.unsigned_abs() as u32)
 }
 
+/// The processor time of every process this one has started and waited for, theirs included. Of the
+/// whole process: a test that uses it runs [`in_a_process_of_its_own`].
+pub fn children_cpu() -> Duration {
+    let stat = std::fs::read_to_string("/proc/self/stat").expect("/proc/self/stat");
+    // after the name in parentheses; cutime and cstime are the 16th and 17th field of the line
+    let after = stat.rsplit_once(')').expect("a name").1;
+    let ticks: u64 = after.split_whitespace().skip(13).take(2).map(|n| n.parse::<u64>().expect("ticks")).sum();
+    // Linux counts them in hundredths of a second, whatever the kernel's own clock
+    Duration::from_millis(ticks * 10)
+}
+
 /// What `work` costs in processor time of this thread, and what it gives back.
 pub fn cpu_of<T>(work: impl FnOnce() -> T) -> (Duration, T) {
     let before = thread_cpu();
@@ -30,6 +41,17 @@ pub fn best_of_three<T>(work: impl Fn() -> T) -> Duration {
 /// are too small to tell apart, and count as linear.
 pub fn grows_linearly(small: Duration, large: Duration) -> bool {
     large < Duration::from_millis(50) || large < small * 3
+}
+
+/// The least processor time of `half` and of `whole` (the same work, twice as much of it), each run
+/// three times, and three times more when it seems to grow too fast: a busy computer slows a thread's
+/// own time too (shared memory and cache), and may have done so for one of them only.
+pub fn least_of<T>(half: impl Fn() -> T, whole: impl Fn() -> T) -> (Duration, Duration) {
+    let (small, large) = (best_of_three(&half), best_of_three(&whole));
+    if grows_linearly(small, large) {
+        return (small, large);
+    }
+    (small.min(best_of_three(half)), large.min(best_of_three(whole)))
 }
 
 /// Run the test named `test` in a process of its own and say whether this is that process. A
