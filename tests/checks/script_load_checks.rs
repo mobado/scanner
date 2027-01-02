@@ -4,7 +4,7 @@
 //! 200 kB from a user's crontab took 2.7 GB. Memory is measured as the most the process held, so
 //! each of these tests runs in a process of its own. Made-up files, with documentation addresses.
 
-use crate::cpu::{cpu_of, grows_linearly, in_a_process_of_its_own};
+use crate::cpu::{by_turns, cpu_of, grows_linearly, in_a_process_of_its_own};
 use scanner::modules::correlate::known_calls;
 use scanner::report::Report;
 use scanner::{run_scan, Config, ModuleId, ScanOptions, Severity, SysRoot};
@@ -70,13 +70,9 @@ fn judged(what: &str, make: &dyn Fn(usize) -> (String, String, String)) -> Optio
         let (crontab, path, text) = make(size);
         cost(&crontab, &[(path.as_str(), text.as_str())])
     };
-    let (mut small, half, _) = run(MIB / 2);
-    let (mut large, memory, report) = run(MIB - 1);
-    if !grows_linearly(small, large) {
-        // one slow run on a busy computer is no slow step: the least of five
-        let least = |size: usize| (0..4).map(|_| run(size).0).min().unwrap_or_default();
-        (small, large) = (small.min(least(MIB / 2)), large.min(least(MIB - 1)));
-    }
+    let (small, half, _) = run(MIB / 2);
+    let (large, memory, report) = run(MIB - 1);
+    let (small, large) = by_turns((small, large), || run(MIB / 2).0, || run(MIB - 1).0);
     eprintln!("{what:?}: {small:?} {half} KiB, {large:?} {memory} KiB");
     let bob = report.findings.iter().any(|f| f.severity == Severity::Critical && f.evidence.contains("/home/bob/b.py"));
     let good = bob && large < TIME && memory < MEMORY_KIB && grows_linearly(small, large);

@@ -43,15 +43,47 @@ pub fn grows_linearly(small: Duration, large: Duration) -> bool {
     large < Duration::from_millis(50) || large < small * 3
 }
 
-/// The least processor time of `half` and of `whole` (the same work, twice as much of it), each run
-/// three times, and three times more when it seems to grow too fast: a busy computer slows a thread's
-/// own time too (shared memory and cache), and may have done so for one of them only.
+/// The processor time of `half` and of `whole` (the same work, twice as much of it), each the least of
+/// three runs; measured again as [`by_turns`] says when it seems to grow too fast.
 pub fn least_of<T>(half: impl Fn() -> T, whole: impl Fn() -> T) -> (Duration, Duration) {
-    let (small, large) = (best_of_three(&half), best_of_three(&whole));
-    if grows_linearly(small, large) {
-        return (small, large);
+    by_turns((best_of_three(&half), best_of_three(&whole)), || cpu_of(&half).0, || cpu_of(&whole).0)
+}
+
+/// The times of half the work and of all of it. When they look like more than in proportion, both are
+/// measured six times more, one right after the other, and the pair with the median growth counts: a
+/// busy computer slows a thread's own time too (shared memory and cache, a lower clock), for seconds
+/// at a time, and so mostly both of a pair. Work in square time is at four times in most pairs, too.
+pub fn by_turns(
+    first: (Duration, Duration),
+    mut half: impl FnMut() -> Duration,
+    mut whole: impl FnMut() -> Duration,
+) -> (Duration, Duration) {
+    if grows_linearly(first.0, first.1) {
+        return first;
     }
-    (small.min(best_of_three(half)), large.min(best_of_three(whole)))
+    let mut pairs = vec![first];
+    pairs.extend((0..6).map(|_| (half(), whole())));
+    let growth = |(small, large): &(Duration, Duration)| large.as_secs_f64() / small.as_secs_f64().max(1e-9);
+    pairs.sort_by(|a, b| growth(a).total_cmp(&growth(b)));
+    pairs[pairs.len() / 2]
+}
+
+/// A computer that slows down for some of the measurements, and work in square time on the same one.
+#[test]
+fn a_slow_moment_is_no_square_time_and_square_time_is_found_in_slow_moments() {
+    let judged = |growth: f64| {
+        let speeds = [1.0, 1.0, 1.0, 1.9, 1.9, 1.9, 1.9, 1.0, 1.0, 1.0, 1.7, 1.7];
+        let turn = std::cell::Cell::new(0);
+        let run = |work: f64| {
+            turn.set(turn.get() + 1);
+            Duration::from_secs_f64(work * speeds[turn.get() - 1])
+        };
+        let first = (Duration::from_secs(1), Duration::from_secs_f64(growth * 1.9));
+        let (small, large) = by_turns(first, || run(1.0), || run(growth));
+        grows_linearly(small, large)
+    };
+    assert!(judged(2.0), "in proportion, measured in slow moments");
+    assert!(!judged(4.0), "square time, measured in slow moments");
 }
 
 /// Run the test named `test` in a process of its own and say whether this is that process. A
