@@ -18,8 +18,12 @@ pub struct Ruleset {
     pub protects: bool,
     /// Incoming rules that accept traffic from an internet address.
     pub public_allows: Vec<String>,
-    /// Every accept rule without counters, as "incoming ..." or "other ...".
+    /// Every accept rule without counters, as "incoming ..." or "other ...", and "redirect ..." for
+    /// those of `public_redirects`.
     pub accepts: BTreeSet<String>,
+    /// Rules that send what comes from a certain internet address to a port of this computer, as
+    /// "table ..., chain ...: ...": a door for one address that no accept rule shows.
+    pub public_redirects: BTreeSet<String>,
 }
 
 impl Ruleset {
@@ -27,6 +31,7 @@ impl Ruleset {
         self.protects |= other.protects;
         self.public_allows.extend(other.public_allows);
         self.accepts.extend(other.accepts);
+        self.public_redirects.extend(other.public_redirects);
     }
 }
 
@@ -75,8 +80,31 @@ pub fn comparable_rule(rule: &str) -> String {
     format!("{head}: {}", body.join(" "))
 }
 
+/// Is this table or chain one that Docker, libvirt or another virtualisation tool manages? Each new
+/// container or machine gives new rules there.
+pub(crate) fn is_managed(name: &str) -> bool {
+    const MANAGED: [&str; 5] = ["docker", "libvirt", "incus", "lxc", "netavark"];
+    MANAGED.iter().any(|m| name.to_lowercase().contains(m))
+}
+
+/// Does a rule's "redirect to :22", "dnat to ..." or "dnat ip to ..." send traffic elsewhere (not
+/// "icmp type redirect")?
+pub(crate) fn redirects(rule: &str) -> bool {
+    let words: Vec<&str> = rule.split_whitespace().collect();
+    let redirect = words.iter().position(|w| *w == "redirect").is_some_and(|i| i == 0 || words[i - 1] != "type");
+    (words.contains(&"dnat") || redirect) && !rule.starts_with("type ")
+}
+
+/// Does a rule that redirects send the traffic to this computer itself?
+fn stays_here(rule: &str) -> bool {
+    match rule.split_once(" dnat ") {
+        Some((_, to)) => to.split_whitespace().any(|w| w.starts_with("127.") || w.starts_with("[::1]") || w == "::1"),
+        None => !rule.starts_with("dnat "),
+    }
+}
+
 /// A rule without its packet counter, rule number and remaining time.
-fn without_counter(rule: &str) -> String {
+pub(crate) fn without_counter(rule: &str) -> String {
     let rule = rule.split(" # handle ").next().unwrap_or(rule);
     let words: Vec<&str> = rule.split_whitespace().collect();
     let mut out = Vec::new();
@@ -159,7 +187,13 @@ fn judge_table(table: &str, chains: &BTreeMap<String, Chain>, sets: &BTreeMap<St
     for (name, chain) in chains {
         let into = incoming.contains(name);
         for rule in &chain.rules {
-            if !rule.split_whitespace().any(|w| w.trim_matches([',', '}']) == "accept") {
+            let accepts = rule.split_whitespace().any(|w| w.trim_matches([',', '}']) == "accept");
+            let door = redirects(rule)
+                && stays_here(rule)
+                && !is_managed(table)
+                && !is_managed(name)
+                && sources(rule, sets).iter().any(is_public);
+            if !accepts && !door {
                 continue;
             }
             // a named set's members belong to the rule: a new member is a new permission
@@ -169,6 +203,11 @@ fn judge_table(table: &str, chains: &BTreeMap<String, Chain>, sets: &BTreeMap<St
                 .filter_map(|n| sets.get(n.trim_matches([',', '}'])).map(|m| format!("[@{n} = {m}]")))
                 .collect();
             let shown = format!("{rule} {}", members.join(" "));
+            if door {
+                out.accepts.insert(format!("redirect {table} {name}: {}", shown.trim_end()));
+                out.public_redirects.insert(format!("table {table}, chain {name}: {rule}"));
+                continue;
+            }
             out.accepts.insert(format!(
                 "{} {table} {name}: {}",
                 if into { "incoming" } else { "other" },
@@ -271,6 +310,26 @@ pub fn read_iptables(saved: &str, family: &str) -> Ruleset {
                     let bare =
                         matches!(words.as_slice(), ["-j", "DROP" | "REJECT"] | ["-j", "REJECT", "--reject-with", _]);
                     out.protects |= table == "filter" && chain.incoming && bare;
+                    let from_public = words.iter().enumerate().any(|(i, w)| {
+                        matches!(*w, "-s" | "--source")
+                            && (i == 0 || words[i - 1] != "!")
+                            && words.get(i + 1).is_some_and(|list| addresses(list).any(|a| is_public(&a)))
+                    });
+                    let to_loopback = words.windows(2).any(|w| {
+                        w[0] == "--to-destination"
+                            && w[1]
+                                .trim_start_matches('[')
+                                .split(']')
+                                .next()
+                                .is_some_and(|a| a.starts_with("127.") || a == "::1")
+                    });
+                    if from_public
+                        && !is_managed(name)
+                        && (target == Some("REDIRECT") || target == Some("DNAT") && to_loopback)
+                    {
+                        // told by `netwatch` with every other rule of this old firewall
+                        out.accepts.insert(format!("redirect iptables-legacy {family} {table} {name}: {rule}"));
+                    }
                     if target != Some("ACCEPT") {
                         continue;
                     }
@@ -278,11 +337,6 @@ pub fn read_iptables(saved: &str, family: &str) -> Ruleset {
                         "{} iptables-legacy {family} {table} {name}: {rule}",
                         if into { "incoming" } else { "other" }
                     ));
-                    let from_public = words.iter().enumerate().any(|(i, w)| {
-                        matches!(*w, "-s" | "--source")
-                            && (i == 0 || words[i - 1] != "!")
-                            && words.get(i + 1).is_some_and(|list| addresses(list).any(|a| is_public(&a)))
-                    });
                     if into && from_public && !replies_only(rule) {
                         out.public_allows.push(format!("chain {name}: {rule}  (iptables-legacy)"));
                     }

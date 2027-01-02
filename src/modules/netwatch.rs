@@ -528,8 +528,7 @@ fn sniffer(ctx: &ScanCtx, col: &mut Collector, p: &ProcInfo, what: &str, inode: 
 /// Firewall rules in `nft list ruleset` that redirect traffic. Rules managed by Docker, libvirt and
 /// other virtualisation tools are excluded.
 pub fn nat_redirects(ruleset: &str) -> Vec<String> {
-    const MANAGED: [&str; 5] = ["docker", "libvirt", "incus", "lxc", "netavark"];
-    let managed = |name: &str| MANAGED.iter().any(|m| name.to_lowercase().contains(m));
+    use super::firewall::{is_managed as managed, redirects};
     let (mut table, mut chain) = (String::new(), String::new());
     let mut out = Vec::new();
     for line in ruleset.lines().map(|l| l.trim()) {
@@ -537,17 +536,18 @@ pub fn nat_redirects(ruleset: &str) -> Vec<String> {
             table = rest.trim_end_matches('{').trim().to_string();
         } else if let Some(rest) = line.strip_prefix("chain ") {
             chain = rest.trim_end_matches('{').trim().to_string();
-        } else if !managed(&table) && !managed(&chain) {
-            let words: Vec<&str> = line.split_whitespace().collect();
-            // "dnat to ...", "dnat ip to ..." or "redirect to :port" (not "icmp type redirect")
-            let redirect =
-                words.iter().position(|w| *w == "redirect").map(|i| i == 0 || words[i - 1] != "type").unwrap_or(false);
-            if (words.contains(&"dnat") || redirect) && !line.starts_with("type ") {
-                out.push(format!("table {table}, chain {chain}: {line}"));
-            }
+        } else if !managed(&table) && !managed(&chain) && redirects(line) {
+            out.push(format!("table {table}, chain {chain}: {line}"));
         }
     }
     out
+}
+
+/// The rules of [`nat_redirects`] in two parts: those that send what comes from a certain internet
+/// address to a port of this computer, and the others.
+pub fn redirects_by_source(ruleset: &str) -> (Vec<String>, Vec<String>) {
+    let doors = super::firewall::read_ruleset(ruleset).public_redirects;
+    nat_redirects(ruleset).into_iter().partition(|r| doors.contains(&super::firewall::without_counter(r)))
 }
 
 /// Redirect rules in `iptables-legacy-save` (the old firewall, which `nft` does not show).
@@ -608,7 +608,16 @@ fn check_nat(ctx: &ScanCtx, col: &mut Collector) {
             return;
         }
     };
-    let rules = nat_redirects(&ruleset);
+    let (doors, rules) = redirects_by_source(&ruleset);
+    if !doors.is_empty() {
+        col.push(
+            Finding::new(Severity::Medium, MODULE, "NET-NAT-REDIRECT", "Firewall rules send certain internet addresses to a port of this computer")
+                .evidence(clip(&doors.join("\n"), 1200))
+                .about(doors.iter().map(|r| without_counters(r)))
+                .description("What comes from the address on the internet that a rule names goes to another port than the one it was sent to. Few need that; an intruder uses it to reach a hidden service through a port that looks ordinary to everyone else. If it is yours, the baseline remembers it.")
+                .verify("nft list ruleset"),
+        );
+    }
     if !rules.is_empty() {
         col.push(
             Finding::new(Severity::Low, MODULE, "NET-NAT-REDIRECT", "Firewall rules redirect or forward traffic")

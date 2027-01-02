@@ -257,12 +257,55 @@ fn shell_history_shows_only_suspicious_commands() {
     assert!(hits[0].evidence.contains("unset HISTFILE") && !hits[0].evidence.contains("secret-notes"));
 }
 
+/// A rule that sends one internet address to a local port is told apart, and compared with the
+/// baseline as an accept rule is.
+fn redirects_of_certain_internet_addresses() {
+    use scanner::modules::firewall::{read_iptables, read_ruleset};
+    use scanner::modules::netwatch::redirects_by_source;
+    let nat = |rule: &str, set: &str| {
+        format!("table ip nat {{\n{set} chain PREROUTING {{\n  type nat hook prerouting priority dstnat; policy accept;\n  {rule}\n }}\n}}\n")
+    };
+    let set = " set friends {\n  type ipv4_addr\n  elements = { 9.9.9.9, 10.0.0.1 }\n }\n";
+    for (rule, set) in [
+        ("ip saddr 9.9.9.9 tcp dport 443 counter packets 3 bytes 180 redirect to :31337", ""),
+        ("ip saddr 9.9.9.0/24 tcp dport 443 dnat to 127.0.0.1:22", ""),
+        ("ip saddr @friends tcp dport 443 redirect to :22", set),
+    ] {
+        let text = nat(rule, set);
+        let (doors, others) = redirects_by_source(&text);
+        assert_eq!((doors.len(), others.len()), (1, 0), "{rule}");
+        let accepts = read_ruleset(&text).accepts;
+        assert!(accepts.iter().any(|r| r.starts_with("redirect ip nat PREROUTING: ip saddr")), "{accepts:?}");
+        assert!(!accepts.iter().any(|r| r.contains("packets")), "{accepts:?}");
+    }
+    for rule in [
+        "tcp dport 2222 redirect to :22",
+        "ip saddr 192.168.1.5 tcp dport 443 redirect to :22",
+        "ip saddr 9.9.9.9 tcp dport 443 dnat to 192.168.1.9:22",
+        "ip saddr != 9.9.9.9 tcp dport 443 redirect to :22",
+    ] {
+        let (doors, others) = redirects_by_source(&nat(rule, ""));
+        assert_eq!((doors.len(), others.len()), (0, 1), "{rule}");
+        assert!(read_ruleset(&nat(rule, "")).accepts.is_empty(), "{rule}");
+    }
+    // those of Docker and libvirt are their own
+    for (table, chain) in [("ip nat", "DOCKER"), ("ip libvirt_network", "guest")] {
+        let text =
+            format!("table {table} {{\n chain {chain} {{\n  ip saddr 9.9.9.9 tcp dport 1 redirect to :2\n }}\n}}\n");
+        assert_eq!(redirects_by_source(&text), (vec![], vec![]));
+        assert!(read_ruleset(&text).accepts.is_empty());
+    }
+    let saved = "*nat\n:PREROUTING ACCEPT [0:0]\n-A PREROUTING -s 9.9.9.9/32 -p tcp --dport 443 -j REDIRECT --to-ports 22\n-A PREROUTING -p tcp --dport 80 -j REDIRECT --to-ports 8080\nCOMMIT\n";
+    assert_eq!(read_iptables(saved, "ip").accepts.len(), 1);
+}
+
 #[test]
 fn shared_ids_public_logins_and_redirect_rules() {
     let rules = "table ip nat {\n chain DOCKER {\n  tcp dport 80 dnat to 172.17.0.2:80\n }\n chain PREROUTING {\n  type nat hook prerouting priority dstnat; policy accept;\n  tcp dport 2222 redirect to :22\n  icmp type redirect drop\n }\n}\ntable ip libvirt_network {\n chain guest {\n  dnat to 192.168.122.2\n }\n}\n";
     let redirects = nat_redirects(rules);
     assert_eq!(redirects.len(), 1, "{redirects:?}");
     assert!(redirects[0].contains("2222"));
+    redirects_of_certain_internet_addresses();
 
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();
