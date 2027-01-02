@@ -67,7 +67,8 @@ fn the_helper_has_every_protection_of_the_nightly_service() {
     assert!(service.len() >= 20, "{service:?}");
     for mode in [Mode::Read, Mode::Change] {
         let helper = sandbox_properties(mode);
-        for line in &service {
+        // the change helper has fewer capabilities (the_change_helper_may_only_read_...)
+        for line in service.iter().filter(|l| mode == Mode::Read || !l.starts_with("CapabilityBoundingSet=")) {
             assert!(helper.contains(line), "{} lacks {line} of the nightly service", mode.word());
         }
     }
@@ -308,6 +309,20 @@ fn the_sandbox_lets_debsums_read_the_modules_and_still_cannot_load_one() {
         let caps = helper.iter().find(|p| p.starts_with("CapabilityBoundingSet=")).expect("capabilities");
         assert!(!caps.contains("CAP_SYS_MODULE"));
     }
+}
+
+/// Each helper has the capabilities its work needs: reading, and for a scan what the nightly service
+/// has. Neither may write what is not root's.
+#[test]
+fn the_change_helper_may_only_read_and_the_read_helper_is_as_the_service() {
+    let caps = |lines: &[String]| {
+        let all: Vec<_> = lines.iter().filter_map(|l| l.strip_prefix("CapabilityBoundingSet=")).collect();
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0].to_string()
+    };
+    assert_eq!(caps(&sandbox_properties(Mode::Change)), "CAP_DAC_READ_SEARCH");
+    assert_eq!(caps(&sandbox_properties(Mode::Read)), caps(&service_lines()));
+    assert!(!caps(&service_lines()).contains("CAP_DAC_OVERRIDE"));
 }
 
 /// What a service or a sandbox may write, as names: `LogsDirectory` -> `/var/log/scanner`.

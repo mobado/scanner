@@ -20,7 +20,7 @@ and uses it itself (`StateDirectory=scanner`, `LogsDirectory=scanner`), and runs
 
 The service runs with `ProtectSystem=strict` (the whole file system read-only except
 `/var/lib/scanner`, `/var/log/scanner` and `/var/cache/scanner`), `ProtectHome=read-only`, `NoNewPrivileges=yes` and only these
-capabilities: `CAP_DAC_READ_SEARCH`, `CAP_DAC_OVERRIDE` and `CAP_SYS_PTRACE` to read, `CAP_NET_ADMIN` to list
+capabilities: `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` to read, `CAP_NET_ADMIN` to list
 the firewall rules, and `CAP_SETUID`/`CAP_SETGID` to ask a person's session bus and sound server as that
 person. Listing every eBPF program would also need `CAP_SYS_ADMIN`, nearly all of root, which is left out:
 add it to `CapabilityBoundingSet` if you want it. A check that could not ask is listed in the notes as

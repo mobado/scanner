@@ -1012,13 +1012,13 @@ def desktop_lines(folder, desktops):
 
 HELPER_DESKTOPS = ["kde", "gnome", "xfce"]
 # the checks of the helper test, in order (guest-detonate.sh, HELPER_TEST)
-HELPER_CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "hide-dialog-text", "hide-helper-done", "hide-result", "kernel-module", "non-admin-refused", "window-says-why"]
-HELPER_LINE = re.compile(rb"^LAB: helper check (password-dialog|window-report|root-scan|window-not-root|hide-dialog-text|hide-helper-done|hide-result|kernel-module|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
+HELPER_CHECKS = ["password-dialog", "window-report", "root-scan", "window-not-root", "hide-dialog-text", "hide-helper-done", "hide-result", "kernel-module", "change-requests", "non-admin-refused", "window-says-why"]
+HELPER_LINE = re.compile(rb"^LAB: helper check (password-dialog|window-report|root-scan|window-not-root|hide-dialog-text|hide-helper-done|hide-result|kernel-module|change-requests|non-admin-refused|window-says-why) (passed|failed)\r?$", re.M)
 
 
 # what the helper test notes to tell why a check failed: fixed words only, shown, never judged
-HELPER_NOTE = re.compile(rb"^LAB: helper note (session|agent|focus|pkexec-left) "
-                         rb"(x11|wayland|other|kde|gnome-agent|xfce|lxqt|mate|lxpolkit|gnome-shell|none|given|asked|failed|yes|no)\r?$", re.M)
+HELPER_NOTE = re.compile(rb"^LAB: helper note (session|agent|focus|pkexec-left|change-requests) "
+                         rb"(x11|wayland|other|kde|gnome-agent|xfce|lxqt|mate|lxpolkit|gnome-shell|none|given|asked|failed|yes|no|[01]{1,20})\r?$", re.M)
 
 
 def helper_lines(folder, desktops):
@@ -1040,7 +1040,7 @@ def helper_lines(folder, desktops):
         notes = {}
         for key, value in HELPER_NOTE.findall(log):
             notes.setdefault(key.decode(), []).append(value.decode())
-        for key in ["session", "agent", "focus", "pkexec-left"]:
+        for key in ["session", "agent", "focus", "pkexec-left", "change-requests"]:
             if key in notes:
                 out.append(f"desktop {desktop} note {key}: {' '.join(notes[key][:5])}")
     closing = "helper test: " + ("passed" if not failed and desktops else "FAILED: " + " ".join(failed))

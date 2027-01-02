@@ -386,7 +386,10 @@ it for root alone. For each desktop, without a network:
    Critical `EXT-DEBSUMS-CHANGED` in a scan that the helper makes (debsums as the tool, in the
    helper's sandbox), and no module file under `/usr/lib/modules` is called missing. The module is
    put back as it was.
-7. `bo` starts the window on a screen of his own. `non-admin-refused` passes when his scan came
+7. `change-requests` passes when the change helper, in its sandbox, carries out each of the other
+   changes it can make (showing again, hiding a rule, saying that a changed whitelist is known) and
+   refuses one whose text in the dialog was another's.
+8. `bo` starts the window on a screen of his own. `non-admin-refused` passes when his scan came
    back without root and the helper did nothing for him; `window-says-why` when the window said
    why.
 

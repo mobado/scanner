@@ -723,6 +723,49 @@ if [ -n "${HELPER_TEST:-}" ]; then
     fi
     check kernel-module $kernel_module
 
+    # every change the helper can make, in its sandbox, as pkexec starts it: each with the text the
+    # dialog would have shown (the words and a hash of the request; src/helper/mod.rs, describe)
+    if python3 -I - <<'END'; then change_requests=yes; else change_requests=no; fi
+import hashlib, json, os, pathlib, shutil, subprocess, sys, tomllib
+whitelist = pathlib.Path("/etc/scanner/whitelist.toml")
+def ask(request, words):
+    text = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
+    shown = f"{words} [{hashlib.sha256(text.encode()).hexdigest()[:32]}]"
+    done = subprocess.run(["/usr/bin/scanner", "--scan-helper=change", "--described=" + shown], input=text.encode(),
+                          capture_output=True, timeout=300, env={**os.environ, "PKEXEC_UID": "0"})
+    try:
+        good = json.loads(done.stdout).get("ok") is True
+    except ValueError:
+        good = False
+    return good
+results = []
+# the finding anna hid is the one to show again
+hidden = tomllib.loads(whitelist.read_text()).get("approved_findings", [])
+results.append(len(hidden) > 0)
+for entry in hidden[:1]:
+    results.append(ask({"request": "unapprove-finding", "rule": entry["rule"], "title": entry["title"]},
+                       f'Stop hiding the finding of the rule {entry["rule"]}: "{entry["title"]}"'))
+results.append(ask({"request": "hide-rule", "rule": "INT-CLOCK", "confirm_rule_id": None}, "Hide EVERY finding of the rule INT-CLOCK"))
+results.append("INT-CLOCK" in whitelist.read_text())
+results.append(ask({"request": "show-rule", "rule": "INT-CLOCK"}, "Show the findings of the rule INT-CLOCK again"))
+results.append(ask({"request": "untrust-listen-process", "name": "lab-none"}, "Stop trusting the listening ports of lab-none"))
+results.append(ask({"request": "show-finding", "key": "INT-CLOCK|lab"}, "Show the finding INT-CLOCK|lab again"))
+# a changed whitelist, as the nightly run finds it, and saying that the change is known
+shutil.copyfile(whitelist, "/var/lib/scanner/whitelist-last-night.toml")
+with whitelist.open("a") as file:
+    file.write("# the lab was here\n")
+digest = hashlib.sha256(whitelist.read_bytes()).hexdigest()
+results.append(ask({"request": "acknowledge-watch", "rule": "CFG-WHITELIST-CHANGED", "sha256": digest},
+                   f"Say that the change CFG-WHITELIST-CHANGED is known (file {digest[:12]})"))
+results.append(pathlib.Path("/var/lib/scanner/whitelist-last-night.toml").read_bytes() == whitelist.read_bytes())
+results.append(ask({"request": "show-everything"}, "Show everything that was hidden again"))
+# and one whose text is another request's is refused
+results.append(not ask({"request": "hide-rule", "rule": "INT-CLOCK", "confirm_rule_id": None}, "Show everything that was hidden again "[:-1] + "!"))
+print("LAB: helper note change-requests " + "".join("1" if r else "0" for r in results))
+sys.exit(0 if all(results) else 1)
+END
+    check change-requests $change_requests
+
     # bo: not an administrator, no session of his own
     Xvfb :98 -screen 0 1360x900x24 -nolisten tcp >/dev/null 2>&1 &
     sleep 3

@@ -82,8 +82,11 @@ The window may be compromised, and it writes the request. So the dialog's text, 
 steer once `pkexec` has started, says what is asked for, and the helper does only that. For a change the
 window starts `pkexec /usr/libexec/scanner/scan-helper-change "<description>"`, where the description is
 made from the request (`helper::describe`): the request in words (the rule, the finding's title, the
-program name, for an approval also the level and how many subjects), cleaned of control and direction
-characters, and ending with a hash of the whole request. A finding's rule and level come before its title,
+program name, for an approval also the level, how many subjects and the first of them, which says which
+file or program it is about), shortened, with secrets hidden (a command line can be read by every user)
+and cleaned of control and direction characters, and ending with a hash of the whole request: 32
+characters, 128 bits, so that no second request with the same words and hash can be made (48 bits up to
+0.40.80). A finding's rule and level come before its title,
 and the title is quoted with its own quotes and brackets replaced (`"` by `'`, `[ ]` by `( )`), so a
 title cannot end its quote and pose as another rule, level or hash. The polkit message (`$(command_line)` in
 `org.scanner.helper.policy`) shows it. The wrapper passes it to the helper as `--described=`, and the
@@ -99,7 +102,7 @@ text is the desktop's polkit agent's: the offline lab has not looked at it on th
 
 Both modes start themselves once more through `systemd-run --pipe --wait` as a transient service,
 `scanner-helper-<pid>` (`helper::enter_sandbox`), with the protections of `scanner-diff.service`:
-a read-only system and read-only homes, no new privileges, the same capability set, no loading of
+a read-only system and read-only homes, no new privileges, few capabilities, no loading of
 kernel modules (`SystemCallFilter=~@module`; `ProtectKernelModules=yes` would hide
 `/usr/lib/modules`, and debsums then calls every module file missing), no writable and executable
 memory, 2 GB of memory, `UMask=0077` (a test fails if the service has a protection the
@@ -109,6 +112,11 @@ helper lacks). What each mode can write, and nothing else:
 |---|---|
 | read | `/var/lib/scanner` (the kept report), `/run/scanner`, and `/tmp` and `/var/tmp` (where `journalctl --verify` and Lynis make their temporary files) |
 | change | `/var/lib/scanner` (the nightly watch's copy of the whitelist and its notes), `/run/scanner` (the lock), `/etc/scanner` (the whitelist, its `.bak`, its record of offered defaults) |
+
+The read helper has the nightly service's capabilities: `CAP_DAC_READ_SEARCH` and `CAP_SYS_PTRACE` to
+read files and processes, `CAP_NET_ADMIN` for the firewall rules, `CAP_SETUID` and `CAP_SETGID`.
+`scripts/rights-test.sh` (run in CI) shows that a scan reports the same without `CAP_DAC_OVERRIDE`. The
+change helper scans nothing and has only `CAP_DAC_READ_SEARCH`.
 
 A folder that is not there does not make the sandbox fail (`-` before the path; systemd makes
 `/etc/scanner` itself for the change helper). A probe, `systemd-run` with the same properties

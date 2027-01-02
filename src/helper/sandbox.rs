@@ -44,7 +44,6 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
         "LockPersonality=yes",
         "MemoryDenyWriteExecute=yes",
         "SystemCallArchitectures=native",
-        "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_SYS_PTRACE CAP_NET_ADMIN CAP_SETUID CAP_SETGID",
         "AmbientCapabilities=",
         "UMask=0077",
         "MemoryMax=2G",
@@ -62,13 +61,20 @@ pub fn sandbox_properties(mode: Mode) -> Vec<String> {
     .collect();
     match mode {
         // Lynis makes its temporary files here (`journalctl --verify` gets the runtime folder)
-        Mode::Read => properties.push("ReadWritePaths=-/tmp -/var/tmp".into()),
+        Mode::Read => properties.extend([
+            "ReadWritePaths=-/tmp -/var/tmp".to_string(),
+            // as the nightly service, where each is explained
+            "CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE CAP_NET_ADMIN CAP_SETUID CAP_SETGID".to_string(),
+        ]),
         // `-`: a folder that is not there does not make the sandbox fail (the helper would then have
         // run without it); systemd makes /etc/scanner before the service starts
         Mode::Change => properties.extend([
             "ConfigurationDirectory=scanner".to_string(),
             "ConfigurationDirectoryMode=0755".to_string(),
             "ReadWritePaths=-/etc/scanner".to_string(),
+            // it scans nothing and starts nothing but logger: it writes files of root's own, and reads
+            // those of the scanner wherever they lie
+            "CapabilityBoundingSet=CAP_DAC_READ_SEARCH".to_string(),
         ]),
     }
     properties
